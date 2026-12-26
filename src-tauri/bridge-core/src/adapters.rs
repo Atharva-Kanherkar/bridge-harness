@@ -94,6 +94,32 @@ pub fn folded_message(
     parts.join("\n\n")
 }
 
+/// [`folded_message`] as the text blocks of one agent-protocol prompt.
+///
+/// An agent runs a command only when the prompt starts with `/name` (the
+/// Agent Client Protocol's slash command rule), and the preamble folded in
+/// front of the user's words hid every command the person typed. A turn that
+/// opens with `/` therefore keeps the user's words as the first block, exactly
+/// as typed, with Bridge's instructions and context in a second block after
+/// it. Every other turn is the single folded block, unchanged.
+pub fn folded_prompt(
+    pending_instructions: Option<String>,
+    context: TurnContext<'_>,
+    text: &str,
+) -> Vec<String> {
+    if !text.trim_start().starts_with('/') {
+        return vec![folded_message(pending_instructions, context, text)];
+    }
+    let mut preamble = Vec::new();
+    preamble.extend(pending_instructions);
+    preamble.extend(context.entries().map(|entry| entry.value.to_owned()));
+    let mut blocks = vec![text.to_owned()];
+    if !preamble.is_empty() {
+        blocks.push(preamble.join("\n\n"));
+    }
+    blocks
+}
+
 /// What a harness can do with a `/compact` Bridge hands it.
 ///
 /// Three states rather than a bool, because the difference between the two
@@ -205,6 +231,13 @@ pub trait AdapterRuntime: Send {
     fn mcp_status(&self, _server: &str) -> Result<Value, BridgeError> {
         Err(BridgeError::Invalid("This provider cannot report an MCP server's status".into()))
     }
+    /// The team rules a pre-tool hook checks `git commit` and `gh pr create`
+    /// against (`chat_rules::commit_rules`). Only a harness Bridge drives
+    /// such a hook in takes them (Claude, through its sidecar); the others
+    /// have none, and keep only the turn-start reminder.
+    fn set_commit_rules(&self, _rules: &[Value]) -> Result<(), BridgeError> {
+        Ok(())
+    }
     /// Inventory or a preview read on this chat's existing MCP connection.
     fn app_control(&self, _id: &str, _request: &Value) -> Result<(), BridgeError> {
         Err(BridgeError::Invalid("This provider cannot preview personal apps".into()))
@@ -243,16 +276,6 @@ pub trait AdapterRuntime: Send {
         } else {
             self.send_turn_with_images(text, context, images)
         }
-    }
-    fn supports_voice_dictation(&self) -> bool { false }
-    fn voice_start(&self) -> Result<(), BridgeError> {
-        Err(BridgeError::Invalid("This provider does not support voice dictation".into()))
-    }
-    fn voice_append(&self, _data: &str, _sample_rate: u32, _channels: u16, _samples_per_channel: u32) -> Result<(), BridgeError> {
-        Err(BridgeError::Invalid("This provider does not support voice dictation".into()))
-    }
-    fn voice_stop(&self) -> Result<(), BridgeError> {
-        Err(BridgeError::Invalid("This provider does not support voice dictation".into()))
     }
     fn interrupt(&self) -> Result<(), BridgeError>;
     fn stop_subagent(&self, _provider_id: &str, _turn_id: Option<&str>) -> Result<(), BridgeError> {
@@ -469,8 +492,8 @@ pub const PARENT_WATCHDOG_DISABLE_ENV: &str = "BRIDGE_DISABLE_PARENT_WATCHDOG";
 /// Kills the wrapped child when the supervisor that spawned it dies. `Drop`
 /// never runs after SIGKILL, a crash, or an aborted test binary, and boot
 /// recovery only helps once something boots again — this monitor closes the
-/// window in between by polling its own parentage and tearing the child down
-/// the moment it is re-parented to init.
+/// window in between by tearing the child down the moment the supervisor's
+/// [`watchdog_script`] lifeline closes.
 // The wrapper is its own process-group leader (configure_process_group runs
 // on it), so `-$$` names the whole group: the child and anything it forked.
 // Killing only `$child` would leave forked helpers as the very PID-1 orphans
@@ -481,30 +504,85 @@ pub const PARENT_WATCHDOG_DISABLE_ENV: &str = "BRIDGE_DISABLE_PARENT_WATCHDOG";
 // builtin (the `/bin/sh` on Debian/Ubuntu, unlike bash on macOS) rejects
 // `-- -$$` with "Illegal number: -" and silently no-ops behind the
 // `2>/dev/null` redirect, so the group was never actually signaled on Linux.
+//
+// The watcher is killed with KILL: a TERM that lands before the subshell has
+// dropped the inherited trap is lost. A failed `exec` redirection would end the
+// shell, hence the test before it; `command exec` is no way around that, the
+// bash 3.2 of macOS spins forever when a script that used it exits.
 #[cfg(unix)]
 const PARENT_WATCHDOG_SCRIPT: &str = r#"cmd="$1"; shift
+if [ -p "/dev/fd/$bridge_lifeline" ]; then exec 4<"/dev/fd/$bridge_lifeline"; else bridge_lifeline=; fi
 # POSIX shells may attach /dev/null to an asynchronous command's stdin when
 # job control is unavailable. Save the real pipe before spawning: dash applies
 # that default before <&0, so duplicating fd 0 in the child just keeps /dev/null.
-# Close the extra descriptor in both processes after wiring the child's stdin.
+# Close the extra descriptors in both processes after wiring the child's stdin.
 exec 3<&0
-"$cmd" "$@" <&3 3<&- &
+"$cmd" "$@" <&3 3<&- 4<&- &
 child=$!
 exec 3<&-
 trap 'trap "" TERM INT; /bin/kill -TERM -- -$$ 2>/dev/null' TERM INT
+stop_group() {
+  trap '' TERM
+  /bin/kill -TERM -- -$$ 2>/dev/null
+  sleep 2
+  /bin/kill -KILL -- -$$ 2>/dev/null
+  exit 143
+}
+if [ -n "$bridge_lifeline" ]; then
+  # Nothing is ever written to the lifeline, so this read ends when the
+  # supervisor does.
+  { read -r _ <&4; stop_group; } </dev/null >/dev/null 2>&1 &
+  watcher=$!
+  exec 4<&-
+  while :; do
+    wait "$child"; status=$?
+    # A signal ends the wait early; then the child is still there.
+    kill -0 "$child" 2>/dev/null || break
+  done
+  kill -KILL "$watcher" 2>/dev/null
+  exit "$status"
+fi
 while kill -0 "$child" 2>/dev/null; do
   ppid=$(ps -o ppid= -p $$ 2>/dev/null | tr -d ' ')
-  if [ -z "$ppid" ] || [ "$ppid" -le 1 ]; then
-    trap '' TERM
-    /bin/kill -TERM -- -$$ 2>/dev/null
-    sleep 2
-    /bin/kill -KILL -- -$$ 2>/dev/null
-    exit 143
-  fi
+  if [ -z "$ppid" ] || [ "$ppid" -le 1 ]; then stop_group; fi
   sleep 2 &
   wait $! 2>/dev/null
 done
 wait "$child""#;
+
+/// [`PARENT_WATCHDOG_SCRIPT`] holding on to this process: the script inherits
+/// the read end of a pipe whose write end only this process has, so the pipe
+/// closes when the process ends, however it ends. Without a pipe the script
+/// polls its parentage instead.
+#[cfg(unix)]
+fn watchdog_script() -> &'static str {
+    use std::os::fd::AsRawFd;
+    type Lifeline = (std::io::PipeReader, std::io::PipeWriter);
+    // A static is never dropped, so both ends stay open until the process ends.
+    static SCRIPT: std::sync::OnceLock<(String, Option<Lifeline>)> = std::sync::OnceLock::new();
+    let (script, _) = SCRIPT.get_or_init(|| match lifeline_pipe() {
+        Ok(lifeline) => (watchdog_script_on(lifeline.0.as_raw_fd()), Some(lifeline)),
+        Err(_) => (PARENT_WATCHDOG_SCRIPT.to_owned(), None),
+    });
+    script
+}
+
+#[cfg(unix)]
+fn watchdog_script_on(lifeline: std::os::fd::RawFd) -> String {
+    format!("bridge_lifeline={lifeline}\n{PARENT_WATCHDOG_SCRIPT}")
+}
+
+/// A pipe whose read end children inherit and whose write end they do not.
+#[cfg(unix)]
+fn lifeline_pipe() -> std::io::Result<(std::io::PipeReader, std::io::PipeWriter)> {
+    use std::os::fd::AsRawFd;
+    let (reader, writer) = std::io::pipe()?;
+    // SAFETY: `reader` owns the descriptor for the whole call.
+    if unsafe { libc::fcntl(reader.as_raw_fd(), libc::F_SETFD, 0) } < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok((reader, writer))
+}
 
 /// A `Command` for `executable` wrapped in the parent-death watchdog. The
 /// wrapper shares the child's process group, so group termination and the
@@ -525,7 +603,7 @@ where
     let mut command = Command::new("/bin/sh");
     command
         .arg("-c")
-        .arg(PARENT_WATCHDOG_SCRIPT)
+        .arg(watchdog_script())
         .arg("bridge-watchdog")
         .arg(executable);
     command.args(args);
@@ -558,7 +636,7 @@ pub fn supervised_acp_parts(executable: &Path, args: &[String]) -> (PathBuf, Vec
     }
     let mut wrapped = vec![
         "-c".to_owned(),
-        PARENT_WATCHDOG_SCRIPT.to_owned(),
+        watchdog_script().to_owned(),
         "bridge-watchdog".to_owned(),
         executable.to_string_lossy().into_owned(),
     ];
@@ -849,6 +927,34 @@ pub struct LaunchFingerprint {
 }
 
 impl LaunchFingerprint {
+    /// What `command` runs: `program`, `args`, `currentDir`, `account` (the
+    /// variables the account sets and removes) and `env` (every other one).
+    /// `minted` names the variables that hold a fresh value on every launch.
+    pub(crate) fn of_command(command: &Command, account: Option<&crate::provider_accounts::AccountLaunch>, minted: &[&str]) -> Self {
+        let mut fingerprint = Self::default();
+        let args: Vec<_> = command.get_args().map(|arg| arg.to_string_lossy()).collect();
+        fingerprint.insert("program", command.get_program().to_string_lossy().as_ref());
+        fingerprint.insert("args", args.join("\0"));
+        let folder = command.get_current_dir().map(|folder| folder.to_string_lossy().into_owned());
+        fingerprint.insert("currentDir", folder.unwrap_or_default());
+        let names: Vec<&str> =
+            account.into_iter().flat_map(|account| account.set().map(|(name, _)| name).chain(account.removed())).collect();
+        let (mut accounts, mut others) = (Vec::new(), Vec::new());
+        for (name, value) in command.get_envs() {
+            let name = name.to_string_lossy();
+            if minted.contains(&name.as_ref()) {
+                continue;
+            }
+            let line = format!("{name}={:?}", value.map(|value| value.to_string_lossy()));
+            if names.contains(&name.as_ref()) { accounts.push(line) } else { others.push(line) }
+        }
+        accounts.sort();
+        others.sort();
+        fingerprint.insert("account", accounts.join("\n"));
+        fingerprint.insert("env", others.join("\n"));
+        fingerprint
+    }
+
     /// Set one component to the hash of `value`.
     pub fn insert(&mut self, component: &str, value: impl AsRef<[u8]>) {
         use sha2::{Digest, Sha256};
@@ -876,8 +982,68 @@ impl LaunchFingerprint {
 /// A warm chat launch: the process a chat start would spawn, spawned before
 /// the chat exists and sent nothing, with the fingerprint of what it runs.
 pub struct WarmStart {
-    pub started: StartedAdapter,
+    pub process: WarmProcess,
     pub fingerprint: LaunchFingerprint,
+}
+
+/// What a warm-up leaves running until its chat starts.
+pub enum WarmProcess {
+    /// The whole launch: nothing is left to do but send the first message.
+    Started {
+        started: StartedAdapter,
+        /// Keep what the process says before adoption and hand it to the
+        /// chat, instead of dropping it. Only for a harness that says nothing
+        /// a chat must not see before its first prompt (an ACP agent's
+        /// command list and config options).
+        keep_early_frames: bool,
+    },
+    /// The process alone, with no conversation in it.
+    Unopened(Box<dyn UnopenedChat>),
+}
+
+/// An agent process that is up and has no conversation yet, for an agent that
+/// writes to its own history or settings when one opens: a draft never sent
+/// must leave nothing there. The start that adopts it opens the conversation.
+/// Dropping it stops the process.
+pub trait UnopenedChat: Send {
+    fn process_id(&self) -> u32;
+    fn exited(&mut self) -> bool;
+    /// Open the conversation of `request` in it, as a cold launch does right
+    /// after its own spawn. An error leaves no process behind.
+    fn open(self: Box<Self>, request: StartRequest<'_>) -> Result<StartedAdapter, BridgeError>;
+}
+
+/// The size and modification time of each of `files`, for a fingerprint: an
+/// agent reads them when it starts, so a change after a warm-up makes the warm
+/// process a different launch.
+pub(crate) fn files_stamp(files: &[PathBuf]) -> String {
+    files
+        .iter()
+        .map(|path| match std::fs::metadata(path) {
+            Ok(metadata) => {
+                let modified = metadata
+                    .modified()
+                    .ok()
+                    .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map_or(0, |since| since.as_nanos());
+                format!("{}\t{}\t{modified}\n", path.display(), metadata.len())
+            }
+            Err(_) => format!("{}\tmissing\n", path.display()),
+        })
+        .collect()
+}
+
+/// `folder` and each folder above it, up to the checkout it is in: where an
+/// agent looks for a project's settings.
+pub(crate) fn project_folders(folder: &Path) -> Vec<PathBuf> {
+    let mut folders = Vec::new();
+    for folder in folder.ancestors() {
+        folders.push(folder.to_path_buf());
+        if folder.join(".git").exists() {
+            break;
+        }
+    }
+    folders
 }
 
 /// A `BufRead` over lines handed through a frame queue: the reader a session
@@ -933,7 +1099,18 @@ impl BufRead for ChannelReader {
 
 pub trait HarnessAdapter: Send + Sync + Any {
     fn as_any(&self) -> &dyn Any;
+    /// The id in [`Self::descriptor`]. An adapter whose descriptor starts a
+    /// process overrides this, so naming the harness stays free.
+    fn id(&self) -> String {
+        self.descriptor().id
+    }
     fn descriptor(&self) -> AdapterDescriptor;
+    /// [`Self::descriptor`] for a launch, which checks the models and the
+    /// sandboxes and never the sign-in: a harness that has to start a process
+    /// to learn that leaves `auth_state` unknown here.
+    fn launch_descriptor(&self) -> AdapterDescriptor {
+        self.descriptor()
+    }
     fn start(&self, request: StartRequest<'_>) -> Result<StartedAdapter, BridgeError>;
     /// Text completion has no workspace tools. Adapters with a separate
     /// transport/tool policy can override this without changing worker modes.
@@ -966,8 +1143,8 @@ pub trait HarnessAdapter: Send + Sync + Any {
         self.resume(request)
     }
     /// Spawn exactly what [`Self::start_chat`] would spawn for `request`,
-    /// write nothing to it, and say what it runs. `None` for a harness that
-    /// cannot be warmed, which is every harness but Claude.
+    /// say nothing of the person's to it, and say what it runs. `None` for a
+    /// harness that cannot be warmed.
     fn prewarm_chat(&self, _request: StartRequest<'_>, _tools: Option<&ToolLaunch>) -> Result<Option<WarmStart>, BridgeError> {
         Ok(None)
     }
@@ -1246,17 +1423,14 @@ impl AdapterRegistry {
     }
 
     pub fn register(&mut self, adapter: Box<dyn HarnessAdapter>) -> Result<(), BridgeError> {
-        let descriptor = adapter.descriptor();
-        if descriptor.id.trim().is_empty() {
+        let id = adapter.id();
+        if id.trim().is_empty() {
             return Err(BridgeError::Invalid("Adapter id cannot be empty".into()));
         }
-        if self.adapters.contains_key(&descriptor.id) {
-            return Err(BridgeError::Invalid(format!(
-                "Duplicate adapter id: {}",
-                descriptor.id
-            )));
+        if self.adapters.contains_key(&id) {
+            return Err(BridgeError::Invalid(format!("Duplicate adapter id: {id}")));
         }
-        self.adapters.insert(descriptor.id, adapter);
+        self.adapters.insert(id, adapter);
         Ok(())
     }
 
@@ -1276,7 +1450,7 @@ impl AdapterRegistry {
     /// Registry. A registry agent can never take a built-in's id: the
     /// built-in always wins, so an install cannot shadow Claude or Codex.
     pub fn register_registry_agent(&self, adapter: Arc<dyn HarnessAdapter>) -> Result<(), BridgeError> {
-        let id = adapter.descriptor().id;
+        let id = adapter.id();
         bridge_protocol::messages::HarnessId::parse(&id)
             .map_err(|error| BridgeError::Invalid(error.to_string()))?;
         if self.adapters.contains_key(&id) || crate::acp_registry::builtin_alias(&id).is_some() {
@@ -1372,13 +1546,45 @@ impl AdapterRegistry {
         self.lookup(id).map(|adapter| adapter.descriptor())
     }
 
-    pub fn descriptors(&self) -> Vec<AdapterDescriptor> {
+    /// What a launch on `id` is checked against. See
+    /// [`HarnessAdapter::launch_descriptor`].
+    pub fn launch_descriptor(&self, id: &str) -> Option<AdapterDescriptor> {
+        self.lookup(id).map(|adapter| adapter.launch_descriptor())
+    }
+
+    /// [`Self::launch_descriptor`] of every adapter, for choosing one to
+    /// launch on. No sign-in is read.
+    pub fn launch_descriptors(&self) -> Vec<AdapterDescriptor> {
         let mut descriptors: Vec<_> = self
             .adapters
             .values()
-            .map(|adapter| adapter.descriptor())
-            .chain(self.registry_snapshot().iter().map(|adapter| adapter.descriptor()))
+            .map(|adapter| adapter.launch_descriptor())
+            .chain(self.registry_snapshot().iter().map(|adapter| adapter.launch_descriptor()))
             .collect();
+        descriptors.sort_by(|a, b| a.id.cmp(&b.id));
+        descriptors
+    }
+
+    /// Every adapter's descriptor, by id. The adapters are asked side by side:
+    /// one that waits for its harness's `--version` does not hold up the rest.
+    pub fn descriptors(&self) -> Vec<AdapterDescriptor> {
+        let installed = self.registry_snapshot();
+        let adapters: Vec<&dyn HarnessAdapter> = self
+            .adapters
+            .values()
+            .map(|adapter| &**adapter)
+            .chain(installed.iter().map(|adapter| &**adapter))
+            .collect();
+        let mut descriptors: Vec<_> = thread::scope(|scope| {
+            let asked: Vec<_> = adapters
+                .iter()
+                .map(|adapter| scope.spawn(move || adapter.descriptor()))
+                .collect();
+            asked
+                .into_iter()
+                .map(|asked| asked.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic)))
+                .collect()
+        });
         descriptors.sort_by(|a, b| a.id.cmp(&b.id));
         descriptors
     }
@@ -1609,7 +1815,7 @@ impl AdapterRegistry {
             .ok_or_else(|| {
                 BridgeError::Invalid(format!("No structured adapter is registered for {id}"))
             })?
-            .descriptor();
+            .launch_descriptor();
         let selectable = descriptor
             .models
             .iter()
@@ -1995,6 +2201,9 @@ impl HarnessAdapter for OpenCodeAdapter {
     fn as_any(&self) -> &dyn Any {
         self
     }
+    fn id(&self) -> String {
+        "opencode".into()
+    }
     fn refresh_availability(&self) {
         if let Ok(executable) = opencode_adapter::resolve_executable(&self.settings()) {
             crate::binary::forget_version(&executable);
@@ -2054,33 +2263,28 @@ impl HarnessAdapter for OpenCodeAdapter {
     fn start_chat(&self, request: StartRequest<'_>, tools: Option<&ToolLaunch>) -> Result<StartedAdapter, BridgeError> {
         self.ensure_model_is_selectable(request.model)?;
         let settings = self.settings();
-        let started = opencode_adapter::start_chat_with_settings(request, &settings, tools)?;
-        Ok(StartedAdapter {
-            runtime: Box::new(started.runtime),
-            reader: Box::new(started.reader),
-            startup_messages: started.startup_messages,
-            skills_dropped: false,
-        })
+        opencode_adapter::start_chat_with_settings(request, &settings, tools).map(StartedAdapter::from)
+    }
+    /// The server with no session in it ([`opencode_adapter::Server`]).
+    fn prewarm_chat(&self, request: StartRequest<'_>, tools: Option<&ToolLaunch>) -> Result<Option<WarmStart>, BridgeError> {
+        self.ensure_model_is_selectable(request.model)?;
+        let warmed = opencode_adapter::prewarm_chat(request, &self.settings(), tools)?;
+        Ok(warmed.map(|(server, fingerprint)| WarmStart { process: WarmProcess::Unopened(Box::new(server)), fingerprint }))
+    }
+    fn chat_fingerprint(&self, request: StartRequest<'_>, tools: Option<&ToolLaunch>) -> Result<Option<LaunchFingerprint>, BridgeError> {
+        self.ensure_model_is_selectable(request.model)?;
+        opencode_adapter::chat_fingerprint(request, &self.settings(), tools)
     }
     fn start_app_courier(&self, request: StartRequest<'_>, permission: &str, server: &str) -> Result<StartedAdapter, BridgeError> {
-        let started = opencode_adapter::start_courier_with_settings(request, &self.settings(), permission, server)?;
-        Ok(StartedAdapter {
-            runtime: Box::new(started.runtime), reader: Box::new(started.reader), startup_messages: started.startup_messages, skills_dropped: false,
-        })
+        opencode_adapter::start_courier_with_settings(request, &self.settings(), permission, server).map(StartedAdapter::from)
     }
     fn start_reviewer(&self, request: StartRequest<'_>) -> Result<StartedAdapter, BridgeError> {
         self.ensure_model_is_selectable(request.model)?;
-        let started = opencode_adapter::start_reviewer_with_settings(request, &self.settings())?;
-        Ok(StartedAdapter {
-            runtime: Box::new(started.runtime), reader: Box::new(started.reader), startup_messages: started.startup_messages, skills_dropped: false,
-        })
+        opencode_adapter::start_reviewer_with_settings(request, &self.settings()).map(StartedAdapter::from)
     }
     fn start_completion(&self, request: StartRequest<'_>) -> Result<StartedAdapter, BridgeError> {
         self.ensure_model_is_selectable(request.model)?;
-        let started = opencode_adapter::start_completion_with_settings(request, &self.settings())?;
-        Ok(StartedAdapter {
-            runtime: Box::new(started.runtime), reader: Box::new(started.reader), startup_messages: started.startup_messages, skills_dropped: false,
-        })
+        opencode_adapter::start_completion_with_settings(request, &self.settings()).map(StartedAdapter::from)
     }
     fn resume(&self, request: ResumeRequest<'_>) -> Result<StartedAdapter, BridgeError> {
         self.resume_chat(request, None)
@@ -2088,13 +2292,7 @@ impl HarnessAdapter for OpenCodeAdapter {
     fn resume_chat(&self, request: ResumeRequest<'_>, tools: Option<&ToolLaunch>) -> Result<StartedAdapter, BridgeError> {
         self.ensure_model_is_selectable(request.model)?;
         let settings = self.settings();
-        let started = opencode_adapter::resume_chat_with_settings(request, &settings, tools)?;
-        Ok(StartedAdapter {
-            runtime: Box::new(started.runtime),
-            reader: Box::new(started.reader),
-            startup_messages: started.startup_messages,
-            skills_dropped: false,
-        })
+        opencode_adapter::resume_chat_with_settings(request, &settings, tools).map(StartedAdapter::from)
     }
     fn supports_native_resume(&self) -> bool {
         self.catalog.read().unwrap().is_some()
@@ -2319,6 +2517,9 @@ impl HarnessAdapter for CodexAdapter {
     fn as_any(&self) -> &dyn Any {
         self
     }
+    fn id(&self) -> String {
+        "codex".into()
+    }
     fn descriptor(&self) -> AdapterDescriptor {
         let availability = codex_adapter::availability();
         // One owned snapshot releases the read lock before building the
@@ -2401,25 +2602,25 @@ impl HarnessAdapter for CodexAdapter {
         self.start_chat(request, None)
     }
     fn start_chat(&self, request: StartRequest<'_>, tools: Option<&ToolLaunch>) -> Result<StartedAdapter, BridgeError> {
-        let started = codex_adapter::start_chat(request, tools)?;
-        Ok(StartedAdapter {
-            runtime: Box::new(started.runtime),
-            reader: Box::new(started.reader),
-            startup_messages: started.startup_messages,
-            skills_dropped: started.skills_dropped,
-        })
+        codex_adapter::start_chat(request, tools).map(StartedAdapter::from)
+    }
+    fn start_completion(&self, request: StartRequest<'_>) -> Result<StartedAdapter, BridgeError> {
+        validate_start_compatibility(&self.descriptor(), &request)?;
+        codex_adapter::start_completion(request).map(StartedAdapter::from)
+    }
+    /// The process with no thread in it ([`codex_adapter::WarmCodex`]).
+    fn prewarm_chat(&self, request: StartRequest<'_>, tools: Option<&ToolLaunch>) -> Result<Option<WarmStart>, BridgeError> {
+        let warmed = codex_adapter::prewarm_chat(request, tools)?;
+        Ok(warmed.map(|(warm, fingerprint)| WarmStart { process: WarmProcess::Unopened(Box::new(warm)), fingerprint }))
+    }
+    fn chat_fingerprint(&self, request: StartRequest<'_>, tools: Option<&ToolLaunch>) -> Result<Option<LaunchFingerprint>, BridgeError> {
+        codex_adapter::chat_fingerprint(request, tools)
     }
     fn resume(&self, request: ResumeRequest<'_>) -> Result<StartedAdapter, BridgeError> {
         self.resume_chat(request, None)
     }
     fn resume_chat(&self, request: ResumeRequest<'_>, tools: Option<&ToolLaunch>) -> Result<StartedAdapter, BridgeError> {
-        let started = codex_adapter::resume_chat(request, tools)?;
-        Ok(StartedAdapter {
-            runtime: Box::new(started.runtime),
-            reader: Box::new(started.reader),
-            startup_messages: started.startup_messages,
-            skills_dropped: started.skills_dropped,
-        })
+        codex_adapter::resume_chat(request, tools).map(StartedAdapter::from)
     }
     fn supports_native_resume(&self) -> bool {
         codex_adapter::supports_native_resume()
@@ -2498,11 +2699,8 @@ fn claude_fallback_candidates() -> Vec<CatalogCandidate> {
         CatalogCandidate::stable("opus", "Claude Opus", CapabilityTier::Strong, 1),
     ]
 }
-impl HarnessAdapter for ClaudeAdapter {
-    fn as_any(&self) -> &dyn Any {
-        self
-    }
-    fn descriptor(&self) -> AdapterDescriptor {
+impl ClaudeAdapter {
+    fn described(&self, auth_state: crate::model::AuthState) -> AdapterDescriptor {
         let availability = claude_adapter::availability();
         // Keep the model list, default, and diagnostics from the same read,
         // without recursively locking against a concurrent discovery writer.
@@ -2512,7 +2710,7 @@ impl HarnessAdapter for ClaudeAdapter {
             id: "claude".into(),
             label: "Claude Code".into(),
             available: availability.available(),
-            auth_state: claude_adapter::auth_state(),
+            auth_state,
             version: availability.version,
             capabilities: [
                 "messages",
@@ -2544,6 +2742,22 @@ impl HarnessAdapter for ClaudeAdapter {
             default_model,
             model_catalog: catalog.diagnostics,
         }
+    }
+}
+
+impl HarnessAdapter for ClaudeAdapter {
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+    fn id(&self) -> String {
+        "claude".into()
+    }
+    fn descriptor(&self) -> AdapterDescriptor {
+        self.described(claude_adapter::auth_state())
+    }
+    /// The sign-in is a Keychain read, which starts `security` on macOS.
+    fn launch_descriptor(&self) -> AdapterDescriptor {
+        self.described(crate::model::AuthState::Unknown)
     }
     fn refresh_availability(&self) {
         // "Check again" lands here: read `node --version` afresh, since a
@@ -2598,11 +2812,14 @@ impl HarnessAdapter for ClaudeAdapter {
     fn prewarm_chat(&self, request: StartRequest<'_>, tools: Option<&ToolLaunch>) -> Result<Option<WarmStart>, BridgeError> {
         let (started, fingerprint) = claude_adapter::prewarm_chat(request, tools)?;
         Ok(Some(WarmStart {
-            started: StartedAdapter {
-                runtime: Box::new(started.runtime),
-                reader: Box::new(started.reader),
-                startup_messages: started.startup_messages,
-                skills_dropped: false,
+            process: WarmProcess::Started {
+                started: StartedAdapter {
+                    runtime: Box::new(started.runtime),
+                    reader: Box::new(started.reader),
+                    startup_messages: started.startup_messages,
+                    skills_dropped: false,
+                },
+                keep_early_frames: false,
             },
             fingerprint,
         }))
@@ -3795,6 +4012,88 @@ mod tests {
         assert!(error.to_string().contains("Duplicate adapter id"));
     }
     #[test]
+    fn registering_an_adapter_never_builds_its_descriptor() {
+        struct Named;
+        impl HarnessAdapter for Named {
+            fn as_any(&self) -> &dyn Any {
+                self
+            }
+            fn id(&self) -> String {
+                "named".into()
+            }
+            fn descriptor(&self) -> AdapterDescriptor {
+                panic!("a descriptor can start a process; registration must not")
+            }
+            fn start(&self, _request: StartRequest<'_>) -> Result<StartedAdapter, BridgeError> {
+                Err(BridgeError::Invalid("not launched in registry test".into()))
+            }
+            fn resume(&self, _request: ResumeRequest<'_>) -> Result<StartedAdapter, BridgeError> {
+                Err(BridgeError::Invalid("not resumed in registry test".into()))
+            }
+            fn supports_native_resume(&self) -> bool {
+                false
+            }
+            fn normalize(&self, _message: &Value) -> Vec<agent::NormalizedEvent> {
+                Vec::new()
+            }
+        }
+        let mut registry = AdapterRegistry::empty();
+        registry.register(Box::new(Named)).unwrap();
+        assert!(registry.adapters.contains_key("named"));
+    }
+
+    #[test]
+    fn every_built_in_id_is_its_descriptor_id() {
+        let registry = AdapterRegistry::built_in().unwrap();
+        for (id, adapter) in &registry.adapters {
+            assert_eq!(id, &adapter.descriptor().id);
+        }
+    }
+
+    /// Each adapter waits for the other, so asking them in turn would time out.
+    #[test]
+    fn descriptors_ask_the_adapters_side_by_side() {
+        struct Meeting(&'static str, Arc<(Mutex<usize>, std::sync::Condvar)>);
+        impl HarnessAdapter for Meeting {
+            fn as_any(&self) -> &dyn Any {
+                self
+            }
+            fn id(&self) -> String {
+                self.0.into()
+            }
+            fn descriptor(&self) -> AdapterDescriptor {
+                let (arrived, bell) = &*self.1;
+                let mut arrived = arrived.lock().unwrap();
+                *arrived += 1;
+                bell.notify_all();
+                let (_arrived, waited) = bell
+                    .wait_timeout_while(arrived, Duration::from_secs(20), |arrived| *arrived < 2)
+                    .unwrap();
+                assert!(!waited.timed_out(), "{} was asked alone", self.0);
+                AdapterDescriptor { id: self.0.into(), ..Fake.descriptor() }
+            }
+            fn start(&self, _request: StartRequest<'_>) -> Result<StartedAdapter, BridgeError> {
+                Err(BridgeError::Invalid("not launched in registry test".into()))
+            }
+            fn resume(&self, _request: ResumeRequest<'_>) -> Result<StartedAdapter, BridgeError> {
+                Err(BridgeError::Invalid("not resumed in registry test".into()))
+            }
+            fn supports_native_resume(&self) -> bool {
+                false
+            }
+            fn normalize(&self, _message: &Value) -> Vec<agent::NormalizedEvent> {
+                Vec::new()
+            }
+        }
+        let meeting = Arc::new((Mutex::new(0), std::sync::Condvar::new()));
+        let mut registry = AdapterRegistry::empty();
+        registry.register(Box::new(Meeting("b", meeting.clone()))).unwrap();
+        registry.register(Box::new(Meeting("a", meeting))).unwrap();
+        let ids: Vec<_> = registry.descriptors().into_iter().map(|descriptor| descriptor.id).collect();
+        assert_eq!(ids, ["a", "b"]);
+    }
+
+    #[test]
     fn capabilities_are_discovered_through_registry() {
         let mut registry = AdapterRegistry::empty();
         registry.register(Box::new(Fake)).unwrap();
@@ -4258,6 +4557,58 @@ mod tests {
         }
     }
 
+    /// The lifeline form of the script: input and exit status pass through, an
+    /// exit is reported at once, and closing the pipe takes the whole group
+    /// down even when it ignores TERM.
+    #[cfg(unix)]
+    #[test]
+    fn watchdog_on_a_lifeline_passes_the_exit_through_and_reaps_when_it_closes() {
+        use std::io::Write;
+        use std::os::fd::AsRawFd;
+        use std::time::Instant;
+
+        let mut shells = vec![PathBuf::from("/bin/sh")];
+        if let Ok(dash) = which::which("dash") {
+            shells.push(dash);
+        }
+        for shell in shells {
+            let (reader, writer) = lifeline_pipe().unwrap();
+            let script = watchdog_script_on(reader.as_raw_fd());
+            let wrap = |inner: &str| {
+                let mut command = Command::new(&shell);
+                command
+                    .args(["-c", &script, "bridge-watchdog", "/bin/sh", "-c", inner])
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::piped());
+                configure_process_group(&mut command);
+                command.spawn().unwrap()
+            };
+
+            let mut child = wrap("cat; exit 7");
+            child.stdin.take().unwrap().write_all(b"one frame\n").unwrap();
+            let started = Instant::now();
+            let output = child.wait_with_output().unwrap();
+            assert_eq!(output.status.code(), Some(7), "{}: {output:?}", shell.display());
+            assert_eq!(output.stdout, b"one frame\n", "{}", shell.display());
+            assert_eq!(output.stderr, b"", "{}", shell.display());
+            assert!(started.elapsed() < Duration::from_secs(2), "the exit is reported without a poll");
+
+            let mut orphan = wrap("trap '' TERM; echo up; sleep 300 & sleep 300; sleep 300");
+            let mut up = [0; 3];
+            std::io::Read::read_exact(orphan.stdout.as_mut().unwrap(), &mut up).unwrap();
+            thread::sleep(Duration::from_millis(300));
+            assert!(orphan.try_wait().unwrap().is_none(), "nothing is reaped while the lifeline is open");
+            drop(writer);
+            let deadline = Instant::now() + Duration::from_secs(12);
+            while process_group_is_running(orphan.id()) {
+                assert!(Instant::now() < deadline, "{} left the group running", shell.display());
+                thread::sleep(Duration::from_millis(50));
+            }
+            drop(orphan.wait());
+        }
+    }
+
     /// The wrapped child — and anything it forked into the group — must die
     /// when the supervisor is SIGKILLed, the path where no destructor, drain,
     /// or boot recovery can help; and everything must stay up while the
@@ -4435,6 +4786,27 @@ mod turn_context_tests {
             "<bridge-session-context>frame</bridge-session-context>\n\ncontract\n\nship it"
         );
     }
+    #[test]
+    fn a_leading_slash_command_reaches_the_agent_first_and_unedited() {
+        let context = TurnContext {
+            session: Some("<bridge-session-context>frame</bridge-session-context>"),
+            credentials: None,
+        };
+        assert_eq!(
+            folded_prompt(Some("compiled prompt".into()), context, "/goal ship the release"),
+            [
+                "/goal ship the release".to_owned(),
+                "compiled prompt\n\n<bridge-session-context>frame</bridge-session-context>".to_owned(),
+            ]
+        );
+        assert_eq!(folded_prompt(None, TurnContext::default(), "  /plan"), ["  /plan".to_owned()]);
+        assert_eq!(
+            folded_prompt(Some("compiled prompt".into()), TurnContext::default(), "ship it"),
+            [folded_message(Some("compiled prompt".into()), TurnContext::default(), "ship it")],
+            "a turn that is not a command keeps the single folded block"
+        );
+    }
+
     /// The registry is the one place every provider frame passes, so it is
     /// where an `error` event gets its failure class. The class must survive
     /// the wire as the generated type, not as a hand-built object.

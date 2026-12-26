@@ -4,6 +4,7 @@ import { defineConfig, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 import { configDefaults } from "vitest/config";
+import { themeFades } from "./scripts/theme-fades.mjs";
 
 // Excalidraw's fonts, served and bundled under /excalidraw/fonts so drawings
 // in Notes never fetch them from a CDN (see drawingAssets.ts). Xiaolai, the
@@ -35,7 +36,7 @@ function excalidrawAssets(): Plugin {
 }
 
 export default defineConfig(({ mode }) => ({
-  plugins: [react(), tailwindcss(), excalidrawAssets()],
+  plugins: [react(), tailwindcss(), themeFades(), excalidrawAssets()],
   resolve: {
     alias: {
       "@": path.resolve(__dirname, "./src")
@@ -54,6 +55,11 @@ export default defineConfig(({ mode }) => ({
     // The sidecar and release scripts have dedicated runners.
     include: ["src/**/*.{test,spec}.{ts,tsx}"],
     setupFiles: ["src/testSetup.ts"],
+    // Local runs share the Mac with the app and with other agents' builds
+    // and tests. With one fork per core, a full run peaked at 7.8 GB and
+    // timing-sensitive files failed under the load, which caused reruns.
+    // CI runners do no other work, so they keep Vitest's default.
+    ...(process.env.CI ? {} : { maxWorkers: "50%", minWorkers: 1 }),
     // Excalidraw's package imports JSON without an import attribute, which
     // Node refuses; transforming it through Vite lets drawing tests load it.
     server: { deps: { inline: [/@excalidraw\//] } },

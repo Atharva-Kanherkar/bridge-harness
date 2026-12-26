@@ -56,8 +56,7 @@ function eventTime(iso: string): string {
 function CopyJson({ value, label }: { value: unknown; label: string }) {
   const [copied, setCopied] = useState(false);
   return <Button
-    variant="quiet"
-    size="xs"
+    variant="ghost"
     aria-label={label}
     tooltip={label}
     onClick={() => {
@@ -159,8 +158,7 @@ export function TranscriptPane({ sessionId, events, entries = [], head, leaves =
         head {head.activeEntryId ? shortId(head.activeEntryId) : "—"} · {leaves.length} {leaves.length === 1 ? "leaf" : "leaves"}
       </span>}
       <Button
-        variant="quiet"
-        size="sm"
+        variant="ghost"
         className="shrink-0"
         loading={exportState.status === "running"}
         disabled={exportState.status === "running"}
@@ -180,8 +178,8 @@ export function TranscriptPane({ sessionId, events, entries = [], head, leaves =
     {view === "stream" && <div className="flex shrink-0 flex-wrap items-center gap-1 border-b border-border px-2 py-1.5">
       {TRANSCRIPT_FACETS.map(option => <Button
         key={option}
-        variant="chip"
-        size="2xs"
+        variant="outline"
+        size="compact"
         aria-pressed={facet === option}
         onClick={() => setFacet(option)}
       >
@@ -196,8 +194,7 @@ export function TranscriptPane({ sessionId, events, entries = [], head, leaves =
       <span className="text-muted-foreground">Wrote {exportState.result.lineCount} lines</span>
       <Tip label={exportState.result.path}><span className="min-w-0 flex-1 select-text truncate text-foreground">{exportState.result.path}</span></Tip>
       <Button
-        variant="quiet"
-        size="xs"
+        variant="ghost"
         className="shrink-0"
         onClick={() => void navigator.clipboard?.writeText(exportState.result.path)}
       >
@@ -265,8 +262,7 @@ export function TranscriptPane({ sessionId, events, entries = [], head, leaves =
         <span className="shrink-0 text-muted-foreground">{entry.contextVisibility}</span>
         {activePath.has(entry.id) && <span className="shrink-0 text-caption text-success font-medium">active</span>}
         {onRevealEntry && <Button
-          variant="quiet"
-          size="sm"
+          variant="ghost"
           className="shrink-0"
           onClick={() => onRevealEntry(entry.id)}
           aria-label={`Reveal entry ${entry.id} in the conversation`}

@@ -635,6 +635,7 @@ describe("parseMockLoad", () => {
   it("fills the defaults and takes the parts it was given", () => {
     expect(parseMockLoad("?mockLoad=")).toEqual({ chats: 40, running: 6, turns: 300, live: 0 });
     expect(parseMockLoad("?mockLoad=chats:100,running:12,turns:1000,live:1")).toEqual({ chats: 100, running: 12, turns: 1000, live: 1 });
+    expect(parseMockLoad("?mockLoad=drafts:100")).toEqual({ chats: 40, running: 6, turns: 300, live: 0, drafts: 100 });
   });
 
   it("clamps a load the mock cannot hold and ignores junk", () => {

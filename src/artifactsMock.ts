@@ -1,8 +1,8 @@
 // Published pages outside the desktop app (the dev server, component tests):
 // one artifact per page, versions that hash their words, and a link that
 // moves the way Bridge Cloud moves it. Nothing leaves the browser.
-import type { AgentArtifactChange, Artifact, ArtifactGrant, ArtifactImage, ArtifactList, ArtifactReading, ArtifactVersion, ArtifactVersionList, CopySharedPageResult, DecideArtifactAccessRequestParams, OpenArtifactLinkResult, PublishArtifactParams, PublishArtifactResult, RemoveSharedPageResult, ShareArtifactParams, SharedPage } from "./protocol/generated/protocol";
-import { mockCreatePage, mockDeleteNote, mockMarkShared, mockReadPage, mockStoreAsset } from "./notesMock";
+import type { AgentArtifactChange, OrgChange, Artifact, ArtifactGrant, ArtifactImage, ArtifactList, ArtifactReading, ArtifactVersion, ArtifactVersionList, CopySharedPageResult, DecideArtifactAccessRequestParams, OpenArtifactLinkResult, PublishArtifactParams, PublishArtifactResult, RemoveSharedPageResult, ShareArtifactParams, SharedPage, SharedThemePage, ThemeFile } from "./protocol/generated/protocol";
+import { mockCreatePage, mockDeleteNote, mockEditPage, mockMarkShared, mockReadPage, mockStoreAsset } from "./notesMock";
 import { parseArtifactLink } from "./artifactLinks";
 
 interface Stored { artifact: Artifact; versions: ArtifactVersion[]; words: Map<string, string> }
@@ -49,6 +49,19 @@ export function mockPublishArtifact(params: PublishArtifactParams, words: string
   if (stored.artifact.currentVersion === hash) return { outcome: "unchanged", artifact: stored.artifact, version: { ...version, isCurrent: true } };
   stored.artifact = { ...stored.artifact, currentVersion: hash, currentVersionRoomSeq: version.roomSeq, title, lastPublishedAt: now(), updatedAt: now() };
   return { outcome: "published", artifact: stored.artifact, version: { ...version, isCurrent: true } };
+}
+
+const themePages = new Map<string, string>();
+/** A theme on its page, as src-tauri/bridge-core/src/themes/share.rs writes it. */
+export function mockShareTheme({ id, ...theme }: ThemeFile, update = false): SharedThemePage {
+  const content = `A color theme for Bridge.\n\n\`\`\`bridge-theme\n${JSON.stringify(theme)}\n\`\`\`\n`;
+  const known = themePages.get(id);
+  const shared = known && byPage.get(known);
+  if (shared && !update) return { artifact: shared.artifact, current: shared.words.get(shared.artifact.currentVersion ?? "") === content };
+  const pageId = known ?? mockCreatePage({ title: theme.name, content }).id;
+  if (known) mockEditPage({ id: known, text: content });
+  themePages.set(id, pageId);
+  return { artifact: mockPublishArtifact({ pageId }, content, theme.name).artifact, current: true };
 }
 
 export function mockListPageArtifacts(pageId: string): ArtifactList {
@@ -139,20 +152,35 @@ export function mockShareArtifact(params: ShareArtifactParams): Artifact {
   if (params.allowViewerSharedStorage != null) change.allowViewerSharedStorage = params.allowViewerSharedStorage;
   if (params.publicLink === "viewer" && !a.publicLinkRole) {
     change.publicLinkRole = "viewer";
-    change.links = { ...a.links, publicUrl: `https://pages.bridge.test/p/pub_${token()}${token()}` };
+    change.links = publicLinks(a.links, `https://pages.bridge.test/p/pub_${token()}${token()}`);
   } else if (params.publicLink === "off" && a.publicLinkRole) {
     change.publicLinkRole = null;
-    change.links = { ...a.links, publicUrl: null };
+    change.links = publicLinks(a.links, null);
     change.grantEpoch = (change.grantEpoch ?? a.grantEpoch) + 1;
   }
   const answer = settle(stored, change);
   return { ...answer, pendingInvites: answer.pendingInvites.map(open => (freshLinks.has(open.id) ? { ...open, inviteUrl: freshLinks.get(open.id) } : open)) };
 }
 
+/** The public link and its embed, filled and cleared together as bridge-cloud does. */
+function publicLinks(links: Artifact["links"], publicUrl: string | null): Artifact["links"] {
+  return { ...links, publicUrl, embedUrl: publicUrl ? `${publicUrl}/embed` : null };
+}
+
 export function mockResetArtifactLink(artifactId: string): Artifact {
   const stored = find(artifactId);
   if (!stored.artifact.publicLinkRole) throw new Error("Turn the public link on before resetting it.");
-  return settle(stored, { links: { ...stored.artifact.links, publicUrl: `https://pages.bridge.test/p/pub_${token()}${token()}` }, grantEpoch: stored.artifact.grantEpoch + 1 });
+  return settle(stored, { links: publicLinks(stored.artifact.links, `https://pages.bridge.test/p/pub_${token()}${token()}`), grantEpoch: stored.artifact.grantEpoch + 1 });
+}
+
+/** The mock keeps the last card each artifact was given. */
+export const mockOgImages = new Map<string, string>();
+
+export function mockPutArtifactOgImage(artifactId: string, png: string): Artifact {
+  const stored = find(artifactId);
+  if (!stored.artifact.publicLinkRole) throw new Error("Turn the public link on before adding its preview image.");
+  mockOgImages.set(artifactId, png);
+  return settle(stored, {});
 }
 
 export function mockRevokeArtifactInvite(artifactId: string, inviteId: string): Artifact {
@@ -185,6 +213,7 @@ export function resetArtifactsMock() {
   byPage.clear();
   revokedShared.clear();
   mirrors.clear();
+  mockOgImages.clear();
   sharedOffline = false;
   counter = 0;
 }
@@ -311,7 +340,10 @@ export function mockSyncSharedPage(artifactId: string): SharedPage {
     return { ...live };
   }
   const page = mockCreatePage({ title: fixture.artifact.title, content: fixture.markdown });
-  mockMarkShared(page.id);
+  mockMarkShared(page.id, () => {
+    const mirror = mirrors.get(artifactId);
+    return { artifactId, orgId: fixture.artifact.orgId, pinned: !!mirror?.pinned, revoked: mirror?.state === "revoked", lastSyncedAt: mirror?.lastSyncedAt };
+  });
   // The pull brings the page's images down with it.
   for (const image of fixture.images) {
     const path = new RegExp(`assets/${image.shortHash}\\.[a-z]+`).exec(fixture.markdown)?.[0];
@@ -378,5 +410,29 @@ export function mockDecideAgentArtifactChange(id: string, decision: "approve" | 
   if (change.status !== "pending") throw new Error("This sharing change was already decided.");
   const decided = { ...change, status: decision === "approve" ? "approved" : "declined" };
   agentChanges.set(id, decided);
+  return decided;
+}
+
+const orgChanges = new Map<string, OrgChange>();
+
+export function mockGetOrgChange(id: string): OrgChange {
+  const known = orgChanges.get(id);
+  if (known) return known;
+  if (!/^ochg_[0-9a-f]{32}$/.test(id)) throw new Error("This request is no longer available. Ask the agent again.");
+  const created = new Date();
+  const change: OrgChange = {
+    id, sessionId: "mock-session", orgId: "org_mock", orgName: "Acme", tool: "team_create", title: "Create the team Payments",
+    harness: "claude", rows: [{ label: "Team", before: "None", after: "Payments" }], status: "pending", error: null,
+    createdAt: created.toISOString(), expiresAt: new Date(created.getTime() + 10 * 60_000).toISOString(),
+  };
+  orgChanges.set(id, change);
+  return change;
+}
+
+export function mockDecideOrgChange(id: string, decision: "approve" | "deny"): OrgChange {
+  const change = mockGetOrgChange(id);
+  if (change.status !== "pending") throw new Error(`This request was already ${change.status}.`);
+  const decided = { ...change, status: decision === "approve" ? "approved" : "declined" };
+  orgChanges.set(id, decided);
   return decided;
 }

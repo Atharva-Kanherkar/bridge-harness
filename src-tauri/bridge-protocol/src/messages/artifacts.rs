@@ -307,10 +307,18 @@ pub enum ArtifactErrorDetail {
     PolicyRefused { reason: String },
     /// An organization admin took the artifact down.
     TakedownActive { reason: String },
+    /// An interactive block's `ifRev` no longer matched (A9). Comes with code
+    /// `artifact_stale`; the block gets the value that is there now.
+    StorageConflict {
+        #[serde(rename = "currentRev")]
+        current_rev: u64,
+        #[serde(rename = "currentValue")]
+        current_value: Option<String>,
+    },
 }
 
 /// The quota an [`ArtifactErrorDetail::QuotaExceeded`] names, as in
-/// `owner_quotas`.
+/// `owner_quotas`, and per page for interactive blocks' state (A9).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ArtifactQuotaResource {
@@ -319,6 +327,12 @@ pub enum ArtifactQuotaResource {
     VersionsPerArtifact,
     AssetBytes,
     PendingUploads,
+    /// Keys a page's blocks hold, at most 5,000.
+    StorageKeys,
+    /// Bytes of keys and values a page's blocks hold, at most 20 MiB.
+    StorageBytes,
+    /// One person's `personal` bytes on a page, at most 512 KiB.
+    PersonalBytes,
 }
 
 /// Why `artifacts/changed` fired.
@@ -547,6 +561,16 @@ pub struct ResetArtifactLinkParams {
     pub artifact_id: String,
 }
 
+/// Set the public link's preview image (A10): a PNG card of at most 500 KB,
+/// shown when the link unfurls. Only while the public link is on.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PutArtifactOgImageParams {
+    pub artifact_id: String,
+    /// Base64 PNG bytes.
+    pub png: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RevokeArtifactInviteParams {
@@ -626,6 +650,10 @@ pub struct ArtifactReading {
     /// The version's Markdown, each embedded database as a Markdown table.
     pub markdown: String,
     pub images: Vec<ArtifactReadingImage>,
+    /// The version's personal-app blocks (A9), stripped of the author's
+    /// connection. Empty for a version without any.
+    #[serde(default)]
+    pub apps: Vec<PublishedAppBlock>,
 }
 
 /// One image of the version `artifacts/read_artifact` last read.
@@ -941,4 +969,216 @@ mod tests {
             json!({"artifactId": "art_x", "pageId": "p", "reason": "access_revoked"})
         );
     }
+}
+
+// ---------------------------------------------------------------- block storage (A9)
+
+/// Whose state an interactive block's key is: the reader's own, or everyone's
+/// who can open the page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum BlockStorageScope {
+    Personal,
+    Shared,
+}
+
+/// Read one key of an HTML block's state on a synced page. `blockId` is the
+/// block's id in the page (`id=` on its fence, or `html-<n>`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct GetArtifactStorageParams {
+    pub page_id: String,
+    pub block_id: String,
+    pub scope: BlockStorageScope,
+    pub key: String,
+}
+
+/// A key's value and revision; `null` and `0` when it is not set.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ArtifactStorageValue {
+    pub value: Option<String>,
+    pub rev: u64,
+}
+
+/// Write one key. `ifRev` writes only over that revision; `0` only when the
+/// key is not set. A mismatch is `artifact_stale` with a `storage_conflict`
+/// detail.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SetArtifactStorageParams {
+    pub page_id: String,
+    pub block_id: String,
+    pub scope: BlockStorageScope,
+    pub key: String,
+    pub value: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub if_rev: Option<u64>,
+}
+
+/// The key's revision after a write.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ArtifactStorageWritten {
+    pub rev: u64,
+}
+
+/// Remove one key, with the same `ifRev` rule as a write.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DeleteArtifactStorageParams {
+    pub page_id: String,
+    pub block_id: String,
+    pub scope: BlockStorageScope,
+    pub key: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub if_rev: Option<u64>,
+}
+
+/// Whether there was a key to remove.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ArtifactStorageDeleted {
+    pub deleted: bool,
+}
+
+/// A page of a block's keys in key order, at most `limit` (1 to 100, 100 by
+/// default), after `cursor`, starting with `prefix`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ListArtifactStorageParams {
+    pub page_id: String,
+    pub block_id: String,
+    pub scope: BlockStorageScope,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prefix: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+}
+
+/// One key of a block's state.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ArtifactStorageItem {
+    pub key: String,
+    pub value: String,
+    pub rev: u64,
+}
+
+/// A page of keys; `cursor` asks for the next one, `null` when there is none.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ArtifactStorageList {
+    pub items: Vec<ArtifactStorageItem>,
+    pub cursor: Option<String>,
+}
+
+// ---------------------------------------------------------------- app blocks (A9)
+
+/// A personal-app block as a published version carries it: the app's view and
+/// what it may call, never the author's `harness`, `account` or `cwd`.
+/// `blockContentHash` is the SHA-256 of canonical JSON of `{server, reads
+/// (sorted), writes (sorted), viewHtml, sampleArgs}`; a reader's approval is
+/// bound to it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PublishedAppBlock {
+    pub block_id: String,
+    pub app_id: String,
+    pub version: u32,
+    pub block_content_hash: String,
+    pub name: String,
+    pub intent: String,
+    pub server: String,
+    pub reads: Vec<String>,
+    pub writes: Vec<String>,
+    pub view_html: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sample_args: Option<serde_json::Value>,
+    /// The author's reads as they were when kept, only when the author chose
+    /// to include them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snapshot: Option<PublishedAppSnapshot>,
+}
+
+/// Reads the author's block made, kept with their consent, and when.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PublishedAppSnapshot {
+    /// RFC 3339 time of the newest call kept.
+    pub at: String,
+    pub calls: Vec<PublishedAppCall>,
+}
+
+/// One kept read: the tool, its arguments, and its MCP result.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PublishedAppCall {
+    pub tool: String,
+    pub arguments: serde_json::Value,
+    pub result: serde_json::Value,
+}
+
+/// Whether this reader may run an app block of an artifact they read, through
+/// which of their own connections. The block comes from the artifact's last
+/// reading on this Mac.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct GetArtifactAppConnectionParams {
+    pub artifact_id: String,
+    pub block_id: String,
+    pub block_content_hash: String,
+    /// List the reader's connections even when one is approved, so they can
+    /// switch. Nothing changes until they approve one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ask: Option<bool>,
+}
+
+/// `approved`: the reader agreed to this exact block through `connection`;
+/// calls go through `openId`. `needsApproval`: nothing runs until they pick
+/// one of `connections`. `notConnected`: none of their agents has `server`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum ArtifactAppConnection {
+    #[serde(rename_all = "camelCase")]
+    Approved { open_id: String, connection: crate::messages::PersonalAppConnection },
+    #[serde(rename_all = "camelCase")]
+    NeedsApproval { connections: Vec<crate::messages::PersonalAppConnection> },
+    #[serde(rename_all = "camelCase")]
+    NotConnected { server: String },
+}
+
+/// The reader agrees to let this exact block (by its hash) call its tools
+/// through one of their own connections.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ApproveArtifactAppConnectionParams {
+    pub artifact_id: String,
+    pub block_id: String,
+    pub block_content_hash: String,
+    pub connection: crate::messages::PersonalAppConnection,
+}
+
+/// The open the block's calls go through.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ApproveArtifactAppConnectionResult {
+    pub open_id: String,
+    pub connection: crate::messages::PersonalAppConnection,
+}
+
+/// One call from an approved app block's view. Reads run; a write first
+/// answers `approvalRequired` and runs only with that token, as for personal
+/// apps.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CallArtifactAppToolParams {
+    pub open_id: String,
+    pub block_content_hash: String,
+    pub tool: String,
+    pub arguments: serde_json::Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval_token: Option<String>,
 }

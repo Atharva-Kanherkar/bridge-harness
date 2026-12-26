@@ -18,10 +18,15 @@ use crate::auto::evidence::HostEvidenceStatus;
 use crate::auto::toolchain::INVENTORY_SCRIPT;
 use crate::factory::egress::EgressMode;
 use crate::factory::sandbox::{
-    CollectedArtifact, ExportedFile, InjectedSecret, PreflightCheck, SandboxProviderKind,
+    ClosedNetwork, CollectedArtifact, ExportedFile, InjectedSecret, PreflightCheck, SandboxProviderKind,
     SnapshotRecipe,
 };
 use crate::store;
+
+#[path = "closed_tests.rs"]
+mod closed_runs;
+#[path = "sandbox_run_tests.rs"]
+mod sandbox_runs;
 
 fn init_git_repo_with_remote(root: &Path) -> (PathBuf, PathBuf, String) {
     let bare = root.join("remote.git");
@@ -87,7 +92,7 @@ fn sample_spec(goal_kind: AutoGoalKind) -> AutoGoalSpec {
 #[derive(Default)]
 struct FakePulls {
     created: Mutex<Vec<(String, String, String, String)>>,
-    updated: Mutex<Vec<(u64, String, String)>>,
+    updated: Mutex<Vec<(u64, String)>>,
     closed: Mutex<std::collections::HashSet<u64>>,
     next_number: AtomicUsize,
 }
@@ -153,13 +158,12 @@ impl GithubPulls for FakePulls {
         slug: &RepoSlug,
         _token: &str,
         number: u64,
-        title: &str,
         body: &str,
     ) -> Result<PullRef, DeliveryError> {
         self.updated
             .lock()
             .unwrap()
-            .push((number, title.to_string(), body.to_string()));
+            .push((number, body.to_string()));
         Ok(PullRef {
             number,
             url: format!("https://github.com/{}/{}/pull/{number}", slug.owner(), slug.name()),
@@ -191,7 +195,15 @@ struct FakeSandboxProvider {
     prepared: Mutex<Option<PreparedState>>,
     force_timeout: AtomicBool,
     secret_to_echo: Mutex<Option<String>>,
+    /// Commands holding one of these exit with 1.
+    fail_commands: Mutex<Vec<String>>,
+    close_fails: AtomicBool,
+    closing_ends_timeouts: AtomicBool,
+    on_close: Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
 }
+
+/// Stands in `recorded_execs` for the moment the network closed.
+const CLOSE_MARK: &str = "<network closed>";
 
 impl FakeSandboxProvider {
     fn new(capabilities: SandboxCapabilities) -> Self {
@@ -213,6 +225,10 @@ impl FakeSandboxProvider {
             prepared: Mutex::new(None),
             force_timeout: AtomicBool::new(false),
             secret_to_echo: Mutex::new(None),
+            fail_commands: Mutex::new(Vec::new()),
+            close_fails: AtomicBool::new(false),
+            closing_ends_timeouts: AtomicBool::new(false),
+            on_close: Mutex::new(None),
         }
     }
 
@@ -299,6 +315,20 @@ impl SandboxProvider for FakeSandboxProvider {
         })
     }
 
+    fn close_network(&self, _handle: &SandboxHandle, door_port: Option<u16>) -> Result<ClosedNetwork, SandboxError> {
+        self.recorded_execs.lock().unwrap().push(vec![CLOSE_MARK.into()]);
+        if let Some(hook) = self.on_close.lock().unwrap().as_ref() {
+            hook();
+        }
+        if self.close_fails.load(Ordering::SeqCst) {
+            return Err(SandboxError::Runtime("could not close".into()));
+        }
+        if self.closing_ends_timeouts.load(Ordering::SeqCst) {
+            self.force_timeout.store(false, Ordering::SeqCst);
+        }
+        Ok(ClosedNetwork { door: door_port.map(|port| std::net::SocketAddrV4::new([172, 16, 0, 5].into(), port)) })
+    }
+
     fn exec(&self, _handle: &SandboxHandle, command: &ExecSpec) -> Result<ExecOutput, SandboxError> {
         self.recorded_execs.lock().unwrap().push(command.argv.clone());
         if command.argv.get(2).is_some_and(|s| s == INVENTORY_SCRIPT) {
@@ -331,8 +361,9 @@ impl SandboxProvider for FakeSandboxProvider {
         if let Some(secret) = self.secret_to_echo.lock().unwrap().as_ref() {
             stdout.push_str(&format!(" leaked={secret}"));
         }
+        let failed = self.fail_commands.lock().unwrap().iter().any(|text| command.argv.iter().any(|arg| arg.contains(text)));
         Ok(ExecOutput {
-            exit_code: Some(0),
+            exit_code: Some(i32::from(failed)),
             stdout,
             stderr: String::new(),
             timed_out: false,
@@ -565,6 +596,8 @@ fn direct_e2e_runs_inside_sandbox_and_opens_pr_with_evidence_summary() {
         }],
     };
     let outcome = execute_auto_run(ExecuteAutoRunParams {
+        closed: None,
+        on_stage: None,
         registry: Arc::clone(&registry),
         provider: provider.clone(),
         executor: &executor,
@@ -626,6 +659,8 @@ fn orchestrator_e2e_delegates_steps_and_opens_pr() {
     let slug = RepoSlug::parse("acme/demo").unwrap();
     let spec = sample_spec(AutoGoalKind::CodeChange);
     let outcome = execute_auto_run(ExecuteAutoRunParams {
+        closed: None,
+        on_stage: None,
         registry: Arc::new(AutoRunRegistry::new()),
         provider: provider.clone(),
         executor: &executor,
@@ -753,6 +788,8 @@ fn gpu_and_oversized_resource_requests_fail_preflight_before_prepare() {
         min_vram_gib: Some(40),
     });
     let err = execute_auto_run(ExecuteAutoRunParams {
+        closed: None,
+        on_stage: None,
         registry: Arc::new(AutoRunRegistry::new()),
         provider: provider.clone(),
         executor: &executor,
@@ -786,6 +823,8 @@ fn gpu_and_oversized_resource_requests_fail_preflight_before_prepare() {
     let mut big_spec = sample_spec(AutoGoalKind::CodeChange);
     big_spec.resources.cpus = 64;
     let err = execute_auto_run(ExecuteAutoRunParams {
+        closed: None,
+        on_stage: None,
         registry: Arc::new(AutoRunRegistry::new()),
         provider: provider.clone(),
         executor: &executor,
@@ -842,6 +881,8 @@ fn wall_clock_timeout_stops_execution_collects_evidence_and_tears_down() {
     let registry = Arc::new(AutoRunRegistry::new());
     let spec = sample_spec(AutoGoalKind::CodeChange);
     let outcome = execute_auto_run(ExecuteAutoRunParams {
+        closed: None,
+        on_stage: None,
         registry: Arc::clone(&registry),
         provider: provider.clone(),
         executor: &executor,
@@ -907,6 +948,8 @@ fn cancel_stops_execution_tears_down_vm_and_releases_lock() {
         });
         let spec = sample_spec(AutoGoalKind::CodeChange);
         execute_auto_run(ExecuteAutoRunParams {
+            closed: None,
+            on_stage: None,
             registry: registry_t,
             provider: provider_t,
             executor: &executor,
@@ -1005,6 +1048,8 @@ fn local_only_goals_bootstrap_local_git_repo_without_pushing() {
         let slug = RepoSlug::parse("local/scratch").unwrap();
         let spec = sample_spec(kind);
         let outcome = execute_auto_run(ExecuteAutoRunParams {
+            closed: None,
+            on_stage: None,
             registry: Arc::new(AutoRunRegistry::new()),
             provider,
             executor: &executor,
@@ -1068,6 +1113,8 @@ fn follow_up_reply_resumes_same_branch_snapshot_and_updates_existing_pr() {
     });
     let run_step = |provider, executor: &dyn AutoExecutor, run_id, follow_up, resume_from| {
         execute_auto_run(ExecuteAutoRunParams {
+            closed: None,
+            on_stage: None,
             registry: Arc::new(AutoRunRegistry::new()),
             provider,
             executor,
@@ -1123,11 +1170,14 @@ fn follow_up_reply_resumes_same_branch_snapshot_and_updates_existing_pr() {
 
     let pr2 = second.delivered_pr.as_ref().unwrap();
     assert!(!pr2.created && pr2.updated && pr2.number == 42);
-    assert_eq!(pulls.created.lock().unwrap().len(), 1);
+    {
+        let created = pulls.created.lock().unwrap();
+        assert_eq!((created.len(), created[0].0.as_str()), (1, "feat: initial version"));
+    }
     let updated = pulls.updated.lock().unwrap();
     assert_eq!(updated.len(), 1);
     assert_eq!(updated[0].0, 42);
-    assert!(updated[0].2.contains("feat: initial version") && updated[0].2.contains("fix: apply review note"));
+    assert!(updated[0].1.contains("feat: initial version") && updated[0].1.contains("fix: apply review note"));
 
     let latest = auto_run::latest_auto_run(&db, "sess-resume").unwrap().unwrap();
     assert_eq!((latest.run_id.as_str(), latest.pr_number), ("run-b", Some(42)));
@@ -1158,7 +1208,7 @@ fn workflow_changes_refused_unless_explicitly_allowed() {
         commit_file(&repo_clone, ".github/workflows/ci.yml", "name: ci\n", "ci: add workflow");
         Ok(AutoExecOutcome::default())
     });
-    let err = run_simple(
+    let denied = run_simple(
         dir.path(),
         Arc::new(AutoRunRegistry::new()),
         provider.clone(),
@@ -1168,8 +1218,10 @@ fn workflow_changes_refused_unless_explicitly_allowed() {
         None,
         Some(local_delivery(&bare, &pulls)),
     )
-    .unwrap_err();
-    assert_eq!(err.code(), "workflow_change");
+    .unwrap();
+    assert_eq!(denied.status, AutoRunStatus::Completed);
+    assert!(denied.delivered_pr.is_none() && denied.exported.is_some_and(|exported| exported.commits == 1), "the work is kept");
+    assert!(denied.delivery_error.is_some_and(|reason| reason.contains(".github/workflows/ci.yml")));
     assert_eq!(provider.teardown_calls.load(Ordering::SeqCst), 1);
 
     // Retry with allow_workflow_changes = true succeeds.
@@ -1261,6 +1313,8 @@ fn direct_executor_runs_all_registered_harness_recipes() {
         let registry = Arc::new(AutoRunRegistry::new());
         let spec = sample_spec(AutoGoalKind::CodeChange);
         let outcome = execute_auto_run(ExecuteAutoRunParams {
+            closed: None,
+            on_stage: None,
             registry,
             provider,
             executor: &executor,
@@ -1298,6 +1352,8 @@ fn direct_executor_runs_all_registered_harness_recipes() {
 
     let dir = tempfile::tempdir().unwrap();
     let err = execute_auto_run(ExecuteAutoRunParams {
+        closed: None,
+        on_stage: None,
         registry: Arc::new(AutoRunRegistry::new()),
         provider: Arc::new(FakeSandboxProvider::new(default_caps())),
         executor: &executor,
@@ -1343,6 +1399,8 @@ fn run_simple<'a>(
     let ws = dir.join("ws");
     let data = dir.join("data");
     execute_auto_run(ExecuteAutoRunParams {
+        closed: None,
+        on_stage: None,
         registry,
         provider,
         executor,
@@ -1528,7 +1586,8 @@ fn resume_force_with_lease_rejects_moved_remote_branch() {
         commit_file(&r2, "b.txt", "2\n", "feat: diverge");
         Ok(AutoExecOutcome::default())
     });
-    let err = run_simple(
+    let human = run_local_git(&other, &["rev-parse", "HEAD"]).unwrap();
+    let second = run_simple(
         dir.path(),
         Arc::new(AutoRunRegistry::new()),
         Arc::new(FakeSandboxProvider::new(default_caps())),
@@ -1538,8 +1597,10 @@ fn resume_force_with_lease_rejects_moved_remote_branch() {
         Some(&first.record),
         Some(local_delivery(&bare, &pulls)),
     )
-    .unwrap_err();
-    assert_eq!(err.code(), "push_failed");
+    .unwrap();
+    assert!(second.delivery_error.is_some_and(|reason| reason.contains("push failed")));
+    assert!(second.exported.is_some(), "the work is still on its local branch");
+    assert_eq!(run_local_git(&bare, &["rev-parse", &first.branch]).unwrap(), human);
 }
 
 #[test]
@@ -1564,6 +1625,32 @@ fn container_provider_refuses_delivery_up_front() {
     .unwrap_err();
     assert_eq!(err.code(), "sandbox.delivery_unsupported");
     assert_eq!(provider.prepare_calls.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn the_sandbox_commits_with_the_name_and_email_of_the_repository() {
+    let identities_set = |name: &str| {
+        let dir = tempfile::tempdir().unwrap();
+        let (repo, _bare, _) = init_git_repo_with_remote(dir.path());
+        run_local_git(&repo, &["config", "user.name", name]).unwrap();
+        let provider = Arc::new(FakeSandboxProvider::new(default_caps()));
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let (seen_by_agent, sandbox) = (Arc::clone(&seen), provider.clone());
+        let exec = DirectExecutor::with_hook(move |_| {
+            *seen_by_agent.lock().unwrap() = sandbox.recorded_execs.lock().unwrap().clone();
+            Ok(AutoExecOutcome::default())
+        });
+        run_simple(dir.path(), Arc::new(AutoRunRegistry::new()), provider, &exec, "r-author", Some(repo), None, None).unwrap();
+        let before_the_agent = seen.lock().unwrap().clone();
+        before_the_agent.into_iter().filter(|argv| argv.get(1).is_some_and(|arg| arg == "config")).collect::<Vec<_>>()
+    };
+    assert_eq!(
+        identities_set("Ada O'Neil; id"),
+        [["git", "config", "user.name", "Ada O'Neil; id"], ["git", "config", "user.email", "tester@example.com"]]
+    );
+    // Nothing half: without a name, the sandbox keeps its own identity.
+    assert!(identities_set("").is_empty());
+    assert!(identities_set("--global").is_empty());
 }
 
 #[test]

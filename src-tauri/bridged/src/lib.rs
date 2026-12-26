@@ -34,6 +34,7 @@ mod events;
 mod phone;
 mod remote;
 mod server;
+mod shutdown;
 
 use bridge_core::events::EventBus;
 use bridge_core::ownership::{DataDirLease, OwnerKind};
@@ -43,12 +44,13 @@ use std::net::SocketAddr;
 use std::os::unix::fs::{FileTypeExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::Duration;
 
 pub use events::EventHub;
 pub use remote::{RemoteConfig, RemoteListener};
 pub use server::{serve, serve_with_remote};
+pub use shutdown::Shutdown;
 
 /// Hard cap on a single request frame (one line). A frame beyond this is
 /// answered with `invalid_request` and the connection is closed. Sized for a
@@ -120,11 +122,13 @@ pub struct DaemonConfig {
 }
 
 /// Cross-thread daemon state: the readiness flag `/readyz` reports, the
-/// shutdown flag every accept/read loop polls, and the live connection count.
+/// shutdown request every accept/read loop ends on, and the live connection count.
 pub struct DaemonState {
     pub ready: AtomicBool,
-    pub shutting_down: AtomicBool,
+    pub shutting_down: Shutdown,
     pub connections: AtomicUsize,
+    connections_drained_lock: Mutex<()>,
+    connections_drained: Condvar,
     pub auth_token: String,
     pub handshake_timeout: Duration,
     /// How long a response or notification write may stall, in
@@ -152,13 +156,37 @@ impl DaemonState {
         self.write_timeout_ms.store(millis, Ordering::SeqCst);
     }
 
+    pub(crate) fn release_connection(&self) {
+        if self.connections.fetch_sub(1, Ordering::SeqCst) == 1 {
+            let _guard = self
+                .connections_drained_lock
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            self.connections_drained.notify_all();
+        }
+    }
+
+    pub(crate) fn wait_for_connections_drained(&self, timeout: Duration) -> bool {
+        let guard = self
+            .connections_drained_lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (_guard, result) = self
+            .connections_drained
+            .wait_timeout_while(guard, timeout, |_| self.connections.load(Ordering::SeqCst) > 0)
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        !result.timed_out()
+    }
+
     #[cfg(test)]
     pub(crate) fn for_tests(write_timeout: Duration) -> Arc<DaemonState> {
         let millis = write_timeout.as_millis().clamp(1, u64::MAX as u128) as u64;
         Arc::new(DaemonState {
             ready: AtomicBool::new(true),
-            shutting_down: AtomicBool::new(false),
+            shutting_down: Shutdown::new().expect("a socket pair opens"),
             connections: AtomicUsize::new(0),
+            connections_drained_lock: Mutex::new(()),
+            connections_drained: Condvar::new(),
             auth_token: "0".repeat(64),
             handshake_timeout: DEFAULT_HANDSHAKE_TIMEOUT,
             write_timeout_ms: AtomicU64::new(millis),
@@ -407,10 +435,14 @@ impl Daemon {
         )?;
         bridge_core::worker_sandbox::register_daemon_socket(&socket_path);
 
+        let shutting_down = Shutdown::new()
+            .map_err(|error| StartupError::SocketBind { path: socket_path.clone(), error })?;
         let state = Arc::new(DaemonState {
             ready: AtomicBool::new(false),
-            shutting_down: AtomicBool::new(false),
+            shutting_down,
             connections: AtomicUsize::new(0),
+            connections_drained_lock: Mutex::new(()),
+            connections_drained: Condvar::new(),
             auth_token,
             handshake_timeout: config.handshake_timeout,
             write_timeout_ms: AtomicU64::new(DEFAULT_WRITE_TIMEOUT.as_millis() as u64),
@@ -466,13 +498,13 @@ impl Daemon {
         ))
     }
 
-    /// Graceful shutdown: refuse new work, drain in-flight connections (their
-    /// read loops poll the flag and close), then stop every live adapter so
+    /// Graceful shutdown: refuse new work, drain in-flight connections (the
+    /// request ends their waits and they close), then stop every live adapter so
     /// sessions land in a recoverable stopped state, and remove the socket.
     /// The lease releases when the daemon drops.
     pub fn shutdown(&self, drain_timeout: Duration) {
         self.state.ready.store(false, Ordering::SeqCst);
-        self.state.shutting_down.store(true, Ordering::SeqCst);
+        self.state.shutting_down.request();
         // Agent telemetry still waiting goes now, within a bounded wait; the
         // rest goes at the next start.
         bridge_core::team_telemetry::flush_on_quit(&self.core, bridge_core::team_telemetry::QUIT_FLUSH_BUDGET);
@@ -481,10 +513,7 @@ impl Daemon {
         // Retiring also stops a warm chat process, which no chat owns yet.
         self.core.retire();
         bridge_core::provider_usage::shutdown();
-        let deadline = Instant::now() + drain_timeout;
-        while self.state.connections.load(Ordering::SeqCst) > 0 && Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(25));
-        }
+        self.state.wait_for_connections_drained(drain_timeout);
         let stragglers = self.state.connections.load(Ordering::SeqCst);
         if stragglers > 0 {
             eprintln!(
@@ -812,5 +841,38 @@ mod tests {
         assert!(!token_matches("abc", "abd"));
         assert!(!token_matches("abc", "ab"));
         assert!(!token_matches("abc", ""));
+    }
+
+    #[test]
+    fn wait_for_connections_drained_wakes_on_last_release_and_times_out_when_busy() {
+        let state = DaemonState::for_tests(Duration::from_millis(200));
+        // Zero connections: returns immediately with true.
+        assert!(state.wait_for_connections_drained(Duration::from_secs(1)));
+
+        // Active connection held past timeout: returns false.
+        state.connections.store(1, Ordering::SeqCst);
+        let started = std::time::Instant::now();
+        assert!(!state.wait_for_connections_drained(Duration::from_millis(40)));
+        assert!(started.elapsed() >= Duration::from_millis(30));
+
+        // Two connections: waiter wakes only after both release.
+        state.connections.store(2, Ordering::SeqCst);
+        let finished = Arc::new(AtomicBool::new(false));
+        let waiter_state = Arc::clone(&state);
+        let waiter_finished = Arc::clone(&finished);
+        let waiter = std::thread::spawn(move || {
+            let started = std::time::Instant::now();
+            let drained = waiter_state.wait_for_connections_drained(Duration::from_secs(2));
+            waiter_finished.store(true, Ordering::SeqCst);
+            (drained, started.elapsed())
+        });
+        std::thread::sleep(Duration::from_millis(20));
+        state.release_connection();
+        std::thread::sleep(Duration::from_millis(30));
+        assert!(!finished.load(Ordering::SeqCst), "must wait for final connection");
+        state.release_connection();
+        let (drained, elapsed) = waiter.join().unwrap();
+        assert!(drained);
+        assert!(elapsed < Duration::from_millis(500), "drain wait took {elapsed:?}");
     }
 }

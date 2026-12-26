@@ -12,7 +12,7 @@ import { AppLauncher, footerHints, LAUNCHER_COMMANDS, LAUNCHER_SKIPPED, launcher
 import { type PinResult } from "../apps/pins";
 import { BUILTIN_APPS } from "../apps/registry";
 import { DOCK_PANES } from "../dockLayout";
-import { chordLabel, matchShortcut, SHORTCUTS, type KeyStroke } from "../keymap";
+import { chordLabel, matchShortcut, MENU_ONLY_COMMANDS, SHORTCUTS, type KeyStroke } from "../keymap";
 
 let container: HTMLDivElement;
 let root: Root;
@@ -320,7 +320,7 @@ describe("launcher actions against the keymap and the dispatcher", () => {
   const skipped = Object.keys(LAUNCHER_SKIPPED);
 
   it("lists only real keymap commands, and accounts for every one", () => {
-    const declared = SHORTCUTS.map(shortcut => shortcut.id as string);
+    const declared: string[] = [...SHORTCUTS.map(shortcut => shortcut.id), ...MENU_ONLY_COMMANDS];
     for (const id of listed) expect(declared, `${id} is a keymap command`).toContain(id);
     expect([...listed, ...skipped].sort()).toEqual([...declared].sort());
     expect(listed.filter(id => skipped.includes(id))).toEqual([]);

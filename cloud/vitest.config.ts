@@ -10,6 +10,20 @@ const migrationsDir = path.join(import.meta.dirname, "migrations");
 const insightCases = readFileSync(path.join(import.meta.dirname, "../testing/fixtures/org-insights/validator-cases.json"), "utf8");
 /** The org insights eval's contexts, whose digests must match `renderDigest`. */
 const insightEvalContexts = readFileSync(path.join(import.meta.dirname, "../testing/fixtures/org-insights/eval-contexts.json"), "utf8");
+/** The playbook proposal check's cases, shared with bridge-core (#1440). */
+const playbookCases = readFileSync(path.join(import.meta.dirname, "../testing/fixtures/org-playbooks/validator-cases.json"), "utf8");
+/** The playbook eval's contexts, whose digests must match `renderPlaybookDigest`. */
+const playbookEvalContexts = readFileSync(path.join(import.meta.dirname, "../testing/fixtures/org-playbooks/eval-contexts.json"), "utf8");
+
+/** The Durable Object sources the hibernation guard scans (A12). */
+const hibernationSources = JSON.stringify(
+  Object.fromEntries(
+    ["src/page-room.ts", "src/owner-catalog.ts", "src/live-frames.ts", "src/room-comments.ts", "src/room-storage.ts", "pages/src/purge-queue.ts"].map((file) => [
+      file,
+      readFileSync(path.join(import.meta.dirname, file), "utf8"),
+    ]),
+  ),
+);
 
 /** Each migration file's name and the SHA-256 of its bytes, for the schema pin. */
 const migrationDigests = readdirSync(migrationsDir)
@@ -36,6 +50,9 @@ export default defineConfig({
           MIGRATION_DIGESTS: JSON.stringify(migrationDigests),
           INSIGHT_VALIDATOR_CASES: insightCases,
           INSIGHT_EVAL_CONTEXTS: insightEvalContexts,
+          PLAYBOOK_VALIDATOR_CASES: playbookCases,
+          PLAYBOOK_EVAL_CONTEXTS: playbookEvalContexts,
+          HIBERNATION_SOURCES: hibernationSources,
           APNS_TEAM_ID: "TEAMID1234",
           APNS_KEY_ID: "KEYID12345",
           APNS_TOPIC: "dev.bridge.companion",

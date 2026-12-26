@@ -320,12 +320,16 @@ impl ChatModelChange {
 impl BridgeCore {
     /// Scratch working directory for a chat that has no connected folder/repo.
     pub fn chat_scratch_dir(&self, session_id: &str) -> PathBuf {
+        self.chats_dir().join(session_id)
+    }
+
+    /// The folder every chat scratch directory lives in.
+    pub fn chats_dir(&self) -> PathBuf {
         self.database_path
             .parent()
             .map(Path::to_path_buf)
             .unwrap_or_else(|| PathBuf::from("."))
             .join("chats")
-            .join(session_id)
     }
 
     /// Create a standalone direct chat (no workspace). Runs in a private
@@ -657,6 +661,20 @@ impl BridgeCore {
         })
     }
 
+    /// One page of the chat's history, on a read connection, with no Git and
+    /// no workspace rows: what a chat paints from first. See
+    /// [`session_history_page`].
+    pub fn session_history(
+        &self,
+        session_id: &str,
+        cursor: Option<&str>,
+        max_entries: Option<u32>,
+        max_bytes: Option<u32>,
+    ) -> Result<SessionHistoryPage, BridgeError> {
+        let before = cursor.map(decode_history_cursor).transpose()?;
+        self.with_read(|db| session_history_page(db, session_id, before.as_deref(), max_entries, max_bytes))
+    }
+
     /// Resolve the orchestrator selection and workspace facts for a new
     /// session; validates isolation requirements when `isolated` is set.
     pub fn plan_workspace_session(
@@ -894,9 +912,7 @@ impl BridgeCore {
         }
         let descriptor = self
             .adapter_registry
-            .descriptors()
-            .into_iter()
-            .find(|descriptor| descriptor.id == adapter_id)
+            .launch_descriptor(&adapter_id)
             .ok_or_else(|| {
                 BridgeError::Invalid(format!("No model adapter is registered for {adapter_id}"))
             })?;
@@ -1248,6 +1264,15 @@ impl BridgeCore {
         self.with_read(|db| session_forest_digest(db, session_id))
     }
 
+    /// Both halves of the forest digest: the full session+workspace token and
+    /// the session-only history token.
+    pub fn session_forest_digest_parts(
+        &self,
+        session_id: &str,
+    ) -> Result<SessionForestDigestParts, BridgeError> {
+        self.with_read(|db| session_forest_digest_parts(db, session_id))
+    }
+
     /// The bounded, source-labelled context breakdown for one session. Live
     /// adapter observations are gathered under the adapter lock, then merged
     /// with store-derived sources without holding the store lock.
@@ -1593,10 +1618,12 @@ impl BridgeCore {
     pub fn refresh_account_usage(&self) -> Result<(), BridgeError> {
         // Claude: a global, read-only account query — no running session
         // required. The probe shells out and can be slow; it runs on its own
-        // thread and publishes when it returns.
-        if binary::resolve("claude").is_some() {
+        // thread and publishes when it returns. A request that arrives during
+        // a check is answered by that check.
+        if let Some(check) = binary::resolve("claude").and_then(|_| claude_adapter::begin_usage_check()) {
             let events = self.events.clone();
             std::thread::spawn(move || {
+                let _check = check;
                 let cwd = std::env::temp_dir();
                 let cwd = cwd.to_string_lossy();
                 if let Some(data) = claude_adapter::read_usage_snapshot(cwd.as_ref()) {
@@ -1938,7 +1965,24 @@ fn short_id() -> String {
 /// the newest event and usage row of the whole database, so any busy chat
 /// anywhere made the open chat download its entire snapshot again on the next
 /// poll.
+/// Both halves of a session's forest digest. `history_digest` covers only this
+/// session's rows (entries, head, status, active turn, adoptions, eval
+/// attempt); `digest` adds the workspace rows (turn usage, leases, runtime,
+/// queue, workspace/sibling events).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionForestDigestParts {
+    pub digest: String,
+    pub history_digest: String,
+}
+
 pub fn session_forest_digest(db: &Connection, session_id: &str) -> Result<String, BridgeError> {
+    session_forest_digest_parts(db, session_id).map(|parts| parts.digest)
+}
+
+pub fn session_forest_digest_parts(
+    db: &Connection,
+    session_id: &str,
+) -> Result<SessionForestDigestParts, BridgeError> {
     // The same existence check the snapshot performs, so both surfaces agree
     // on unknown sessions.
     let workspace_id: Option<String> = db.query_row(
@@ -1960,7 +2004,10 @@ pub fn session_forest_digest(db: &Connection, session_id: &str) -> Result<String
     // Direct chats carry no workspace, and their snapshot's workspace-scoped
     // fields are empty, so there is nothing more to cover.
     let Some(workspace_id) = workspace_id.filter(|id| !id.is_empty()) else {
-        return Ok(session);
+        return Ok(SessionForestDigestParts {
+            history_digest: session.clone(),
+            digest: session,
+        });
     };
     let workspace: String = db.query_row(
         // The usage part matches `store::latest_turn_usage` row for row.
@@ -1984,7 +2031,82 @@ pub fn session_forest_digest(db: &Connection, session_id: &str) -> Result<String
         params![session_id, workspace_id],
         |row| row.get(0),
     )?;
-    Ok(format!("{session}:{workspace}"))
+    Ok(SessionForestDigestParts {
+        digest: format!("{session}:{workspace}"),
+        history_digest: session,
+    })
+}
+
+/// What every history cursor starts with: a version, so a later daemon can
+/// change the encoding and still tell an old cursor apart.
+const HISTORY_CURSOR_PREFIX: &str = "h1.";
+
+/// The cursor for the page just older than `entry_id`. Clients treat it as
+/// opaque; it names the oldest entry of the page that returned it.
+pub fn encode_history_cursor(entry_id: &str) -> String {
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+    format!("{HISTORY_CURSOR_PREFIX}{}", URL_SAFE_NO_PAD.encode(entry_id))
+}
+
+/// The entry a history cursor names, or `invalid` for anything this daemon
+/// did not issue.
+pub fn decode_history_cursor(cursor: &str) -> Result<String, BridgeError> {
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+    cursor
+        .strip_prefix(HISTORY_CURSOR_PREFIX)
+        .and_then(|encoded| URL_SAFE_NO_PAD.decode(encoded).ok())
+        .and_then(|bytes| String::from_utf8(bytes).ok())
+        .filter(|id| !id.is_empty())
+        .ok_or_else(|| BridgeError::Invalid("history cursor is not one this daemon issued".into()))
+}
+
+/// One page of a chat's history: its head, its history revision and whole
+/// turns of one branch, read in one snapshot of the database.
+///
+/// Without `before_entry_id`, the newest turns of the active branch. With
+/// one, the turns just older than that entry on its own branch: an entry's
+/// parents never change, so a cursor stays good across a rewind and pages
+/// back through exactly the branch it was issued on.
+pub fn session_history_page(
+    db: &Connection,
+    session_id: &str,
+    before_entry_id: Option<&str>,
+    max_entries: Option<u32>,
+    max_bytes: Option<u32>,
+) -> Result<SessionHistoryPage, BridgeError> {
+    // One read transaction: the head, the revision and the entries describe
+    // the same moment even while a turn appends.
+    let read = db.unchecked_transaction()?;
+    let revision = store::session_history_revision(&read, session_id)?;
+    if let Some(entry_id) = before_entry_id {
+        if !store::session_entry_exists(&read, session_id, entry_id)? {
+            return Err(BridgeError::Invalid(
+                "history cursor names an entry this chat does not have".into(),
+            ));
+        }
+    }
+    let head = store::session_head(&read, session_id)?;
+    let page = store::session_history_page(
+        &read,
+        session_id,
+        before_entry_id,
+        max_entries.map_or(store::HISTORY_PAGE_DEFAULT_ENTRIES, |limit| limit as usize),
+        max_bytes.map_or(store::HISTORY_PAGE_DEFAULT_BYTES, |limit| limit as usize),
+    )?;
+    read.finish()?;
+    let older_cursor = page
+        .entries
+        .first()
+        .filter(|_| page.has_more)
+        .map(|oldest| encode_history_cursor(&oldest.id));
+    Ok(SessionHistoryPage {
+        session_id: session_id.to_owned(),
+        head,
+        revision,
+        entries: page.entries,
+        older_cursor,
+        trimmed_payloads: page.trimmed_payloads,
+    })
 }
 
 pub fn session_forest_snapshot(
@@ -2678,7 +2800,7 @@ fn resolve_direct_selection(
     harness: Option<&Harness>,
     model: Option<&str>,
 ) -> Result<OrchestratorSelection, BridgeError> {
-    let descriptors = registry.descriptors();
+    let descriptors = registry.launch_descriptors();
     let selected_id = harness.map(store::harness_name);
     let descriptor = descriptors
         .iter()
@@ -2714,7 +2836,7 @@ pub fn resolve_orchestrator_selection(
     db: &Connection,
     registry: &adapters::AdapterRegistry,
 ) -> Result<OrchestratorSelection, BridgeError> {
-    let descriptors = registry.descriptors();
+    let descriptors = registry.launch_descriptors();
     let configured_agent = agent_config::default_orchestrator(db);
     if let Some(agent) = configured_agent.as_ref() {
         // Any harness the registry actually runs may be the configured
@@ -3527,6 +3649,83 @@ mod tests {
                 .unwrap();
         }
         assert_ne!(baseline, core.session_forest_digest(&session_id).unwrap());
+    }
+
+    #[test]
+    fn history_digest_ignores_sibling_workspace_activity_while_full_digest_moves() {
+        let (_scratch, core) = fixture();
+        seed_workspace(&core, false);
+        let plan = core.plan_workspace_session("w", false).unwrap();
+        core.persist_workspace_session(plan, None).unwrap();
+        let session_id = only_session_id(&core);
+        core.db
+            .lock()
+            .unwrap()
+            .execute_batch(
+                "INSERT INTO sessions(id,workspace_id,harness,label,status,metric_source) VALUES('sibling','w','codex','Sibling','working','reported');
+                 INSERT INTO sessions(id,workspace_id,harness,label,status,metric_source) VALUES('worker-1','w','codex','Worker','working','reported');",
+            )
+            .unwrap();
+        let parts = || core.session_forest_digest_parts(&session_id).unwrap();
+        let plain = |sql: &str| core.db.lock().unwrap().execute_batch(sql).unwrap();
+
+        let baseline = parts();
+        // Sibling session event in the same workspace: full digest moves, history_digest holds.
+        plain("INSERT INTO events(source,kind,entity_id,body,created_at) VALUES('user','session.archived','sibling','archived','now')");
+        let after_event = parts();
+        assert_ne!(baseline.digest, after_event.digest, "sibling event moves full digest");
+        assert_eq!(baseline.history_digest, after_event.history_digest, "sibling event leaves history_digest unchanged");
+
+        // Workspace lease: full digest moves, history_digest holds.
+        plain("INSERT INTO worker_leases(session_id,workspace_id,role,capability_tier,task_family,owned_paths,write_mode,lease_status,expires_at,created_at,updated_at)
+               VALUES('worker-1','w','implementation','standard','code','[]','isolated','active','later','now','now')");
+        let after_lease = parts();
+        assert_ne!(after_event.digest, after_lease.digest, "workspace lease moves full digest");
+        assert_eq!(baseline.history_digest, after_lease.history_digest, "workspace lease leaves history_digest unchanged");
+
+        // Worker runtime in the same workspace: full digest moves, history_digest holds.
+        plain("INSERT INTO worker_runtime(session_id,parent_session_id,lifecycle_state,task_family,compatibility_key,updated_at)
+               VALUES('worker-1','sibling','running','code','k','now')");
+        let after_runtime = parts();
+        assert_ne!(after_lease.digest, after_runtime.digest, "workspace runtime moves full digest");
+        assert_eq!(baseline.history_digest, after_runtime.history_digest, "workspace runtime leaves history_digest unchanged");
+
+        // Worker queue row in the same workspace: full digest moves, history_digest holds.
+        plain("INSERT INTO worker_queue(id,parent_session_id,workspace_id,turn_id,request,actual_model,created_at,updated_at)
+               VALUES('q-1','sibling','w','turn-1','{}','stub-standard','now','now')");
+        let after_queue = parts();
+        assert_ne!(after_runtime.digest, after_queue.digest, "workspace queue moves full digest");
+        assert_eq!(baseline.history_digest, after_queue.history_digest, "workspace queue leaves history_digest unchanged");
+
+        // This session's own entry append moves both.
+        {
+            let db = core.db.lock().unwrap();
+            session_forest::SessionForest::new(&db)
+                .append(
+                    &session_id,
+                    session_forest::EntryKind::SessionStatus,
+                    serde_json::json!({"status":"working"}),
+                )
+                .unwrap();
+        }
+        let after_own_entry = parts();
+        assert_ne!(after_queue.digest, after_own_entry.digest, "own entry moves full digest");
+        assert_ne!(after_queue.history_digest, after_own_entry.history_digest, "own entry moves history_digest");
+
+        // This session's own head move moves both.
+        core.db
+            .lock()
+            .unwrap()
+            .execute(
+                "INSERT INTO session_heads(session_id,restoration_mode,resume_eligibility,updated_at)
+                 VALUES(?1,'fresh','fresh','2026-12-22T00:00:00Z')
+                 ON CONFLICT(session_id) DO UPDATE SET updated_at='2026-12-22T00:00:00Z'",
+                params![session_id],
+            )
+            .unwrap();
+        let after_own_head = parts();
+        assert_ne!(after_own_entry.digest, after_own_head.digest, "own head moves full digest");
+        assert_ne!(after_own_entry.history_digest, after_own_head.history_digest, "own head moves history_digest");
     }
 
     #[test]

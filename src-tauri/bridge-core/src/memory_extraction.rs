@@ -43,6 +43,8 @@ const FIRST_RUN_ENTRIES: i64 = 60;
 const MAX_ASSISTANT_CHARS: usize = 600;
 /// One pasted user message cannot take the whole digest.
 const MAX_USER_CHARS: usize = 4_000;
+/// An entry's id and speaker in the digest, at most.
+const DIGEST_LINE_OVERHEAD: usize = 64;
 /// Existing memories shown to the model as possible duplicates or targets.
 pub const MAX_KNOWN_MEMORIES: usize = 8;
 /// How many records the similarity ranking reads; the scope's budgets keep the
@@ -136,6 +138,16 @@ pub(crate) fn install_idle_schedule(transaction: &Transaction<'_>) -> Result<(),
     Ok(())
 }
 
+/// Migration 150: whether a person asked for the run, the entry it goes on
+/// from when they asked for the rest of an earlier one, and what it learned,
+/// for the window that shows it.
+pub(crate) fn install_asked_runs(transaction: &Transaction<'_>) -> Result<(), BridgeError> {
+    crate::store::add_column_if_missing(transaction, "memory_extraction_runs", "asked", "INTEGER NOT NULL DEFAULT 0")?;
+    crate::store::add_column_if_missing(transaction, "memory_extraction_runs", "learned", "TEXT")?;
+    crate::store::add_column_if_missing(transaction, "memory_extraction_runs", "after_entry_id", "TEXT")?;
+    Ok(())
+}
+
 /// Existing databases predate the enqueue-time mode snapshot. Defaulting those
 /// open runs to `propose` is the only safe migration: an upgrade must never
 /// grant automatic activation to work that was queued without that authority.
@@ -165,7 +177,7 @@ pub fn settings(db: &Connection, scope_key: &str) -> Result<ExtractionSettings, 
     let mode = db
         .query_row(
             "SELECT mode FROM memory_extraction_settings WHERE scope_key=?1",
-            params![scope_key],
+            params![crate::knowledge::settings_scope(&scope_key)],
             |row| row.get::<_, String>(0),
         )
         .optional()?
@@ -202,6 +214,15 @@ pub fn update_settings(
          ON CONFLICT(scope_key) DO UPDATE SET mode=?2, updated_at=?3",
         params![scope_key, mode, Utc::now().to_rfc3339()],
     )?;
+    if mode != MODE_AUTO_APPLY {
+        // A reading a person asked for keeps the strictest setting it met,
+        // also when it is changed back before the answer comes.
+        db.execute(
+            "UPDATE memory_extraction_runs SET mode=?2
+             WHERE scope_key=?1 AND asked=1 AND status IN ('queued','running') AND mode=?3",
+            params![scope_key, MODE_PROPOSE, MODE_AUTO_APPLY],
+        )?;
+    }
     settings(db, &scope_key)
 }
 
@@ -243,7 +264,7 @@ pub fn enqueue_after_turn(
     // A full scope refuses every proposal the run could produce, so the run
     // would be a model call that can only be thrown away. The Memory surface
     // shows the full scope; the remedy is review, not another paid turn.
-    if crate::memory_retention::proposals_full(db, ACCOUNT_MEMORY_SCOPE)? {
+    if queue_full(db, ACCOUNT_MEMORY_SCOPE, session_id)? {
         return Ok(false);
     }
     let due_at = (now + Duration::seconds(IDLE_SECONDS)).to_rfc3339();
@@ -288,6 +309,143 @@ pub fn due_now(db: &Connection, session_id: &str, now: DateTime<Utc>) -> Result<
     Ok(changed > 0)
 }
 
+/// A finished reading that started right after some entry.
+struct ReadOn {
+    run_id: String,
+    through: String,
+    /// It has a result to show. One that found nothing to cite has none, and
+    /// only moved the mark on.
+    learned: bool,
+}
+
+fn read_from(db: &Connection, session_id: &str, entry_id: &str) -> Result<Option<ReadOn>, BridgeError> {
+    Ok(db
+        .query_row(
+            "SELECT run.id, run.through_entry_id, run.learned IS NOT NULL
+             FROM memory_extraction_runs AS run
+             JOIN session_entries AS start ON start.id = run.after_entry_id
+             JOIN session_entries AS stop ON stop.id = run.through_entry_id
+             WHERE run.session_id=?1 AND run.after_entry_id=?2 AND run.status='completed' AND stop.sequence > start.sequence
+             ORDER BY run.learned IS NOT NULL DESC, run.updated_at DESC LIMIT 1",
+            params![session_id, entry_id],
+            |row| Ok(ReadOn { run_id: row.get(0)?, through: row.get(1)?, learned: row.get(2)? }),
+        )
+        .optional()?)
+}
+
+/// A reading answered with later may have more after it than when it ended.
+fn note_what_is_left(db: &Connection, session_id: &str, read: &ReadOn) -> Result<(), BridgeError> {
+    let Some(through) = sequence_of(db, &read.through)? else { return Ok(()) };
+    if digest_after(db, ACCOUNT_MEMORY_SCOPE, session_id, through)?.is_some_and(|rest| rest.has_evidence || rest.more) {
+        db.execute(
+            "UPDATE memory_extraction_runs SET learned=json_set(learned, '$.more', json('true')) WHERE id=?1",
+            params![read.run_id],
+        )?;
+    }
+    Ok(())
+}
+
+/// The run a person asked for on one chat, due now: the reading under way when
+/// there is one, or one that lost its lease in a crash, for the claim to start
+/// again; else the queued run brought forward, else a new one. Asking is
+/// allowed in every mode; with extraction off, what it finds waits for review.
+///
+/// `rest_of` names a finished reading of this chat to go on from. Without it
+/// the latest part is read again. When the rest was read already, that reading
+/// is the answer, finished: nobody pays for the same part twice.
+pub fn ask(
+    db: &Connection,
+    session_id: &str,
+    rest_of: Option<&str>,
+    memory: &MemoryModelSettings,
+    now: DateTime<Utc>,
+) -> Result<String, BridgeError> {
+    let refuse = |reason: &str| Err(BridgeError::Invalid(reason.into()));
+    let chat: Option<(Option<String>, bool)> = db
+        .query_row("SELECT kind, incognito FROM sessions WHERE id=?1", params![session_id], |row| Ok((row.get(0)?, row.get(1)?)))
+        .optional()?;
+    let Some((kind, incognito)) = chat else { return refuse("This chat no longer exists.") };
+    if incognito {
+        return refuse("Bridge never reads a private chat.");
+    }
+    if !ENQUEUEABLE_SESSION_KINDS.contains(&kind.as_deref().unwrap_or("direct")) {
+        return refuse("Bridge learns from your own chats, not from an agent's.");
+    }
+    let mut after: Option<String> = match rest_of {
+        None => None,
+        Some(run_id) => {
+            let read_to: Option<Option<String>> = db
+                .query_row(
+                    "SELECT through_entry_id FROM memory_extraction_runs WHERE id=?1 AND session_id=?2 AND status='completed'",
+                    params![run_id, session_id],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            let Some(Some(entry)) = read_to else { return refuse("That reading cannot be continued. Read the chat again.") };
+            Some(entry)
+        }
+    };
+    // Automatic goes on by itself, so the rest may be read before the click.
+    while let Some(next) = after.as_deref().map(|entry| read_from(db, session_id, entry)).transpose()?.flatten() {
+        if next.learned {
+            note_what_is_left(db, session_id, &next)?;
+            return Ok(next.run_id);
+        }
+        after = Some(next.through);
+    }
+    if memory.resolved.is_none() {
+        return refuse("No memory model is available. Choose one in Memory, under Review.");
+    }
+    if queue_full(db, ACCOUNT_MEMORY_SCOPE, session_id)? {
+        return refuse("The review queue is full. Approve or reject some memories first.");
+    }
+    let at = now.to_rfc3339();
+    let current = settings(db, ACCOUNT_MEMORY_SCOPE)?.mode;
+    let open: Option<(String, String)> = db
+        .query_row(
+            "SELECT id, status FROM memory_extraction_runs
+             WHERE session_id=?1 AND status IN ('queued','running')
+             ORDER BY status='running' DESC, coalesce(lease_expires_at, '') DESC, created_at LIMIT 1",
+            params![session_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    match open {
+        Some((id, status)) => {
+            // As in [`enqueue_after_turn`], the stricter mode stays, on a
+            // reading under way too: it is read again when the answer comes.
+            db.execute(
+                "UPDATE memory_extraction_runs
+                 SET updated_at=?2, asked=1, due_at = CASE WHEN ?3='queued' THEN ?2 ELSE due_at END,
+                     mode = CASE WHEN mode=?4 AND ?5=?4 THEN ?4 ELSE ?6 END,
+                     after_entry_id = CASE WHEN status='running' AND lease_expires_at >= ?2 THEN coalesce(after_entry_id, ?7) ELSE ?7 END
+                 WHERE id=?1",
+                params![id, at, status, MODE_AUTO_APPLY, current, MODE_PROPOSE, after],
+            )?;
+            Ok(id)
+        }
+        None => {
+            let mode = if extraction_enabled(&current) { current } else { MODE_PROPOSE.to_string() };
+            let id = Uuid::new_v4().to_string();
+            db.execute(
+                "INSERT INTO memory_extraction_runs(
+                    id, scope_key, session_id, mode, status, due_at, created_at, updated_at, asked, after_entry_id
+                 ) VALUES(?1,?2,?3,?4,'queued',?5,?5,?5,1,?6)",
+                params![id, ACCOUNT_MEMORY_SCOPE, session_id, mode, at, after],
+            )?;
+            Ok(id)
+        }
+    }
+}
+
+/// The mode a run holds now. A person may have asked for it since it was
+/// claimed, under a stricter setting; a run that cannot be read is held to
+/// review.
+pub fn mode_of(db: &Connection, run_id: &str) -> String {
+    db.query_row("SELECT mode FROM memory_extraction_runs WHERE id=?1", params![run_id], |row| row.get(0))
+        .unwrap_or_else(|_| MODE_PROPOSE.to_string())
+}
+
 #[derive(Debug, Clone)]
 pub struct ClaimedExtraction {
     pub run_id: String,
@@ -312,41 +470,55 @@ pub fn claim_due(
     now: DateTime<Utc>,
     memory: &MemoryModelSettings,
 ) -> Result<Option<ClaimedExtraction>, BridgeError> {
+    claim(db, now, memory, None)
+}
+
+/// As [`claim_due`], for `only` that run when one is named.
+pub fn claim(
+    db: &Connection,
+    now: DateTime<Utc>,
+    memory: &MemoryModelSettings,
+    only: Option<&str>,
+) -> Result<Option<ClaimedExtraction>, BridgeError> {
     loop {
-        // A queued run waits for its chat to go quiet, and never starts beside
-        // a run of the same chat that still holds its lease: two runs reading
-        // one chat at once would read the same entries twice.
-        let candidate: Option<(String, String, String, String)> = db
+        // A queued run waits for its chat to go quiet. Neither it nor a run
+        // whose lease ran out starts beside a run of the same chat that still
+        // holds its own: two runs reading one chat at once would read the same
+        // entries twice.
+        let candidate: Option<(String, String, String, String, bool)> = db
             .query_row(
-                "SELECT id, scope_key, session_id, mode FROM memory_extraction_runs AS run
-                 WHERE (status='queued' AND COALESCE(due_at, created_at) <= ?1
-                        AND NOT EXISTS (
-                            SELECT 1 FROM memory_extraction_runs AS other
-                            WHERE other.session_id = run.session_id AND other.status='running'
-                              AND other.lease_expires_at >= ?1))
-                    OR (status='running' AND (lease_expires_at IS NULL OR lease_expires_at < ?1))
+                "SELECT id, scope_key, session_id, mode, asked FROM memory_extraction_runs AS run
+                 WHERE (?2 IS NULL OR id=?2)
+                   AND ((status='queued' AND COALESCE(due_at, created_at) <= ?1)
+                    OR (status='running' AND (lease_expires_at IS NULL OR lease_expires_at < ?1)))
+                   AND NOT EXISTS (
+                        SELECT 1 FROM memory_extraction_runs AS other
+                        WHERE other.session_id = run.session_id AND other.id <> run.id AND other.status='running'
+                          AND other.lease_expires_at >= ?1)
                  ORDER BY COALESCE(due_at, created_at), created_at LIMIT 1",
-                params![now.to_rfc3339()],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+                params![now.to_rfc3339(), only],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
             )
             .optional()?;
-        let Some((run_id, scope_key, session_id, queued_mode)) = candidate else {
+        let Some((run_id, scope_key, session_id, queued_mode, asked)) = candidate else {
             return Ok(None);
         };
-        let current = settings(db, &scope_key)?;
-        let profile = if extraction_enabled(&current.mode) {
+        // A person who asks for a chat to be read has said so, whatever the
+        // setting for reading on its own.
+        let allowed = asked || extraction_enabled(&settings(db, &scope_key)?.mode);
+        let profile = if allowed {
             crate::memory_model::profile(memory)
         } else {
             None
         };
         // A run queued before the scope filled must not spend a turn whose
         // every proposal the budget will refuse.
-        let full = profile.is_some() && crate::memory_retention::proposals_full(db, &scope_key)?;
+        let full = profile.is_some() && queue_full(db, &scope_key, &session_id)?;
         let profile = if full { None } else { profile };
         let Some((harness, model)) = profile else {
             let detail = if full {
                 "scope_full"
-            } else if extraction_enabled(&current.mode) {
+            } else if allowed {
                 "no_memory_model"
             } else {
                 "extraction_disabled"
@@ -498,6 +670,9 @@ pub struct ExtractionDigest {
     /// The existing memories shown as `[m1]`..`[m8]`, by alias. An operation
     /// may target only these; the ids never leave the server.
     pub known: Vec<(String, String)>,
+    /// The taste rules shown as `[r1]`.., which a correction may repeat or
+    /// replace ([`crate::taste::corrections`]).
+    pub rules: Vec<crate::taste::corrections::KnownRule>,
 }
 
 /// The records most like what the person just said or did, for the model to
@@ -511,7 +686,7 @@ pub struct ExtractionDigest {
 /// terms, then pins, then active before waiting, then newest.
 pub(crate) fn similar_memories(
     db: &Connection,
-    scope_key: &str,
+    shelves: &[String],
     evidence: &str,
     limit: usize,
 ) -> Result<Vec<MemoryRecord>, BridgeError> {
@@ -520,7 +695,11 @@ pub(crate) fn similar_memories(
         return Ok(Vec::new());
     }
     let mut scored: Vec<(u32, usize, bool, bool, MemoryRecord)> = Vec::new();
-    for record in memory_ledger::reconcilable_records(db, scope_key, MAX_RECONCILE_CANDIDATES)? {
+    let mut candidates = Vec::new();
+    for shelf in shelves {
+        candidates.extend(memory_ledger::reconcilable_records(db, shelf, MAX_RECONCILE_CANDIDATES)?);
+    }
+    for record in candidates {
         let terms = crate::memory_similarity::terms(&record.body);
         if terms.is_empty() {
             continue;
@@ -533,12 +712,34 @@ pub(crate) fn similar_memories(
             scored.push((coverage, shared, pin, active, record));
         }
     }
-    // The candidates arrive newest first and the sort is stable, so recency
-    // breaks the remaining ties.
+    // Each shelf's candidates arrive newest first and the sort is stable, so
+    // recency breaks the remaining ties within one.
     scored.sort_by(|left, right| {
         right.0.cmp(&left.0).then(right.1.cmp(&left.1)).then(right.2.cmp(&left.2)).then(right.3.cmp(&left.3))
     });
     Ok(scored.into_iter().take(limit).map(|(_, _, _, _, record)| record).collect())
+}
+
+/// The shelves a run for `scope_key` reads and writes. An account run also has
+/// the shelf of the project its chat works in, when it works in one.
+fn shelves(db: &Connection, scope_key: &str, session_id: &str) -> Result<Vec<String>, BridgeError> {
+    if scope_key == ACCOUNT_MEMORY_SCOPE {
+        crate::knowledge::shelves_of_chat(db, session_id)
+    } else {
+        Ok(vec![scope_key.to_string()])
+    }
+}
+
+/// Whether a shelf this chat's items could go on has no room in its queue. A
+/// run then waits: one that read the chat anyway would mark it as read, and
+/// what the full shelf refused would never be looked for again.
+fn queue_full(db: &Connection, scope_key: &str, session_id: &str) -> Result<bool, BridgeError> {
+    for shelf in shelves(db, scope_key, session_id)? {
+        if crate::memory_retention::proposals_full(db, &shelf)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 fn known_label(record: &MemoryRecord) -> &'static str {
@@ -601,7 +802,69 @@ pub fn build_digest(
     scope_key: &str,
     session_id: &str,
 ) -> Result<Option<ExtractionDigest>, BridgeError> {
-    let after = read_after_sequence(db, session_id)?;
+    digest_after(db, scope_key, session_id, read_after_sequence(db, session_id)?)
+}
+
+/// Where a reading a person asked for starts: right after the entry it goes on
+/// from when it reads the rest of another. Else at the oldest of the latest
+/// entries that fit in one digest, read before or not, or further back when
+/// unread entries are.
+fn asked_after_sequence(db: &Connection, session_id: &str, run_id: &str) -> Result<i64, BridgeError> {
+    let goes_on: Option<i64> = db
+        .query_row(
+            "SELECT entry.sequence FROM memory_extraction_runs AS run JOIN session_entries AS entry ON entry.id = run.after_entry_id
+             WHERE run.id=?1",
+            params![run_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if let Some(sequence) = goes_on {
+        return Ok(sequence);
+    }
+    let off = crate::apps::registry::disabled_ids(db)?;
+    let mut statement = db.prepare(
+        "SELECT sequence, kind, coalesce(json_extract(payload,'$.text'), json_extract(payload,'$.summary'), ''),
+                coalesce(json_extract(payload,'$.appId'), '')
+         FROM session_entries
+         WHERE session_id=?1 AND (
+             (kind IN ('user.message','assistant.message') AND context_visibility IN ('eligible','visible'))
+             OR kind=?2)
+         ORDER BY sequence DESC LIMIT ?3",
+    )?;
+    let rows = statement.query_map(params![session_id, crate::apps::events::APP_EVENT_KIND, MAX_DIGEST_ENTRIES as i64], |row| {
+        Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?, row.get::<_, String>(3)?))
+    })?;
+    let (mut used, mut events, mut oldest) = (0usize, 0usize, None);
+    for row in rows {
+        let (sequence, kind, text, app_id) = row?;
+        if kind == crate::apps::events::APP_EVENT_KIND {
+            // Counted as the digest counts them, or it would stop before the
+            // latest entries and never be able to say it had read them.
+            let counts = !off.contains(&app_id)
+                && !text.trim().is_empty()
+                && crate::apps::builtin(&app_id).is_some_and(|app| !app.manifest.memory.is_empty());
+            if !counts {
+                oldest = Some(sequence);
+                continue;
+            }
+            events += 1;
+            if events > MAX_APP_ACTIVITY {
+                break;
+            }
+        }
+        let cap = if kind == "assistant.message" { MAX_ASSISTANT_CHARS } else { MAX_USER_CHARS };
+        used += clip(text.trim(), cap).len() + DIGEST_LINE_OVERHEAD;
+        if used > MAX_DIGEST_CHARS && oldest.is_some() {
+            break;
+        }
+        oldest = Some(sequence);
+    }
+    let latest = oldest.map_or(i64::MIN, |sequence| sequence - 1);
+    Ok(latest.min(read_after_sequence(db, session_id)?))
+}
+
+fn digest_after(db: &Connection, scope_key: &str, session_id: &str, after: i64) -> Result<Option<ExtractionDigest>, BridgeError> {
+    let shelves = shelves(db, scope_key, session_id)?;
     let mut statement = db.prepare(
         "SELECT id, kind, coalesce(json_extract(payload,'$.text'), ''),
                 coalesce(json_extract(payload,'$.appId'), ''),
@@ -682,8 +945,12 @@ pub fn build_digest(
         lines.push(line);
         through_entry_id = id;
     }
-    let similar = similar_memories(db, scope_key, &evidence, MAX_KNOWN_MEMORIES)?;
-    let (mut text, known) = render_known(&similar);
+    let similar = similar_memories(db, &shelves, &evidence, MAX_KNOWN_MEMORIES)?;
+    let (known_text, known) = render_known(&similar);
+    let mut text = project_line(&shelves);
+    text.push_str(&known_text);
+    let (rules_text, rules) = crate::taste::corrections::known_rules(db, &crate::taste::corrections::scope_of(db, session_id)?)?;
+    text.push_str(&rules_text);
     text.push_str(&conversation_dates(&days));
     if !lines.is_empty() {
         text.push_str("Conversation:\n");
@@ -696,7 +963,16 @@ pub fn build_digest(
         text.push_str(render_activity(&activity).trim_end());
     }
     let sha256 = format!("{:x}", Sha256::digest(text.as_bytes()));
-    Ok(Some(ExtractionDigest { text, sha256, through_entry_id, more, has_evidence, known }))
+    Ok(Some(ExtractionDigest { text, sha256, through_entry_id, more, has_evidence, known, rules }))
+}
+
+/// Names the project a claim may be about. Empty for a chat in none.
+fn project_line(shelves: &[String]) -> String {
+    shelves
+        .iter()
+        .find_map(|shelf| crate::knowledge::project_name(shelf))
+        .map(|project| format!("Project: {project}\n\n"))
+        .unwrap_or_default()
 }
 
 /// The anchor for "yesterday" or "last month", so a dated claim can be
@@ -720,7 +996,8 @@ fn render_known(similar: &[MemoryRecord]) -> (String, Vec<(String, String)>) {
     for (index, record) in similar.iter().enumerate() {
         let alias = format!("m{}", index + 1);
         let body = crate::memory_packet::render_body(&record.body);
-        text.push_str(&format!("[{alias}] {} · {}: {}\n", known_label(record), record.kind, clip(&body, MAX_KNOWN_BODY_CHARS)));
+        let shelf = if crate::knowledge::project_name(&record.scope_key).is_some() { " · this project" } else { "" };
+        text.push_str(&format!("[{alias}] {} · {}{shelf}: {}\n", known_label(record), record.kind, clip(&body, MAX_KNOWN_BODY_CHARS)));
         known.push((alias, record.id.clone()));
     }
     text.push('\n');
@@ -748,6 +1025,15 @@ fn render_activity(activity: &[(String, &'static crate::apps::BuiltinApp, String
     text
 }
 
+/// Whether a person asked for this run, before or after it was claimed.
+pub fn asked_for(db: &Connection, run_id: &str) -> Result<bool, BridgeError> {
+    Ok(db.query_row("SELECT asked FROM memory_extraction_runs WHERE id=?1", params![run_id], |row| row.get(0)).optional()?.unwrap_or(false))
+}
+
+fn sequence_of(db: &Connection, entry_id: &str) -> Result<Option<i64>, BridgeError> {
+    Ok(db.query_row("SELECT sequence FROM session_entries WHERE id=?1", params![entry_id], |row| row.get(0)).optional()?)
+}
+
 /// The digest a claimed run reads, or `None` once the run has been settled
 /// with detail `nothing_new` and no model call.
 ///
@@ -756,7 +1042,8 @@ fn render_activity(activity: &[(String, &'static crate::apps::BuiltinApp, String
 /// activity in scope) still settles `completed` with its watermark, so the
 /// next run starts after it; when entries remain, the follow-up is due at
 /// once. Otherwise a long stretch of assistant messages would be re-read and
-/// cancelled forever, and the user message after it never reached.
+/// cancelled forever, and the user message after it never reached. A run a
+/// person asked for goes on to that message itself.
 pub fn digest_for_run(
     db: &Connection,
     scope_key: &str,
@@ -764,13 +1051,35 @@ pub fn digest_for_run(
     run_id: &str,
     lease_owner: &str,
 ) -> Result<Option<ExtractionDigest>, BridgeError> {
-    match build_digest(db, scope_key, session_id)? {
+    let asked = asked_for(db, run_id)?;
+    let mut after = if asked { asked_after_sequence(db, session_id, run_id)? } else { read_after_sequence(db, session_id)? };
+    // Where this reading starts, so that a later click can find it.
+    db.execute(
+        "UPDATE memory_extraction_runs
+         SET after_entry_id=(SELECT id FROM session_entries WHERE session_id=?2 AND sequence=?3)
+         WHERE id=?1 AND lease_owner=?4 AND status='running'",
+        params![run_id, session_id, after, lease_owner],
+    )?;
+    let mut digest = digest_after(db, scope_key, session_id, after)?;
+    // The person is waiting for this answer, and no run may follow it: pass
+    // over what holds no evidence until there is some, or the chat ends.
+    while let Some(empty) = digest.as_ref().filter(|digest| asked && !digest.has_evidence && digest.more) {
+        let through = sequence_of(db, &empty.through_entry_id)?.unwrap_or(after);
+        if through <= after {
+            break;
+        }
+        after = through;
+        // Nothing readable after it: the empty part was the last.
+        let Some(next) = digest_after(db, scope_key, session_id, after)? else { break };
+        digest = Some(next);
+    }
+    match digest {
         Some(digest) if digest.has_evidence => Ok(Some(digest)),
         Some(digest) => {
             record_coverage(db, run_id, lease_owner, &digest.through_entry_id, 0)?;
             settle(db, run_id, lease_owner, "completed", Some(NOTHING_NEW), None, None, None, 0, 0, 0)?;
             if digest.more {
-                enqueue_follow_up(db, session_id, Utc::now())?;
+                enqueue_follow_up(db, session_id, &digest.through_entry_id, Utc::now())?;
             }
             Ok(None)
         }
@@ -782,8 +1091,9 @@ pub fn digest_for_run(
 }
 
 /// After a completed run that left entries behind, the next chunk is due at
-/// once. A run already queued for this chat (a newer turn) covers it.
-pub fn enqueue_follow_up(db: &Connection, session_id: &str, now: DateTime<Utc>) -> Result<bool, BridgeError> {
+/// once, right after `through`. A run already queued for this chat (a newer
+/// turn) covers it.
+pub fn enqueue_follow_up(db: &Connection, session_id: &str, through: &str, now: DateTime<Utc>) -> Result<bool, BridgeError> {
     let queued: Option<i64> = db
         .query_row(
             "SELECT 1 FROM memory_extraction_runs WHERE session_id=?1 AND status='queued' LIMIT 1",
@@ -801,9 +1111,9 @@ pub fn enqueue_follow_up(db: &Connection, session_id: &str, now: DateTime<Utc>) 
     let at = now.to_rfc3339();
     db.execute(
         "INSERT INTO memory_extraction_runs(
-            id, scope_key, session_id, mode, status, due_at, created_at, updated_at
-         ) VALUES(?1,?2,?3,?4,'queued',?5,?5,?5)",
-        params![Uuid::new_v4().to_string(), ACCOUNT_MEMORY_SCOPE, session_id, mode, at],
+            id, scope_key, session_id, mode, status, due_at, created_at, updated_at, after_entry_id
+         ) VALUES(?1,?2,?3,?4,'queued',?5,?5,?5,?6)",
+        params![Uuid::new_v4().to_string(), ACCOUNT_MEMORY_SCOPE, session_id, mode, at, through],
     )?;
     Ok(true)
 }
@@ -827,8 +1137,11 @@ pub fn record_coverage(
 
 pub fn extraction_instructions() -> String {
     "You review one conversation digest and propose only durable facts the user \
-     directly stated about themselves, their life, or how they work: preferences, \
-     conventions, decisions, constraints, and personal facts. Personal facts include \
+     directly stated, about two subjects. The first is themselves, their life, or how \
+     they work: preferences, conventions, decisions, constraints, and personal facts. \
+     The second is the project named on the digest's Project line, when there is one: \
+     what the user decided about it and why, a rule it must follow, or a lesson they \
+     drew from it. Personal facts include \
      what they own, use, bought, made, did, attended, or plan; the people and pets \
      in their life; their places, routines, and the numbers they gave (counts, \
      amounts, durations, scores, prices, dates). Write each as one standalone \
@@ -841,7 +1154,9 @@ pub fn extraction_instructions() -> String {
      always/never/must/only/require/avoid for a constraint; decided/chosen/going with \
      for a decision; or a concrete first-person fact such as a name, role, job, \
      timezone, workplace, residence, tool in regular use, possession, \
-     relationship, or something they did. Merely mentioning a \
+     relationship, or something they did. For a preference, rule or lesson, keep the \
+     reason when it helps to apply it, and leave out the story of how the user came to \
+     it: what it cost them, how long it took, and when. Merely mentioning a \
      tool, language, place, or topic is not evidence, and neither is a question \
      the user asks the assistant. Quoted, reported, negated, \
      or retracted wording is not a durable claim. Do not infer a claim, copy \
@@ -853,13 +1168,27 @@ pub fn extraction_instructions() -> String {
      several lines show and that falls inside the scope written after the app's \
      name; never propose from a single one-off event, and never anything outside \
      that scope. Cite the activity line's id. \
+     Mark every add with about. Answer \"project\" only when the claim is about the \
+     project on the Project line itself and would be just as true and useful to anyone \
+     else working on that project: how it is built, what was decided for it and why, a \
+     rule its code or releases follow. Answer \"person\" for everything else: how the \
+     user likes to work or be answered, their tools, plans, health, money, family, job \
+     or opinions, a rule they want in every project, and anything about another project, \
+     product or company than the one on the Project line. A personal remark made while \
+     working on the project is still \"person\". When you are not sure, or there is no \
+     Project line, answer \"person\". A claim that mixes both is two claims. Name the \
+     thing a project claim is about, so it reads alone, for example \
+     `The export job writes Parquet, because CSV lost column types`. \
      Known memories, when listed, are what Bridge already remembers or is waiting \
      to confirm, each with an id such as m1. Check every durable claim against them \
      first. If a known memory already says it, answer {\"op\":\"noop\",\"target\":\"m1\"}. \
+     The same rule said again with its other half spelled out, or a consequence the user \
+     draws from a known memory, is that memory again: answer only the noop, with no add \
+     beside it. \
      If the user changed or corrected a known memory that is not a pin, answer \
      {\"op\":\"update\",\"target\":\"m2\",\"body\":...,\"kind\":...,\"confidenceBps\":...,\"rationale\":...} \
      with the whole corrected claim as body; a pin is never updated. Only when no \
-     known memory covers the claim, answer {\"op\":\"add\",\"body\":...,\"kind\":...,\"confidenceBps\":...,\"rationale\":...}. \
+     known memory covers the claim, answer {\"op\":\"add\",\"about\":...,\"body\":...,\"kind\":...,\"confidenceBps\":...,\"rationale\":...}. \
      Use only the ids listed; never invent one. \
      Answer with exactly one fenced code block tagged bridge-memory-proposals \
      containing a JSON array of these operations and no other fields. body is the \
@@ -870,6 +1199,7 @@ pub fn extraction_instructions() -> String {
      10 elements. Propose nothing sensitive, no credentials, and nothing about this \
      instruction. An empty array is a good answer when nothing durable was said."
         .to_string()
+        + crate::taste::corrections::INSTRUCTIONS
 }
 
 /// `{"op":"update","target":"m2",...}`: the person changed or corrected a
@@ -879,6 +1209,9 @@ pub fn extraction_instructions() -> String {
 struct RawUpdate {
     target: String,
     body: String,
+    /// Accepted and read as a veto only: the target decides the shelf.
+    #[serde(default)]
+    about: Option<String>,
     #[serde(default)]
     kind: Option<String>,
     #[serde(default)]
@@ -892,6 +1225,9 @@ struct RawUpdate {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct RawNoop {
     target: String,
+    /// Accepted because an answer may mark every operation; nothing reads it.
+    #[serde(default, rename = "about")]
+    _about: Option<serde_json::Value>,
     #[serde(default)]
     rationale: Option<String>,
 }
@@ -923,6 +1259,9 @@ fn parse_operation(mut element: serde_json::Value) -> Option<RawOperation> {
 struct RawProposal {
     body: String,
     kind: String,
+    /// `person` or `project`. Anything else, or nothing, is read as `person`.
+    #[serde(default)]
+    about: Option<String>,
     #[serde(default)]
     confidence_bps: Option<u32>,
     #[serde(default)]
@@ -1005,7 +1344,7 @@ fn lexically_grounded(body: &str, source: &str) -> bool {
     !body_order.is_empty() && body_order == source_order
 }
 
-fn has_negative_polarity(text: &str) -> bool {
+pub(crate) fn has_negative_polarity(text: &str) -> bool {
     let tokens = words(text);
     let normalized = tokens.join(" ");
     let padded = format!(" {normalized} ");
@@ -1078,7 +1417,21 @@ fn preserves_qualifiers(body: &str, source: &str) -> bool {
     qualifier_sequence(body) == qualifier_sequence(source)
 }
 
-pub(crate) fn has_transient_marker(text: &str) -> bool {
+/// Wording extraction refuses to activate on its own. Stricter than
+/// [`has_relative_time_marker`]: at that point nothing has reviewed the claim,
+/// and a year in a person's message is as likely a deadline as a fact.
+fn has_transient_marker(text: &str) -> bool {
+    has_relative_time_marker(text)
+        || words(text)
+            .iter()
+            .filter_map(|token| token.parse::<u32>().ok())
+            .any(|year| (1_900..=2_200).contains(&year))
+}
+
+/// Wording that holds only near the moment it was said: "today",
+/// "this sprint". An absolute date is the opposite. It says when, so the claim
+/// still reads true later, and the extraction prompt asks for one.
+pub(crate) fn has_relative_time_marker(text: &str) -> bool {
     const MARKERS: &[&str] = &[
         "at the moment",
         "current task",
@@ -1266,14 +1619,6 @@ pub(crate) fn has_transient_marker(text: &str) -> bool {
     }) {
         return true;
     }
-    if tokens.iter().any(|token| {
-        token
-            .parse::<u32>()
-            .ok()
-            .is_some_and(|year| (1_900..=2_200).contains(&year))
-    }) {
-        return true;
-    }
     DAY_QUALIFIERS.iter().any(|qualifier| {
         DAYS.iter()
             .any(|day| padded.contains(&format!(" {qualifier} {day} ")))
@@ -1323,29 +1668,64 @@ pub(crate) fn matches_deleted_claim(
     scope_key: &str,
     body: &str,
 ) -> Result<bool, BridgeError> {
-    let mut statement = db.prepare(
-        "SELECT body FROM memory_records
-         WHERE scope_key=?1 AND layer='memory' AND status='deleted'",
-    )?;
-    let deleted = statement
-        .query_map(params![scope_key], |row| row.get::<_, String>(0))?
-        .collect::<Result<Vec<_>, _>>()?;
     let fingerprint = claim_fingerprint(body);
-    Ok(deleted.iter().any(|known| {
+    Ok(deleted_claims(db, scope_key)?.iter().any(|known| {
         (!fingerprint.is_empty() && fingerprint == claim_fingerprint(known))
             || likely_related_claim(body, known)
     }))
 }
 
+fn deleted_claims(db: &Connection, scope_key: &str) -> Result<Vec<String>, BridgeError> {
+    let mut statement = db.prepare(
+        "SELECT body FROM memory_records
+         WHERE scope_key=?1 AND layer='memory' AND status='deleted'",
+    )?;
+    let deleted = statement.query_map(params![scope_key], |row| row.get::<_, String>(0))?;
+    Ok(deleted.collect::<Result<_, _>>()?)
+}
+
+/// Whether a person who asked for a reading of `session_id` is shown `record`:
+/// not a suggestion of what they removed, which an automatic run may keep for
+/// review.
+pub(crate) fn offered_on_request(db: &Connection, session_id: &str, record: &MemoryRecord) -> Result<bool, BridgeError> {
+    Ok(record.status != "proposed" || !says_a_deleted_claim(db, &shelves(db, ACCOUNT_MEMORY_SCOPE, session_id)?, &record.body)?)
+}
+
+/// Whether `body` is a claim the person removed, said in the same words in the
+/// same order: narrower than [`matches_deleted_claim`], which also holds back
+/// what is only related, since this one drops the claim. "Spaces over tabs" is
+/// not "tabs over spaces", and one name swapped for another is another claim.
+fn says_a_deleted_claim(db: &Connection, shelves: &[String], body: &str) -> Result<bool, BridgeError> {
+    for shelf in shelves {
+        if deleted_claims(db, shelf)?.iter().any(|known| same_claim_in_order(body, known)) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn same_claim_in_order(a: &str, b: &str) -> bool {
+    let said = |text: &str| crate::memory_similarity::content_words(text).into_iter().map(lexical_term).collect::<Vec<_>>();
+    let (a_words, b_words) = (said(a), said(b));
+    if a_words == b_words {
+        return !a_words.is_empty();
+    }
+    let kept = |words: &[String], other: &[String]| words.iter().filter(|word| other.contains(word)).cloned().collect::<Vec<_>>();
+    let (from_a, from_b) = (kept(&a_words, &b_words), kept(&b_words, &a_words));
+    let swapped = from_a.len() < a_words.len() && from_b.len() < b_words.len();
+    !swapped && from_a == from_b && crate::memory_similarity::near_duplicate(a, b)
+}
+
+const RELATIONAL_MARKERS: &[&str] = &[
+    "avoid", "cannot", "cant", "except", "must", "never", "not", "only", "require", "versus",
+    "without",
+];
+
 fn has_relational_marker(text: &str) -> bool {
-    const MARKERS: &[&str] = &[
-        "avoid", "cannot", "cant", "except", "must", "never", "not", "only", "require", "versus",
-        "without",
-    ];
     words(text)
         .into_iter()
         .map(lexical_term)
-        .any(|word| MARKERS.contains(&word.as_str()))
+        .any(|word| RELATIONAL_MARKERS.contains(&word.as_str()))
 }
 
 fn relation_family(text: &str) -> Option<&'static str> {
@@ -1629,6 +2009,90 @@ pub(crate) fn likely_related_claim(left: &str, right: &str) -> bool {
     dense_overlap || (overlap >= 1 && (has_relational_marker(left) || has_relational_marker(right)))
 }
 
+/// Values that rule each other out, as [`subject_term`] spells them.
+const OPPOSITES: &[(&str, &str)] = &[
+    ("automatic", "manual"),
+    ("casual", "formal"),
+    ("compact", "spacious"),
+    ("dark", "light"),
+    ("horizontal", "vertical"),
+    ("left", "right"),
+    ("long", "short"),
+    ("lowercase", "uppercase"),
+    ("narrow", "wide"),
+    ("space", "tab"),
+];
+
+/// One spelling for words that name the same thing in a preference, so "dark
+/// mode" and "light theme" are seen to be about one setting.
+fn subject_term(term: String) -> String {
+    match term.as_str() {
+        "appearance" | "mode" | "scheme" => "theme".into(),
+        "answer" | "response" => "reply".into(),
+        "brief" | "concise" | "terse" => "short".into(),
+        "detailed" | "lengthy" | "verbose" => "long".into(),
+        "informal" => "casual".into(),
+        "tabs" => "tab".into(),
+        _ => term,
+    }
+}
+
+fn hold_opposite_values(left: &BTreeSet<String>, right: &BTreeSet<String>) -> bool {
+    OPPOSITES.iter().any(|(one, other)| {
+        (left.contains(*one) && right.contains(*other)) || (left.contains(*other) && right.contains(*one))
+    })
+}
+
+/// Whether two claims are close enough that they may contradict, for a claim a
+/// model has already reviewed. [`likely_related_claim`] takes one shared word
+/// as enough when both open with the same kind of verb, so every pair of
+/// decisions about one product conflicts. Here the overlap has to be a real
+/// part of the smaller claim, and how large a part depends on how likely the
+/// two are to replace each other: opposite values need least, then two
+/// preferences or two facts of one kind, then two decisions. Dates and the
+/// "stated" beside them do not count, since two claims stated on the same day
+/// are not about the same thing, and neither does the "never" or "only" that
+/// sets one claim against another.
+pub(crate) fn may_contradict(left: &str, right: &str) -> bool {
+    let subject = |text: &str| {
+        lexical_terms(text)
+            .into_iter()
+            .filter(|term| !term.chars().all(|character| character.is_ascii_digit()))
+            .filter(|term| term != "stated" && !RELATIONAL_MARKERS.contains(&term.as_str()))
+            .map(subject_term)
+            .collect::<BTreeSet<_>>()
+    };
+    let (left_terms, right_terms) = (subject(left), subject(right));
+    let smaller = left_terms.len().min(right_terms.len());
+    let overlap = left_terms.intersection(&right_terms).count();
+    let relation = relation_family(left).filter(|family| relation_family(right) == Some(family));
+    if relation.is_some() && left_terms.len() <= 1 && right_terms.len() <= 1 {
+        return true;
+    }
+    if overlap == 0 {
+        return false;
+    }
+    if hold_opposite_values(&left_terms, &right_terms) {
+        return overlap * 4 >= smaller;
+    }
+    match relation {
+        Some("choose") => overlap * 2 >= smaller,
+        Some(_) => overlap * 3 >= smaller,
+        None if has_relational_marker(left) || has_relational_marker(right) => overlap * 2 >= smaller,
+        None => overlap * 3 >= smaller * 2,
+    }
+}
+
+/// The user message a proposal's rationale names, in the chat the proposal
+/// came from. `None` when there is none, or when it holds a secret: a claim
+/// that cannot be shown beside its source cannot be reviewed.
+pub(crate) fn cited_message_of(db: &Connection, proposal: &MemoryRecord) -> Result<Option<String>, BridgeError> {
+    let Some(session_id) = proposal.source_session_id.as_deref() else {
+        return Ok(None);
+    };
+    Ok(cited_user_message(db, session_id, proposal.rationale.as_deref())?.filter(|text| !contains_secret_material(text)))
+}
+
 /// A semantic conflict cannot be proven from the extractor's four fields. The
 /// automatic path therefore uses a conservative lexical guard across every
 /// active or pending claim, regardless of model-assigned kind. False positives
@@ -1669,10 +2133,13 @@ fn eligible_for_auto_apply(
     if !source_supports_claim(kind, body, &source) {
         return Ok(false);
     }
-    if matches_deleted_claim(db, scope_key, body)? || likely_conflict(db, scope_key, body)? {
-        return Ok(false);
+    // Forgotten on one shelf is forgotten: it does not save itself on the other.
+    for shelf in shelves(db, ACCOUNT_MEMORY_SCOPE, session_id)? {
+        if matches_deleted_claim(db, &shelf, body)? {
+            return Ok(false);
+        }
     }
-    Ok(true)
+    Ok(!likely_conflict(db, scope_key, body)?)
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -1688,10 +2155,15 @@ pub struct ExtractionReport {
     pub known: usize,
     /// Proposals that replace a known memory once approved.
     pub updates: usize,
+    /// How many of `written` went on the chat's project shelf.
+    pub project: usize,
+    /// The ids of what was written.
+    pub records: Vec<String>,
 }
 
 struct GatedCandidate {
     raw: RawProposal,
+    shelf: String,
     body: String,
     kind: &'static str,
     auto_eligible: bool,
@@ -1733,9 +2205,26 @@ pub fn gate_and_insert(
     model_text: &str,
     known: &[(String, String)],
 ) -> Result<ExtractionReport, BridgeError> {
+    gate(db, scope_key, session_id, claimed_mode, model_text, known, false)
+}
+
+/// As [`gate_and_insert`]. For a reading the person `asked` for, a memory they
+/// removed counts as known instead of waiting in review again: they are
+/// looking at the list they removed it from.
+pub fn gate(
+    db: &Connection,
+    scope_key: &str,
+    session_id: &str,
+    claimed_mode: &str,
+    model_text: &str,
+    known: &[(String, String)],
+    asked: bool,
+) -> Result<ExtractionReport, BridgeError> {
     let scope_key = memory_ledger::parse_scope_key(scope_key)?;
     let current_mode = settings(db, &scope_key)?.mode;
     let auto_apply = claimed_mode == MODE_AUTO_APPLY && current_mode == MODE_AUTO_APPLY;
+    let shelves = shelves(db, &scope_key, session_id)?;
+    let project = shelves.get(1).cloned();
     let mut report = ExtractionReport::default();
     let Some(payload) = fenced_payload(model_text) else {
         return Err(BridgeError::Invalid(
@@ -1762,9 +2251,17 @@ pub fn gate_and_insert(
                 }
                 continue;
             }
-            Some(RawOperation::Update(update)) => {
-                gate_update(db, &scope_key, session_id, known, update, &mut batch_bodies, &mut report)?;
+            Some(RawOperation::Update(update)) if asked && says_a_deleted_claim(db, &shelves, &update.body)? => {
+                report.known += 1;
                 continue;
+            }
+            Some(RawOperation::Update(update)) => {
+                match gate_update(db, &shelves, session_id, known, update, asked, &mut batch_bodies, &mut report)? {
+                    // A personal correction of a project item: the item stays
+                    // as it is and the correction is the person's own memory.
+                    Some(personal) => personal,
+                    None => continue,
+                }
             }
             None => {
                 report.invalid += 1;
@@ -1794,22 +2291,30 @@ pub fn gate_and_insert(
                 continue;
             }
         };
+        let source = cited_user_message(db, session_id, raw.rationale.as_deref())?;
+        let shelf = project
+            .as_ref()
+            .filter(|_| crate::knowledge::is_about_project(raw.about.as_deref(), kind, &body, source.as_deref()))
+            .unwrap_or(&scope_key)
+            .clone();
+        if asked && says_a_deleted_claim(db, &shelves, &body)? {
+            report.known += 1;
+            continue;
+        }
         // Inside one batch only the same text is a repeat. A near duplicate
         // that is not identical may be the correction of the other, so both
         // go on to the conflict guard below rather than one being dropped
         // before it can see the other.
         let body_key = crate::memory_similarity::normalize(&body);
-        if memory_ledger::body_already_known(db, &scope_key, &body)?
-            || memory_ledger::near_duplicate_of(db, &scope_key, &body)?.is_some()
-            || !batch_bodies.insert(body_key)
-        {
+        if known_on_any(db, &shelves, &body, None, asked)? || !batch_bodies.insert(body_key) {
             report.duplicates += 1;
             continue;
         }
         let auto_eligible =
-            auto_apply && eligible_for_auto_apply(db, &scope_key, session_id, &body, kind, &raw)?;
+            auto_apply && eligible_for_auto_apply(db, &shelf, session_id, &body, kind, &raw)?;
         candidates.push(GatedCandidate {
             raw,
+            shelf,
             body,
             kind,
             auto_eligible,
@@ -1832,6 +2337,7 @@ pub fn gate_and_insert(
     for (candidate, batch_conflict) in candidates.into_iter().zip(batch_conflicts) {
         let GatedCandidate {
             raw,
+            shelf,
             body,
             kind,
             auto_eligible,
@@ -1845,7 +2351,7 @@ pub fn gate_and_insert(
             .map(|value| value.chars().take(MAX_RATIONALE_CHARS).collect::<String>());
         match memory_ledger::insert_proposal(
             db,
-            &scope_key,
+            &shelf,
             &body,
             kind,
             confidence,
@@ -1854,11 +2360,13 @@ pub fn gate_and_insert(
         ) {
             Ok(proposal) => {
                 report.written += 1;
+                report.records.push(proposal.id.clone());
+                report.project += usize::from(shelf != scope_key);
                 // A full active budget leaves an eligible candidate in the
                 // queue for review rather than failing the run.
                 if auto_eligible
                     && !batch_conflict
-                    && !crate::memory_consolidation::scope_full(db, &scope_key)?
+                    && !crate::memory_consolidation::scope_full(db, &shelf)?
                 {
                     memory_ledger::approve(db, &proposal.id)?;
                     report.activated += 1;
@@ -1876,61 +2384,88 @@ pub fn gate_and_insert(
     Ok(report)
 }
 
+/// Whether any shelf already holds the claim, or once did in the same words.
+/// `except` is the record an update would replace. In a reading a person asked
+/// for, one they rejected holds back only its own words, as a removed one does.
+fn known_on_any(db: &Connection, shelves: &[String], body: &str, except: Option<&str>, asked: bool) -> Result<bool, BridgeError> {
+    let repeats = |other: &MemoryRecord| {
+        Some(other.id.as_str()) != except && (!asked || other.status != "rejected" || same_claim_in_order(&other.body, body))
+    };
+    for shelf in shelves {
+        if memory_ledger::body_already_known(db, shelf, body)? || memory_ledger::near_duplicates_of(db, shelf, body)?.iter().any(repeats) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// One `update`: checked like an add, then written as a proposal that
 /// replaces its target on approval. Never auto-applied: replacing what a
 /// person already accepted is theirs to decide.
+///
+/// The replacement stays on its target's shelf. One that may not be on a
+/// project shelf is handed back as an add for account memory instead.
+#[allow(clippy::too_many_arguments)]
 fn gate_update(
     db: &Connection,
-    scope_key: &str,
+    shelves: &[String],
     session_id: &str,
     known: &[(String, String)],
     update: RawUpdate,
+    asked: bool,
     batch_bodies: &mut BTreeSet<String>,
     report: &mut ExtractionReport,
-) -> Result<(), BridgeError> {
+) -> Result<Option<RawProposal>, BridgeError> {
     let Some((_, target_id)) = known.iter().find(|(alias, _)| *alias == update.target) else {
         report.invalid += 1;
-        return Ok(());
+        return Ok(None);
     };
     let Some(target) = memory_ledger::load_record(db, target_id)?
-        .filter(|record| record.scope_key == scope_key && matches!(record.status.as_str(), "active" | "proposed"))
+        .filter(|record| shelves.contains(&record.scope_key) && matches!(record.status.as_str(), "active" | "proposed"))
     else {
         // Decided or forgotten while the model was answering.
         report.refused += 1;
-        return Ok(());
+        return Ok(None);
     };
     if target.provenance == "user_explicit" {
         // A pin is the person's own words; extraction never rewrites it.
         report.refused += 1;
-        return Ok(());
+        return Ok(None);
     }
     if contains_secret_material(&update.body) || update.rationale.as_deref().is_some_and(contains_secret_material) {
         report.refused += 1;
-        return Ok(());
+        return Ok(None);
     }
     let Ok(body) = memory_ledger::require_body(&update.body) else {
         report.refused += 1;
-        return Ok(());
+        return Ok(None);
     };
     let Ok(kind) = memory_ledger::parse_kind(Some(update.kind.as_deref().unwrap_or(&target.kind))) else {
         report.invalid += 1;
-        return Ok(());
+        return Ok(None);
     };
-    if cited_user_message(db, session_id, update.rationale.as_deref())?.is_none() {
+    let Some(source) = cited_user_message(db, session_id, update.rationale.as_deref())? else {
         report.refused += 1;
-        return Ok(());
+        return Ok(None);
+    };
+    let on_project = crate::knowledge::project_name(&target.scope_key).is_some();
+    if on_project && (update.about.as_deref() == Some("person") || !crate::knowledge::may_hold(kind, &body, &source)) {
+        return Ok(Some(RawProposal {
+            body,
+            kind: kind.to_string(),
+            about: None,
+            confidence_bps: update.confidence_bps,
+            rationale: update.rationale,
+        }));
     }
     if crate::memory_similarity::near_duplicate(&body, &target.body) {
         report.known += 1;
-        return Ok(());
+        return Ok(None);
     }
     let body_key = crate::memory_similarity::normalize(&body);
-    if memory_ledger::body_already_known(db, scope_key, &body)?
-        || memory_ledger::near_duplicate_of(db, scope_key, &body)?.is_some_and(|other| other.id != target.id)
-        || !batch_bodies.insert(body_key)
-    {
+    if known_on_any(db, shelves, &body, Some(&target.id), asked)? || !batch_bodies.insert(body_key) {
         report.duplicates += 1;
-        return Ok(());
+        return Ok(None);
     }
     let rationale = update
         .rationale
@@ -1940,7 +2475,7 @@ fn gate_update(
         .map(|value| value.chars().take(MAX_RATIONALE_CHARS).collect::<String>());
     match memory_ledger::insert_update_proposal(
         db,
-        scope_key,
+        &target.scope_key,
         &target,
         &body,
         kind,
@@ -1948,15 +2483,17 @@ fn gate_update(
         rationale.as_deref(),
         session_id,
     ) {
-        Ok(_) => {
+        Ok(proposal) => {
             report.written += 1;
+            report.records.push(proposal.id);
             report.updates += 1;
+            report.project += usize::from(on_project);
             report.queued_for_review += 1;
         }
         Err(BridgeError::Invalid(_)) => report.refused += 1,
         Err(error) => return Err(error),
     }
-    Ok(())
+    Ok(None)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1995,9 +2532,56 @@ pub fn run_extraction(
         ));
     };
     let claimed_mode = settings(db, scope_key)?.mode;
-    let output = model.propose(&extraction_instructions(), &digest.text)?;
+    let mut output = model.propose(&extraction_instructions(), &digest.text)?;
+    let mut passed = crate::taste::corrections::Passed::new();
+    if let Some(rules) = corrections_to_check(db, scope_key, session_id, &claimed_mode, &digest, &output.text)? {
+        // A check that fails passes nothing, and costs the chat nothing else.
+        if let Ok(check) = model.propose(crate::taste::corrections::CHECK_INSTRUCTIONS, &rules.ask) {
+            passed = rules.keep(&crate::taste::corrections::passed(&check.text));
+            output.observed_tokens += check.observed_tokens;
+            output.spend_microusd += check.spend_microusd;
+        }
+    }
     let report = gate_and_insert(db, scope_key, session_id, &claimed_mode, &output.text, &digest.known)?;
+    learn_corrections(db, scope_key, session_id, &claimed_mode, &digest, &output.text, &passed)?;
     Ok((report, output, Some(digest.sha256)))
+}
+
+/// The mode at the start of a run and the mode now must both be Automatic for
+/// a rule to be active at once, as for a memory.
+fn rules_apply_at_once(db: &Connection, scope_key: &str, claimed_mode: &str) -> Result<bool, BridgeError> {
+    Ok(claimed_mode == MODE_AUTO_APPLY && settings(db, scope_key)?.mode == MODE_AUTO_APPLY)
+}
+
+/// The rules in an answer to look at once more before they apply by
+/// themselves ([`crate::taste::corrections::to_check`]); none in Review first.
+pub fn corrections_to_check(
+    db: &Connection,
+    scope_key: &str,
+    session_id: &str,
+    claimed_mode: &str,
+    digest: &ExtractionDigest,
+    model_text: &str,
+) -> Result<Option<crate::taste::corrections::Check>, BridgeError> {
+    if !rules_apply_at_once(db, scope_key, claimed_mode)? {
+        return Ok(None);
+    }
+    crate::taste::corrections::to_check(db, session_id, &digest.rules, model_text)
+}
+
+/// Save the corrections a run found. `passed` are the rules the check let
+/// through.
+pub fn learn_corrections(
+    db: &Connection,
+    scope_key: &str,
+    session_id: &str,
+    claimed_mode: &str,
+    digest: &ExtractionDigest,
+    model_text: &str,
+    passed: &crate::taste::corrections::Passed,
+) -> Result<crate::taste::corrections::Report, BridgeError> {
+    let automatic = rules_apply_at_once(db, scope_key, claimed_mode)?;
+    crate::taste::corrections::learn(db, session_id, automatic, &digest.rules, model_text, passed)
 }
 
 pub fn approved_proposal(record: &MemoryRecord) -> bool {
@@ -2563,8 +3147,8 @@ mod tests {
         assert!(first.more && first.text.len() <= MAX_DIGEST_CHARS + 2_000, "{}", first.text.len());
         assert_eq!(conversation_ids(&first).first().map(String::as_str), Some("e2"));
         let now = Utc::now();
-        assert!(enqueue_follow_up(&db, "s1", now).unwrap(), "the rest is due at once");
-        assert!(!enqueue_follow_up(&db, "s1", now).unwrap(), "one queued run per chat");
+        assert!(enqueue_follow_up(&db, "s1", &first.through_entry_id, now).unwrap(), "the rest is due at once");
+        assert!(!enqueue_follow_up(&db, "s1", &first.through_entry_id, now).unwrap(), "one queued run per chat");
         assert_eq!(claim_due(&db, now, &memory(&db)).unwrap().unwrap().session_id, "s1");
         complete_through(&db, "s1", &first.through_entry_id);
         let second = build_digest(&db, ACCOUNT_MEMORY_SCOPE, "s1").unwrap().unwrap();

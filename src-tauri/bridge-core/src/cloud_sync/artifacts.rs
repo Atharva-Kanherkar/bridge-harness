@@ -31,16 +31,43 @@ use crate::BridgeError;
 const NOT_SET_UP: &str = "Bridge Cloud is not set up in this version of Bridge, so pages cannot be published.";
 const SIGN_IN: &str = "Sign in to Bridge to publish and share pages.";
 const NO_IMAGES: &str = "This Bridge Cloud cannot store images yet, so a page with images cannot be published.";
+const STORAGE_FULL: &str = "Storage for shared pages is full. Delete shared pages or old versions to make room.";
+const PENDING_UPLOADS_FULL: &str = "Too many images are still uploading. Wait a few minutes and try again.";
 const IN_USE: &str = "The version the link shows, or a pinned one, cannot be deleted. Publish or restore another version first.";
 
 pub(super) fn invalid(message: impl Into<String>) -> ArtifactError {
     ArtifactError::Runtime(BridgeError::Invalid(message.into()))
 }
 
-pub(super) fn call_error(error: CallError) -> ArtifactError {
+pub(crate) fn call_error(error: CallError) -> ArtifactError {
     match PassError::from(error) {
         PassError::PersonChanged => invalid("Someone else signed in to Bridge, so nothing was changed."),
         other => invalid(other.message()),
+    }
+}
+
+/// A `quota_exceeded` refusal in the protocol's terms.
+fn quota_refused(refusal: &Refusal) -> ArtifactError {
+    let fallback = || if refusal.status == 429 { invalid(PENDING_UPLOADS_FULL) } else { invalid(STORAGE_FULL) };
+    let Some(numbers) = &refusal.quota else { return fallback() };
+    let resource = match numbers.resource.as_str() {
+        "artifacts" => wire::ArtifactQuotaResource::Artifacts,
+        "total_bytes" => wire::ArtifactQuotaResource::TotalBytes,
+        "pending_uploads" => wire::ArtifactQuotaResource::PendingUploads,
+        "versions_per_artifact" => wire::ArtifactQuotaResource::VersionsPerArtifact,
+        "asset_bytes" => wire::ArtifactQuotaResource::AssetBytes,
+        _ => return fallback(),
+    };
+    ArtifactError::QuotaExceeded { resource, limit: numbers.limit, used: numbers.used }
+}
+
+/// The edge limits (A12) answer with a one-minute `Retry-After`; the hourly
+/// invite cap answers without one.
+fn rate_limited(refusal: &Refusal) -> ArtifactError {
+    if refusal.retry_after.is_some_and(|wait| wait.as_secs() <= 60) {
+        invalid("Too many changes to shared pages in a short time. Wait a minute and try again.")
+    } else {
+        invalid("Too many invites or requests in the last hour. Try again later.")
     }
 }
 
@@ -57,7 +84,8 @@ pub(crate) fn refused(refusal: &Refusal, current_rev: u64) -> ArtifactError {
         (409, "already_has_access") => invalid("You can already open this page."),
         (409, "artifact_changed") => invalid("This page's sharing changed while you were editing it, so nothing was changed. Look again and retry."),
         (409, "share_limit") => invalid("This page has as many people and open invites as it can hold. Remove some first."),
-        (429, "rate_limited") => invalid("Too many invites or requests in the last hour. Try again later."),
+        (402 | 429, "quota_exceeded") => quota_refused(refusal),
+        (429, "rate_limited") => rate_limited(refusal),
         (503, "artifacts_unavailable") => invalid("This Bridge Cloud cannot make share links yet."),
         (400, code) => invalid(format!("Bridge Cloud did not accept this change ({code}).")),
         (404, _) => invalid("Bridge Cloud has no such shared page, or you cannot change it."),
@@ -158,7 +186,7 @@ impl Cloud<'_> {
     }
 }
 
-fn segment(id: &str) -> Result<&str> {
+pub(crate) fn segment(id: &str) -> Result<&str> {
     if !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-') {
         Ok(id)
     } else {
@@ -177,6 +205,52 @@ pub(super) fn session<'a>(core: &'a BridgeCore, config: &Config, auth: &'a dyn s
         Err(PassError::PersonChanged) => Err(invalid(SIGN_IN)),
         Err(error) => Err(invalid(error.message())),
     }
+}
+
+/// `work` with the account signed in on this Mac.
+pub(crate) fn with_account<T>(core: &Arc<BridgeCore>, work: impl FnOnce(&Config, &dyn super::engine::Auth) -> Result<T>) -> Result<T> {
+    let (config, auth) = open(core)?;
+    work(&config, &auth)
+}
+
+/// One JSON call with that account.
+pub(crate) fn account_json(core: &BridgeCore, config: &Config, auth: &dyn super::engine::Auth, method: Method, path: &str, body: Option<Value>) -> Result<std::result::Result<Value, Refusal>> {
+    session(core, config, auth)?.json(method, path, body)
+}
+
+/// One upload of raw bytes with that account.
+pub(crate) fn account_put(core: &BridgeCore, config: &Config, auth: &dyn super::engine::Auth, path: &str, bytes: &[u8]) -> Result<std::result::Result<Value, Refusal>> {
+    let mut cloud = session(core, config, auth)?;
+    // Registers a Mac that never synced, as `Cloud::json` does.
+    cloud.session.me().map_err(|error| invalid(error.message()))?;
+    cloud.session.call(|client, token, device| client.bytes_call(Method::PUT, path, token, device, &[], bytes.to_vec())).map_err(call_error)
+}
+
+/// The bytes at `path` with that account, at most `most`, or `None` when there are none for this person.
+pub(crate) fn account_bytes(core: &BridgeCore, config: &Config, auth: &dyn super::engine::Auth, path: &str, most: usize) -> Result<Option<Vec<u8>>> {
+    let mut cloud = session(core, config, auth)?;
+    let get = |cloud: &mut Cloud<'_>| cloud.session.call(|client, token, device| client.get_bytes(path, token, device, most));
+    let mut answer = get(&mut cloud);
+    if matches!(answer, Err(CallError::Rejected(403))) {
+        // It may be a Mac that never synced: registered once, as `Cloud::json` does.
+        cloud.session.me().map_err(|error| invalid(error.message()))?;
+        answer = get(&mut cloud);
+    }
+    match answer {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(CallError::NotFound) => Ok(None),
+        Err(error) => Err(call_error(error)),
+    }
+}
+
+/// The error for an answer that is not the contract.
+pub(crate) fn malformed() -> ArtifactError {
+    call_error(CallError::Malformed)
+}
+
+/// Refuse what needs an account while nobody is signed in.
+pub(crate) fn signed_in(core: &BridgeCore, config: &Config, auth: &dyn super::engine::Auth) -> Result<()> {
+    session(core, config, auth).map(drop)
 }
 
 fn changed(core: &BridgeCore, artifact: &wire::Artifact, reason: wire::ArtifactChangeReason) {
@@ -212,6 +286,9 @@ fn page_target(notes: &NotesService, cloud: &mut Cloud<'_>, page_id: &str) -> Re
 /// the room seq the version is built from.
 fn push(notes: &NotesService, cloud: &mut Cloud<'_>, target: &SpaceTarget, page_id: &str) -> Result<u64> {
     let report = page_sync::push_page(notes, &mut cloud.session, target, page_id).map_err(call_error)?;
+    if let Some((_, refusal)) = report.page_refusals.iter().find(|(page, _)| page == page_id) {
+        return Err(refused(refusal, 0));
+    }
     if let Some((_, message)) = report.page_errors.iter().find(|(page, _)| page == page_id) {
         return Err(invalid(message.clone()));
     }
@@ -225,6 +302,16 @@ fn push(notes: &NotesService, cloud: &mut Cloud<'_>, target: &SpaceTarget, page_
 
 /// The artifact id of another page published by the same owner, so a link
 /// to it may stay a link.
+/// What each app block of `page_id` publishes as: the author's latest locked
+/// version, stripped of their connection (A9).
+fn published_app<'a>(core: &'a BridgeCore, page_id: &'a str) -> impl Fn(&publish::AppFence) -> Option<Value> + 'a {
+    move |fence| {
+        let db = core.try_db().ok()?;
+        let block = crate::apps::published::published_block(&db, page_id, fence).ok()??;
+        serde_json::to_value(block).ok()
+    }
+}
+
 fn published_link<'a>(notes: &'a NotesService, owner_id: &str) -> impl Fn(&str) -> Option<String> + 'a {
     let owner_id = owner_id.to_owned();
     move |page_id| {
@@ -236,6 +323,29 @@ fn published_link<'a>(notes: &'a NotesService, owner_id: &str) -> impl Fn(&str) 
             })
             .ok()
             .flatten()
+    }
+}
+
+/// The page's HTML blocks' `shared` state for the bundle (A9), so a public
+/// reader sees it as of this publish. A page without HTML blocks asks
+/// nothing. A failed read publishes without it rather than not at all: the
+/// reader then sees empty `shared` state until the next publish.
+fn shared_state(notes: &NotesService, cloud: &mut Cloud<'_>, page_id: &str) -> Option<publish::SharedState> {
+    let markdown = notes.read(page_id).ok()?.markdown;
+    if publish::html_block_ids(&markdown).is_empty() {
+        return None;
+    }
+    let path = super::page_storage::snapshot_path(page_id).ok()?;
+    match cloud.json(Method::GET, &path, None) {
+        Ok(Ok(answer)) => super::page_storage::snapshot_answer(&answer).ok().flatten(),
+        Ok(Err(refusal)) => {
+            eprintln!("[artifacts] publishing without the blocks' shared state ({} {})", refusal.status, refusal.code);
+            None
+        }
+        Err(error) => {
+            eprintln!("[artifacts] publishing without the blocks' shared state: {error}");
+            None
+        }
     }
 }
 
@@ -254,15 +364,26 @@ pub fn publish(core: &Arc<BridgeCore>, params: &wire::PublishArtifactParams) -> 
 /// [`publish`] for an agent, naming it to Cloud.
 pub fn publish_as(core: &Arc<BridgeCore>, params: &wire::PublishArtifactParams, agent: Option<&crate::artifacts_agent::AgentCall>) -> Result<wire::PublishArtifactResult> {
     let (config, auth) = open(core)?;
+    publish_with(core, &config, &auth, params, agent)
+}
+
+pub(crate) fn publish_with(
+    core: &Arc<BridgeCore>,
+    config: &Config,
+    auth: &dyn super::engine::Auth,
+    params: &wire::PublishArtifactParams,
+    agent: Option<&crate::artifacts_agent::AgentCall>,
+) -> Result<wire::PublishArtifactResult> {
     let notes = core.notes.clone();
     // One writer to the page's room at a time: a pass may be pushing it too.
     let _exclusive = core.sync.exclusive();
-    let mut cloud = session(core, &config, &auth)?;
+    let mut cloud = session(core, config, auth)?;
     cloud.agent = agent_headers(agent);
     let page_id = segment(&params.page_id)?.to_owned();
     let target = page_target(&notes, &mut cloud, &page_id)?;
     let room_seq = push(&notes, &mut cloud, &target, &page_id)?;
-    let bundle = publish::build(&notes, &page_id, &published_link(&notes, &target.owner_id))?;
+    let shared = shared_state(&notes, &mut cloud, &page_id);
+    let bundle = publish::build_with_shared(&notes, &page_id, &published_link(&notes, &target.owner_id), shared.as_ref(), Some(&published_app(core, &page_id)))?;
     let answer = cloud.expect(Method::POST, &format!("/v1/pages/{page_id}/artifact"), Some(json!({})), 0)?;
     let artifact: wire::Artifact = parse(answer.get("artifact"))?;
     remember_artifact(&notes, &page_id, Some(&artifact.id))?;
@@ -326,7 +447,8 @@ pub(crate) fn publish_latest(core: &BridgeCore, config: &Config, auth: &dyn supe
     if let Some(next) = last.map(|last| last + latest_spacing()).filter(|next| *next > now) {
         return Ok(LatestOutcome::RetryAt(next));
     }
-    let bundle = publish::build(&notes, &page_id, &published_link(&notes, &target.owner_id))?;
+    let shared = shared_state(&notes, &mut cloud, &page_id);
+    let bundle = publish::build_with_shared(&notes, &page_id, &published_link(&notes, &target.owner_id), shared.as_ref(), Some(&published_app(core, &page_id)))?;
     if artifact.current_version.as_deref() == Some(bundle.sha256.as_str()) {
         return Ok(LatestOutcome::Skipped("the link is current"));
     }
@@ -391,8 +513,10 @@ fn put_version(
 ) -> Result<wire::PublishArtifactResult> {
     let page_id = artifact.page_id.clone();
     for image in &bundle.images {
-        if !page_sync::upload_image(&mut cloud.session, &page_id, &image.sha256, &image.mime, image.bytes.clone()).map_err(call_error)? {
-            return Err(invalid(NO_IMAGES));
+        match page_sync::upload_image(&mut cloud.session, &page_id, &image.sha256, &image.mime, image.bytes.clone()).map_err(call_error)? {
+            Ok(true) => {}
+            Ok(false) => return Err(invalid(NO_IMAGES)),
+            Err(refusal) => return Err(refused(&refusal, 0)),
         }
     }
     let name = name.map(str::trim).filter(|name| !name.is_empty());
@@ -455,11 +579,19 @@ pub(crate) fn get_with(core: &BridgeCore, config: &Config, auth: &dyn super::eng
 /// configuration errors (unlike `list(Page)` for the Notes UI).
 pub(crate) fn page_artifact(core: &Arc<BridgeCore>, page_id: &str) -> Result<Option<wire::Artifact>> {
     let page_id = segment(page_id)?;
-    let synced: Option<Option<String>> = core.notes.with_db(|db| Ok(db.query_row("SELECT artifact_id FROM page_sync WHERE page_id=?1", params![page_id], |row| row.get(0)).optional()?))?;
-    let Some(known) = synced else { return Ok(None) };
+    // A page that never synced needs no account.
+    if !core.notes.with_db(|db| Ok(db.query_row("SELECT EXISTS(SELECT 1 FROM page_sync WHERE page_id=?1)", params![page_id], |row| row.get::<_, bool>(0))?))? {
+        return Ok(None);
+    }
     let (config, auth) = open(core)?;
-    let mut cloud = session(core, &config, &auth)?;
-    fetch_page_artifact(core, &mut cloud, page_id, known)
+    artifact_of(core, &config, &auth, page_id)
+}
+
+/// The artifact of a page of the person's own, if it has one.
+pub(crate) fn artifact_of(core: &BridgeCore, config: &Config, auth: &dyn super::engine::Auth, page_id: &str) -> Result<Option<wire::Artifact>> {
+    let known: Option<Option<String>> = core.notes.with_db(|db| Ok(db.query_row("SELECT artifact_id FROM page_sync WHERE page_id=?1", params![page_id], |row| row.get(0)).optional()?))?;
+    let Some(known) = known else { return Ok(None) };
+    fetch_page_artifact(core, &mut session(core, config, auth)?, segment(page_id)?, known)
 }
 
 fn fetch_page_artifact(core: &BridgeCore, cloud: &mut Cloud<'_>, page_id: &str, known: Option<String>) -> Result<Option<wire::Artifact>> {
@@ -578,7 +710,7 @@ pub fn restore_version(core: &Arc<BridgeCore>, params: &wire::RestoreArtifactVer
         return Err(invalid("You do not have permission to restore versions of this page."));
     }
     let hash = segment(&params.hash)?.to_owned();
-    let bytes = cloud.session.call(|client, token, device| client.get_bytes(&format!("/v1/artifacts/{}/versions/{hash}", artifact.id), token, device)).map_err(call_error)?;
+    let bytes = cloud.session.call(|client, token, device| client.get_bytes(&format!("/v1/artifacts/{}/versions/{hash}", artifact.id), token, device, crate::notes::publish::MAX_BUNDLE_BYTES)).map_err(call_error)?;
     if format!("{:x}", Sha256::digest(&bytes)) != hash {
         return Err(call_error(CallError::Malformed));
     }
@@ -713,6 +845,40 @@ pub fn reset_link_as(core: &Arc<BridgeCore>, params: &wire::ResetArtifactLinkPar
     Ok(artifact)
 }
 
+/// A link card image may be at most this many bytes (the cloud's own cap).
+pub const OG_IMAGE_MAX_BYTES: usize = 500 * 1024;
+
+/// The PNG a preview image must be, decoded and checked before upload.
+pub(crate) fn og_png(base64_png: &str) -> Result<Vec<u8>> {
+    use base64::Engine;
+    let bytes = base64::engine::general_purpose::STANDARD.decode(base64_png.trim()).map_err(|_| invalid("The preview image is not base64."))?;
+    if !bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        return Err(invalid("The preview image must be a PNG."));
+    }
+    if bytes.len() > OG_IMAGE_MAX_BYTES {
+        return Err(invalid("The preview image is larger than 500 KB."));
+    }
+    Ok(bytes)
+}
+
+/// Set the public link's preview image (A10). Only while the link is on.
+pub fn put_og_image(core: &Arc<BridgeCore>, params: &wire::PutArtifactOgImageParams) -> Result<wire::Artifact> {
+    let bytes = og_png(&params.png)?;
+    let (config, auth) = open(core)?;
+    let mut cloud = session(core, &config, &auth)?;
+    let path = format!("/v1/artifacts/{}/og/{:x}", segment(&params.artifact_id)?, Sha256::digest(&bytes));
+    // The cloud reads the bytes and checks them itself; it ignores the content type.
+    let answer = cloud
+        .session
+        .call(|client, token, device| client.bytes_call(Method::PUT, &path, token, device, &[], bytes.clone()))
+        .map_err(call_error)?
+        .map_err(|refusal| match (refusal.status, refusal.code.as_str()) {
+            (409, "public_link_off") => invalid("Turn the public link on before adding its preview image."),
+            _ => refused(&refusal, 0),
+        })?;
+    parse(answer.get("artifact"))
+}
+
 /// An open email invite stops working.
 pub fn revoke_invite(core: &Arc<BridgeCore>, params: &wire::RevokeArtifactInviteParams) -> Result<wire::Artifact> {
     let (config, auth) = open(core)?;
@@ -764,6 +930,20 @@ pub fn delete(core: &Arc<BridgeCore>, params: &wire::DeleteArtifactParams) -> Re
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_preview_image_must_be_a_png_of_at_most_500_kb() {
+        use base64::Engine;
+        let encode = |bytes: &[u8]| base64::engine::general_purpose::STANDARD.encode(bytes);
+        let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+        png.extend([0u8; 16]);
+        assert_eq!(super::og_png(&encode(&png)).unwrap(), png);
+        assert!(super::og_png("not base64!").unwrap_err().to_string().contains("base64"));
+        assert!(super::og_png(&encode(b"<svg onload=alert(1)>")).unwrap_err().to_string().contains("PNG"));
+        let mut big = b"\x89PNG\r\n\x1a\n".to_vec();
+        big.resize(super::OG_IMAGE_MAX_BYTES + 1, 0);
+        assert!(super::og_png(&encode(&big)).unwrap_err().to_string().contains("500 KB"));
+    }
+
     use super::*;
 
     #[test]
@@ -799,6 +979,31 @@ mod tests {
     }
 
     #[test]
+    fn quota_and_rate_limit_refusals_read_plainly() {
+        let full = Refusal::from_body(
+            402,
+            None,
+            Some(json!({"error": "quota_exceeded", "resource": "total_bytes", "limit": 100, "used": 90, "message": "ignored"})),
+        );
+        assert!(matches!(
+            refused(&full, 0),
+            ArtifactError::QuotaExceeded { resource: wire::ArtifactQuotaResource::TotalBytes, limit: 100, used: 90 }
+        ));
+        let pending = Refusal::from_body(429, None, Some(json!({"error": "quota_exceeded", "resource": "pending_uploads", "limit": 50, "used": 50})));
+        assert!(matches!(refused(&pending, 0), ArtifactError::QuotaExceeded { resource: wire::ArtifactQuotaResource::PendingUploads, .. }));
+        let odd = Refusal::from_body(402, None, Some(json!({"error": "quota_exceeded", "resource": "<b>bad</b>", "limit": 1, "used": 1})));
+        assert_eq!(odd.quota, None);
+        assert!(refused(&odd, 0).to_string().contains("Storage for shared pages is full"));
+        let burst = Refusal { retry_after: Some(std::time::Duration::from_secs(60)), ..Refusal::new(429, "rate_limited") };
+        assert!(refused(&burst, 0).to_string().contains("Wait a minute"));
+        assert!(refused(&Refusal::new(429, "rate_limited"), 0).to_string().contains("last hour"));
+        // No Retry-After header (a proxy dropped it): the body's retry_after_s still marks a short window.
+        let bodied = Refusal::from_body(429, None, Some(json!({"error": "rate_limited", "retry_after_s": 60})));
+        assert_eq!(bodied.retry_after, Some(std::time::Duration::from_secs(60)));
+        assert!(refused(&bodied, 0).to_string().contains("Wait a minute"));
+    }
+
+    #[test]
     fn a_share_is_one_body_naming_only_what_it_changes() {
         let mut params = wire::ShareArtifactParams { artifact_id: "art_x".into(), ..Default::default() };
         assert_eq!(share_body(&params), json!({}));
@@ -828,6 +1033,16 @@ mod tests {
                 "public_link_role": "viewer",
             })
         );
+    }
+
+    #[test]
+    fn quota_refusals_reject_empty_resource_and_separate_429_fallbacks() {
+        let empty = Refusal::from_body(402, None, Some(json!({"error": "quota_exceeded", "resource": "", "limit": 1, "used": 1})));
+        assert_eq!(empty.quota, None);
+        let odd_pending = Refusal::from_body(429, None, Some(json!({"error": "quota_exceeded", "resource": "future_limit", "limit": 1, "used": 1})));
+        assert!(refused(&odd_pending, 0).to_string().contains("Too many images are still uploading"));
+        let rate_limited = Refusal::from_body(429, None, Some(json!({"error": "rate_limited"})));
+        assert!(refused(&rate_limited, 0).to_string().contains("Too many invites or requests"));
     }
 
     #[test]

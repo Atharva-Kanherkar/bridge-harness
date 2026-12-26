@@ -3,6 +3,7 @@ import { act, createRef } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Editor } from "@tiptap/core";
+import { bridgeApi } from "../../../api";
 import { resetMockNotes } from "../../../notesMock";
 import { NoteEditor, HAND_OVER_MS, type NoteEditorHandle, type NoteEditorProps } from "./NoteEditor";
 import { imageWidthOf } from "./views";
@@ -512,6 +513,74 @@ describe("rich fences", () => {
     await act(async () => { editor().chain().focus().setTextSelection(at + 2).run(); });
     await settle();
   };
+
+  it("shows a color theme, to look at and to put on, and keeps its text", async () => {
+    const text = 'Night\n\n```bridge-theme\n{"version":1,"name":"Night","appearance":"dark","colors":{"canvas":"#101418","text":"#f0f0f0"}}\n```\n';
+    const { onChange } = await mount(text);
+    for (let tries = 0; tries < 50 && !host.querySelector("[data-theme-half]"); tries += 1) await settle(20);
+    expect(host.querySelector("[data-theme-block] section")?.getAttribute("aria-label")).toBe("Theme Night");
+    expect([...host.querySelectorAll("[data-theme-block] button")].map(button => button.textContent)).toEqual(["Add and use"]);
+    expect([source().hidden, figure()]).toEqual([true, null]);
+    await enterFence();
+    expect([source().hidden, host.querySelector("[data-theme-block]")]).toEqual([false, null]);
+    await typeAfter("Night", "!");
+    await commit();
+    expect(onChange.mock.calls.at(-1)?.[0]).toBe(text.replace("Night", "Night!"));
+  });
+
+  it("runs an HTML fence with its block id only when the page allows it, and keeps the fence text", async () => {
+    const text = "Intro\n\n```html id=calc\n<button>+1</button>\n```\n\n```html\n<i></i>\n```\n";
+    const { onChange, props, rerender } = await mount(text);
+    expect(host.querySelector("[data-interactive-block]")).toBeNull();
+    expect(host.querySelector("[data-rich-fence] iframe")?.getAttribute("sandbox")).toBe("");
+    const consent = vi.fn(() => null);
+    await rerender({ pages: { ...props.pages, interactiveBlocks: { pageId: "pg_1", consent } } });
+    const blocks = [...host.querySelectorAll("[data-interactive-block]")].map(node => node.getAttribute("data-interactive-block"));
+    expect(blocks).toEqual(["calc", "html-2"]);
+    expect(host.querySelector("[data-interactive-block=calc] iframe")?.getAttribute("sandbox")).toBe("allow-scripts");
+    expect(consent).toHaveBeenCalledWith("calc");
+    await typeAfter("Intro", "!");
+    await commit();
+    expect(onChange.mock.calls.at(-1)?.[0]).toBe(text.replace("Intro", "Intro!"));
+  });
+
+  it("gives a running HTML fence the page's own images (A15)", async () => {
+    const read = vi.spyOn(bridgeApi, "readNoteAsset").mockResolvedValue({ path: "assets/0123456789abcdef.png", mime: "image/png", data: "AAAA" });
+    const { props, rerender } = await mount("```html id=calc\n<img src=\"assets/0123456789abcdef.png\">\n```\n");
+    await rerender({ pages: { ...props.pages, interactiveBlocks: { pageId: "pg_1", consent: () => null } } });
+    const frame = host.querySelector<HTMLIFrameElement>("[data-interactive-block=calc] iframe")!;
+    const post = vi.spyOn(frame.contentWindow!, "postMessage").mockImplementation(() => undefined);
+    act(() => { window.dispatchEvent(new MessageEvent("message", { data: { type: "bridge-frame-ready", v: 1 }, source: frame.contentWindow, origin: "null" })); });
+    await vi.waitFor(() => expect(post).toHaveBeenCalledTimes(1));
+    expect((post.mock.calls[0]![0] as { html: string }).html).toContain('<img src="data:image/png;base64,AAAA">');
+    expect(read).toHaveBeenCalledWith("assets/0123456789abcdef.png");
+  });
+
+  it("opens an outside copy's blocks paused, and holds a placeholder while that is worked out (A15)", async () => {
+    const text = "Intro\n\n```html id=calc\n<button>+1</button>\n```\n";
+    const { props, rerender } = await mount(text);
+    await rerender({ pages: { ...props.pages, interactiveBlocks: { pageId: "pg_1", consent: () => null, outside: null } } });
+    expect(host.querySelector("[data-block-waiting]")).not.toBeNull();
+    expect(host.querySelector("[data-interactive-block]")).toBeNull();
+    await rerender({ pages: { ...props.pages, interactiveBlocks: { pageId: "pg_1", consent: () => null, outside: true } } });
+    expect(host.querySelector("[data-interactive-block=calc]")?.getAttribute("data-paused")).toBe("outside");
+    expect(host.querySelector("[data-interactive-block=calc] iframe")).toBeNull();
+  });
+
+  it("draws a page that is only one HTML block in page mode, and a mixed page inline (A15)", async () => {
+    const blocks = { interactiveBlocks: { pageId: "pg_1", consent: () => null } };
+    const only = await mount("```html\n<p>dashboard</p>\n```\n");
+    await only.rerender({ pages: { ...only.props.pages, ...blocks } });
+    expect(host.querySelector("[data-page-mode] [data-interactive-block]")?.hasAttribute("data-fill")).toBe(true);
+    const frame = host.querySelector("[data-interactive-block] iframe");
+    await act(async () => { editor().chain().insertContentAt(0, { type: "paragraph", content: [{ type: "text", text: "Intro" }] }).run(); });
+    await settle();
+    expect(host.querySelector("[data-page-mode]")).toBeNull();
+    expect(host.querySelector("[data-interactive-block]")?.hasAttribute("data-fill")).toBe(false);
+    // Typing around it does not restart it.
+    expect(frame).not.toBeNull();
+    expect(host.querySelector("[data-interactive-block] iframe")).toBe(frame);
+  });
 
   it("round-trips a mermaid fence unchanged", async () => {
     const text = "Intro\n\n```mermaid\ngraph TD; A-->B\n```\n";

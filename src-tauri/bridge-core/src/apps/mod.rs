@@ -25,6 +25,8 @@ pub mod router;
 pub mod runtimes;
 pub mod write;
 pub mod open;
+pub mod published;
+pub mod artifact_open;
 pub mod registry;
 
 use rusqlite::Connection;
@@ -36,18 +38,30 @@ pub use builtin::{builtin, builtins, BadgeSource, BuiltinApp};
 
 /// `bridge` server tools that belong to Bridge itself, not to an app. They
 /// cannot be turned off. `(name, asks_first)`.
-pub const CORE_TOOLS: [(&str, bool); 10] = [
+pub const CORE_TOOLS: [(&str, bool); 22] = [
     ("apps_draft", false),
     ("apps_open", false),
     ("html_preview", false),
     ("html_render", false),
     ("settings_read", false),
     ("settings_change", false),
+    ("themes_read", false),
+    ("themes_draft", false),
     ("notify_user", true),
     // Reads of the person's other chats, for top-level chats only.
     ("chats_search", false),
     ("chats_read", false),
     ("chats_history", false),
+    ("device_list", false),
+    ("device_screenshot", false),
+    ("device_ui", false),
+    ("device_logs", false),
+    ("device_open", true),
+    ("device_touch", true),
+    ("device_type", true),
+    ("device_press", true),
+    ("device_app", true),
+    ("device_shut_down", true),
 ];
 
 /// The app an attention kind's badge belongs to. Every current kind is about

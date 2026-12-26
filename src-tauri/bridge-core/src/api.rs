@@ -863,6 +863,9 @@ pub fn github_pr(core: &Arc<BridgeCore>, workspace_id: &str, number: u64) -> Res
 
 pub fn github_checks(core: &Arc<BridgeCore>, workspace_id: &str, number: u64) -> Result<wire::GithubChecksResult, BridgeError> {
     let path = locked_workspace_path(core, workspace_id)?;
+    // The pane asks every few seconds: one batched request warms the cache,
+    // where `gh pr checks` alone sends three.
+    core.github_surface.batch_pull_requests(&[(path.clone().into(), number)]);
     let checks = github_wire(core.github_surface.pr_checks(Path::new(&path), number).map_err(github_error)?)?;
     Ok(wire::GithubChecksResult { checks })
 }
@@ -1008,6 +1011,11 @@ fn personal_entries(db: &rusqlite::Connection) -> Result<(Vec<wire::PersonalAppE
 /// The person opens one of their apps from the Store or the launcher.
 pub fn open_personal_app_surface(core: &Arc<BridgeCore>, params: &wire::OpenPersonalAppSurfaceParams) -> Result<wire::PersonalAppSurfaceOpen, BridgeError> {
     crate::apps::open::open_surface(core, &params.app_id)
+}
+
+/// The person's own app in one block of their page (A9).
+pub fn open_page_app_block(core: &Arc<BridgeCore>, params: &wire::OpenPageAppBlockParams) -> Result<wire::PersonalAppSurfaceOpen, BridgeError> {
+    crate::apps::open::open_page_block(core, params)
 }
 
 /// The app's pane closed: its open and any write waiting on it go.
@@ -1222,7 +1230,15 @@ pub fn list_trails(core: &Arc<BridgeCore>, include_archived: bool) -> Result<wir
         .map(|row| crate::trails::timeline::summary(&db, &notes, row))
         .collect::<Result<Vec<_>, _>>()?;
     crate::trails::timeline::sort_summaries(&mut trails);
-    Ok(wire::ListTrailsResult { trails })
+    let suggestions = if crate::trails::grouping::setting(&db)?.enabled {
+        crate::trails::grouping::suggestions(&db)?
+            .into_iter()
+            .map(|asked| wire::TrailSuggestion { session_id: asked.session_id, trail_id: asked.trail_id, with_session_id: asked.with_session_id, title: asked.title })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    Ok(wire::ListTrailsResult { trails, suggestions })
 }
 
 /// One trail's page. `refresh` re-reads its pull requests from GitHub first
@@ -1382,6 +1398,57 @@ pub fn remove_trail_member(core: &Arc<BridgeCore>, trail_id: &str, member: &wire
     }
     trails_changed(core, trail_id);
     Ok(wire::RemoveTrailMemberResult { trail: trail_summary(core, trail_id)? })
+}
+
+/// Whether the sidebar's trails make themselves, and what turning that on
+/// would make of the chats there are.
+pub fn get_trail_grouping(core: &Arc<BridgeCore>, preview: bool) -> Result<wire::GetTrailGroupingResult, BridgeError> {
+    use crate::trails::grouping;
+    core.with_read(|db| {
+        let enabled = grouping::setting(db)?.enabled;
+        let preview = if preview && !enabled {
+            let plan = grouping::prepare(db, &mut grouping::Subjects::default(), chrono::Utc::now())?;
+            let chats: usize = plan.forms.iter().map(Vec::len).sum();
+            Some(wire::TrailGroupingPreview { chats: chats as u32, trails: plan.forms.len() as u32 })
+        } else {
+            None
+        };
+        Ok(wire::GetTrailGroupingResult { enabled, preview })
+    })
+}
+
+/// Turn it on or off. On groups what links already tie together before it
+/// returns, so the sidebar has something to show; the rest follows.
+pub fn set_trail_grouping(core: &Arc<BridgeCore>, enabled: bool) -> Result<wire::SetTrailGroupingResult, BridgeError> {
+    use crate::trails::{grouping, live};
+    grouping::set_enabled(&lock_db(core), enabled, &trail_now())?;
+    if enabled {
+        live::group_and_publish(core, &mut grouping::Subjects::default())?;
+    }
+    // Wakes the trail loop, which reads the chats no link explains.
+    core.events.publish(CoreEvent::StateChanged);
+    Ok(wire::SetTrailGroupingResult { enabled })
+}
+
+/// Answer "is this chat part of that?".
+pub fn answer_trail_suggestion(core: &Arc<BridgeCore>, session_id: &str, accept: bool) -> Result<wire::AnswerTrailSuggestionResult, BridgeError> {
+    let trail = crate::trails::grouping::answer(&lock_db(core), session_id, accept, &trail_now())?;
+    match &trail {
+        Some(trail) => {
+            crate::trails::live::sweep_and_publish(core, false);
+            trails_changed(core, trail);
+        }
+        None => core.events.publish(CoreEvent::TrailsChanged(wire::TrailsChanged { trail_id: None, added: Vec::new() })),
+    }
+    Ok(wire::AnswerTrailSuggestionResult { trail: trail.map(|trail| trail_summary(core, &trail)).transpose()? })
+}
+
+/// Take a trail apart. Its chats stay as they are and are not grouped with
+/// each other again.
+pub fn dissolve_trail(core: &Arc<BridgeCore>, trail_id: &str) -> Result<wire::DissolveTrailResult, BridgeError> {
+    let chats = crate::trails::grouping::dissolve(&lock_db(core), trail_id, &trail_now())?;
+    trails_changed(core, trail_id);
+    Ok(wire::DissolveTrailResult { chats: chats as u32 })
 }
 
 pub fn preview_trail_brief(core: &Arc<BridgeCore>, trail_id: &str) -> Result<wire::PreviewTrailBriefResult, BridgeError> {
@@ -1574,6 +1641,7 @@ pub fn github_review(
             number,
             harnesses: Some(vec![harness.to_owned()]),
             trigger: None,
+            fresh: None,
         },
     )?;
     let with = job.harnesses.join(" and ");
@@ -1677,6 +1745,26 @@ pub fn bench_result(core: &Arc<BridgeCore>, params: &wire::BenchResultParams) ->
 
 pub fn list_bench_runs(core: &Arc<BridgeCore>, params: &wire::ListBenchRunsParams) -> Result<wire::BenchRunList, BridgeError> {
     crate::bench::runner::runs(core, params)
+}
+
+// ── devices ──────────────────────────────────────────────────────────────────
+
+pub fn list_devices(core: &BridgeCore) -> Result<wire::DeviceList, BridgeError> {
+    match core.devices.list() {
+        Ok(devices) => Ok(wire::DeviceList { devices: devices.into_iter().map(Into::into).collect(), sdk_missing: None }),
+        Err(error) if error.code == crate::devices::DeviceErrorCode::SdkMissing => Ok(wire::DeviceList { devices: Vec::new(), sdk_missing: Some(error.message) }),
+        Err(error) => Err(error.into()),
+    }
+}
+
+pub fn open_device(core: &BridgeCore, params: &wire::OpenDeviceParams) -> Result<wire::DeviceStream, BridgeError> {
+    let open = core.devices.open(&params.device)?;
+    Ok(wire::DeviceStream { device: open.serial, stream_url: open.stream_url })
+}
+
+pub fn shut_down_device(core: &BridgeCore, params: &wire::ShutDownDeviceParams) -> Result<wire::DeviceShutDown, BridgeError> {
+    core.devices.shut_down(&params.device)?;
+    Ok(wire::DeviceShutDown { device: params.device.clone() })
 }
 
 fn is_cursor_bugbot(harness: &str) -> bool {
@@ -1970,6 +2058,13 @@ pub fn read_workspace_file(
     workspace_files::read_file(Path::new(&root), path)
 }
 
+/// A file the person picked, as an image attachment if it is an image.
+pub fn read_image_file(path: &str) -> Result<wire::ReadImageFileResult, BridgeError> {
+    let image = workspace_files::read_image(Path::new(path))?
+        .map(|(media_type, base64_data)| wire::TurnImage { media_type, base64_data });
+    Ok(wire::ReadImageFileResult { image })
+}
+
 fn with_workspace_lock<T>(
     core: &BridgeCore,
     workspace_id: &str,
@@ -2162,6 +2257,40 @@ pub fn workspace_changes(
     core.workspace_path(workspace_id)?;
     let path = locked_workspace_path(core, workspace_id)?;
     git::workspace_changeset(Path::new(&path))
+}
+
+/// The checkout's branch, its changes by area (staged, unstaged, untracked,
+/// committed on the branch), the compare with the default branch, and its
+/// ignored paths: what the Files tree and the Changes pane draw. Resolves the
+/// path under the lock, then runs Git outside it.
+pub fn workspace_source_control(
+    core: &Arc<BridgeCore>,
+    workspace_id: &str,
+) -> Result<crate::source_control::WorkspaceSourceControl, BridgeError> {
+    core.workspace_path(workspace_id)?;
+    let path = locked_workspace_path(core, workspace_id)?;
+    crate::source_control::source_control(Path::new(&path))
+}
+
+/// One file's diff in one area, for the Changes row that was opened.
+pub fn workspace_file_diff(
+    core: &Arc<BridgeCore>,
+    workspace_id: &str,
+    path: &str,
+    previous_path: Option<&str>,
+    area: bridge_protocol::messages::SourceControlArea,
+) -> Result<crate::source_control::SourceControlFileDiff, BridgeError> {
+    use crate::source_control::SourceControlArea as Area;
+    use bridge_protocol::messages::SourceControlArea as Wire;
+    let area = match area {
+        Wire::Staged => Area::Staged,
+        Wire::Unstaged => Area::Unstaged,
+        Wire::Untracked => Area::Untracked,
+        Wire::Committed => Area::Committed,
+    };
+    core.workspace_path(workspace_id)?;
+    let root = locked_workspace_path(core, workspace_id)?;
+    crate::source_control::file_diff(Path::new(&root), path, previous_path, area)
 }
 
 /// What one chat's own turns changed, rather than everything uncommitted in
@@ -3259,6 +3388,8 @@ pub fn list_archived_projects(
 #[serde(rename_all = "camelCase")]
 pub struct ForestDigest {
     pub digest: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub history_digest: Option<String>,
 }
 
 pub use bridge_protocol::messages::{
@@ -3271,8 +3402,10 @@ pub fn get_session_forest_digest(
     core: &Arc<BridgeCore>,
     session_id: &str,
 ) -> Result<ForestDigest, BridgeError> {
+    let parts = core.session_forest_digest_parts(session_id)?;
     Ok(ForestDigest {
-        digest: core.session_forest_digest(session_id)?,
+        digest: parts.digest,
+        history_digest: Some(parts.history_digest),
     })
 }
 
@@ -3333,6 +3466,20 @@ pub fn get_earlier_entries(
     limit: Option<u32>,
 ) -> Result<crate::model::EarlierSessionEntries, BridgeError> {
     core.earlier_session_entries(session_id, before_entry_id, limit)
+}
+
+/// One page of a chat's history and nothing else: the newest whole turns
+/// without `cursor`, the turns just older than a previous page with one. Runs
+/// no Git and reads no workspace rows, so a chat's first page never waits on
+/// a large repository. `sessions/get_session_forest` still carries the rest.
+pub fn get_session_history(
+    core: &Arc<BridgeCore>,
+    session_id: &str,
+    cursor: Option<&str>,
+    max_entries: Option<u32>,
+    max_bytes: Option<u32>,
+) -> Result<crate::model::SessionHistoryPage, BridgeError> {
+    core.session_history(session_id, cursor, max_entries, max_bytes)
 }
 
 /// Replay durable session events after a cursor — the recovery half of the
@@ -3520,12 +3667,20 @@ pub fn approve_auto_plan(
     core: &Arc<BridgeCore>,
     session_id: &str,
     plan_id: &str,
+    sandbox: Option<wire::AutoSandboxSetup>,
 ) -> Result<wire::AutoRunActionResult, BridgeError> {
-    let (session, proposal) = crate::auto_run::approve_with_events(core, session_id, plan_id)?;
+    let (session, proposal) = match sandbox {
+        Some(setup) => crate::auto::sandbox_run::approve(core, session_id, plan_id, setup)?,
+        None => crate::auto_run::approve_with_events(core, session_id, plan_id)?,
+    };
     Ok(wire::AutoRunActionResult {
         session: protocol_wire(session)?,
         proposal,
     })
+}
+
+pub fn get_auto_sandbox(core: &Arc<BridgeCore>, session_id: &str, plan_id: &str) -> Result<wire::AutoSandboxOffer, BridgeError> {
+    crate::auto::sandbox_run::offer(core, session_id, plan_id)
 }
 
 pub fn revise_auto_plan(
@@ -3624,7 +3779,7 @@ pub fn update_chat_selection(
     // Exclusive for the whole plan -> teardown -> commit window: a concurrent
     // start would otherwise slip in after teardown and be orphaned by the
     // commit clearing its process and turn state.
-    let _lifecycle = core.claim_session_lifecycle(session_id, "model switch")?;
+    let _lifecycle = core.claim_session_lifecycle_after_warmup(session_id, "model switch")?;
     crate::chat_defaults::validate_model_switch(&core.db.lock().unwrap(), &core.adapter_registry, session_id, &store::harness_name(harness))?;
     let account = account.map_or(crate::sessions::AccountRequest::Keep, crate::sessions::AccountRequest::Choose);
     let change = core.plan_chat_selection_change(session_id, harness, model, account)?;
@@ -3855,15 +4010,29 @@ pub fn voice_stop(core: &Arc<BridgeCore>, params: wire::VoiceStopParams) -> Resu
 pub fn voice_cancel(core: &Arc<BridgeCore>, params: wire::VoiceCancelParams) -> Result<(), BridgeError> { crate::voice::cancel(core, params) }
 
 pub fn voice_local_status(core: &Arc<BridgeCore>) -> Result<wire::VoiceLocalStatusResult, BridgeError> {
-    Ok(core.voice.local_install.status())
+    let cfg = core.voice.config.get();
+    Ok(core.voice.local_install.status(&cfg.local_model_id))
 }
 
 pub fn voice_local_setup(core: &Arc<BridgeCore>, params: wire::VoiceLocalSetupParams) -> Result<wire::VoiceLocalStatusResult, BridgeError> {
     if !params.confirm_download {
         return Err(BridgeError::Invalid("Local dictation setup requires explicit download confirmation".into()));
     }
-    let _admission = core.voice.admission.lock().unwrap();
-    core.voice.local_install.start(&core.voice.local)
+    let _admission = core.voice.admission.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let cfg = core.voice.config.get();
+    let active_model_id = cfg.local_model_id.clone();
+    let model_id = params.model_id.unwrap_or_else(|| active_model_id.clone());
+    let weak_core = Arc::downgrade(core);
+    let on_ready: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+        if let Some(core) = weak_core.upgrade() {
+            core.voice.refresh_local_provider();
+        }
+    });
+    core.voice.local_install.start_setup(
+        &model_id,
+        &active_model_id,
+        on_ready,
+    )
 }
 
 pub fn voice_local_remove(core: &Arc<BridgeCore>, params: wire::VoiceLocalRemoveParams) -> Result<wire::VoiceLocalStatusResult, BridgeError> {
@@ -3871,8 +4040,49 @@ pub fn voice_local_remove(core: &Arc<BridgeCore>, params: wire::VoiceLocalRemove
         return Err(BridgeError::Invalid("Local dictation removal requires explicit confirmation".into()));
     }
     // Serialize the busy check and file removal with admitting a new take.
-    let _admission = core.voice.admission.lock().unwrap();
-    core.voice.local_install.remove(&core.voice.local)
+    let _admission = core.voice.admission.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let cfg = core.voice.config.get();
+    core.voice.local_install.remove(
+        params.model_id.as_deref(),
+        &cfg.local_model_id,
+        &core.voice.local,
+    )
+}
+
+pub fn voice_local_prewarm(core: &Arc<BridgeCore>) -> Result<(), BridgeError> {
+    if core.voice.config.get().provider == wire::VoiceProviderId::Local {
+        core.voice.local.prewarm();
+    }
+    Ok(())
+}
+
+pub fn voice_config_get(core: &Arc<BridgeCore>) -> Result<wire::VoiceConfigResult, BridgeError> {
+    Ok(crate::voice::build_config_result(core))
+}
+
+pub fn voice_config_update(
+    core: &Arc<BridgeCore>,
+    params: wire::VoiceConfigSetParams,
+) -> Result<wire::VoiceConfigResult, BridgeError> {
+    let _admission = core.voice.admission.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if core.voice.local.is_busy() || core.voice.cloud.is_busy() {
+        return Err(BridgeError::Invalid(
+            "Finish or cancel active dictation before changing voice settings".into(),
+        ));
+    }
+    core.voice.config.update(params)?;
+    core.voice.refresh_local_provider();
+    Ok(crate::voice::build_config_result(core))
+}
+
+pub fn voice_cloud_key_set(
+    core: &Arc<BridgeCore>,
+    params: wire::VoiceCloudKeySetParams,
+) -> Result<wire::VoiceConfigResult, BridgeError> {
+    core.voice
+        .config
+        .set_cloud_api_key(params.provider, params.api_key.as_deref())?;
+    Ok(crate::voice::build_config_result(core))
 }
 
 /// Submit user input and let Bridge decide what to do with it: start a turn,
@@ -3902,6 +4112,14 @@ pub fn submit_input_with_preference(
     attachments: Vec<wire::TurnImage>, preference: Option<wire::ActiveTurnInput>,
 ) -> Result<wire::SubmitInputResult, BridgeError> {
     live_turn::submit_input_with_preference(core, session_id, text, attachments, preference)
+}
+
+/// The same with other apps' windows attached (Appshots).
+pub fn submit_input_with_windows(
+    core: &Arc<BridgeCore>, session_id: String, text: String,
+    attachments: Vec<wire::TurnImage>, windows: Vec<wire::TurnWindow>, preference: Option<wire::ActiveTurnInput>,
+) -> Result<wire::SubmitInputResult, BridgeError> {
+    live_turn::submit_input_with_windows(core, session_id, text, attachments, windows, preference)
 }
 
 /// Resolve and dispatch a leading `#agent` directive without starting or
@@ -4381,6 +4599,40 @@ pub fn restore_memory_record(
     Ok(record)
 }
 
+/// The projects a memory can be about, with how many each holds.
+pub fn list_memory_projects(core: &Arc<BridgeCore>) -> Result<wire::ListMemoryProjectsResult, BridgeError> {
+    core.with_read(crate::knowledge::list_projects)
+}
+
+/// Move a memory between About you and a project. Both shelves changed, so
+/// both are announced.
+pub fn move_memory_record(
+    core: &Arc<BridgeCore>,
+    record_id: &str,
+    scope_key: &str,
+) -> Result<wire::MemoryRecord, BridgeError> {
+    let (from, record) = {
+        let db = lock_db(core);
+        let from = memory_ledger::load_record(&db, record_id.trim())?.map(|record| record.scope_key);
+        (from, crate::knowledge::move_record(&db, record_id, scope_key)?)
+    };
+    for scope_key in from.into_iter().chain([record.scope_key.clone()]) {
+        core.events.publish(CoreEvent::MemoryChanged { scope_key });
+    }
+    crate::cloud_sync::notify_local_change(core);
+    Ok(record)
+}
+
+/// Read one chat for memory and taste now. Answers as the reading starts.
+/// `rest_of` names a finished reading to go on from.
+pub fn learn_from_chat(core: &Arc<BridgeCore>, session_id: &str, rest_of: Option<&str>) -> Result<wire::ChatLearning, BridgeError> {
+    crate::memory_learn::start(core, session_id.trim(), rest_of.map(str::trim))
+}
+
+pub fn get_chat_learning(core: &Arc<BridgeCore>, run_id: &str) -> Result<wire::ChatLearning, BridgeError> {
+    core.with_read(|db| crate::memory_learn::learning(db, run_id.trim()))
+}
+
 pub fn get_memory_model(core: &Arc<BridgeCore>) -> Result<wire::MemoryModelSettings, BridgeError> {
     let db = lock_db(core);
     crate::memory_model::resolve(&db, &core.adapter_registry)
@@ -4590,6 +4842,18 @@ pub fn clean_up(
 
 pub fn get_topics(core: &Arc<BridgeCore>) -> Result<wire::MemoryTopics, BridgeError> {
     crate::memory_topics::wire(&lock_db(core))
+}
+
+pub fn get_memory_sources(core: &Arc<BridgeCore>) -> Result<wire::MemorySources, BridgeError> {
+    crate::memory_story::sources(&lock_db(core))
+}
+
+pub fn get_memory_story(core: &Arc<BridgeCore>, record_id: &str) -> Result<wire::MemoryStory, BridgeError> {
+    crate::memory_story::story(&lock_db(core), record_id)
+}
+
+pub fn get_new_chat_memories(core: &Arc<BridgeCore>) -> Result<wire::NewChatMemories, BridgeError> {
+    crate::memory_story::new_chat(&lock_db(core))
 }
 
 /// The scope as it stood at one instant. History is a read, never a rewrite:
@@ -6103,6 +6367,16 @@ fn apply_provider_login_account(
     }
 }
 
+/// Codex's normal sign-in ends with the browser calling back to localhost. On
+/// a remote machine that is a different localhost, so it uses the one-time
+/// code instead.
+fn codex_login_args(topology: crate::credential_policy::ExecutionTopology) -> &'static [&'static str] {
+    match topology {
+        crate::credential_policy::ExecutionTopology::RemoteRunner => &["login", "--device-auth"],
+        _ => &["login"],
+    }
+}
+
 /// The vendor's own documented login entry point for `provider`. Bridge only
 /// launches the process — any browser handoff is started by the vendor
 /// command itself, and Bridge never reads, stores, or logs the credential it
@@ -6122,7 +6396,7 @@ fn provider_login_command(core: &Arc<BridgeCore>, provider: &str, method: Option
             let binary = crate::codex_adapter::resolve_runtime()
                 .ok_or_else(|| BridgeError::Invalid("Codex binary is not installed".into()))?;
             let mut command = CommandBuilder::new(binary);
-            command.args(["login"]);
+            command.args(codex_login_args(crate::credential_policy::active().topology));
             Ok(command)
         }
         // The adapter's own resolution rather than a bare binary::resolve: it
@@ -6405,6 +6679,14 @@ mod provider_login_tests {
         assert!(prepare_login_account("grok", &account("x", "~/.x", ""), &homes).is_err());
     }
 
+    #[test]
+    fn codex_signs_in_with_a_code_on_a_remote_machine() {
+        use crate::credential_policy::ExecutionTopology;
+        assert_eq!(codex_login_args(ExecutionTopology::RemoteRunner), ["login", "--device-auth"]);
+        assert_eq!(codex_login_args(ExecutionTopology::LocalDaemon), ["login"]);
+        assert_eq!(codex_login_args(ExecutionTopology::Embedded), ["login"]);
+    }
+
     /// Fuzz the ids a renderer can send: no two distinct (provider, account)
     /// pairs share a sign-in terminal, and none collides with a default login.
     #[test]
@@ -6478,7 +6760,16 @@ pub fn list_slash_commands(
         })
         .transpose()?
         .unwrap_or((None, None));
-    let catalog = slash::list_commands_for_project(&available_adapter_ids(core), project.as_deref());
+    let advertised = session_harness
+        .as_deref()
+        .map(|harness| slash::advertised_commands(&core.db.lock().unwrap(), session_id, harness))
+        .unwrap_or_default();
+    let catalog = slash::list_commands_for_session(
+        &available_adapter_ids(core),
+        project.as_deref(),
+        session_harness.as_deref(),
+        &advertised,
+    );
     Ok(filter_catalog_for_session_harness(catalog, session_harness.as_deref()))
 }
 
@@ -6544,7 +6835,8 @@ pub fn resolve_slash_command(
         listed.insert(session_harness.clone());
     }
     let project = cwd.as_deref().map(Path::new);
-    let catalog = slash::list_commands_for_project(&listed, project);
+    let advertised = slash::advertised_commands(&core.db.lock().unwrap(), Some(session_id), &session_harness);
+    let catalog = slash::list_commands_for_session(&listed, project, Some(&session_harness), &advertised);
     let matches: Vec<_> = catalog
         .iter()
         .filter(|command| command.name.eq_ignore_ascii_case(name))
@@ -7324,6 +7616,17 @@ pub fn usage_run_org_insight(
     crate::org_insights::run(core, params)
 }
 
+/// A team playbook drafted by an agent (#1440): the target's context from
+/// Bridge Cloud, a rule from one or two tool-less hidden turns, checked and
+/// posted as a candidate for an admin to review. Blocking like
+/// [`usage_run_org_insight`].
+pub fn usage_draft_org_playbook(
+    core: &Arc<BridgeCore>,
+    params: &wire::DraftOrgPlaybookParams,
+) -> Result<wire::UsageDraftOrgPlaybookResult, BridgeError> {
+    crate::org_playbooks::run(core, params)
+}
+
 /// The org insights the signed-in person may read, newest period first.
 pub fn usage_list_org_insights(
     core: &Arc<BridgeCore>,
@@ -7840,7 +8143,7 @@ pub fn unarchive_chat(core: &Arc<BridgeCore>, session_id: &str) -> Result<(), Br
         }
         tx.commit()?;
     }
-    core.events.publish(CoreEvent::StateChanged);
+    core.events.publish(CoreEvent::StateChangedScoped(crate::events::StateChangeScope::Sessions));
     Ok(())
 }
 
@@ -7849,7 +8152,7 @@ pub fn archive_chat(
     session_id: &str,
 ) -> Result<worktree_registry::ArchiveChatResult, BridgeError> {
     let result = archive_chat_quietly(core, session_id, None)?;
-    core.events.publish(CoreEvent::StateChanged);
+    core.events.publish(CoreEvent::StateChangedScoped(crate::events::StateChangeScope::Sessions));
     Ok(result)
 }
 
@@ -7864,6 +8167,7 @@ pub(crate) fn archive_chat_quietly(
 ) -> Result<worktree_registry::ArchiveChatResult, BridgeError> {
     // An incognito chat is not put away: it ends, and Bridge erases it.
     if crate::incognito::end(core, session_id)? {
+        crate::org_changes::expire_for_session(session_id);
         return Ok(worktree_registry::ArchiveChatResult { archived: true, bytes_freed: 0, worktree_detail: None });
     }
     put_chat_away(core, session_id, project)
@@ -7893,7 +8197,7 @@ fn put_chat_away(
         ids
     };
     let _claims = family.iter()
-        .map(|id| core.claim_session_lifecycle(id, "archive chat"))
+        .map(|id| core.claim_session_lifecycle_after_warmup(id, "archive chat"))
         .collect::<Result<Vec<_>, _>>()?;
     {
         let db = core.db.lock().unwrap();
@@ -7955,6 +8259,18 @@ fn put_chat_away(
             )?;
         }
         tx.commit()?;
+    }
+    finish_chat_archive(core, session_id, &family, reclaim)
+}
+
+fn finish_chat_archive(
+    core: &Arc<BridgeCore>,
+    session_id: &str,
+    family: &[String],
+    reclaim: Option<worktree_registry::WorktreeReclaimResult>,
+) -> Result<worktree_registry::ArchiveChatResult, BridgeError> {
+    for id in family {
+        crate::org_changes::expire_for_session(id);
     }
     {
         let db = core.db.lock().unwrap();
@@ -8537,18 +8853,16 @@ pub fn save_harness_config(
         }
     };
     forget_account_keys(&harness, dropped_keys.unwrap_or_default());
-    // A warm Claude process was launched with the settings this replaces
-    // (enabled, accounts, defaults): it stops, and the draft warms again.
-    if harness == "claude" {
-        core.chat_prewarm.stop_all(core);
-    }
+    // A warm process was launched with the settings this replaces (enabled,
+    // accounts, defaults): it stops, and the draft warms again.
+    core.chat_prewarm.stop_harness(core, &harness);
     if let Some(settings) = opencode_settings {
         let directory = opencode_directory(None)?;
         let _ = core.adapter_registry.refresh_opencode(settings, &directory);
     }
     // Every window's model picker lists the accounts; let them re-read.
     if accounts_may_change {
-        core.events.publish(crate::events::CoreEvent::StateChanged);
+        core.events.publish(crate::events::CoreEvent::StateChangedScoped(crate::events::StateChangeScope::Config));
     }
     // Turning a harness on or off changes what an unpinned memory model is.
     publish_memory_model_inputs_changed(core);
@@ -8563,11 +8877,9 @@ pub fn reset_harness_config(
     let dropped_keys = keyed_accounts(core, id).unwrap_or_default();
     let next = agent_config::reset_harness_allowing(&core.db.lock().unwrap(), id, has_env_var_driver)?;
     forget_account_keys(id, dropped_keys);
-    if id == "claude" {
-        core.chat_prewarm.stop_all(core);
-    }
+    core.chat_prewarm.stop_harness(core, id);
     if crate::provider_accounts::supports_accounts(id) || has_env_var_driver {
-        core.events.publish(crate::events::CoreEvent::StateChanged);
+        core.events.publish(crate::events::CoreEvent::StateChangedScoped(crate::events::StateChangeScope::Config));
     }
     publish_memory_model_inputs_changed(core);
     if id == "opencode" {
@@ -8648,9 +8960,7 @@ pub fn set_account_api_key(
     let state = agent_config::state(&db);
     drop(db);
     // A warm process may sign in with the key this replaces.
-    if harness == "claude" {
-        core.chat_prewarm.stop_all(core);
-    }
+    core.chat_prewarm.stop_harness(core, harness);
     state
 }
 
@@ -8795,6 +9105,14 @@ fn adopt_shared_capability_with(
     shared_capabilities_with(core, harness, host)
 }
 
+/// A warm OpenCode process may sign in with what this change replaced: 2.x
+/// keeps its keys in a database, which no launch fingerprint reads. A change
+/// that reports an error may still have stored one, so it stops either way.
+fn opencode_auth_changed<T>(core: &Arc<BridgeCore>, change: Result<T, BridgeError>) -> Result<T, BridgeError> {
+    core.chat_prewarm.stop_harness(core, "opencode");
+    change
+}
+
 pub fn set_opencode_provider_api_key(
     core: &Arc<BridgeCore>,
     provider_id: &str,
@@ -8814,16 +9132,18 @@ pub fn set_opencode_provider_api_key(
             &crate::provider_accounts::HostHomes::from_env(),
         )?;
         let settings = core.adapter_registry.opencode_settings()?;
-        return opencode_adapter::set_provider_api_key_for(&settings, &directory, provider_id, api_key, Some(&launch));
+        let saved = opencode_adapter::set_provider_api_key_for(&settings, &directory, provider_id, api_key, Some(&launch));
+        return opencode_auth_changed(core, saved);
     }
     let save = || core.adapter_registry
         .set_opencode_provider_api_key(&directory, provider_id, api_key);
-    if provider_id == "opencode-go" {
+    let saved = if provider_id == "opencode-go" {
         ensure_opencode_auth_is_mutable()?;
         crate::usage_overview::with_opencode_auth_change(core, save)
     } else {
         save()
-    }
+    };
+    opencode_auth_changed(core, saved)
 }
 
 pub fn remove_opencode_provider_auth(
@@ -8834,12 +9154,13 @@ pub fn remove_opencode_provider_auth(
     let directory = opencode_directory(directory)?;
     let remove = || core.adapter_registry
         .remove_opencode_provider_auth(&directory, provider_id);
-    if provider_id == "opencode-go" {
+    let removed = if provider_id == "opencode-go" {
         ensure_opencode_auth_is_mutable()?;
         crate::usage_overview::with_opencode_auth_change(core, remove)
     } else {
         remove()
-    }
+    };
+    opencode_auth_changed(core, removed)
 }
 
 fn ensure_opencode_auth_is_mutable() -> Result<(), BridgeError> {
@@ -8888,7 +9209,7 @@ pub fn save_permission_policy(
 ) -> Result<agent_config::ConfigState, BridgeError> {
     let next = agent_config::save_permission_policy(&core.db.lock().unwrap(), policy)?;
     // The badge in the app chrome renders from state, so a flip has to push.
-    core.events.publish(CoreEvent::StateChanged);
+    core.events.publish(CoreEvent::StateChangedScoped(crate::events::StateChangeScope::Config));
     Ok(next)
 }
 
@@ -8899,7 +9220,7 @@ pub fn reset_all_config(core: &Arc<BridgeCore>) -> Result<agent_config::ConfigSt
     // Reset deletes every configuration row, the permission policy among them, so
     // the chrome badge has to hear about it or it keeps advertising a bypass that
     // is no longer in effect.
-    core.events.publish(CoreEvent::StateChanged);
+    core.events.publish(CoreEvent::StateChangedScoped(crate::events::StateChangeScope::Config));
     let directory = opencode_directory(None)?;
     let _ = core
         .adapter_registry
@@ -9624,6 +9945,9 @@ pub fn preview_skill_change(
     action: skill_marketplace::SkillAction,
     targets: &[skill_marketplace::SkillProvider],
 ) -> Result<skill_marketplace::SkillPreview, BridgeError> {
+    if crate::shared_skills::is_shared(skill_id) {
+        return crate::shared_skills::preview_change(core, skill_id, action, targets);
+    }
     skill_marketplace::preview(
         skill_id,
         action,
@@ -9646,6 +9970,25 @@ pub fn execute_skill_change(
     )?;
     core.events.publish(CoreEvent::StateChanged);
     Ok(results)
+}
+
+pub fn list_shared_skills(core: &Arc<BridgeCore>, owner_id: &str) -> Result<wire::SharedSkillList, BridgeError> {
+    crate::shared_skills::list(core, owner_id)
+}
+
+pub fn preview_shared_skill_publish(
+    core: &Arc<BridgeCore>,
+    params: &wire::PreviewSharedSkillPublishParams,
+) -> Result<wire::SharedSkillPublishPreview, BridgeError> {
+    crate::shared_skills::preview_publish(core, params)
+}
+
+pub fn publish_shared_skill(core: &Arc<BridgeCore>, confirmation_id: &str) -> Result<wire::SharedSkill, BridgeError> {
+    crate::shared_skills::publish(core, confirmation_id)
+}
+
+pub fn remove_shared_skill(core: &Arc<BridgeCore>, params: &wire::RemoveSharedSkillParams) -> Result<wire::SharedSkillList, BridgeError> {
+    crate::shared_skills::remove(core, params)
 }
 
 // --- workflows -----------------------------------------------------------------
@@ -11310,18 +11653,6 @@ mod tests {
     }
 
     #[test]
-    fn slash_pin_arms_publish_the_same_hint_as_the_api() {
-        // live_turn has no test scaffold; its slash arms mirror the api seam,
-        // so the wiring claim is checked the way this module already checks
-        // cross-module wiring: against the source.
-        let source = include_str!("live_turn.rs");
-        assert!(
-            source.matches("core.events.publish(CoreEvent::MemoryChanged").count() >= 2,
-            "both /pin and /unpin publish the memory-changed hint"
-        );
-    }
-
-    #[test]
     fn checkout_updates_state_invalidates_branch_facts_and_blocks_warm_sessions() {
         let scratch = tempfile::tempdir().unwrap();
         let repo = scratch.path().join("repo");
@@ -11434,6 +11765,111 @@ mod tests {
             crate::BridgeError::Invalid(_) => {}
             other => panic!("expected Invalid, got {other:?}"),
         }
+    }
+
+    /// A repository chat with `entries` single-entry turns, its workspace on
+    /// a real Git checkout under `scratch`.
+    #[cfg(unix)]
+    fn repository_chat(scratch: &std::path::Path, entries: usize) -> (std::sync::Arc<crate::runtime::BridgeCore>, std::path::PathBuf) {
+        let core = std::sync::Arc::new(crate::runtime::BridgeCore::for_tests(scratch));
+        let repo = scratch.join("repo");
+        std::fs::create_dir(&repo).unwrap();
+        for args in [
+            &["init", "-q", "-b", "main"][..],
+            &["config", "user.email", "bridge-test@example.invalid"],
+            &["config", "user.name", "Bridge Test"],
+            &["config", "commit.gpgsign", "false"],
+            &["commit", "-q", "--allow-empty", "-m", "base"],
+        ] {
+            let output = std::process::Command::new("git").args(args).current_dir(&repo).output().unwrap();
+            assert!(output.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&output.stderr));
+        }
+        let db = core.db.lock().unwrap();
+        db.execute("INSERT INTO projects(id,name,path,created_at) VALUES('p','Demo',?1,'now')", rusqlite::params![repo.to_string_lossy()]).unwrap();
+        db.execute(
+            "INSERT INTO workspaces(id,project_id,city,title,branch,path,status,created_at) VALUES('w','p','Oslo','Task','main',?1,'ready','now')",
+            rusqlite::params![repo.to_string_lossy()],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO sessions(id,workspace_id,harness,label,status,metric_source,depth) VALUES('s','w','codex','Chat','ready','reported',0)",
+            [],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO sessions(id,workspace_id,harness,label,status,metric_source,depth) VALUES('other','w','codex','Other','ready','reported',0)",
+            [],
+        )
+        .unwrap();
+        let mut parent: Option<String> = None;
+        for index in 0..entries {
+            let kind = if index % 2 == 0 { "user.message" } else { "assistant.message" };
+            let entry = crate::store::append_session_entry(&db, "s", parent.as_deref(), kind, &serde_json::json!({"text": format!("message {index}")}), None, "eligible", Some(1)).unwrap();
+            parent = Some(entry.id);
+        }
+        crate::store::append_session_entry(&db, "other", None, "user.message", &serde_json::json!({"text": "elsewhere"}), None, "eligible", Some(1)).unwrap();
+        drop(db);
+        (core, repo)
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn chat_history_answers_while_git_on_the_chats_repository_is_stuck() {
+        let scratch = tempfile::tempdir().unwrap();
+        let (core, repo) = repository_chat(scratch.path(), 12);
+        let wrapper_dir = tempfile::tempdir().unwrap();
+        let (script, entered, release) = crate::git::test_overrides::write_gated_git_wrapper(wrapper_dir.path(), "history", "status");
+        let _override = crate::git::test_overrides::install(&repo, Some(script), None);
+
+        // The full snapshot reads Git, and Git is now stuck on `status`.
+        let forest_core = core.clone();
+        let forest = std::thread::spawn(move || super::get_session_forest(&forest_core, "s", Some(4)));
+        crate::git::test_overrides::wait_for_marker(&entered, std::time::Duration::from_secs(20));
+
+        // The history page does not wait for it.
+        let started = std::time::Instant::now();
+        let page = super::get_session_history(&core, "s", None, None, None).unwrap();
+        assert!(started.elapsed() < std::time::Duration::from_secs(2), "history waited {:?}", started.elapsed());
+        assert_eq!(page.entries.len(), 12);
+        assert_eq!(page.entries.last().unwrap().payload["text"], "message 11");
+        assert_eq!(page.head.as_ref().and_then(|head| head.active_entry_id.clone()), Some(page.entries.last().unwrap().id.clone()));
+        assert!(page.older_cursor.is_none(), "the whole chat fits one page");
+        assert!(!forest.is_finished(), "the snapshot is still waiting on Git");
+
+        release.release();
+        let snapshot = forest.join().unwrap().unwrap();
+        assert_ne!(snapshot.repository_divergence.status, "", "the snapshot still verifies the repository");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn chat_history_pages_back_by_cursor_and_refuses_cursors_it_did_not_issue() {
+        let scratch = tempfile::tempdir().unwrap();
+        let (core, _repo) = repository_chat(scratch.path(), 7);
+        let newest = super::get_session_history(&core, "s", None, Some(3), None).unwrap();
+        // user.message opens each turn: the newest three are message 4 (user),
+        // 5 and 6.
+        let texts = |page: &crate::model::SessionHistoryPage| page.entries.iter().map(|entry| entry.payload["text"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
+        assert_eq!(texts(&newest), ["message 4", "message 5", "message 6"]);
+        let cursor = newest.older_cursor.clone().expect("more history above");
+        assert!(cursor.starts_with("h1."), "{cursor}");
+        let older = super::get_session_history(&core, "s", Some(&cursor), Some(3), None).unwrap();
+        assert_eq!(texts(&older), ["message 2", "message 3"], "the partial turn above waits for the next page");
+        assert_eq!(older.revision, newest.revision, "reading never moves the revision");
+        let oldest = super::get_session_history(&core, "s", older.older_cursor.as_deref(), Some(3), None).unwrap();
+        assert_eq!(texts(&oldest), ["message 0", "message 1"]);
+        assert!(oldest.older_cursor.is_none());
+
+        for bad in ["", "h1.", "h1.!!!", "h2.ZS0x", "not-a-cursor"] {
+            let error = super::get_session_history(&core, "s", Some(bad), None, None).unwrap_err();
+            assert!(matches!(error, crate::BridgeError::Invalid(_)), "{bad}: {error:?}");
+        }
+        // A real cursor for another chat's entry is still not this chat's.
+        let other = super::get_session_history(&core, "other", None, None, None).unwrap();
+        let foreign = crate::sessions::encode_history_cursor(&other.entries[0].id);
+        let error = super::get_session_history(&core, "s", Some(&foreign), None, None).unwrap_err();
+        assert!(matches!(error, crate::BridgeError::Invalid(_)), "{error:?}");
+        assert!(super::get_session_history(&core, "no-such-chat", None, None, None).is_err());
     }
 
     #[test]
@@ -12283,6 +12719,16 @@ pub fn telemetry_status(core: &Arc<BridgeCore>) -> Result<wire::TeamTelemetrySta
     crate::team_telemetry::telemetry_status(core)
 }
 
+/// A change to the organization an agent asked for, as its card reads it.
+pub fn get_org_change(core: &Arc<BridgeCore>, params: &wire::GetOrgChangeParams) -> Result<wire::OrgChange, BridgeError> {
+    crate::org_changes::get_change(core, &params.id)
+}
+
+/// The person approves or declines an agent's organization change.
+pub fn decide_org_change(core: &Arc<BridgeCore>, params: &wire::DecideOrgChangeParams) -> Result<wire::OrgChange, BridgeError> {
+    crate::org_changes::decide_change(core, &params.id, params.decision == wire::ArtifactAccessDecision::Approve)
+}
+
 pub fn acknowledge_telemetry_notice(core: &Arc<BridgeCore>) -> Result<wire::SyncStatus, BridgeError> {
     crate::cloud_sync::acknowledge_telemetry_notice(core)
 }
@@ -12307,6 +12753,23 @@ pub fn leave_cloud_owner(core: &Arc<BridgeCore>, params: &wire::LeaveCloudOwnerP
 }
 pub fn share_taste_rule(core: &Arc<BridgeCore>, params: &wire::ShareTasteRuleParams) -> Result<wire::ShareTasteRuleResult, BridgeError> {
     crate::cloud_sync::share_taste_rule(core, &params.record_id, &params.team_owner_id)
+}
+/// Propose a rule to a team or the organization (#1440). Talks to Bridge
+/// Cloud as the signed-in person while the caller waits.
+pub fn propose_playbook(core: &Arc<BridgeCore>, params: &wire::ProposePlaybookParams) -> Result<wire::Playbook, BridgeError> {
+    crate::playbooks::propose(core, params)
+}
+/// The person's proposals in one organization and the playbooks that reach them.
+pub fn list_my_playbooks(core: &Arc<BridgeCore>, params: &wire::ListMyPlaybooksParams) -> Result<wire::MyPlaybooks, BridgeError> {
+    crate::playbooks::list_mine(core, &params.org_id)
+}
+/// Proposals chats drafted on this Mac, waiting for the person.
+pub fn list_playbook_drafts(core: &Arc<BridgeCore>) -> Result<wire::PlaybookDrafts, BridgeError> {
+    crate::playbooks::list_drafts(core)
+}
+/// Send a chat's draft as a proposal, or discard it.
+pub fn resolve_playbook_draft(core: &Arc<BridgeCore>, params: &wire::ResolvePlaybookDraftParams) -> Result<wire::ResolvePlaybookDraftResult, BridgeError> {
+    crate::playbooks::resolve_draft(core, params)
 }
 /// The person's paired iPhones and this Mac's forwarding switches. Talks to
 /// Bridge Cloud while the caller waits; signed out it answers at once.
@@ -12354,11 +12817,84 @@ pub fn get_app_preferences(core: &Arc<BridgeCore>) -> Result<wire::AppPreference
 }
 pub fn save_app_preferences(core: &Arc<BridgeCore>, params: &wire::SaveAppPreferencesParams) -> Result<wire::AppPreferences, BridgeError> {
     let (record, changed) = crate::app_preferences::save(&core.db.lock().unwrap(), &params.values)?;
+    crate::folder_trust::remember(params.values.folder_trust.as_ref());
+    // An agent turned off stops its warm process now, not at its idle
+    // timeout: the person said no to what that process leaves behind.
+    for (harness, _) in params.values.warm_start.iter().flatten().filter(|(_, on)| !**on) {
+        core.chat_prewarm.stop_harness(core, harness);
+    }
     if changed {
         core.events.publish(CoreEvent::AppPreferencesChanged);
         crate::cloud_sync::notify_local_change(core);
     }
     Ok(record)
+}
+pub fn get_folder_trust(core: &Arc<BridgeCore>, params: &wire::GetFolderTrustParams) -> Result<wire::FolderTrust, BridgeError> {
+    core.with_read(|db| crate::folder_trust::for_new_chat(db, &params.workspace_id, params.account.as_deref()))
+}
+pub fn list_themes(core: &Arc<BridgeCore>) -> Result<wire::ThemeLibrary, BridgeError> {
+    if let Some(library) = core.with_read(crate::themes::library)? {
+        return Ok(library);
+    }
+    let db = core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    crate::themes::repair(&db)?;
+    Ok(crate::themes::library(&db)?.unwrap_or_default())
+}
+pub fn save_theme(core: &Arc<BridgeCore>, params: &wire::SaveThemeParams) -> Result<wire::ThemeWriteResult, BridgeError> {
+    write_themes(core, |db| crate::themes::save(db, params.expected_revision, &params.theme, params.replace))
+}
+pub fn remove_theme(core: &Arc<BridgeCore>, params: &wire::RemoveThemeParams) -> Result<wire::ThemeWriteResult, BridgeError> {
+    write_themes(core, |db| crate::themes::remove(db, params.expected_revision, &params.theme_id))
+}
+pub fn select_themes(core: &Arc<BridgeCore>, params: &wire::SelectThemesParams) -> Result<wire::ThemeWriteResult, BridgeError> {
+    write_themes(core, |db| crate::themes::select(db, params.expected_revision, params.light.as_deref(), params.dark.as_deref()))
+}
+pub fn save_theme_pack(core: &Arc<BridgeCore>, params: &wire::SaveThemePackParams) -> Result<wire::ThemeWriteResult, BridgeError> {
+    write_themes(core, |db| crate::themes::save_pack(db, params.expected_revision, &params.collection_id, &params.themes))
+}
+pub fn search_open_vsx(params: &wire::SearchOpenVsxParams) -> Result<wire::OpenVsxSearchResult, BridgeError> {
+    let extensions = crate::themes::open_vsx::open_vsx().and_then(|open_vsx| open_vsx.search(&params.query, params.sort)).map_err(BridgeError::Invalid)?;
+    Ok(wire::OpenVsxSearchResult { extensions })
+}
+pub fn download_open_vsx_pack(params: &wire::DownloadOpenVsxPackParams) -> Result<wire::OpenVsxPack, BridgeError> {
+    crate::themes::open_vsx::open_vsx().and_then(|open_vsx| open_vsx.download(&params.extension_id)).map_err(BridgeError::Invalid)
+}
+pub fn get_theme_draft(core: &Arc<BridgeCore>, params: &wire::GetThemeDraftParams) -> Result<wire::ThemeDraft, BridgeError> {
+    core.with_read(|db| crate::themes::draft::get(db, params))
+}
+pub fn share_theme(core: &Arc<BridgeCore>, params: &wire::ShareThemeParams) -> crate::artifacts::Result<wire::SharedThemePage> {
+    crate::themes::share::share(core, params)
+}
+pub fn browse_theme_list(core: &Arc<BridgeCore>, params: &wire::BrowseThemeListParams) -> crate::artifacts::Result<wire::ThemeListPage> {
+    crate::themes::lists::browse(core, params)
+}
+pub fn take_listed_theme(core: &Arc<BridgeCore>, params: &wire::TakeListedThemeParams) -> crate::artifacts::Result<wire::ThemeFile> {
+    crate::themes::lists::take(core, params)
+}
+pub fn take_linked_theme(core: &Arc<BridgeCore>, params: &wire::TakeLinkedThemeParams) -> crate::artifacts::Result<wire::ThemeFile> {
+    crate::themes::link::take(core, params)
+}
+pub fn read_listed_picture(core: &Arc<BridgeCore>, params: &wire::ReadListedPictureParams) -> crate::artifacts::Result<wire::ArtifactImage> {
+    crate::themes::lists::read_picture(core, params)
+}
+pub fn publish_theme(core: &Arc<BridgeCore>, params: &wire::PublishThemeParams) -> crate::artifacts::Result<wire::ThemeListing> {
+    crate::themes::lists::publish(core, params)
+}
+pub fn list_my_listed_themes(core: &Arc<BridgeCore>) -> crate::artifacts::Result<wire::ThemeListings> {
+    crate::themes::lists::mine(core)
+}
+pub fn list_waiting_themes(core: &Arc<BridgeCore>, params: &wire::ListWaitingThemesParams) -> crate::artifacts::Result<wire::WaitingThemes> {
+    crate::themes::lists::waiting(core, params)
+}
+pub fn act_on_listed_theme(core: &Arc<BridgeCore>, params: &wire::ActOnListedThemeParams) -> crate::artifacts::Result<()> {
+    crate::themes::lists::act(core, params)
+}
+fn write_themes(core: &Arc<BridgeCore>, write: impl FnOnce(&Connection) -> Result<wire::ThemeWriteResult, BridgeError>) -> Result<wire::ThemeWriteResult, BridgeError> {
+    let result = write(&core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner))?;
+    if result.outcome == wire::ThemeWriteOutcome::Applied {
+        core.events.publish(CoreEvent::ThemesChanged);
+    }
+    Ok(result)
 }
 /// Only reads, and builds every adapter descriptor (a harness's `--version`
 /// or a Keychain read each), so it runs on a read connection.
@@ -12412,6 +12948,11 @@ pub fn cancel_chat_prewarm(
 ) -> Result<wire::CancelChatPrewarmResult, BridgeError> {
     Ok(wire::CancelChatPrewarmResult { cancelled: core.chat_prewarm.cancel(core, &params.reserved_id) })
 }
+/// The person opened this chat or is typing in it: get its agent and what a
+/// send reads ready. Answers at once; the work runs behind it.
+pub fn warm_chat(core: &Arc<BridgeCore>, params: &wire::WarmChatParams) -> Result<(), BridgeError> {
+    crate::chat_warmup::warm(core, &params.session_id)
+}
 pub fn get_chat_settings(core: &Arc<BridgeCore>, session_id: &str) -> Result<wire::ChatSessionSettings, BridgeError> {
     crate::chat_defaults::session_settings(&core.db.lock().unwrap(),session_id)
 }
@@ -12462,6 +13003,27 @@ pub fn list_notes(core: &Arc<BridgeCore>, params: &wire::ListNotesParams) -> Res
 
 pub fn read_page(core: &Arc<BridgeCore>, params: &wire::ReadPageParams) -> Result<wire::NotePage, BridgeError> {
     core.notes.read(&params.id)
+}
+
+/// A page as files (A10). A link stays a link only to a page that has an
+/// artifact under any owner; nothing is sent to the cloud.
+pub fn export_page(core: &Arc<BridgeCore>, params: &wire::ExportPageParams) -> Result<wire::NotePageExport, BridgeError> {
+    let notes = &core.notes;
+    let published_link = |page_id: &str| {
+        notes
+            .with_db(|db| {
+                Ok(db
+                    .query_row(
+                        "SELECT artifact_id FROM page_sync WHERE page_id=?1 AND artifact_id IS NOT NULL ORDER BY owner_id LIMIT 1",
+                        rusqlite::params![page_id],
+                        |row| row.get::<_, String>(0),
+                    )
+                    .optional()?)
+            })
+            .ok()
+            .flatten()
+    };
+    crate::notes::publish::export(notes, &params.id, &published_link)
 }
 
 pub fn capture_note(core: &Arc<BridgeCore>, params: &wire::CaptureNoteParams) -> Result<wire::Note, BridgeError> {
@@ -12668,6 +13230,10 @@ pub fn reset_artifact_link(core: &Arc<BridgeCore>, params: &wire::ResetArtifactL
     crate::cloud_sync::artifacts::reset_link(core, params)
 }
 
+pub fn put_artifact_og_image(core: &Arc<BridgeCore>, params: &wire::PutArtifactOgImageParams) -> crate::artifacts::Result<wire::Artifact> {
+    crate::cloud_sync::artifacts::put_og_image(core, params)
+}
+
 pub fn revoke_artifact_invite(core: &Arc<BridgeCore>, params: &wire::RevokeArtifactInviteParams) -> crate::artifacts::Result<wire::Artifact> {
     crate::cloud_sync::artifacts::revoke_invite(core, params)
 }
@@ -12698,6 +13264,44 @@ pub fn sync_shared_page(core: &Arc<BridgeCore>, params: &wire::SyncSharedPagePar
 
 pub fn pin_shared_page(core: &Arc<BridgeCore>, params: &wire::PinSharedPageParams) -> crate::artifacts::Result<wire::SharedPage> {
     crate::cloud_sync::mirror::pin(core, params)
+}
+
+/// `artifacts/get_artifact_app_connection`: whether this reader may run an
+/// app block of an artifact they read, and through which connection (A9).
+pub fn get_artifact_app_connection(core: &Arc<BridgeCore>, params: &wire::GetArtifactAppConnectionParams) -> Result<wire::ArtifactAppConnection, BridgeError> {
+    let db = || core.try_db();
+    crate::apps::artifact_open::get_connection(&db, core.as_ref(), &crate::apps::artifact_open::Live(core), params)
+}
+
+/// `artifacts/approve_artifact_app_connection`: the reader agrees to this exact block.
+pub fn approve_artifact_app_connection(core: &Arc<BridgeCore>, params: &wire::ApproveArtifactAppConnectionParams) -> Result<wire::ApproveArtifactAppConnectionResult, BridgeError> {
+    let db = || core.try_db();
+    crate::apps::artifact_open::approve(&db, core.as_ref(), &crate::apps::artifact_open::Live(core), params)
+}
+
+/// `artifacts/call_artifact_app_tool`: one call from an approved app block's view.
+pub fn call_artifact_app_tool(core: &Arc<BridgeCore>, params: &wire::CallArtifactAppToolParams) -> Result<wire::PersonalAppCallResult, BridgeError> {
+    crate::apps::artifact_open::call(core, params)
+}
+
+/// `artifacts/get_artifact_storage`: one key of an HTML block's state on a synced page (A9).
+pub fn get_artifact_storage(core: &Arc<BridgeCore>, params: &wire::GetArtifactStorageParams) -> crate::artifacts::Result<wire::ArtifactStorageValue> {
+    crate::cloud_sync::page_storage::get(core, params)
+}
+
+/// `artifacts/set_artifact_storage`: write one key, compare-and-set with `ifRev`.
+pub fn set_artifact_storage(core: &Arc<BridgeCore>, params: &wire::SetArtifactStorageParams) -> crate::artifacts::Result<wire::ArtifactStorageWritten> {
+    crate::cloud_sync::page_storage::set(core, params)
+}
+
+/// `artifacts/delete_artifact_storage`: remove one key.
+pub fn delete_artifact_storage(core: &Arc<BridgeCore>, params: &wire::DeleteArtifactStorageParams) -> crate::artifacts::Result<wire::ArtifactStorageDeleted> {
+    crate::cloud_sync::page_storage::delete(core, params)
+}
+
+/// `artifacts/list_artifact_storage`: a page of a block's keys.
+pub fn list_artifact_storage(core: &Arc<BridgeCore>, params: &wire::ListArtifactStorageParams) -> crate::artifacts::Result<wire::ArtifactStorageList> {
+    crate::cloud_sync::page_storage::list(core, params)
 }
 
 pub fn remove_shared_page(core: &Arc<BridgeCore>, params: &wire::RemoveSharedPageParams) -> crate::artifacts::Result<wire::RemoveSharedPageResult> {

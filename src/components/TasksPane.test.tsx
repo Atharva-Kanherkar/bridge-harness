@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Session, WorkerRuntimeRecord } from "../types";
 import type { QueuedWorkerRequest } from "../protocol/generated/protocol";
 import { bridgeApi } from "../api";
-import { TasksPane, activeAgentRows, agentLineage, descendantIds, worktreeLabel } from "./TasksPane";
+import { TasksPane, activeAgentRows, agentsBadge, agentLineage, descendantIds, worktreeLabel } from "./TasksPane";
 import { agentName } from "./agentIdentity";
 
 // The Agents pane lists the agents this chat has running now, and pinned ones,
@@ -231,12 +231,28 @@ describe("a row", () => {
     await click(byLabel(`Stop worker ${agentName("w1")}`));
     expect(onStopWorker).toHaveBeenCalledWith("w1");
   });
+});
 
-  it("routes the shells row to the terminal pane", async () => {
-    const onOpenTerminal = vi.fn();
-    await mount({ terminalActivity: { running: 1, attention: false }, onOpenTerminal });
-    await click(byLabel("Reveal shells in the terminal pane"));
-    expect(onOpenTerminal).toHaveBeenCalledTimes(1);
+describe("the tab's count", () => {
+  const subagent = (id: string, overrides: Partial<Session> = {}) => session(id, { kind: "harness_subagent", ...overrides });
+
+  it("counts running workers and subagents at any depth", () => {
+    const sessions = [chat, session("w1"), session("w2", { parentSessionId: "w1" }), subagent("sub")];
+    expect(agentsBadge("chat", sessions, [runtime("w1"), runtime("w2", { parentSessionId: "w1" })])).toEqual({ running: 3, attention: false });
+  });
+
+  it("marks a worker that waits on the person without counting it as running", () => {
+    expect(agentsBadge("chat", [chat, session("asking", { status: "waiting" })], [runtime("asking", { lifecycleState: "waiting" })])).toEqual({ running: 0, attention: true });
+  });
+
+  it("marks a subagent that waits on the person without counting it as running", () => {
+    expect(agentsBadge("chat", [chat, subagent("asking", { status: "waiting" })], [])).toEqual({ running: 0, attention: true });
+  });
+
+  it("leaves out finished, failed and other chats' agents", () => {
+    const sessions = [chat, session("done", { status: "completed" }), session("failed", { status: "failed" }), session("elsewhere", { parentSessionId: "another-chat" }), subagent("ended", { status: "completed" })];
+    const runtimes = [runtime("done", { lifecycleState: "completed" }), runtime("failed", { lifecycleState: "failed" }), runtime("elsewhere", { parentSessionId: "another-chat" })];
+    expect(agentsBadge("chat", sessions, runtimes)).toEqual({ running: 0, attention: false });
   });
 });
 

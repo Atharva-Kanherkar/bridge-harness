@@ -23,6 +23,7 @@ import {
 import { Heading, Notice } from "../ui";
 import { formatCost, formatCount, harnessName } from "../usage";
 import { TRACK } from "./OverviewScreen";
+import { SeatRoiPanel } from "./SeatRoi";
 
 /**
  * The seat ledger (#1431): every paid agent seat in the organization, one per
@@ -560,7 +561,7 @@ export function SeatsScreen({ api, org }: ScreenProps) {
   const [people, setPeople] = useState<PersonRow[]>([]);
   const [error, setError] = useState<unknown>(null);
   const [done, setDone] = useState<string | null>(null);
-  const [tab, setTab] = useState<"active" | "history" | "detected">("active");
+  const [tab, setTab] = useState<"active" | "history" | "detected" | "roi">("active");
   const [dialog, setDialog] = useState<DialogState>(null);
   const loadSeq = useRef(0);
 
@@ -643,6 +644,7 @@ export function SeatsScreen({ api, org }: ScreenProps) {
               <TabsTab value="active">{`Active (${formatCount(ledger.open.length)})`}</TabsTab>
               <TabsTab value="history">{`History (${formatCount(ledger.ended.length)})`}</TabsTab>
               <TabsTab value="detected">{`Detected (${formatCount(ledger.detected.length)})`}</TabsTab>
+              <TabsTab value="roi">ROI</TabsTab>
             </TabsList>
             <TabsPanel value="active">
               {ledger.open.length === 0 ? (
@@ -776,6 +778,9 @@ export function SeatsScreen({ api, org }: ScreenProps) {
                   ))}
                 </SeatTable>
               )}
+            </TabsPanel>
+            <TabsPanel value="roi">
+              <SeatRoiPanel api={api} orgId={org.id} />
             </TabsPanel>
           </Tabs>
         </>

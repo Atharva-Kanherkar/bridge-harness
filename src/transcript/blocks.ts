@@ -32,8 +32,12 @@ export function keepStable<T>(held: { current: Map<string, T> }, next: readonly 
   return out;
 }
 
-/** Rows per block: small enough that redrawing the live one is cheap. */
-export const ROWS_PER_BLOCK = 40;
+/**
+ * Rows per block: small enough that redrawing the live one is cheap, and that
+ * the transcript's window, which mounts whole blocks, holds little more than
+ * the screen.
+ */
+export const ROWS_PER_BLOCK = 16;
 
 export type TranscriptBlock<Row> = { key: string; rows: Row[] };
 

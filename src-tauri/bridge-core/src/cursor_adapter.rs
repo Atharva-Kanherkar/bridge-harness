@@ -930,7 +930,7 @@ impl AdapterRuntime for CursorRuntime {
         let turn_id = format!("turn-{}", uuid::Uuid::new_v4());
         let mut started = NormalizedEvent::new("turn.started");
         started.data = json!({"turnId": turn_id});
-        let text = crate::adapters::folded_message(
+        let blocks = crate::adapters::folded_prompt(
             self.pending_instructions.lock().unwrap().take(),
             context,
             text,
@@ -942,7 +942,7 @@ impl AdapterRuntime for CursorRuntime {
                 // Backpressure must not park send_turn while its caller holds
                 // the adapter map: the reader may need that map to drain.
                 if events.send_durable(encode_event(&started)).is_err() { return; }
-                if let Err(error) = session.prompt_with_images(&text, &images) {
+                if let Err(error) = session.prompt_blocks(&blocks, &images) {
                     let reason = redact(&error.to_string(), configured_key().as_deref());
                     let event = crate::acp_events::runtime_failed_event(error.code(), &reason);
                     drop(events.send_durable(encode_event(&event)));
@@ -1547,6 +1547,10 @@ fn probe_and_record(
 impl crate::adapters::HarnessAdapter for CursorAdapter {
     fn as_any(&self) -> &dyn std::any::Any {
         self
+    }
+
+    fn id(&self) -> String {
+        HARNESS_ID.into()
     }
 
     fn prepare_setup(&self) -> Result<(), BridgeError> {

@@ -20,8 +20,14 @@
 //! create` only through its environment (`--secret ENV@host`): the VM sees a
 //! placeholder, and msb's host-side proxy swaps in the value on requests to
 //! the allowed hosts and refuses the placeholder anywhere else.
+//!
+//! A running VM's network rules cannot change, so [`close_network`] saves the
+//! VM, removes it, and resumes the copy with only Bridge's port open.
+//!
+//! [`close_network`]: SandboxProvider::close_network
 
 use std::collections::BTreeMap;
+use std::net::{Ipv4Addr, SocketAddrV4};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -33,7 +39,7 @@ use super::egress::{EgressMode, EgressPolicy};
 use super::git_tokens::TaskBranch;
 use super::sandbox::{
     fetch_bundled_branch, is_ancestor, is_object_id, new_sandbox_id, resolve_base, run_process, scrubbed_artifact, scrubbed_exec, validate_artifact_paths, validate_exec,
-    write_base_bundle, CollectedArtifact, ExecOutput, ExecSpec, ExportedBranch, PreflightCheck, PreflightReport, PreflightRequest, ProcessOutput,
+    write_base_bundle, ClosedNetwork, CollectedArtifact, ExecOutput, ExecSpec, ExportedBranch, PreflightCheck, PreflightReport, PreflightRequest, ProcessOutput,
     Redactor, SandboxError, SandboxHandle, SandboxProvider, SandboxProviderKind, ScopedSecretGrant, TaskSpec, DEFAULT_EXEC_OUTPUT_BYTES,
     FALLBACK_COMMITTER, MAX_ARTIFACT_CALL_BYTES, MAX_ARTIFACT_FILE_BYTES, MAX_BUNDLE_BYTES,
 };
@@ -224,43 +230,62 @@ impl MicrosandboxConfig {
 /// `egress::classify` names them.
 const EXTRA_METADATA: [&str; 3] = ["100.100.100.200/32", "192.0.0.192/32", "[fd00:ec2::254/128]"];
 
+/// Plain HTTP: allowed by host without TLS interception.
+const PLAIN_HTTP_PORT: u16 = 80;
+
+/// Every host port but DNS. msb's `host` group also answers DNS queries to
+/// the gateway, so a bare `deny@host` ahead of the site rules would stop
+/// allowed names from resolving too.
+const HOST_EXCEPT_DNS: [&str; 4] = ["deny@host:tcp:1-52", "deny@host:tcp:54-65535", "deny@host:udp:1-52", "deny@host:udp:54-65535"];
+
 /// The `msb create` flags for an egress policy.
 ///
 /// Explicit rules run before the `--net` profile and the first match wins,
-/// so every policy starts with the same refusals, ahead of any `allow@`:
-/// gateway DNS is allowed first (msb's `host` group also matches DNS queries
-/// to the gateway, so `deny@host` before it would end all DNS), then cloud
-/// metadata and the host are denied. An opened private network that covers
-/// the gateway or the host's LAN address therefore still cannot reach them.
+/// so every policy refuses cloud metadata and the host ahead of any site or
+/// private network. An opened private network that covers the gateway or the
+/// host's LAN address therefore still cannot reach them.
 ///
 /// - Guardrail: msb's `public` profile (public addresses only) plus the
-///   policy's private networks.
-/// - Allowlist: nothing but gateway DNS, the policy's host rules and its
-///   private networks. With `--net-strict` (msb's default) a host rule needs
-///   TLS interception on its port, so every distinct port is passed with
-///   `--tls-intercept-port` (an explicit list replaces msb's default 443).
-///   Private networks alone need no interception.
+///   policy's private networks. Any name resolves (`allow@dns`).
+/// - Allowlist: nothing but the policy's host rules and its private
+///   networks. **There is no `allow@dns`:** it would forward a lookup of any
+///   name, and `<secret>.attacker.example` is a way out. msb resolves the
+///   names of host rules without it and answers every other name NXDOMAIN
+///   itself. With `--net-strict` (msb's default) a host rule needs TLS
+///   interception on its port, so every distinct port but 80 (plain HTTP,
+///   which interception breaks) is passed with `--tls-intercept-port` (an
+///   explicit list replaces msb's default 443). Private networks alone need
+///   no interception.
 /// - An allowlist with no rules and no private networks: no network.
 pub fn msb_network_args(egress: &EgressPolicy) -> Vec<String> {
     let private = egress.private_networks().iter().map(|net| format!("allow@{}", msb_cidr(net)));
-    let mut rules: Vec<String> = vec!["allow@dns".into(), "deny@meta".into()];
+    let mut rules: Vec<String> = vec!["deny@meta".into()];
     rules.extend(EXTRA_METADATA.iter().map(|cidr| format!("deny@{cidr}")));
-    rules.push("deny@host".into());
     let mut intercept_ports = std::collections::BTreeSet::new();
     let profile = match egress.mode() {
         EgressMode::Guardrail => {
+            // Before `deny@host`, which would end all DNS.
+            rules.insert(0, "allow@dns".into());
+            rules.push("deny@host".into());
             rules.extend(private);
             "public"
         }
         EgressMode::Allowlist if egress.rules().is_empty() && egress.private_networks().is_empty() => return vec!["--no-net".into()],
         EgressMode::Allowlist => {
+            rules.extend(HOST_EXCEPT_DNS.map(String::from));
             for host in egress.rules() {
                 // `HostRule` displays as `name:port` or `*.name:port`.
                 let text = host.to_string();
                 let name = text.rsplit_once(':').map_or(text.as_str(), |(name, _)| name);
                 rules.push(format!("allow@{name}:tcp:{}", host.port()));
-                intercept_ports.insert(host.port());
+                // Port 80 is plain HTTP: msb checks its Host header without
+                // interception, and intercepting it as TLS breaks every
+                // request (apt's default Debian mirrors, for one).
+                if host.port() != PLAIN_HTTP_PORT {
+                    intercept_ports.insert(host.port());
+                }
             }
+            rules.push("deny@host".into());
             rules.extend(private);
             "none"
         }
@@ -280,6 +305,38 @@ pub fn msb_network_args(egress: &EgressPolicy) -> Vec<String> {
     args
 }
 
+const UNUSED_PORT: &str = "1";
+
+/// The `msb create` flags for a VM that reaches only `door_port` on this
+/// computer. msb resumes a VM that had HTTPS interception only with
+/// interception on again (`intercepted`). It then also opens HTTPS inside a
+/// proxy tunnel to an intercepted port, which would break the download door's
+/// tunnels to port 443, so interception moves to a port nothing uses.
+fn closed_network_args(door_port: Option<u16>, intercepted: bool) -> Vec<String> {
+    let mut args = vec!["--net".to_string(), "none".into()];
+    let door = door_port.map(|port| format!("allow@host:tcp:{port}"));
+    for rule in door.into_iter().chain(["deny@host".to_string()]) {
+        args.push("--net-rule".into());
+        args.push(rule);
+    }
+    if intercepted {
+        args.extend(["--tls-intercept", "--tls-intercept-port", UNUSED_PORT].map(String::from));
+    }
+    args
+}
+
+/// The default gateway in `/proc/net/route`: msb's address for this computer.
+fn default_gateway(routes: &str) -> Option<Ipv4Addr> {
+    routes.lines().skip(1).find_map(|line| {
+        let mut fields = line.split_whitespace().skip(1);
+        let (destination, gateway) = (fields.next()?, fields.next()?);
+        // Both are hex in the guest's byte order, little-endian on every
+        // machine msb runs on.
+        let gateway = u32::from_str_radix(gateway, 16).ok().filter(|gateway| *gateway != 0)?;
+        (destination == "00000000").then(|| Ipv4Addr::from(gateway.to_le_bytes()))
+    })
+}
+
 /// A network as an msb rule target: msb splits a rule on `:`, so an IPv6
 /// network goes in brackets.
 fn msb_cidr(net: &ipnet::IpNet) -> String {
@@ -297,6 +354,23 @@ struct LiveVm {
     branch: TaskBranch,
     /// A host directory for bundles and artifacts on their way in or out.
     staging: PathBuf,
+    /// msb's lifetime limit for this VM, applied again when it is reopened.
+    max_duration: String,
+    /// Whether msb intercepts this VM's HTTPS.
+    intercepted: bool,
+    /// Held across a close, so a teardown waits for it and then removes
+    /// whatever it left.
+    network: Mutex<NetworkState>,
+}
+
+#[derive(Default)]
+struct NetworkState {
+    closed: bool,
+    /// A close went wrong. The VM should be gone; if it is not, its network
+    /// may be open, so nothing more runs in it.
+    failed: bool,
+    /// A saved copy that could not be deleted: teardown tries again.
+    leftover_copy: Option<String>,
 }
 
 /// Finds `msb`, or says why it cannot.
@@ -317,6 +391,36 @@ pub struct MicrosandboxProvider {
 }
 
 impl MicrosandboxProvider {
+    /// The `msb create` flags for how big a task's VM is and how long it lives.
+    fn size_args(&self, task: &TaskSpec) -> [String; 8] {
+        let resources = task.resources.as_ref();
+        let cpus = resources.map_or(self.config.cpus, |res| res.cpus);
+        let memory = resources.map_or_else(|| self.config.memory.clone(), |res| format!("{}M", res.memory_mib));
+        // Without `--root-disk` msb gives the guest a 4 GB writable layer,
+        // which a dependency install plus a build overflows.
+        let disk_gib = resources.map_or(super::sandbox::DEFAULT_AUTO_DISK_GIB, |res| res.disk_gib);
+        [
+            "--cpus".into(),
+            cpus.to_string(),
+            "--memory".into(),
+            memory,
+            "--root-disk".into(),
+            format!("{disk_gib}G"),
+            "--max-duration".into(),
+            self.max_duration(task),
+        ]
+    }
+
+    /// Reserves headroom beyond the host wall-clock budget for VM seeding and
+    /// post-run inventory, branch export, and evidence collection so the VM
+    /// is never hard-killed before the host deadline fires.
+    fn max_duration(&self, task: &TaskSpec) -> String {
+        task.resources.as_ref().map_or_else(
+            || self.config.max_duration.clone(),
+            |res| format!("{}s", res.max_wall_clock_secs.saturating_add(MSB_DURATION_MARGIN_SECS)),
+        )
+    }
+
     pub fn new(cli: Result<Arc<dyn MsbCli>, String>, host: Result<(), String>, config: MicrosandboxConfig) -> Self {
         Self { cli: Mutex::new(cli), detect: None, host, config, live: Mutex::default() }
     }
@@ -464,6 +568,34 @@ impl MicrosandboxProvider {
         } else {
             Err(format!("msb remove {name}: {stderr}"))
         }
+    }
+
+    fn delete_copy(&self, copy: &str, redactor: &Redactor) -> Result<(), String> {
+        let out = self.msb(["snapshot", "rm", copy, "--all", "--quiet"].map(String::from).to_vec(), QUICK_TIMEOUT).map_err(|error| error.to_string())?;
+        let stderr = scrubbed_stderr(&out, redactor);
+        if out.success() || stderr.to_ascii_lowercase().contains("not found") {
+            Ok(())
+        } else {
+            Err(format!("msb snapshot rm {copy}: {stderr}"))
+        }
+    }
+
+    /// Saves the VM as `copy`, removes it, and starts the copy under the same
+    /// name with only `door_port` open.
+    fn reopen_closed(&self, vm: &LiveVm, copy: &str, door_port: Option<u16>) -> Result<(), SandboxError> {
+        let step = |what: &str, args: Vec<String>| {
+            let out = self.msb(args, SETUP_TIMEOUT)?;
+            if out.success() {
+                return Ok(());
+            }
+            let why = if out.timed_out { "timed out".to_string() } else { scrubbed_stderr(&out, &vm.redactor) };
+            Err(SandboxError::Runtime(format!("{what} the VM to close its network failed: {why}")))
+        };
+        step("saving", ["snapshot", "create", copy, "--sandbox", &vm.name, "--full", "--quiet"].map(String::from).to_vec())?;
+        self.remove_vm(&vm.name, &vm.redactor).map_err(SandboxError::Runtime)?;
+        let mut args = ["create", "--from-snapshot", copy, "--name", &vm.name, "--quiet", "--max-duration", &vm.max_duration, "--label", MSB_LABEL].map(String::from).to_vec();
+        args.extend(closed_network_args(door_port, vm.intercepted));
+        step("reopening", args)
     }
 
     fn seed(&self, vm: &LiveVm, bundle: &Path) -> Result<(), SandboxError> {
@@ -687,6 +819,7 @@ impl SandboxProvider for MicrosandboxProvider {
             return Err(error);
         }
 
+        let network = msb_network_args(egress);
         let vm = LiveVm {
             name: format!("bridge-{id}"),
             redactor: Redactor::new(secrets.injected_values()),
@@ -694,16 +827,10 @@ impl SandboxProvider for MicrosandboxProvider {
             base,
             branch: task.branch.clone(),
             staging,
+            max_duration: self.max_duration(task),
+            intercepted: network.iter().any(|arg| arg == "--tls-intercept") || !secrets.injected.is_empty(),
+            network: Mutex::default(),
         };
-        let cpus = task.resources.as_ref().map_or(self.config.cpus, |res| res.cpus);
-        let memory = task.resources.as_ref().map_or_else(|| self.config.memory.clone(), |res| format!("{}M", res.memory_mib));
-        // Reserve headroom beyond the host wall-clock budget for VM seeding and
-        // post-run inventory, branch export, and evidence collection so the VM
-        // is never hard-killed before the host deadline fires.
-        let max_duration = task.resources.as_ref().map_or_else(
-            || self.config.max_duration.clone(),
-            |res| format!("{}s", res.max_wall_clock_secs.saturating_add(MSB_DURATION_MARGIN_SECS)),
-        );
         let mut args = vec![
             "create".to_string(),
             "--name".into(),
@@ -711,16 +838,10 @@ impl SandboxProvider for MicrosandboxProvider {
             "--pull".into(),
             "if-missing".into(),
             "--quiet".into(),
-            "--cpus".into(),
-            cpus.to_string(),
-            "--memory".into(),
-            memory,
-            "--max-duration".into(),
-            max_duration,
-            "--label".into(),
-            MSB_LABEL.into(),
         ];
-        args.extend(msb_network_args(egress));
+        args.extend(self.size_args(task));
+        args.extend(["--label".into(), MSB_LABEL.into()]);
+        args.extend(network);
         let secret_conf_path = secrets
             .injected
             .iter()
@@ -778,9 +899,44 @@ impl SandboxProvider for MicrosandboxProvider {
         Ok(SandboxHandle { id, kind: self.kind(), run_id: task.run_id.clone(), task_id: task.task_id.clone(), sandbox_digest: digest, created_at: Utc::now() })
     }
 
+    fn close_network(&self, handle: &SandboxHandle, door_port: Option<u16>) -> Result<ClosedNetwork, SandboxError> {
+        self.with_live(handle, |vm| {
+            let mut network = vm.network.lock().unwrap_or_else(PoisonError::into_inner);
+            if network.closed {
+                return Err(SandboxError::invalid("network_already_closed", "This sandbox's network is already closed."));
+            }
+            network.closed = true;
+            let copy = format!("{}-close", vm.name);
+            let reopened = self.reopen_closed(vm, &copy, door_port);
+            // It holds the repository and the VM's memory.
+            if self.delete_copy(&copy, &vm.redactor).is_err() {
+                network.leftover_copy = Some(copy);
+            }
+            let door = reopened.and_then(|()| {
+                let Some(port) = door_port else { return Ok(None) };
+                let routes = self.setup(vm, &["cat", "/proc/net/route"], "/")?;
+                let gateway = default_gateway(&String::from_utf8_lossy(&routes.stdout));
+                gateway.map(|ip| Some(SocketAddrV4::new(ip, port))).ok_or_else(|| SandboxError::Runtime("the closed VM has no route to Bridge".into()))
+            });
+            match door {
+                Ok(door) => Ok(ClosedNetwork { door }),
+                Err(error) => {
+                    network.failed = true;
+                    match self.remove_vm(&vm.name, &vm.redactor) {
+                        Ok(()) => Err(error),
+                        Err(also) => Err(SandboxError::Runtime(format!("{error}; the VM may still be running: {also}"))),
+                    }
+                }
+            }
+        })
+    }
+
     fn exec(&self, handle: &SandboxHandle, spec: &ExecSpec) -> Result<ExecOutput, SandboxError> {
         validate_exec(spec)?;
         self.with_live(handle, |vm| {
+            if vm.network.lock().unwrap_or_else(PoisonError::into_inner).failed {
+                return Err(SandboxError::Runtime("this sandbox's network could not be closed, so nothing more runs in it".into()));
+            }
             let workdir = match &spec.workdir {
                 Some(rel) => format!("{MSB_WORKSPACE}/{rel}"),
                 None => MSB_WORKSPACE.to_string(),
@@ -895,7 +1051,11 @@ impl SandboxProvider for MicrosandboxProvider {
             return Ok(());
         };
         let mut failures = Vec::new();
+        let mut network = vm.network.lock().unwrap_or_else(PoisonError::into_inner);
         if let Err(error) = self.remove_vm(&vm.name, &vm.redactor) {
+            failures.push(error);
+        }
+        if let Some(error) = network.leftover_copy.take().and_then(|copy| self.delete_copy(&copy, &vm.redactor).err()) {
             failures.push(error);
         }
         if vm.staging.exists() {
@@ -918,3 +1078,7 @@ mod tests;
 #[cfg(test)]
 #[path = "sandbox_msb_live_tests.rs"]
 mod live_tests;
+
+#[cfg(test)]
+#[path = "sandbox_setup_evals.rs"]
+mod setup_evals;

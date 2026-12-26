@@ -19,7 +19,8 @@ struct Mac {
 
 impl Drop for Mac {
     fn drop(&mut self) {
-        self.state.shutting_down.store(true, Ordering::SeqCst);
+        self.state.shutting_down.request();
+        self.core.phone_link.wake_supervisor();
         if let Some(supervisor) = self.supervisor.take() {
             drop(supervisor.join());
         }
@@ -431,4 +432,21 @@ fn the_allowlists_leave_management_out() {
         assert!(names.contains(&name), "{name}");
     }
     assert!(!names.contains(&"notes/page_changed"));
+}
+
+#[test]
+fn an_idle_supervisor_answers_a_change_and_the_daemon_stopping_at_once() {
+    let mut mac = mac(Duration::from_secs(5));
+    phone_link::save_settings(&mac.core, &PhoneLinkSettings { enabled: false, port: 0 }).unwrap();
+    wait_until(|| mac.port().is_none());
+    // Off, so it now waits for the recheck. Neither of these does.
+    let asked = Instant::now();
+    phone_link::save_settings(&mac.core, &PhoneLinkSettings { enabled: true, port: 0 }).unwrap();
+    wait_until(|| mac.port().is_some());
+    phone_link::save_settings(&mac.core, &PhoneLinkSettings { enabled: false, port: 0 }).unwrap();
+    wait_until(|| mac.port().is_none());
+    mac.state.shutting_down.request();
+    mac.core.phone_link.wake_supervisor();
+    mac.supervisor.take().unwrap().join().unwrap();
+    assert!(asked.elapsed() < RECHECK, "waited out a recheck: {:?}", asked.elapsed());
 }

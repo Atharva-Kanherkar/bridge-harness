@@ -180,14 +180,4 @@ mod tests {
             Some(fingerprint("slack-1", "slack:slack-1:1.1"))
         );
     }
-
-    #[test]
-    fn no_model_authored_text_reaches_a_fingerprint() {
-        // Structural: the function takes two Bridge-derived arguments and nothing else,
-        // so a reworded title cannot create a duplicate task and two differently-sourced
-        // tasks with identical wording cannot merge.
-        let one = fingerprint_for("slack-1", Some("slack:slack-1:1.1")).unwrap();
-        let other = fingerprint_for("slack-1", Some("slack:slack-1:1.1")).unwrap();
-        assert_eq!(one, other, "identity does not depend on how a task was phrased");
-    }
 }

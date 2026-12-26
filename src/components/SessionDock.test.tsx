@@ -6,7 +6,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_DOCK_WIDTH, defaultDockState, MIN_CONVERSATION_WIDTH, MIN_DOCK_WIDTH, type DockAction, type DockState } from "../dockLayout";
 import { DOCK_TAB_LABEL_MIN_WIDTH, dockBadgeText, SessionDock, type DockPaneDescriptor } from "./SessionDock";
 import type { SessionPullRequest } from "../protocol/generated/protocol";
-import { LookProvider } from "@/components/ui/look";
 
 // Contract: testing/feat-dock-shell.md §3.
 
@@ -59,7 +58,7 @@ type MountOptions = {
 function mount(options: MountOptions = {}) {
   act(() => {
     root.render(
-      <LookProvider look="chat"><SessionDock
+      <SessionDock
         state={options.state ?? open()}
         panes={options.panes ?? PANES}
         availableWidth={options.availableWidth ?? 1280}
@@ -75,7 +74,7 @@ function mount(options: MountOptions = {}) {
         onOpenPullRequest={options.onOpenPullRequest}
       >
         {pane => <output data-pane={pane}>{pane} body</output>}
-      </SessionDock></LookProvider>,
+      </SessionDock>,
     );
   });
 }
@@ -232,9 +231,9 @@ describe("SessionDock", () => {
     const changesTab = tabs().find(tab => tab.getAttribute("aria-label") === "Changes")!;
     const terminalTab = tabs().find(tab => tab.getAttribute("aria-label") === "Terminal")!;
     expect(changesTab.textContent).toBe("99+");
-    expect(changesTab.className).not.toMatch(/\bsize-7\b/);
-    expect(changesTab.className).toMatch(/\bh-7\b/);
-    expect(terminalTab.className).toMatch(/\bsize-7\b/);
+    expect(changesTab.className).not.toMatch(/\bw-8\b/);
+    expect(changesTab.className).toMatch(/\bh-control\b/);
+    expect(terminalTab.className).toMatch(/\bh-control w-8\b/);
   });
 
   it("spells out counts up to the cap", () => {
@@ -315,6 +314,27 @@ describe("SessionDock", () => {
   });
 });
 
+
+describe("SessionDock over a theme's picture", () => {
+  const glass = () => container.querySelector("[data-dock-glass]");
+
+  it("lies on glass beside the chat, and is solid over it", () => {
+    mount();
+    expect(glass()!.className).toContain("u-picture-glass");
+    expect(container.querySelector("aside")!.className).toContain("picture:bg-transparent");
+    mount({ state: open({ expanded: true }) });
+    expect(glass()).not.toBeNull();
+    mount({ sheet: true });
+    expect(glass()).toBeNull();
+    expect(container.querySelector("aside")!.className).not.toContain("picture:bg-transparent");
+  });
+
+  it("keeps the panes out of the blurred layer, where fixed parts would move", () => {
+    mount();
+    expect(glass()!.childElementCount).toBe(0);
+    expect(container.querySelector("[role=tabpanel]")!.closest(".u-picture-glass")).toBeNull();
+  });
+});
 
 describe("dock keyboard navigation", () => {
   it("takes each tab's chord from DOCK_PANES, so a pane drawn first borrows no digit", () => {

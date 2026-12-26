@@ -20,6 +20,12 @@ pub fn read(db: &Connection) -> Result<AppPreferences, BridgeError> {
     Ok(payload.and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default())
 }
 
+/// Whether the person chose to start `harness` while a new chat's first
+/// message is typed. False when they said no or were never asked.
+pub fn warm_start_on(values: &AppPreferenceValues, harness: &str) -> bool {
+    values.warm_start.as_ref().and_then(|choices| choices.get(harness)).copied() == Some(true)
+}
+
 /// Merge the keys `values` sets into the record. A save that changes nothing
 /// keeps the revision, so a window echoing what it was just sent is a no-op.
 pub fn save(db: &Connection, values: &AppPreferenceValues) -> Result<(AppPreferences, bool), BridgeError> {
@@ -29,7 +35,16 @@ pub fn save(db: &Connection, values: &AppPreferenceValues) -> Result<(AppPrefere
     macro_rules! merge {
         ($($field:ident),*) => { $(if values.$field.is_some() { next.$field = values.$field; })* };
     }
-    merge!(theme, skin, show_thinking, auto_expand_edits, tool_calls_in_chat, allow_opencode_app_courier);
+    merge!(theme, skin, show_thinking, auto_expand_edits, tool_calls_in_chat, caret, allow_opencode_app_courier, allow_device_tools);
+    // One agent's choice at a time: a window that saves one never undoes
+    // another window's choice for a different agent.
+    if let Some(choices) = &values.warm_start {
+        next.warm_start.get_or_insert_with(Default::default).extend(choices.iter().map(|(id, on)| (id.clone(), *on)));
+    }
+    // One folder's answer at a time, for the same reason.
+    if let Some(answers) = &values.folder_trust {
+        next.folder_trust.get_or_insert_with(Default::default).extend(answers.iter().map(|(folder, trusted)| (folder.clone(), *trusted)));
+    }
     if next == current.values {
         return Ok((current, false));
     }
@@ -69,7 +84,7 @@ pub(crate) fn replace_values(db: &Connection, values: AppPreferenceValues) -> Re
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bridge_protocol::messages::{ThemePreference, ThemeSkin, ToolCallsInChat};
+    use bridge_protocol::messages::{CaretBlinking, CaretColor, CaretMotion, CaretPreference, CaretStyle, CaretWidth, ThemePreference, ThemeSkin, ToolCallsInChat};
 
     #[test]
     fn save_merges_present_keys_and_bumps_the_revision_only_on_change() {
@@ -103,9 +118,46 @@ mod tests {
             show_thinking: Some(false),
             auto_expand_edits: Some(true),
             tool_calls_in_chat: Some(ToolCallsInChat::Zen),
+            caret: Some(CaretPreference {
+                style: CaretStyle::Underline,
+                blinking: CaretBlinking::Expand,
+                motion: CaretMotion::On,
+                width: CaretWidth::try_from(4).unwrap(),
+                color: CaretColor::Accent,
+            }),
             allow_opencode_app_courier: Some(true),
+            allow_device_tools: Some(true),
+            warm_start: Some([("antigravity-acp".to_owned(), true)].into()),
+            folder_trust: Some([("/work/repo".to_owned(), true)].into()),
         };
         assert_eq!(save(&db, &all).unwrap().0.values, all);
         assert_eq!(read(&db).unwrap().values, all);
+    }
+
+    #[test]
+    fn a_warm_start_choice_merges_by_agent_and_unasked_is_off() {
+        let db = crate::store::open(std::path::Path::new(":memory:")).unwrap();
+        let choose = |id: &str, on: bool| AppPreferenceValues { warm_start: Some([(id.to_owned(), on)].into()), ..Default::default() };
+        assert!(!warm_start_on(&read(&db).unwrap().values, "antigravity-acp"), "never asked is off");
+        save(&db, &choose("antigravity-acp", true)).unwrap();
+        save(&db, &choose("gemini", false)).unwrap();
+        let values = read(&db).unwrap().values;
+        assert_eq!(values.warm_start, Some([("antigravity-acp".to_owned(), true), ("gemini".to_owned(), false)].into()), "one agent's save keeps the other's");
+        assert!(warm_start_on(&values, "antigravity-acp"));
+        assert!(!warm_start_on(&values, "gemini"));
+        let (_, changed) = save(&db, &choose("antigravity-acp", true)).unwrap();
+        assert!(!changed, "the same choice again is no change");
+        save(&db, &choose("antigravity-acp", false)).unwrap();
+        assert!(!warm_start_on(&read(&db).unwrap().values, "antigravity-acp"), "turned off");
+    }
+
+    #[test]
+    fn a_folder_trust_answer_merges_by_folder() {
+        let db = crate::store::open(std::path::Path::new(":memory:")).unwrap();
+        let answer = |folder: &str, trusted: bool| AppPreferenceValues { folder_trust: Some([(folder.to_owned(), trusted)].into()), ..Default::default() };
+        save(&db, &answer("/work/a", true)).unwrap();
+        save(&db, &answer("/work/b", false)).unwrap();
+        save(&db, &answer("/work/a", false)).unwrap();
+        assert_eq!(read(&db).unwrap().values.folder_trust, Some([("/work/a".to_owned(), false), ("/work/b".to_owned(), false)].into()));
     }
 }

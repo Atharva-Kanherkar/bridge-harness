@@ -13,7 +13,7 @@
  */
 
 import { stripBridgeFences } from "../humanize";
-import { attachmentUris } from "./attachments";
+import { hasAttached } from "./attachments";
 import { orderTranscript, type TranscriptEvent } from "./events";
 import { itemIdentity, type ConversationItem, type ConversationItemType } from "./item";
 import { readToolCall } from "./toolCall";
@@ -127,7 +127,7 @@ class StreamingCandidates {
 }
 
 /** Working state. One object so every step is visibly a fold over it. */
-interface Fold {
+export interface Fold {
   items: Map<string, ConversationItem>;
   assistantCandidates: StreamingCandidates;
   thinkingCandidates: StreamingCandidates;
@@ -135,6 +135,8 @@ interface Fold {
   requests: Map<string, ConversationItem>;
   /** Rows a later lifecycle half can join, keyed by provider item id. */
   byItemId: Map<string, ConversationItem>;
+  /** Reasoning rows a later lifecycle half in the same turn can join, keyed `${turn}:${itemId}`. */
+  byReasoningItemId: Map<string, ConversationItem>;
   /** Tool calls that are a question a card already shows. */
   askedBy: Set<string>;
   /** Assistant prose emitted inside a compaction maintenance window. */
@@ -146,6 +148,13 @@ interface Fold {
   userOpenedTurn: boolean;
   /** Whether any row has been created since the current turn opened. */
   turnHasContent: boolean;
+  /**
+   * The row each event created, when the caller asks for it (`incremental.ts`
+   * does, to tell a row a grown delta opened from one it only extended).
+   */
+  creations?: Map<TranscriptEvent, ConversationItem>;
+  /** The event being applied, for `creations`. */
+  applying?: TranscriptEvent;
 }
 
 /**
@@ -172,12 +181,20 @@ interface Fold {
  * previous index there rather than inventing a boundary the forest never saw.
  */
 export function reduceTranscript(events: TranscriptEvent[]): ConversationItem[] {
-  const fold: Fold = {
+  const fold = createFold();
+  for (const event of orderTranscript(events)) applyEvent(fold, event);
+  return finishFold(fold);
+}
+
+/** An empty fold, before the first event. */
+export function createFold(): Fold {
+  return {
     items: new Map(),
     assistantCandidates: new StreamingCandidates(),
     thinkingCandidates: new StreamingCandidates(true),
     requests: new Map(),
     byItemId: new Map(),
+    byReasoningItemId: new Map(),
     askedBy: new Set(),
     internal: new Set(),
     compacting: false,
@@ -185,11 +202,14 @@ export function reduceTranscript(events: TranscriptEvent[]): ConversationItem[] 
     userOpenedTurn: false,
     turnHasContent: false,
   };
+}
 
-  for (const event of orderTranscript(events)) {
-    applyEvent(fold, event);
-  }
-
+/**
+ * The rows a fold stands for. Reads the fold and leaves it as it was, so more
+ * events can still be applied to it: `incremental.ts` keeps one fold across
+ * live batches.
+ */
+export function finishFold(fold: Fold): ConversationItem[] {
   const answeredByCard = questionCalls(fold);
   const reduced = [...fold.items.values()]
     .filter(item => !answeredByCard.has(item))
@@ -198,15 +218,15 @@ export function reduceTranscript(events: TranscriptEvent[]): ConversationItem[] 
       ? { ...item, text: stripBridgeFences(stripAutoPlanBlocks(stripWorkerResultBlocks(item.text))) }
       : item)
     .filter(item => item.type !== "reasoning" || item.text.trim().length > 0)
-    // A message of photos alone is still a message.
-    .filter(item => item.type !== "message" || item.text.trim().length > 0 || attachmentUris(item.data).length > 0);
+    .filter(item => item.type !== "message" || item.text.trim().length > 0 || (item.role === "user" && hasAttached(item.data)));
   // Stable, so items that share a sequence keep the order they were folded in.
   reduced.sort((left, right) => left.sequence - right.sequence);
   return reduced.map(withIdentity);
 }
 
-function applyEvent(fold: Fold, event: TranscriptEvent): void {
+export function applyEvent(fold: Fold, event: TranscriptEvent): void {
   const envelope = event.envelope;
+  fold.applying = event;
 
   // Ahead of everything else, including this event's own key: the user's
   // message belongs to the turn it opens, not to the one it ended.
@@ -218,12 +238,21 @@ function applyEvent(fold: Fold, event: TranscriptEvent): void {
     fold.userOpenedTurn = true;
   }
 
-  // The compaction maintenance window. A checkpoint round trip is Bridge
-  // talking to the model on the user's behalf; its prose is not conversation.
-  if (event.type === "compaction" && event.phase === "requested") fold.compacting = true;
+  // The compaction maintenance window. A foreground checkpoint round trip is
+  // Bridge talking to the model on the user's behalf; its prose is not
+  // conversation. A background model-switch request runs on a detached outgoing
+  // runtime, so it never opens a window on this stream. Both a settled
+  // compaction (`compaction` / `compaction.failed`) and a standalone
+  // `checkpoint` (written by a background handoff) close the window, matching
+  // `CompactionController::pending` on the backend.
+  if (event.type === "compaction" && event.phase === "requested" && !event.background) {
+    fold.compacting = true;
+  }
   const internalProse = (event.type === "message.delta" || event.type === "message.completed")
     && (fold.compacting || isInternalCompactionEnvelope("", envelope.providerData));
-  if (event.type === "compaction" && event.phase !== "requested") fold.compacting = false;
+  if ((event.type === "compaction" && event.phase !== "requested") || event.type === "checkpoint") {
+    fold.compacting = false;
+  }
 
   switch (event.type) {
     case "usage":
@@ -252,7 +281,7 @@ function applyEvent(fold: Fold, event: TranscriptEvent): void {
 
     case "message.delta": {
       if (!event.text) return;
-      const key = envelope.key ?? `message:live:${fold.turn}`;
+      const key = messageKey(fold, envelope, event.role);
       const item = fold.items.get(key) ?? place(fold, {
         key, type: "message", eventId: envelope.eventId, role: event.role,
         status: "streaming", text: "", data: {}, sequence: envelope.sequence,
@@ -261,20 +290,21 @@ function applyEvent(fold: Fold, event: TranscriptEvent): void {
       item.text += event.text;
       item.status = "streaming";
       item.eventId = envelope.eventId;
+      if (envelope.itemId) item.itemId = envelope.itemId;
       if (item.role !== "user") fold.assistantCandidates.update(item);
       if (internalProse) fold.internal.add(item);
       return;
     }
 
     case "message.completed": {
-      const key = envelope.key ?? `message:live:${fold.turn}`;
+      const key = messageKey(fold, envelope, event.role);
       const held = fold.items.get(key);
       // A provider that only names a message when it finishes leaves the
       // streamed chunks under a turn-scoped key. Adopting them keeps one bubble
       // instead of a ghost above the real reply.
       const adopted = held ? undefined : adoptStreamingAssistant(fold, event.role, event.text);
       const target = held ?? adopted;
-      if (!event.text && !target && !attachmentUris(envelope.providerData).length) return;
+      if (!event.text && !target && !(event.role === "user" && hasAttached(envelope.providerData))) return;
       const item = target ?? place(fold, {
         key, type: "message", eventId: envelope.eventId, role: event.role,
         status: event.status, title: event.title, text: "", data: {},
@@ -289,7 +319,7 @@ function applyEvent(fold: Fold, event: TranscriptEvent): void {
       item.role = event.role ?? item.role;
       if (event.text) item.text = event.text;
       item.data = { ...item.data, ...envelope.providerData };
-      if (adopted && envelope.key && item.key !== envelope.key) rekey(fold, item, envelope.key);
+      if (adopted && envelope.itemId && item.key !== key) rekey(fold, item, key);
       if (envelope.itemId) item.itemId = envelope.itemId;
       if (internalProse) fold.internal.add(item);
       if (item.role !== "user") fold.assistantCandidates.update(item);
@@ -299,23 +329,23 @@ function applyEvent(fold: Fold, event: TranscriptEvent): void {
 
     case "thinking.delta": {
       if (!event.text) return;
-      const key = envelope.key ?? `reasoning:live:${fold.turn}`;
-      const item = fold.items.get(key) ?? place(fold, {
+      const key = thinkingKey(fold, envelope);
+      const item = fold.items.get(key) ?? joinedReasoning(fold, envelope.itemId) ?? place(fold, {
         key, type: "reasoning", eventId: envelope.eventId, status: "streaming",
         text: "", data: {}, sequence: envelope.sequence, entryId: envelope.entryId,
       });
       item.text += event.text;
       item.status = "streaming";
       item.eventId = envelope.eventId;
-      if (envelope.itemId) index(fold, item, envelope.itemId, true);
+      if (envelope.itemId) indexReasoning(fold, item, envelope.itemId);
       fold.thinkingCandidates.update(item);
       return;
     }
 
     case "thinking.started":
     case "thinking.completed": {
-      const key = envelope.key ?? `reasoning:live:${fold.turn}`;
-      const held = fold.items.get(key) ?? joined(fold, envelope.itemId);
+      const key = thinkingKey(fold, envelope);
+      const held = fold.items.get(key) ?? joinedReasoning(fold, envelope.itemId);
       const adopted = held ? undefined : lastStreamingThinking(fold);
       const target = held ?? adopted;
       if (target) {
@@ -326,8 +356,8 @@ function applyEvent(fold: Fold, event: TranscriptEvent): void {
         if (event.type === "thinking.completed" && event.title) target.title = event.title;
         target.data = { ...target.data, ...envelope.providerData };
         target.eventId = envelope.eventId;
-        if (adopted && envelope.key && target.key !== envelope.key) rekey(fold, target, envelope.key);
-        if (envelope.itemId) index(fold, target, envelope.itemId, envelope.key === envelope.itemId);
+        if (adopted && envelope.itemId && target.key !== key) rekey(fold, target, key);
+        if (envelope.itemId) indexReasoning(fold, target, envelope.itemId);
         return;
       }
       const text = event.text || event.summary;
@@ -338,7 +368,7 @@ function applyEvent(fold: Fold, event: TranscriptEvent): void {
         text, data: { ...envelope.providerData }, sequence: envelope.sequence,
         entryId: envelope.entryId,
       });
-      if (envelope.itemId) index(fold, item, envelope.itemId, envelope.key === envelope.itemId);
+      if (envelope.itemId) indexReasoning(fold, item, envelope.itemId);
       return;
     }
 
@@ -532,7 +562,7 @@ function applyEvent(fold: Fold, event: TranscriptEvent): void {
         existing.itemId = key;
         existing.eventId = envelope.eventId;
         existing.status = "approved";
-        existing.data = { ...existing.data, nonInteractive: event.nonInteractive };
+        existing.data = { ...existing.data, nonInteractive: event.nonInteractive, ...(event.sandbox ? { sandbox: event.sandbox } : {}) };
         return;
       }
       const item = place(fold, {
@@ -549,6 +579,7 @@ function applyEvent(fold: Fold, event: TranscriptEvent): void {
           revision: event.revision ?? 1,
           executionMode: event.executionMode ?? "orchestrator",
           nonInteractive: event.nonInteractive,
+          ...(event.sandbox ? { sandbox: event.sandbox } : {}),
         },
         sequence: envelope.sequence,
         entryId: envelope.entryId,
@@ -558,7 +589,55 @@ function applyEvent(fold: Fold, event: TranscriptEvent): void {
       return;
     }
 
+    case "auto.run_stage": {
+      const runKey = `auto-run:${event.runId}`;
+      const plan = event.planId ? fold.items.get(`auto-plan:${event.planId}`) : undefined;
+      // The first run of a plan shows on the plan. A reply starts another
+      // run, which gets a card of its own where the chat is now.
+      const onPlan = plan && (plan.data.runId === undefined || plan.data.runId === event.runId) ? plan : undefined;
+      const target = fold.items.get(runKey) ?? onPlan;
+      if (target) {
+        target.eventId = envelope.eventId;
+        target.data = { ...target.data, runId: event.runId, stage: event.stage ?? "working" };
+        return;
+      }
+      place(fold, {
+        key: runKey,
+        itemId: runKey,
+        type: "auto-plan",
+        eventId: envelope.eventId,
+        title: "Auto run",
+        text: "",
+        status: "approved",
+        data: {
+          planId: event.planId ?? "",
+          runId: event.runId,
+          summary: "",
+          steps: [],
+          verificationChecklist: [],
+          revision: 0,
+          executionMode: "direct",
+          sandbox: { uncommittedFiles: 0 },
+          stage: event.stage ?? "working",
+        },
+        sequence: envelope.sequence,
+        entryId: envelope.entryId,
+        identity: runKey,
+      });
+      return;
+    }
+
     case "auto.run_cancelled": {
+      const cards = [...fold.items.values()].filter(item => item.type === "auto-plan");
+      const running = cards.filter(item => item.data.stage !== undefined && item.data.outcome === undefined).at(-1);
+      if (running) {
+        running.eventId = envelope.eventId;
+        running.data = { ...running.data, outcome: { status: "cancelled", text: event.text, runId: running.data.runId } };
+        return;
+      }
+      // The same cancel arrives live and again from history.
+      const latest = cards.at(-1);
+      if (latest?.data.stage !== undefined && (latest.data.outcome as { status?: string } | undefined)?.status === "cancelled") return;
       const target = event.planId ? fold.items.get(`auto-plan:${event.planId}`) : undefined;
       if (target && (target.status === "pending" || target.status === "planning")) {
         target.eventId = envelope.eventId;
@@ -611,6 +690,8 @@ function applyEvent(fold: Fold, event: TranscriptEvent): void {
         ...(event.commitsAhead !== undefined ? { commitsAhead: event.commitsAhead } : {}),
         ...(event.commandsPassed !== undefined ? { commandsPassed: event.commandsPassed } : {}),
         ...(event.commandsFailed !== undefined ? { commandsFailed: event.commandsFailed } : {}),
+        ...(event.deliveryError ? { deliveryError: event.deliveryError } : {}),
+        ...(event.blocked ? { blocked: event.blocked } : {}),
       };
       const runKey = event.runId ? `auto-run:${event.runId}` : undefined;
       // Match an existing standalone card for the same runId (e.g. async draft
@@ -792,7 +873,6 @@ function applyEvent(fold: Fold, event: TranscriptEvent): void {
   }
 }
 
-/* ── Fold helpers ──────────────────────────────────────────────────────── */
 
 /**
  * The tool rows a question card already stands for (`askingCall`). Read after
@@ -816,6 +896,7 @@ function questionCalls(fold: Fold): Set<ConversationItem> {
 function place(fold: Fold, seed: Omit<ConversationItem, "turn">): ConversationItem {
   const item: ConversationItem = { ...seed, turn: fold.turn };
   fold.items.set(item.key, item);
+  if (fold.creations && fold.applying) fold.creations.set(fold.applying, item);
   if (item.type === "reasoning") {
     fold.thinkingCandidates.register(item);
     fold.thinkingCandidates.update(item);
@@ -848,6 +929,32 @@ function openTurn(fold: Fold): void {
 function index(fold: Fold, item: ConversationItem, itemId: string, ownsId: boolean): void {
   if (ownsId) item.itemId = itemId;
   fold.byItemId.set(itemId, item);
+}
+
+function messageKey(fold: Fold, envelope: TranscriptEvent["envelope"], role: string | undefined): string {
+  if (envelope.origin === "durable" && envelope.key) return envelope.key;
+  if (role === "user") {
+    const candidate = envelope.key ?? `user:live:${fold.turn}`;
+    const existing = fold.items.get(candidate);
+    return existing && (existing.type !== "message" || existing.turn !== fold.turn)
+      ? `user:${fold.turn}:${candidate}`
+      : candidate;
+  }
+  return envelope.itemId ? `message:${fold.turn}:${envelope.itemId}` : `message:live:${fold.turn}`;
+}
+
+function thinkingKey(fold: Fold, envelope: TranscriptEvent["envelope"]): string {
+  if (envelope.origin === "durable" && envelope.key) return envelope.key;
+  return envelope.itemId ? `reasoning:${fold.turn}:${envelope.itemId}` : `reasoning:live:${fold.turn}`;
+}
+
+function indexReasoning(fold: Fold, item: ConversationItem, itemId: string): void {
+  item.itemId = itemId;
+  fold.byReasoningItemId.set(`${fold.turn}:${itemId}`, item);
+}
+
+function joinedReasoning(fold: Fold, itemId: string | undefined): ConversationItem | undefined {
+  return itemId ? fold.byReasoningItemId.get(`${fold.turn}:${itemId}`) : undefined;
 }
 
 function joined(fold: Fold, itemId: string | undefined): ConversationItem | undefined {
@@ -938,7 +1045,7 @@ function settleThinking(fold: Fold): void {
 
 function lastStreamingThinking(fold: Fold): ConversationItem | undefined {
   for (const candidate of fold.thinkingCandidates.reverse()) {
-    if (candidate.type === "reasoning" && candidate.status === "streaming") return candidate;
+    if (candidate.type === "reasoning" && candidate.status === "streaming" && candidate.turn === fold.turn) return candidate;
   }
   return undefined;
 }
@@ -952,7 +1059,7 @@ function adoptStreamingAssistant(
   const completed = text.trim();
   if (!completed) return undefined;
   for (const candidate of fold.assistantCandidates.reverse()) {
-    if (candidate.type !== "message" || candidate.role === "user" || candidate.status !== "streaming") continue;
+    if (candidate.type !== "message" || candidate.role === "user" || candidate.status !== "streaming" || candidate.turn !== fold.turn) continue;
     const streamed = candidate.text.trim();
     if (streamed && (completed === streamed || completed.startsWith(streamed))) return candidate;
   }

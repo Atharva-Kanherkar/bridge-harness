@@ -50,9 +50,9 @@ const CONNECTOR_UNAVAILABLE_FRAME: &str = "error_connector_unavailable";
 const RESULT_FENCE: &str = "workflow-result";
 /// How long a run waits for a person to answer one write. Waiting does not
 /// spend the run's own time limit; this is the separate ceiling on it.
-const APPROVAL_WAIT: StdDuration = StdDuration::from_secs(24 * 60 * 60);
-/// An event run's write waits less: a reply to yesterday's message is stale.
-const EVENT_APPROVAL_WAIT: StdDuration = StdDuration::from_secs(2 * 60 * 60);
+const APPROVAL_WAIT: StdDuration = StdDuration::from_secs(15 * 60);
+/// An event run uses the same 15-minute wait as every other run.
+const EVENT_APPROVAL_WAIT: StdDuration = StdDuration::from_secs(15 * 60);
 /// The largest preview stored for one dry-run write.
 const MAX_PREVIEW_BYTES: usize = 4096;
 
@@ -2334,16 +2334,16 @@ mod tests {
         assert!(turn.starts_with("Something happened that this workflow listens for."), "{turn}");
         assert!(turn.contains("```workflow-event"));
         assert!(!trigger_turn(&claimed.run, &[]).contains("workflow-event"));
-        assert_eq!(EVENT_APPROVAL_WAIT, StdDuration::from_secs(2 * 60 * 60));
+        assert_eq!(EVENT_APPROVAL_WAIT, StdDuration::from_secs(15 * 60));
     }
 
     #[test]
-    fn an_event_run_waits_two_hours_for_an_answer_and_every_other_run_a_day() {
+    fn every_run_waits_fifteen_minutes_for_an_answer() {
         use wire::WorkflowTriggerKind as Kind;
-        let hours = |count: u64| StdDuration::from_secs(count * 60 * 60);
-        assert_eq!(approval_wait(Kind::Event), hours(2));
-        for kind in [Kind::Manual, Kind::Schedule, Kind::CatchUp] {
-            assert_eq!(approval_wait(kind), hours(24), "{kind:?}");
+        let wait = StdDuration::from_secs(15 * 60);
+        assert_eq!(APPROVAL_WAIT, wait);
+        for kind in [Kind::Event, Kind::Manual, Kind::Schedule, Kind::CatchUp] {
+            assert_eq!(approval_wait(kind), wait, "{kind:?}");
         }
     }
 

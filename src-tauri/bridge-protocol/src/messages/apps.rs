@@ -399,6 +399,19 @@ pub struct OpenPersonalAppSurfaceParams {
     pub app_id: String,
 }
 
+/// The person's own app in one block of one of their pages (A9). Like a
+/// Surface open, but one per block, and it never replaces the Store's. With
+/// `snapshot`, each read the view makes is kept for publishing; without it,
+/// any kept reads for the block are deleted.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct OpenPageAppBlockParams {
+    pub page_id: String,
+    pub block_id: String,
+    pub app_id: String,
+    pub snapshot: bool,
+}
+
 /// A Surface open: load and call it with no `session_id`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]

@@ -193,6 +193,26 @@ pub(crate) fn run(
         let me = pass.who_am_i()?;
         pass.management_checked()?;
         pass.drop_departed(&me)?;
+        // A company that manages the person may hold collections off for
+        // their own owner, and what it shares in those still arrives
+        // (personal_sync_off_keeps_team_records_arriving). The person hears
+        // about it first; once they have, a held collection is in the pass,
+        // so a full pass runs with every switch off.
+        let holds = me.person.managed_org_id.as_deref().is_some_and(|org_id| {
+            me.owners
+                .iter()
+                .find(|owner| owner.kind == "org" && owner.org_id.as_deref() == Some(org_id))
+                .and_then(|owner| owner.policy.as_ref())
+                .is_some_and(|policy| collections.iter().any(|collection| policy.blocks_personal(collection.name())))
+        });
+        if holds {
+            if !pass.managed_gate(&me)? {
+                return Ok(Outcome::Held { changed: pass.changed });
+            }
+            if !in_pass(core, &pass.person.id, collections)?.is_empty() {
+                return run(core, Some(config), auth, collections, now);
+            }
+        }
         if checking && !pass.changed {
             // Asked, and nothing manages them: still nothing on.
             return Ok(Outcome::Idle(Idle::NothingOn));
@@ -324,13 +344,13 @@ impl super::notes::PageCloud for Session<'_> {
     fn changes(&mut self, owner_id: &str, after: u64) -> Result<super::client::ChangesAnswer, CallError> {
         super::notes::PageCloud::changes(&mut self.pass, owner_id, after)
     }
-    fn presign(&mut self, page_id: &str, sha256: &str, mime: &str, size: u64) -> Result<super::client::PresignAnswer, CallError> {
+    fn presign(&mut self, page_id: &str, sha256: &str, mime: &str, size: u64) -> Result<Result<super::client::PresignAnswer, super::client::Refusal>, CallError> {
         super::notes::PageCloud::presign(&mut self.pass, page_id, sha256, mime, size)
     }
     fn upload(&mut self, url: &str, headers: &BTreeMap<String, String>, bytes: Vec<u8>) -> Result<(), CallError> {
         super::notes::PageCloud::upload(&mut self.pass, url, headers, bytes)
     }
-    fn commit(&mut self, page_id: &str, sha256: &str) -> Result<(), CallError> {
+    fn commit(&mut self, page_id: &str, sha256: &str) -> Result<Result<(), super::client::Refusal>, CallError> {
         super::notes::PageCloud::commit(&mut self.pass, page_id, sha256)
     }
     fn asset(&mut self, page_id: &str, hash: &str) -> Result<super::client::AssetDownload, CallError> {
@@ -351,13 +371,13 @@ impl super::notes::PageCloud for Pass<'_> {
     fn changes(&mut self, owner_id: &str, after: u64) -> Result<super::client::ChangesAnswer, CallError> {
         self.call(|client, token, device| client.page_changes(token, device, owner_id, after))
     }
-    fn presign(&mut self, page_id: &str, sha256: &str, mime: &str, size: u64) -> Result<super::client::PresignAnswer, CallError> {
+    fn presign(&mut self, page_id: &str, sha256: &str, mime: &str, size: u64) -> Result<Result<super::client::PresignAnswer, super::client::Refusal>, CallError> {
         self.call(|client, token, device| client.asset_presign(token, device, page_id, sha256, mime, size))
     }
     fn upload(&mut self, url: &str, headers: &BTreeMap<String, String>, bytes: Vec<u8>) -> Result<(), CallError> {
         self.client.upload_presigned(url, headers, bytes)
     }
-    fn commit(&mut self, page_id: &str, sha256: &str) -> Result<(), CallError> {
+    fn commit(&mut self, page_id: &str, sha256: &str) -> Result<Result<(), super::client::Refusal>, CallError> {
         self.call(|client, token, device| client.asset_commit(token, device, page_id, sha256))
     }
     fn asset(&mut self, page_id: &str, hash: &str) -> Result<super::client::AssetDownload, CallError> {

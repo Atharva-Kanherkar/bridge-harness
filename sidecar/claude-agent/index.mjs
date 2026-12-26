@@ -24,6 +24,7 @@ import { stopFrame, childPermissions, withChildPermissions } from "./subagents.m
 import { createInterface } from "node:readline";
 import { pathToFileURL } from "node:url";
 import { buildOptions, catalogOptions, connectorReadPolicy } from "./options.mjs";
+import { createCommitRules } from "./commit-rules.mjs";
 import { userContentBlocks } from "./input.mjs";
 import { probeUsage, readContextUsage } from "./usage.mjs";
 import { createAskRelay } from "./ask.mjs";
@@ -33,6 +34,7 @@ import { createAppControl } from "./app-control.mjs";
 import { connectorsToAwait, isAppRuntime, isDirectCall, wireServerName } from "./briefing.mjs";
 import { allConnected, connectorUnavailableFrame, settleWorkflowConnectors } from "./workflow-connectors.mjs";
 import { createTurnTiming } from "./timing.mjs";
+import { inProcessServers } from "./mcp-proxy.mjs";
 
 // Which copy of the Agent SDK to load.
 //
@@ -48,6 +50,10 @@ const { query } = sdkEntry
   : await import("@anthropic-ai/claude-agent-sdk");
 
 const sdkImportedMs = Math.round(performance.now() - bootStarted);
+
+// Node opened this process's module cache when it started. Claude Code and the
+// commands it runs inherit the environment, and must not fill the same folder.
+delete process.env.NODE_COMPILE_CACHE;
 
 // A closed pipe means the parent can no longer receive protocol frames. Exit
 // unsuccessfully instead of trying to report another frame to that same pipe.
@@ -127,9 +133,23 @@ function userMessage(content) {
 
 // A workflow run's write calls wait on Bridge's answer; see ask.mjs.
 const asks = createAskRelay(writeFrame);
+// The chat's team rules for its commit hook; Bridge sends them in a
+// `commit_rules` frame before a turn (see commit-rules.mjs).
+const commitRules = createCommitRules();
 const options = config.catalog === true
   ? catalogOptions()
-  : buildOptions({ ...config, projectTrusted: isTrustedFolder(config.cwd) }, asks.ask);
+  : buildOptions({ ...config, projectTrusted: config.folderTrusted === true || isTrustedFolder(config.cwd) }, asks.ask, commitRules);
+
+// An interactive chat serves Bridge's stdio servers in-process, so Claude Code
+// starts without waiting for every connector first (see mcp-proxy.mjs).
+// Briefings, workflows and catalogue discovery keep their exact options.
+let servedInProcess = {};
+if (config.catalog !== true && !config.briefing && !config.workflow && options.mcpServers) {
+  options.mcpServers = inProcessServers(options.mcpServers, { cwd: options.cwd });
+  servedInProcess = Object.fromEntries(Object.values(options.mcpServers)
+    .filter((entry) => entry?.type === "sdk" && entry.instance?.callTool)
+    .map((entry) => [wireServerName(entry.name), entry.instance]));
+}
 
 const permissions = childPermissions(writeFrame, sessionId);
 if (config.catalog !== true) withChildPermissions(options, permissions);
@@ -166,6 +186,7 @@ const appControl = createAppControl({
   writeFrame,
   mayRead: appRuntimeServer !== null ? servesAppRuntime : connectorReadPolicy(config),
   serverAllowed: appRuntimeServer !== null ? servesAppRuntime : () => true,
+  callInProcess: (name, tool, args) => servedInProcess[wireServerName(name)]?.callTool(tool, args) ?? null,
 });
 
 // A workflow run, or a briefing turn that loads account connectors natively,
@@ -223,6 +244,8 @@ rl.on("line", (line) => {
     void directCall(frame).catch(() => {});
   } else if (frame.type === "app_control") {
     void appControl(frame).catch(() => {});
+  } else if (frame.type === "commit_rules") {
+    commitRules.set(frame.rules);
   } else if (frame.type === "stop_task" || frame.type === "stop_background_task") {
     void stopFrame(run, frame, writeFrame);
   } else if (frame.type === "control_request" && frame?.request?.subtype === "interrupt") {

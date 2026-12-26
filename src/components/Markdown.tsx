@@ -1,4 +1,4 @@
-import { createContext, memo, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { createContext, memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Dialog, DialogPopup } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -14,12 +14,18 @@ import { DiagramFigure, isValidDiagramSpec, type DiagramSpec } from "./DiagramFi
 import { ExpandButton, VisualFullscreen } from "./VisualFullscreen";
 import { StoragePlanCard } from "./StoragePlanCard";
 import { useInViewport } from "./useInViewport";
+import { drawnDiagrams } from "../drawnDiagrams";
+import { currentAppearance, namedAppearance, useAppearance, useDarkTheme } from "../appearance";
 import { SNAPSHOT_FENCE, splitSnapshot } from "../diskSpace";
 import { NOTES_CONTEXT_FENCE, splitNotesContext } from "../notesBrief";
 import { placeholderReference, SECRET_PLACEHOLDER } from "../apiKeys";
 import { RunButton } from "./RunInTerminal";
 import { BlockAction } from "@/components/ui/block-action";
 import { Skeleton, SkeletonRegion } from "@/components/ui/skeleton";
+
+/** T3 Code's names, by which the CSS of a theme finds a message and its code (src/themes/wornCss.ts). */
+// oxlint-disable-next-line shadcn/no-unknown-classes -- names for a theme's CSS to match; Bridge styles nothing by them
+const THEME_HOOKS = { text: "chat-markdown", code: "chat-markdown-codeblock" } as const;
 
 type Block =
   /** `closed` is false while a streaming fence still lacks its closing line. */
@@ -160,9 +166,11 @@ function isTableRow(line: string): boolean {
 export type RichFenceKind = "diagram" | "mermaid" | "math" | "html";
 
 /** The figure a fence's info string asks for, or null for plain code. Chat and
- *  the notes editor both read fences through this one table. */
+ *  the notes editor both read fences through this one table. The first word
+ *  names it, as CommonMark reads an info string: ```` ```html id=calc ```` is
+ *  an HTML block whose id is `calc`. */
 export function richFenceKind(lang: string): RichFenceKind | null {
-  const key = lang.trim().toLowerCase();
+  const key = (lang.trim().split(/\s/, 1)[0] ?? "").toLowerCase();
   if (key === "diagram" || key === "mermaid" || key === "html") return key;
   if (key === "math" || key === "latex" || key === "tex") return "math";
   return null;
@@ -289,8 +297,8 @@ function InlineCode({ text }: { text: string }) {
     variant="ghost"
     size="inline"
     onClick={() => links!.open(ref.path, ref.line)}
-    aria-label={`Open ${ref.path} in the Code pane`}
-    tooltip={`Open ${ref.path} in the Code pane`}
+    aria-label={`Open ${ref.path} in Files`}
+    tooltip={`Open ${ref.path} in Files`}
   ><code className="whitespace-normal">{text}</code></Button>;
 }
 
@@ -349,11 +357,11 @@ function MentionRun({ text }: { text: string }) {
   return <>{parts.map((part, index) => {
     if (part.startsWith("@") && links.has(part.slice(1))) {
       const path = part.slice(1);
-      return <Tip key={index} label={`Open ${path} in the Code pane`}><Button
+      return <Tip key={index} label={`Open ${path} in Files`}><Button
         variant="link"
         size="inline"
         onClick={() => links.open(path)}
-        aria-label={`Open ${path} in the Code pane`}
+        aria-label={`Open ${path} in Files`}
       >{part}</Button></Tip>;
     }
     return <span key={index}>{part}</span>;
@@ -422,23 +430,6 @@ function InlineMath({ tex }: { tex: string }) {
   if (!ready) return <MathPending tex={tex} />;
   if (html == null) return <code>{tex}</code>;
   return <span dangerouslySetInnerHTML={{ __html: html }} />;
-}
-
-/**
- * The `dark` class on <html> is the single source of truth for the theme.
- * Mermaid bakes theme colors into its SVG, while the sandboxed iframe cannot
- * inherit our tokens. Both follow the document's active theme explicitly.
- */
-export function useDarkTheme(): boolean {
-  const [dark, setDark] = useState(() => typeof document !== "undefined" && document.documentElement.classList.contains("dark"));
-  useEffect(() => {
-    const sync = () => setDark(document.documentElement.classList.contains("dark"));
-    sync();
-    const observer = new MutationObserver(sync);
-    observer.observe(document.documentElement, { attributes: true, attributeFilter: ["class"] });
-    return () => observer.disconnect();
-  }, []);
-  return dark;
 }
 
 /** Shared copy-to-clipboard state for rich blocks. */
@@ -537,7 +528,7 @@ function CodeBlock({ lang, body, closed = true }: { lang: string; body: string; 
   }, [body, lang, visible]);
   const label = normalizeLang(lang) || lang.toLowerCase() || "text";
   return (
-    <div ref={blockRef} className="code-block">
+    <div ref={blockRef} className={`code-block ${THEME_HOOKS.code}`}>
       <div className="code-block-header">
         <span className="code-block-lang">{label}</span>
         <div className="flex items-center gap-0.5">
@@ -585,6 +576,8 @@ function DiagramBlock({ spec }: { spec: string }) {
   );
 }
 
+const useIsomorphicLayoutEffect = typeof window === "undefined" ? useEffect : useLayoutEffect;
+
 let mermaidSequence = 0;
 
 /** The narrowest readable render of a Mermaid drawing: `containerWidth /
@@ -602,17 +595,37 @@ export function mermaidClamp(containerWidth: number, viewBoxWidth: number): { wi
   return { width: Math.round(viewBoxWidth * MERMAID_MIN_SCALE), clamped: true };
 }
 
+/** Mermaid's own light or dark drawing, or one in the colors of the theme on screen. */
+export function mermaidColors(dark: boolean, themed: boolean): { theme: "dark" | "default" } | { theme: "base"; themeVariables: Record<string, string | boolean> } {
+  if (!themed) return { theme: dark ? "dark" : "default" };
+  const css = getComputedStyle(document.documentElement);
+  const read = (name: string) => css.getPropertyValue(name).trim();
+  const [canvas, box, soft, ink, line] = [read("--background"), read("--secondary"), read("--muted"), read("--foreground"), read("--muted-foreground")];
+  return {
+    theme: "base",
+    themeVariables: {
+      darkMode: dark, background: canvas, mainBkg: box, primaryColor: box, primaryTextColor: ink, primaryBorderColor: line, secondaryColor: soft, secondaryTextColor: ink, secondaryBorderColor: line,
+      tertiaryColor: read("--card"), tertiaryTextColor: ink, tertiaryBorderColor: line, lineColor: line, textColor: ink, nodeTextColor: ink, titleColor: ink, edgeLabelBackground: canvas, clusterBkg: read("--card"), clusterBorder: line,
+      noteBkgColor: soft, noteTextColor: ink, noteBorderColor: line, actorBkg: box, actorTextColor: ink, actorBorder: line, labelBoxBkgColor: box, labelTextColor: ink, loopTextColor: ink, signalColor: ink, signalTextColor: ink,
+    },
+  };
+}
+
 function MermaidBlock({ code }: { code: string }) {
-  const dark = useDarkTheme();
-  const [rendered, setRendered] = useState<{ code: string; dark: boolean; svg: string } | null>(null);
-  const [failed, setFailed] = useState<{ code: string; dark: boolean } | null>(null);
+  const colors = useAppearance();
+  const [rendered, setRendered] = useState<{ code: string; svg: string } | null>(() => {
+    const svg = drawnDiagrams.get(code, colors);
+    return svg === undefined ? null : { code, svg };
+  });
+  const [failed, setFailed] = useState<{ code: string; colors: string } | null>(null);
   const [fullscreen, setFullscreen] = useState(false);
   const [containerWidth, setContainerWidth] = useState(0);
   // Unique across every root, which `useId` is not, and valid in a selector.
   const [id] = useState(() => `bridge-mermaid-${++mermaidSequence}`);
   const holder = useRef<HTMLDivElement>(null);
 
-  useEffect(() => {
+  // Before paint: a wide drawing takes its clamped height in its first frame.
+  useIsomorphicLayoutEffect(() => {
     const element = holder.current;
     if (!element) return;
     const measure = () => setContainerWidth(element.clientWidth);
@@ -626,26 +639,39 @@ function MermaidBlock({ code }: { code: string }) {
   useEffect(() => {
     let cancelled = false;
     void (async () => {
+      const drawn = drawnDiagrams.get(code, colors);
+      if (drawn !== undefined) {
+        setRendered(previous => previous?.code === code && previous.svg === drawn ? previous : { code, svg: drawn });
+        return;
+      }
       try {
         const mermaid = (await import("mermaid")).default;
-        mermaid.initialize({ startOnLoad: false, theme: dark ? "dark" : "default", securityLevel: "strict" });
         await mermaid.parse(code);
+        if (cancelled) return;
+        // Read as late as possible, and with nothing awaited before the
+        // drawing starts: every diagram on the page shares this one setting.
+        const drawnIn = namedAppearance();
+        const [mode, , palette] = currentAppearance().split(" ");
+        mermaid.initialize({ startOnLoad: false, ...mermaidColors(mode === "dark", !!palette), securityLevel: "strict" });
         const result = await mermaid.render(id, code);
-        if (!cancelled) setRendered({ code, dark, svg: result.svg });
+        // Another diagram may have set other colors while this one was drawn.
+        if (drawnIn !== null && namedAppearance() === drawnIn) drawnDiagrams.set(code, drawnIn, result.svg);
+        if (!cancelled) setRendered({ code, svg: result.svg });
       } catch {
-        if (!cancelled) setFailed({ code, dark });
+        if (!cancelled) setFailed({ code, colors });
       }
     })();
     return () => { cancelled = true; };
-  }, [code, dark, id]);
+  }, [code, colors, id]);
 
-  if (failed?.code === code && failed.dark === dark) {
+  if (failed?.code === code && failed.colors === colors) {
     return <div className="my-[0.8em]">
       <div className="mb-[0.35em] text-xs text-warning">Could not render this Mermaid diagram — showing its source.</div>
       <CodeBlock lang="mermaid" body={code} />
     </div>;
   }
-  if (rendered?.code !== code || rendered.dark !== dark) {
+  // After a change of colors the old drawing stays until the new one is ready.
+  if (rendered?.code !== code) {
     return <SkeletonRegion label="Rendering diagram" className="my-[0.9em]"><Skeleton className="h-40 rounded-card" /></SkeletonRegion>;
   }
   const viewBoxWidth = Number(/viewBox="0 0 ([\d.]+) /.exec(rendered.svg)?.[1]);
@@ -809,5 +835,5 @@ function renderBlocks(blocks: Block[]): React.ReactNode[] {
 const TASK_ITEM = /^\[([ xX])\]\s+([\s\S]*)$/;
 
 export const Markdown = memo(function Markdown({ text, richFences = true }: { text: string; richFences?: boolean }) {
-  return <div className="md select-text">{renderBlocks(splitBlocks(text, { richFences }))}</div>;
+  return <div className={`md select-text ${THEME_HOOKS.text}`}>{renderBlocks(splitBlocks(text, { richFences }))}</div>;
 });

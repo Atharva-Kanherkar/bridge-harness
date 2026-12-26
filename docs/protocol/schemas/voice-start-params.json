@@ -6,12 +6,19 @@
     "VoiceProviderId": {
       "enum": [
         "local",
+        "cloud",
         "codex"
       ],
       "type": "string"
     }
   },
   "properties": {
+    "language": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
     "ownerKey": {
       "type": "string"
     },

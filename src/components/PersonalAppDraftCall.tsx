@@ -10,7 +10,7 @@ import { personalAppReference, personalAppTool } from "../transcript/personalApp
 import { accountName, connectionChanges, connectionExtras, connectionLabel, connectionNote, connectionPhrase, NOTHING_SENT, PREVIEW_READS_UNAVAILABLE, projectName } from "./personalAppShared";
 import { PersonalAppOpenCard } from "./PersonalAppOpenCall";
 import { McpAppFrame, useRetainedFrame, type FrameState } from "../mcp-apps/McpAppFrame";
-import { useDarkTheme } from "./Markdown";
+import { useDarkTheme } from "../appearance";
 import { FrameActionsContext } from "../mcp-apps/frameActions";
 import { editAppRequest, useAppNavigation } from "../apps/navigation";
 import { setPinned } from "../apps/pins";
@@ -93,8 +93,8 @@ function DraftCard({ sessionId, draftId, contentHash, readOnly }: { sessionId: s
     ? <div ref={ref} role="alert" className="space-y-2 rounded-card border border-dashed border-border px-4 py-3 text-xs text-muted-foreground">
       <p>{error}</p>
       <div className="flex flex-wrap gap-2">
-        <Button size="xs" variant="outline" onClick={() => { setError(""); setAttempt(count => count + 1); }}><RotateCcw aria-hidden="true" />Try again</Button>
-        {!readOnly && actions?.ask && <Button size="xs" variant="ghost" onClick={() => actions.ask?.("That app preview is no longer available. Draft it again with apps_draft so I can preview and lock it. ")}>Ask for a new preview</Button>}
+        <Button variant="outline" onClick={() => { setError(""); setAttempt(count => count + 1); }}><RotateCcw aria-hidden="true" />Try again</Button>
+        {!readOnly && actions?.ask && <Button variant="ghost" onClick={() => actions.ask?.("That app preview is no longer available. Draft it again with apps_draft so I can preview and lock it. ")}>Ask for a new preview</Button>}
       </div>
     </div>
     : <div ref={ref}><SkeletonRegion label="Loading app preview"><Skeleton className="h-40 rounded-card" /></SkeletonRegion></div>;
@@ -134,7 +134,7 @@ function DraftCard({ sessionId, draftId, contentHash, readOnly }: { sessionId: s
     <div className="space-y-2 border-b border-border px-4 py-3 text-xs text-muted-foreground">
       <p>{draft.intent}</p>
       {off
-        ? <div className="flex flex-wrap items-center gap-2 text-foreground"><p className="min-w-0 flex-1">{APP_OFF_PREVIEW}</p>{navigation && <Button size="xs" variant="outline" onClick={() => navigation.openApp("store")}><APP_GLYPHS.store aria-hidden="true" />Open the Store</Button>}</div>
+        ? <div className="flex flex-wrap items-center gap-2 text-foreground"><p className="min-w-0 flex-1">{APP_OFF_PREVIEW}</p>{navigation && <Button variant="outline" onClick={() => navigation.openApp("store")}><APP_GLYPHS.store aria-hidden="true" />Open the Store</Button>}</div>
         : readOnly ? <p className="text-foreground">History preview. Live tools and changes are disabled.</p>
         : draft.locked ? <p className="text-foreground">Preview only. This version is locked, and writes on this card are still simulated. Open the app to use it for real.</p>
         : <p className="text-foreground">Preview only. Writes here are simulated: nothing is sent until you lock the app and approve a request in it.</p>}
@@ -159,7 +159,7 @@ function DraftCard({ sessionId, draftId, contentHash, readOnly }: { sessionId: s
       <p role="status" className={notice ? "text-xs text-foreground" : "sr-only"}>{notice}</p>
       {frameState === "failed" && !readOnly && <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
         <p className="min-w-0 flex-1">A preview that doesn't start can't be locked. Retry it above, or ask the chat to fix its view.</p>
-        {actions?.ask && <Button size="xs" variant="outline" onClick={() => actions.ask?.(`The preview of “${draft.name}” (app_id: ${draft.appId}) never started: its view did not complete the MCP Apps handshake (ui/initialize, then ui/notifications/initialized). Fix the view and draft it again with apps_draft. `)}><MessageSquareWarning aria-hidden="true" />Fix in chat</Button>}
+        {actions?.ask && <Button variant="outline" onClick={() => actions.ask?.(`The preview of “${draft.name}” (app_id: ${draft.appId}) never started: its view did not complete the MCP Apps handshake (ui/initialize, then ui/notifications/initialized). Fix the view and draft it again with apps_draft. `)}><MessageSquareWarning aria-hidden="true" />Fix in chat</Button>}
       </div>}
       {wider && <div role="group" aria-label="Confirm wider access" className="space-y-2 rounded-panel border border-border bg-muted/40 p-3 text-xs">
         <p className="font-medium">This version adds access</p>
@@ -169,17 +169,17 @@ function DraftCard({ sessionId, draftId, contentHash, readOnly }: { sessionId: s
           : <p>Target changes to {draft.server} via {connectionLabel(draft.harness)}.</p>)}
         {wider.addedReads.length > 0 && <p className="break-words">New reads: {wider.addedReads.join(", ")}</p>}
         {wider.addedWrites.length > 0 && <p className="break-words">New writes: {wider.addedWrites.join(", ")}</p>}
-        <div className="flex gap-2"><Button size="xs" disabled={busy || readOnly || !ready} onClick={() => void lock(true)}>Allow access and lock</Button><Button size="xs" variant="ghost" disabled={busy} onClick={() => { setWider(undefined); setStale(false); }}>Cancel</Button></div>
+        <div className="flex gap-2"><Button disabled={busy || readOnly || !ready} onClick={() => void lock(true)}>Allow access and lock</Button><Button variant="ghost" disabled={busy} onClick={() => { setWider(undefined); setStale(false); }}>Cancel</Button></div>
       </div>}
       <div className="flex flex-wrap items-center gap-2">
-        <Button size="sm" loading={busy && !draft.locked} disabled={readOnly || busy || draft.locked || Boolean(wider) || !ready} onClick={() => void lock(false)}>
+        <Button loading={busy && !draft.locked} disabled={readOnly || busy || draft.locked || Boolean(wider) || !ready} onClick={() => void lock(false)}>
           {draft.locked ? <Check aria-hidden="true" /> : <LockKeyhole aria-hidden="true" />}{draft.locked ? "Version locked" : "Lock version"}
         </Button>
-        {draft.locked && !readOnly && navigation && saved?.enabled && <Button size="sm" variant="outline" onClick={() => navigation.openApp(personalKey(draft.appId))}><ArrowUpRight aria-hidden="true" />Open now</Button>}
-        {draft.locked && !readOnly && saved?.enabled && <Button size="sm" variant="ghost" disabled={pinned} onClick={() => void pin()}>
+        {draft.locked && !readOnly && navigation && saved?.enabled && <Button variant="outline" onClick={() => navigation.openApp(personalKey(draft.appId))}><ArrowUpRight aria-hidden="true" />Open now</Button>}
+        {draft.locked && !readOnly && saved?.enabled && <Button variant="ghost" disabled={pinned} onClick={() => void pin()}>
           {pinned ? <><Pinned aria-hidden="true" />Pinned</> : <><Pin aria-hidden="true" />Pin</>}
         </Button>}
-        <Button size="sm" variant="ghost" disabled={readOnly || busy || !actions?.ask} onClick={revise}><Pencil aria-hidden="true" />{draft.locked ? "Edit in chat" : "Revise"}</Button>
+        <Button variant="ghost" disabled={readOnly || busy || !actions?.ask} onClick={revise}><Pencil aria-hidden="true" />{draft.locked ? "Edit in chat" : "Revise"}</Button>
       </div>
     </div>
   </div>;

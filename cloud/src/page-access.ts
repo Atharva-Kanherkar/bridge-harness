@@ -76,9 +76,11 @@ export function linkCounts(policy: Pick<PublicPolicy, "artifacts" | "artifact_au
 /**
  * The highest direct grant on a live artifact the person holds, directly or
  * through a team or organization, counting only grants the governing
- * organization's policy still allows. One query.
+ * organization's policy still allows. One query. Grants on a taken-down
+ * artifact do not count; `includeTakenDown` counts them only so a caller can
+ * name the takedown to a grantee (the web gate), never to grant access.
  */
-export async function grantRole(db: D1Database, artifactId: string, personId: string): Promise<PageRole | null> {
+export async function grantRole(db: D1Database, artifactId: string, personId: string, { includeTakenDown = false } = {}): Promise<PageRole | null> {
   const rows = await db
     .prepare(
       `SELECT g.principal_kind, g.role, org.policy AS policy, coalesce(ow.org_id, a.org_id) AS governing_org,
@@ -87,7 +89,7 @@ export async function grantRole(db: D1Database, artifactId: string, personId: st
        FROM artifact_grants g JOIN artifacts a ON a.id = g.artifact_id
        LEFT JOIN owners ow ON ow.id = a.owner_id
        LEFT JOIN organizations org ON org.id = coalesce(ow.org_id, a.org_id)
-       WHERE a.id = ?1 AND a.deleted_at IS NULL AND (
+       WHERE a.id = ?1 AND a.deleted_at IS NULL AND (?3 = 1 OR a.takedown_at IS NULL) AND (
          (g.principal_kind = 'person' AND g.principal_id = ?2)
          OR (g.principal_kind = 'team' AND EXISTS (
            SELECT 1 FROM memberships m JOIN owners o ON o.id = m.owner_id
@@ -97,7 +99,7 @@ export async function grantRole(db: D1Database, artifactId: string, personId: st
            WHERE o.kind = 'org' AND o.org_id = g.principal_id AND m.person_id = ?2 AND o.deleted_at IS NULL))
        )`,
     )
-    .bind(artifactId, personId)
+    .bind(artifactId, personId, includeTakenDown ? 1 : 0)
     .all<{ principal_kind: string; role: PageRole; policy: string | null; governing_org: string | null; member: number }>();
   let best: PageRole | null = null;
   for (const row of rows.results) {

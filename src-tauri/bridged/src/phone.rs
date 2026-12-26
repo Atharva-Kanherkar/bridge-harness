@@ -27,7 +27,7 @@
 //! daemon's connection slots, so strangers on the network cannot lock the
 //! desktop app out.
 
-use crate::remote::{refuse_overloaded, DeadlineStream, CLOSE_FRAME_TIMEOUT, POLL_INTERVAL};
+use crate::remote::{refuse_overloaded, wait_for_message, DeadlineStream, CLOSE_FRAME_TIMEOUT, POLL_INTERVAL, READ_HOLD};
 use crate::server::{
     admit_state, handle_connection, overloaded_response, reserve_slot, Frame, FrameSink, FrameSource, Principal,
 };
@@ -102,8 +102,6 @@ pub(crate) const MAX_SIGNING_IN: usize = 8;
 
 /// While listening, how often the accept loop looks for new phones.
 const ACCEPT_POLL: Duration = Duration::from_millis(50);
-/// While off, how often the supervisor looks at the shutdown flag.
-const IDLE_POLL: Duration = Duration::from_millis(200);
 /// The setting is reread this often even without a change signal, and a
 /// failed bind is retried this often.
 const RECHECK: Duration = Duration::from_secs(5);
@@ -135,7 +133,7 @@ pub(crate) fn supervise(core: Arc<BridgeCore>, state: Arc<DaemonState>, events: 
     let signing_in = Arc::new(AtomicUsize::new(0));
     let mut recheck_at = Instant::now();
     let mut changed = true;
-    while !state.shutting_down.load(Ordering::SeqCst) {
+    while !state.shutting_down.is_requested() {
         if changed || Instant::now() >= recheck_at {
             recheck_at = Instant::now() + RECHECK;
             let wanted = match phone_link::settings(&core) {
@@ -164,7 +162,8 @@ pub(crate) fn supervise(core: Arc<BridgeCore>, state: Arc<DaemonState>, events: 
                 }
                 core.phone_link.wait_for_change(ACCEPT_POLL)
             }
-            _ => core.phone_link.wait_for_change(IDLE_POLL),
+            // Nothing to accept from: a change or the daemon stopping wakes it.
+            _ => core.phone_link.wait_for_change(recheck_at.saturating_duration_since(Instant::now())),
         };
     }
     core.phone_link.report(None, None);
@@ -369,10 +368,10 @@ fn serve(
     socket.set_config(signed_in_config);
     socket.get_mut().read_deadline = None;
     socket.get_mut().write_deadline = None;
-    socket.get_ref().stream.set_read_timeout(Some(POLL_INTERVAL))?;
+    socket.get_ref().stream.set_read_timeout(Some(READ_HOLD))?;
     let _connected = core.phone_link.connect(&device_id);
     let link = Arc::new(PhoneLink { wire: Mutex::new(Wire { socket, sealer }), control, closed });
-    let source = PhoneSource { link: link.clone(), opener, deadline, core: core.clone(), device_id, seen };
+    let source = PhoneSource { link: link.clone(), opener, deadline, core: core.clone(), state: state.clone(), device_id, seen, drained: false };
     handle_connection(core, state, events, source, link, Principal::Phone)
 }
 
@@ -381,7 +380,7 @@ struct DaemonSlot(Arc<DaemonState>);
 
 impl Drop for DaemonSlot {
     fn drop(&mut self) {
-        self.0.connections.fetch_sub(1, Ordering::SeqCst);
+        self.0.release_connection();
     }
 }
 
@@ -570,9 +569,12 @@ struct PhoneSource {
     opener: Opener,
     deadline: Instant,
     core: Arc<BridgeCore>,
+    state: Arc<DaemonState>,
     device_id: String,
     /// The phone-link epoch this connection last checked it may stay at.
     seen: u64,
+    /// As in `remote::WsSource`.
+    drained: bool,
 }
 
 impl FrameSource for PhoneSource {
@@ -588,6 +590,10 @@ impl FrameSource for PhoneSource {
             self.link.close();
             return Ok(Frame::Eof);
         }
+        if self.drained && !wait_for_message(&self.state, &self.link.control)? {
+            return Ok(Frame::Idle);
+        }
+        self.drained = false;
         let message = {
             let mut wire = self.link.wire.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             if self.link.closed.load(Ordering::SeqCst) {
@@ -608,8 +614,7 @@ impl FrameSource for PhoneSource {
             Ok(Message::Close(_)) | Err(WsError::ConnectionClosed | WsError::AlreadyClosed) => Ok(Frame::Eof),
             Err(WsError::Capacity(_)) => Ok(Frame::TooLong),
             Err(WsError::Io(error)) if matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
-                // Lock released: let a waiting writer in before polling again.
-                std::thread::sleep(Duration::from_millis(2));
+                self.drained = true;
                 Ok(Frame::Idle)
             }
             Err(WsError::Io(error)) => Err(error),

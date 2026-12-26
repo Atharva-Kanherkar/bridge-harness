@@ -172,7 +172,9 @@ pub struct ReviewJob {
     pub harnesses: Vec<String>,
     pub finding_counts: ReviewFindingCounts,
     /// A re-review: the head of the PR's last posted review. The reviewer
-    /// looks at the commits since it, remembering earlier findings.
+    /// looks at the commits since it, remembering earlier findings. Equal to
+    /// `headSha` when nothing was pushed since: a second look at the whole
+    /// change.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub incremental_from_sha: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -273,6 +275,10 @@ pub struct ReviewPass {
     /// The person's taste rules this pass was given.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub taste_rule_ids: Vec<String>,
+    /// Set when the pass continued the session this reviewer had on the pull
+    /// request before: the head that session last looked at.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resumed_from_sha: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -449,7 +455,8 @@ pub struct ReviewJobSettings {
     /// With auto-review on, leave draft pull requests until they are ready.
     pub skip_draft_prs: bool,
     /// A later review of a PR looks at the commits since its last posted
-    /// review and remembers what was said and decided. Off by default.
+    /// review and remembers what was said and decided. The same reviewer
+    /// continues its earlier session when Bridge kept it. On by default.
     pub incremental: bool,
     /// Send finished reviews to the chat that wrote the pull request, which
     /// then works on them. Off by default.
@@ -495,7 +502,7 @@ impl Default for ReviewJobSettings {
             second_opinion: false,
             auto_review: ReviewAutoMode::Off,
             skip_draft_prs: true,
-            incremental: false,
+            incremental: true,
             handoff: ReviewHandoff::Off,
             hide_repeat_drops: true,
             follow_taste_rules: true,
@@ -520,6 +527,11 @@ pub struct StartReviewParams {
     pub harnesses: Option<Vec<String>>,
     #[serde(default)]
     pub trigger: Option<ReviewTrigger>,
+    /// `true` reviews the whole pull request with no memory of earlier
+    /// reviews; `false` is a re-review that remembers them. Absent follows
+    /// `ReviewJobSettings::incremental`.
+    #[serde(default)]
+    pub fresh: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

@@ -9,8 +9,18 @@ mod http;
 mod opencode;
 mod opencode_go;
 
+pub(crate) use claude_sdk::probe_output;
+
 pub fn shutdown() {
     claude_cli::shutdown();
+}
+
+/// Has Claude Code renew its login if it ended, by asking it for its usage.
+/// Costs no turn. Whether it worked shows in the login itself.
+pub(crate) fn renew_claude_login(core: &crate::BridgeCore) {
+    if let Err(reason) = claude_sdk::read(core) {
+        eprintln!("bridge: Claude Code did not renew its login: {reason}");
+    }
 }
 
 use bridge_protocol::messages::{

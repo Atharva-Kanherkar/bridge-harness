@@ -12,7 +12,7 @@ use serde_json::json;
 pub(crate) mod fake {
     use crate::adapters::{
         AdapterRegistry, AdapterRuntime, HarnessAdapter, LaunchFingerprint, ResumeRequest,
-        ShutdownReason, StartRequest, StartedAdapter, StartupPhase, WarmStart,
+        ShutdownReason, StartRequest, StartedAdapter, StartupPhase, UnopenedChat, WarmProcess, WarmStart,
     };
     use crate::harness_lifecycle::PreparedLaunch;
     use crate::model::AdapterDescriptor;
@@ -97,6 +97,10 @@ pub(crate) mod fake {
         pub boot: Vec<Value>,
         /// The next warm spawn fails.
         pub fail_warm: bool,
+        /// The requests an unopened warm process opened a conversation for.
+        pub opened: Vec<Req>,
+        /// The next open of an unopened warm process fails.
+        pub fail_open: bool,
         /// The prewarm verb answers `None` (a harness with no warm verb).
         pub no_warm_verb: bool,
     }
@@ -112,10 +116,10 @@ pub(crate) mod fake {
 
     pub(crate) type Shared = Arc<Mutex<Log>>;
 
-    /// Holds warm spawns in flight while closed.
+    /// Holds warm spawns, or stops, in flight while closed.
     #[derive(Default)]
     pub(crate) struct Gate {
-        /// Closed, and how many spawns reached the gate.
+        /// Closed, and how many reached the gate.
         state: Mutex<(bool, usize)>,
         changed: Condvar,
     }
@@ -128,12 +132,12 @@ pub(crate) mod fake {
             self.state.lock().unwrap().0 = false;
             self.changed.notify_all();
         }
-        /// Wait until `count` warm spawns reached the gate.
+        /// Wait until `count` of them reached the gate.
         pub(crate) fn wait_entered(&self, count: usize) {
             let mut state = self.state.lock().unwrap();
             let deadline = std::time::Instant::now() + Duration::from_secs(10);
             while state.1 < count {
-                assert!(std::time::Instant::now() < deadline, "no warm spawn reached the gate");
+                assert!(std::time::Instant::now() < deadline, "too few reached the gate");
                 state = self.changed.wait_timeout(state, Duration::from_millis(50)).unwrap().0;
             }
         }
@@ -180,8 +184,13 @@ pub(crate) mod fake {
     }
 
     pub(crate) struct FakeClaude {
+        /// The harness it stands for. Claude warms its whole launch, any other
+        /// one its process alone.
+        pub id: &'static str,
         pub log: Shared,
         pub gate: Arc<Gate>,
+        /// Holds processes in their stop while closed.
+        pub stops: Arc<Gate>,
         /// The settings stamp both fingerprints read.
         pub stamp: Arc<Mutex<String>>,
     }
@@ -215,7 +224,7 @@ pub(crate) mod fake {
                 sender.send(format!("{line}\n").into_bytes()).unwrap();
             }
             log.feeds.insert(provider.clone(), sender);
-            let runtime = FakeRuntime { provider: provider.clone(), turn: Arc::default(), log: self.log.clone() };
+            let runtime = FakeRuntime { provider: provider.clone(), turn: Arc::default(), log: self.log.clone(), stops: self.stops.clone() };
             let started = StartedAdapter {
                 runtime: Box::new(runtime),
                 reader: Box::new(std::io::BufReader::new(feed)),
@@ -239,7 +248,7 @@ pub(crate) mod fake {
         }
         fn descriptor(&self) -> AdapterDescriptor {
             serde_json::from_value(json!({
-                "id": "claude", "label": "Claude", "available": true, "authState": "unknown",
+                "id": self.id, "label": self.id, "available": true, "authState": "unknown",
                 "capabilities": ["messages", "briefings"],
                 "sandboxModes": ["read_only", "workspace_write", "danger_full_access"],
                 "defaultModel": "sonnet",
@@ -300,7 +309,12 @@ pub(crate) mod fake {
             let (provider, mut started) = self.spawn("warm", boot);
             started.startup_messages = vec![Self::ready(&provider, &request)];
             let fingerprint = fingerprint(&request, tools, &self.stamp.lock().unwrap());
-            Ok(Some(WarmStart { started, fingerprint }))
+            let process = if self.id == "claude" {
+                WarmProcess::Started { started, keep_early_frames: false }
+            } else {
+                WarmProcess::Unopened(Box::new(FakeWaiting { provider, started: Some(started), log: self.log.clone() }))
+            };
+            Ok(Some(WarmStart { process, fingerprint }))
         }
         fn chat_fingerprint(
             &self,
@@ -312,10 +326,45 @@ pub(crate) mod fake {
         }
     }
 
+    /// A warm process with no conversation: it stops when dropped.
+    struct FakeWaiting {
+        provider: String,
+        started: Option<StartedAdapter>,
+        log: Shared,
+    }
+
+    impl Drop for FakeWaiting {
+        fn drop(&mut self) {
+            if let Some(mut started) = self.started.take() {
+                started.runtime.stop(ShutdownReason::Replaced);
+            }
+        }
+    }
+
+    impl UnopenedChat for FakeWaiting {
+        fn process_id(&self) -> u32 {
+            std::process::id()
+        }
+        fn exited(&mut self) -> bool {
+            !self.log.lock().unwrap().feeds.contains_key(&self.provider)
+        }
+        fn open(mut self: Box<Self>, request: StartRequest<'_>) -> Result<StartedAdapter, BridgeError> {
+            {
+                let mut log = self.log.lock().unwrap();
+                log.opened.push(Req::of(&request));
+                if std::mem::take(&mut log.fail_open) {
+                    return Err(BridgeError::Adapter("no conversation".into()));
+                }
+            }
+            Ok(self.started.take().unwrap())
+        }
+    }
+
     struct FakeRuntime {
         provider: String,
         turn: Arc<Mutex<Option<String>>>,
         log: Shared,
+        stops: Arc<Gate>,
     }
 
     impl AdapterRuntime for FakeRuntime {
@@ -342,6 +391,7 @@ pub(crate) mod fake {
         }
         /// Stopping ends the process: its stdout closes.
         fn stop(&mut self, _: ShutdownReason) {
+            self.stops.pass();
             let mut log = self.log.lock().unwrap();
             log.events.push(format!("{} stop", self.provider));
             log.feeds.remove(&self.provider);
@@ -353,6 +403,7 @@ pub(crate) mod fake {
         pub core: Arc<BridgeCore>,
         pub log: Shared,
         pub gate: Arc<Gate>,
+        pub stops: Arc<Gate>,
         pub stamp: Arc<Mutex<String>>,
     }
 
@@ -362,6 +413,7 @@ pub(crate) mod fake {
     /// thread limit.
     impl Drop for World {
         fn drop(&mut self) {
+            self.stops.open();
             self.core.retire();
             self.log.lock().unwrap_or_else(std::sync::PoisonError::into_inner).feeds.clear();
         }
@@ -377,11 +429,13 @@ pub(crate) mod fake {
         core.chat_prewarm = crate::chat_prewarm::ChatPrewarm::new(enabled);
         let log = Shared::default();
         let gate = Arc::new(Gate::default());
+        let stops = Arc::new(Gate::default());
         let stamp = Arc::new(Mutex::new("stamp-1".to_owned()));
         let mut registry = AdapterRegistry::empty();
-        registry
-            .register(Box::new(FakeClaude { log: log.clone(), gate: gate.clone(), stamp: stamp.clone() }))
-            .unwrap();
+        for id in ["claude", "codex", "opencode"] {
+            let fake = FakeClaude { id, log: log.clone(), gate: gate.clone(), stops: stops.clone(), stamp: stamp.clone() };
+            registry.register(Box::new(fake)).unwrap();
+        }
         core.adapter_registry = Arc::new(registry);
         let workspace = dir.path().join("project");
         std::fs::create_dir_all(&workspace).unwrap();
@@ -395,7 +449,7 @@ pub(crate) mod fake {
             )
             .unwrap();
         }
-        World { dir, core: Arc::new(core), log, gate, stamp }
+        World { dir, core: Arc::new(core), log, gate, stops, stamp }
     }
 
     /// One draft as the app holds it.
@@ -631,8 +685,67 @@ fn a_touch_keeps_the_process_and_new_settings_replace_it() {
     assert_eq!((changed.outcome, changed.reserved_id.as_deref()), (PrewarmOutcome::Warming, Some(id.as_str())));
     settle(&world);
     let log = world.log.lock().unwrap();
-    assert_eq!(log.events, ["warm-1 spawn", "warm-1 stop", "warm-2 spawn"], "the old stops before the new spawns");
+    assert_eq!((log.count("warm-1 stop"), log.count("warm-2 spawn"), log.events.len()), (1, 1, 3), "{:?}", log.events);
     assert_eq!(log.warm[1].0.effort.as_deref(), Some("low"));
+}
+
+fn effort(level: &str) -> Draft {
+    direct().with("effort", json!({"value": level}))
+}
+
+/// T9: the next process is up while the one it replaces is still ending, and
+/// a third waits until that one is gone.
+#[test]
+fn a_replaced_process_ends_while_the_next_one_starts() {
+    let world = world();
+    let id = warm(&world, &direct());
+    world.stops.close();
+    prewarm(&world, &effort("low"), Some(&id));
+    world.stops.wait_entered(1);
+    eventually("the next process is up", || world.log.lock().unwrap().count("warm-2 spawn") == 1 && world.core.chat_prewarm.warm_id().is_some());
+    assert_eq!(world.log.lock().unwrap().count("warm-1 stop"), 0, "the old one is still ending");
+
+    // The draft's folder is the new process's now.
+    let scratch = world.core.chat_scratch_dir(&id);
+    assert!(scratch.is_dir());
+
+    // One at a time: the third does not start before the first is gone.
+    prewarm(&world, &effort("high"), Some(&id));
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(world.log.lock().unwrap().count("warm-3 spawn"), 0);
+    world.stops.open();
+    settle(&world);
+    {
+        let log = world.log.lock().unwrap();
+        assert!(log.position("warm-1 stop") < log.position("warm-3 spawn"), "{:?}", log.events);
+        assert_eq!((log.count("warm-2 stop"), log.count("warm-3 stop")), (1, 0), "{:?}", log.events);
+    }
+    assert!(scratch.is_dir(), "a stop never removes the folder of the process that took over");
+    assert_eq!(ledger(&world), [("claude.prewarm".to_owned(), id.clone())]);
+
+    // The last one inherited the folder: with the draft gone, so is it.
+    assert!(world.core.chat_prewarm.cancel(&world.core, &id));
+    assert!(!scratch.exists());
+    assert!(ledger(&world).is_empty());
+}
+
+/// T9: the shutdown waits for a process that is still ending.
+#[test]
+fn shutdown_waits_for_a_replaced_process() {
+    let world = world();
+    let id = warm(&world, &direct());
+    world.stops.close();
+    prewarm(&world, &effort("low"), Some(&id));
+    world.stops.wait_entered(1);
+    let core = world.core.clone();
+    let retired = std::thread::spawn(move || core.retire());
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(!retired.is_finished());
+    world.stops.open();
+    retired.join().unwrap();
+    let log = world.log.lock().unwrap();
+    assert_eq!(log.count("warm-1 stop"), 1, "{:?}", log.events);
+    assert!(log.feeds.is_empty(), "every warm process is gone");
 }
 
 /// T3
@@ -750,7 +863,8 @@ fn a_dead_warm_process_at_the_start_launches_cold() {
     {
         let state = world.core.chat_prewarm.shared.lock();
         world.log.lock().unwrap().feeds.remove("warm-1");
-        let pump = state.warm.as_ref().unwrap().pump.shared.clone();
+        let Process::Started { pump, .. } = &state.warm.as_ref().unwrap().process else { panic!("Claude warms its whole launch") };
+        let pump = pump.shared.clone();
         drop(state);
         eventually("the pump sees the exit", || pump.exited.load(Ordering::SeqCst));
     }
@@ -799,8 +913,7 @@ fn an_owner_release_stops_only_its_own() {
 fn prewarm_refuses_what_it_cannot_warm() {
     let world = world();
     let cases = [
-        (direct().with("model", json!({"harness": "codex", "model": "gpt-5"})), PrewarmSkipReason::NotClaude),
-        (direct().with("model", json!({"harness": "opencode", "model": "anything"})), PrewarmSkipReason::NotClaude),
+        (direct().with("model", json!({"harness": "cursor", "model": "gpt-5"})), PrewarmSkipReason::NotClaude),
         (direct().with("target", json!({"kind": "agent", "agentId": "reviewer"})), PrewarmSkipReason::Agent),
         (Draft { workspace: Some("w"), ..direct() }.with("createWorktree", json!(true)), PrewarmSkipReason::Worktree),
     ];
@@ -834,7 +947,7 @@ fn prewarm_params_loose(world: &World, draft: &Draft) -> bridge_protocol::messag
 fn the_pump_never_splits_a_line_at_adoption() {
     for _ in 0..50 {
         let (sender, feed) = Feed::new();
-        let pump = Pump::start(Box::new(std::io::BufReader::new(feed)), || {});
+        let pump = Pump::start(Box::new(std::io::BufReader::new(feed)), false, || {});
         let shared = pump.shared.clone();
         sender.send(b"{\"type\":\"system\",".to_vec()).unwrap();
         let mut reader = pump.forward();
@@ -859,6 +972,36 @@ fn the_pump_never_splits_a_line_at_adoption() {
     }
 }
 
+/// E4 (`testing/perf-acp-opt-in-prewarm.md`): a pump that keeps early
+/// frames hands every line said before adoption to the chat, whole and in
+/// order, then what follows; it drops nothing.
+#[test]
+fn a_keeping_pump_hands_early_lines_to_the_chat_in_order() {
+    let (sender, feed) = Feed::new();
+    let pump = Pump::start(Box::new(std::io::BufReader::new(feed)), true, || {});
+    let shared = pump.shared.clone();
+    sender.send(b"{\"kind\":\"commands.updated\"}\n".to_vec()).unwrap();
+    sender.send(b"{\"kind\":\"config.updated\",".to_vec()).unwrap();
+    sender.send(b"\"n\":2}\n".to_vec()).unwrap();
+    eventually("the early lines are read before adoption", || shared.kept.load(Ordering::SeqCst) == 2);
+    let mut reader = pump.forward();
+    sender.send(b"{\"kind\":\"turn.started\"}\n".to_vec()).unwrap();
+    drop(sender);
+    let mut lines = Vec::new();
+    loop {
+        let mut line = String::new();
+        if std::io::BufRead::read_line(&mut reader, &mut line).unwrap() == 0 {
+            break;
+        }
+        lines.push(line);
+    }
+    assert_eq!(
+        lines,
+        ["{\"kind\":\"commands.updated\"}\n", "{\"kind\":\"config.updated\",\"n\":2}\n", "{\"kind\":\"turn.started\"}\n"]
+    );
+    assert_eq!(shared.dropped.load(Ordering::SeqCst), 0);
+}
+
 /// P3
 #[test]
 fn the_pump_drains_a_noisy_boot() {
@@ -866,7 +1009,7 @@ fn the_pump_drains_a_noisy_boot() {
     let (theirs, ours) = std::os::unix::net::UnixStream::pair().unwrap();
     let exited = Arc::new(AtomicBool::new(false));
     let on_exit = exited.clone();
-    let pump = Pump::start(Box::new(std::io::BufReader::new(ours)), move || on_exit.store(true, Ordering::SeqCst));
+    let pump = Pump::start(Box::new(std::io::BufReader::new(ours)), false, move || on_exit.store(true, Ordering::SeqCst));
     let line = format!("{}\n", json!({"type": "system", "subtype": "noise", "pad": "x".repeat(1000)}));
     let lines = (1 << 20) / line.len() + 1;
     let (done, finished) = std::sync::mpsc::channel();

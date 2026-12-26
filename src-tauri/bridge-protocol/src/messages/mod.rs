@@ -32,6 +32,7 @@ mod auth;
 mod auto;
 mod automations;
 mod bench;
+mod devices;
 mod workflows;
 mod limit_recovery;
 mod live_pages;
@@ -74,6 +75,7 @@ mod storage;
 mod sync;
 mod taste;
 mod terminal;
+mod themes;
 mod trails;
 mod usage;
 mod work;
@@ -96,6 +98,7 @@ pub use auth::*;
 pub use auto::*;
 pub use automations::*;
 pub use bench::*;
+pub use devices::*;
 pub use workflows::*;
 pub use limit_recovery::*;
 pub use browser::*;
@@ -133,6 +136,7 @@ pub use storage::*;
 pub use sync::*;
 pub use taste::*;
 pub use terminal::*;
+pub use themes::*;
 pub use trails::*;
 pub use usage::*;
 pub use work::*;
@@ -277,6 +281,7 @@ typed_methods![
     (ListWorkspaceTree, ListWorkspaceTreeParams, ListWorkspaceTreeResult),
     (ReadWorkspaceFile, ReadWorkspaceFileParams, ReadWorkspaceFileResult),
     (WriteWorkspaceFile, WriteWorkspaceFileParams, WriteWorkspaceFileResult),
+    (ReadImageFile, ReadImageFileParams, ReadImageFileResult),
     (RefreshWorkspace, RefreshWorkspaceParams, BridgeState),
     (RefreshWorkspaceStats, RefreshWorkspaceStatsParams, RefreshWorkspaceStatsResult),
     (ListWorkspaceBranches, ListWorkspaceBranchesParams, ListWorkspaceBranchesResult),
@@ -292,6 +297,8 @@ typed_methods![
     (ArrangeProjects, ArrangeProjectsParams, ProjectLayout),
     (SetProjectCollapsed, SetProjectCollapsedParams, ProjectLayout),
     (WorkspaceChanges, WorkspaceChangesParams, WorkspaceChangesResult),
+    (WorkspaceSourceControl, WorkspaceSourceControlParams, WorkspaceSourceControlResult),
+    (WorkspaceFileDiff, WorkspaceFileDiffParams, WorkspaceFileDiffResult),
     (SessionChanges, SessionChangesParams, SessionChangesResult),
     (CommitSessionChanges, CommitSessionChangesParams, CommitSessionChangesResult),
     (PreparePushSessionBranch, PreparePushSessionBranchParams, PreparePushSessionBranchResult),
@@ -302,6 +309,7 @@ typed_methods![
     (GetSessionForest, GetSessionForestParams, SessionForestSnapshot),
     (GetSessionForestDigest, GetSessionForestDigestParams, SessionForestDigestResult),
     (GetEarlierEntries, GetEarlierEntriesParams, GetEarlierEntriesResult),
+    (GetSessionHistory, GetSessionHistoryParams, GetSessionHistoryResult),
     (GetContextBreakdown, GetContextBreakdownParams, ContextBreakdownResult),
     (
         GetContextBreakdownDigest,
@@ -331,6 +339,7 @@ typed_methods![
     (SendTurn, SendTurnParams, UnitResult),
     (SubmitInput, SubmitInputParams, SubmitInputResult),
     (ApproveAutoPlan, ApproveAutoPlanParams, AutoRunActionResult),
+    (GetAutoSandbox, GetAutoSandboxParams, AutoSandboxOffer),
     (ReviseAutoPlan, ReviseAutoPlanParams, AutoRunActionResult),
     (CancelAutoRun, CancelAutoRunParams, AutoRunActionResult),
     (
@@ -354,6 +363,10 @@ typed_methods![
     (VoiceLocalStatus, _, VoiceLocalStatusResult),
     (VoiceLocalSetup, VoiceLocalSetupParams, VoiceLocalStatusResult),
     (VoiceLocalRemove, VoiceLocalRemoveParams, VoiceLocalStatusResult),
+    (VoiceLocalPrewarm, _, UnitResult),
+    (VoiceConfigGet, _, VoiceConfigResult),
+    (VoiceConfigSet, VoiceConfigSetParams, VoiceConfigResult),
+    (VoiceCloudKeySet, VoiceCloudKeySetParams, VoiceConfigResult),
     // memory
     (SaveMemoryRecord, SaveMemoryRecordParams, MemoryRecord),
     (ListMemoryRecords, ListMemoryRecordsParams, ListMemoryRecordsResult),
@@ -386,6 +399,13 @@ typed_methods![
     (GetCleanupSuggestions, _, MemoryCleanupSuggestions),
     (CleanUp, CleanUpParams, MemoryCleanUpResult),
     (GetTopics, _, MemoryTopics),
+    (GetMemorySources, _, MemorySources),
+    (GetMemoryStory, GetMemoryStoryParams, MemoryStory),
+    (GetNewChatMemories, _, NewChatMemories),
+    (ListMemoryProjects, _, ListMemoryProjectsResult),
+    (MoveMemoryRecord, MoveMemoryRecordParams, MemoryRecord),
+    (LearnFromChat, LearnFromChatParams, ChatLearning),
+    (GetChatLearning, GetChatLearningParams, ChatLearning),
     // taste
     (ListTasteRules, ListTasteRulesParams, ListTasteRulesResult),
     (GetTasteEvidence, GetTasteEvidenceParams, TasteEvidence),
@@ -466,6 +486,7 @@ typed_methods![
     (LockPersonalApp, LockPersonalAppParams, LockPersonalAppResult),
     (DeletePersonalApp, DeletePersonalAppParams, ListPersonalAppsResult),
     (OpenPersonalAppSurface, OpenPersonalAppSurfaceParams, PersonalAppSurfaceOpen),
+    (OpenPageAppBlock, OpenPageAppBlockParams, PersonalAppSurfaceOpen),
     (ClosePersonalAppSurface, ClosePersonalAppSurfaceParams, ClosePersonalAppSurfaceResult),
     // trails: one page per piece of work
     (ListTrails, ListTrailsParams, ListTrailsResult),
@@ -477,6 +498,10 @@ typed_methods![
     (PreviewTrailBrief, PreviewTrailBriefParams, PreviewTrailBriefResult),
     (CarryTrailBrief, CarryTrailBriefParams, CarryTrailBriefResult),
     (ListTrailCandidates, ListTrailCandidatesParams, ListTrailCandidatesResult),
+    (GetTrailGrouping, GetTrailGroupingParams, GetTrailGroupingResult),
+    (SetTrailGrouping, SetTrailGroupingParams, SetTrailGroupingResult),
+    (AnswerTrailSuggestion, AnswerTrailSuggestionParams, AnswerTrailSuggestionResult),
+    (DissolveTrail, DissolveTrailParams, DissolveTrailResult),
     (CreateFactoryInitiative, InitiativeCreateParams, InitiativeCreateResult),
     (ListFactoryInitiatives, InitiativeListParams, InitiativeListResult),
     (ReadFactoryInitiative, InitiativeGetParams, InitiativeGetResult),
@@ -499,6 +524,7 @@ typed_methods![
     (ReadOutgoingAttachment, ReadOutgoingAttachmentParams, ReadOutgoingAttachmentResult),
     (ListNotes, ListNotesParams, NotesList),
     (ReadPage, ReadPageParams, NotePage),
+    (ExportPage, ExportPageParams, NotePageExport),
     (CaptureNote, CaptureNoteParams, Note),
     (CreatePage, CreatePageParams, Note),
     (EditPage, EditPageParams, NoteEditResult),
@@ -527,7 +553,7 @@ typed_methods![
     (ResolvePageComment, ResolvePageCommentParams, PageComments),
     (DispatchCommentToAgent, DispatchCommentToAgentParams, PageComments),
     (DecideCommentDispatch, DecideCommentDispatchParams, PageComments),
-    // artifacts: shared pages (stubs until each slice of epic #1455 lands)
+    // artifacts: shared pages
     (PublishArtifact, PublishArtifactParams, PublishArtifactResult),
     (ShareArtifact, ShareArtifactParams, Artifact),
     (UnpublishArtifact, UnpublishArtifactParams, Artifact),
@@ -539,6 +565,7 @@ typed_methods![
     (DeleteArtifactVersion, DeleteArtifactVersionParams, UnitResult),
     (RestoreArtifactVersion, RestoreArtifactVersionParams, Artifact),
     (ResetArtifactLink, ResetArtifactLinkParams, Artifact),
+    (PutArtifactOgImage, PutArtifactOgImageParams, Artifact),
     (RevokeArtifactInvite, RevokeArtifactInviteParams, Artifact),
     (DecideArtifactAccessRequest, DecideArtifactAccessRequestParams, Artifact),
     (OpenArtifactLink, OpenArtifactLinkParams, OpenArtifactLinkResult),
@@ -551,6 +578,13 @@ typed_methods![
     (CopySharedPage, CopySharedPageParams, CopySharedPageResult),
     (GetAgentArtifactChange, GetAgentArtifactChangeParams, AgentArtifactChange),
     (DecideAgentArtifactChange, DecideAgentArtifactChangeParams, AgentArtifactChange),
+    (GetArtifactStorage, GetArtifactStorageParams, ArtifactStorageValue),
+    (SetArtifactStorage, SetArtifactStorageParams, ArtifactStorageWritten),
+    (DeleteArtifactStorage, DeleteArtifactStorageParams, ArtifactStorageDeleted),
+    (ListArtifactStorage, ListArtifactStorageParams, ArtifactStorageList),
+    (GetArtifactAppConnection, GetArtifactAppConnectionParams, ArtifactAppConnection),
+    (ApproveArtifactAppConnection, ApproveArtifactAppConnectionParams, ApproveArtifactAppConnectionResult),
+    (CallArtifactAppTool, CallArtifactAppToolParams, PersonalAppCallResult),
     (ArchiveChat, ArchiveChatParams, ArchiveChatResult),
     (GetChatLayout, _, ChatLayout),
     (ArrangeChats, ArrangeChatsParams, ChatLayout),
@@ -579,6 +613,12 @@ typed_methods![
     (ListCloudOwners, _, CloudOwners),
     (LeaveCloudOwner, LeaveCloudOwnerParams, CloudOwners),
     (ShareTasteRule, ShareTasteRuleParams, ShareTasteRuleResult),
+    (ProposePlaybook, ProposePlaybookParams, Playbook),
+    (ListMyPlaybooks, ListMyPlaybooksParams, MyPlaybooks),
+    (ListPlaybookDrafts, _, PlaybookDrafts),
+    (ResolvePlaybookDraft, ResolvePlaybookDraftParams, ResolvePlaybookDraftResult),
+    (GetOrgChange, GetOrgChangeParams, OrgChange),
+    (DecideOrgChange, DecideOrgChangeParams, OrgChange),
     (ListCompanions, _, CompanionList),
     (BeginCompanionPairing, _, CompanionPairing),
     (RemoveCompanion, RemoveCompanionParams, CompanionList),
@@ -593,6 +633,24 @@ typed_methods![
     (ResetPhoneLink, _, PhoneLinkStatus),
     (GetAppPreferences, _, AppPreferences),
     (SaveAppPreferences, SaveAppPreferencesParams, AppPreferences),
+    (GetFolderTrust, GetFolderTrustParams, FolderTrust),
+    (ListThemes, _, ThemeLibrary),
+    (SaveTheme, SaveThemeParams, ThemeWriteResult),
+    (RemoveTheme, RemoveThemeParams, ThemeWriteResult),
+    (SelectThemes, SelectThemesParams, ThemeWriteResult),
+    (SaveThemePack, SaveThemePackParams, ThemeWriteResult),
+    (SearchOpenVsx, SearchOpenVsxParams, OpenVsxSearchResult),
+    (DownloadOpenVsxPack, DownloadOpenVsxPackParams, OpenVsxPack),
+    (GetThemeDraft, GetThemeDraftParams, ThemeDraft),
+    (ShareTheme, ShareThemeParams, SharedThemePage),
+    (BrowseThemeList, BrowseThemeListParams, ThemeListPage),
+    (TakeListedTheme, TakeListedThemeParams, ThemeFile),
+    (TakeLinkedTheme, TakeLinkedThemeParams, ThemeFile),
+    (ReadListedPicture, ReadListedPictureParams, ArtifactImage),
+    (PublishTheme, PublishThemeParams, ThemeListing),
+    (ListMyListedThemes, _, ThemeListings),
+    (ListWaitingThemes, ListWaitingThemesParams, WaitingThemes),
+    (ActOnListedTheme, ActOnListedThemeParams, UnitResult),
     (ResolveChatSettings, ResolveChatSettingsParams, ResolvedChatSettings),
     (CreateConfiguredChat, CreateConfiguredChatParams, ConfiguredChatResult),
     (
@@ -605,6 +663,7 @@ typed_methods![
     (GetChatTools, GetChatToolsParams, GetChatToolsResult),
     (PrewarmChat, PrewarmChatParams, PrewarmChatResult),
     (CancelChatPrewarm, CancelChatPrewarmParams, CancelChatPrewarmResult),
+    (WarmChat, WarmChatParams, UnitResult),
     (UpdateChatTools, UpdateChatToolsParams, UpdateChatToolsResult),
     (GetReviewerSettings, _, ReviewerSettingsResult),
     (SaveReviewerSettings, SaveReviewerSettingsParams, ReviewerSettingsResult),
@@ -634,6 +693,7 @@ typed_methods![
     (UsageInsights, InsightsParams, UsageInsightsResult),
     (UsageRunOrgInsight, RunOrgInsightParams, UsageRunOrgInsightResult),
     (UsageListOrgInsights, ListOrgInsightsParams, UsageListOrgInsightsResult),
+    (UsageDraftOrgPlaybook, DraftOrgPlaybookParams, UsageDraftOrgPlaybookResult),
     (UsageRecordPresence, RecordPresenceParams, UsageRecordPresenceResult),
     (UsageScreenTime, ScreenTimeParams, UsageScreenTimeResult),
     (GetMeterSnapshot, _, MeterRegistry),
@@ -762,6 +822,10 @@ typed_methods![
     (SkillSuggestions, SkillSuggestionsParams, _),
     (PreviewSkillChange, PreviewSkillChangeParams, _),
     (ExecuteSkillChange, ExecuteSkillChangeParams, _),
+    (ListSharedSkills, ListSharedSkillsParams, SharedSkillList),
+    (PreviewSharedSkillPublish, PreviewSharedSkillPublishParams, SharedSkillPublishPreview),
+    (PublishSharedSkill, PublishSharedSkillParams, SharedSkill),
+    (RemoveSharedSkill, RemoveSharedSkillParams, SharedSkillList),
     // automations
     (AutomationCatalog, _, _),
     (SaveAutomation, SaveAutomationParams, _),
@@ -810,6 +874,10 @@ typed_methods![
     (BenchRun, BenchRunParams, BenchRunDetail),
     (BenchResult, BenchResultParams, BenchResultDetail),
     (ListBenchRuns, ListBenchRunsParams, BenchRunList),
+    // devices
+    (ListDevices, _, DeviceList),
+    (OpenDevice, OpenDeviceParams, DeviceStream),
+    (ShutDownDevice, ShutDownDeviceParams, DeviceShutDown),
 ];
 
 /// The documented exceptions to result typing: every method whose result is

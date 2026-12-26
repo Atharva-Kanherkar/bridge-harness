@@ -2,7 +2,7 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
-Read [`AGENTS.md`](AGENTS.md) too — it carries the styling rules and UI conventions in full. The most important one: **this project styles exclusively with Tailwind CSS v4** (CSS-first config in `src/index.css`, no `tailwind.config.js`, no CSS-in-JS, no extra `.css` files, no inline `style` for anything a utility can express). The parts every screen is built from, and the button standard CI enforces (`bridge/button-standard`), are in [`docs/design/design-system.md`](docs/design/design-system.md).
+Read [`AGENTS.md`](AGENTS.md) too — it carries the styling rules, UI conventions, and the comment / no-workaround policy in full. The most important ones: **this project styles exclusively with Tailwind CSS v4** (CSS-first config in `src/index.css`, no `tailwind.config.js`, no CSS-in-JS, no extra `.css` files, no inline `style` for anything a utility can express), and **never sneak in workarounds or useless/futile comments** (`bun run lint` enforces `comment-baseline.json` alongside `lint-baseline.json`). The parts every screen is built from, and the button standard CI enforces (`bridge/button-standard`), are in [`docs/design/design-system.md`](docs/design/design-system.md).
 
 ## Commands
 
@@ -11,7 +11,7 @@ bun install                # deps for the root app and the sidecar workspace
 bun run dev                # Vite only, http://127.0.0.1:1420 (frontend runs on mock data)
 bun run tauri dev          # full desktop app: Rust shell, SQLite, adapters, PTY
 bun run check              # tsc -b + cargo check --workspace
-bun run lint               # oxlint against lint-baseline.json; a file may never gain a violation
+bun run lint               # oxlint + comment-audit against lint-baseline.json and comment-baseline.json; counts only go down
 bun run test               # sidecar node:test + vitest run + cargo test --workspace
 bun run build              # tsc -b && vite build
 ```
@@ -77,7 +77,7 @@ Every PR gets a plan note before any code (a Bridge note: What, Why with a Merma
 
 ## Environment
 
-`BRIDGE_DATA_DIR`, `BRIDGE_DESKTOP_HOST`, `BRIDGE_DAEMON_BIN`, `BRIDGE_CLAUDE_SIDECAR`, `BRIDGE_BROWSER_EXTENSION`, `BRIDGE_WORKER_OUTPUT_DIR`, `BRIDGE_WORKOS_CLIENT_ID` (the public client id for Bridge sign-in: baked in at build time, or set at run time for a staging environment; never a WorkOS API key), `BRIDGE_CLOUD_URL` (the Bridge Cloud address for sync: baked in at build time or set at run time; https only, or `http://127.0.0.1` for tests; debug builds default to staging), `BRIDGE_READ_POOL` (`off` sends every pooled read back through the writer lock; an escape hatch for one release, see [`docs/latency.md`](docs/latency.md)), `BRIDGE_PREWARM` (`off` stops Bridge from starting the Claude harness while a new chat is typed; every first Send launches cold, see [`docs/latency.md`](docs/latency.md)). Provider CLIs (`codex`, `claude`, `opencode`) are optional — a missing binary shows its adapter as unavailable instead of blocking startup, so check `command -v` when debugging discovery. Vendor runtimes under `runtimes/` are pinned npm closures installed with `npm ci --ignore-scripts` and verified by receipt.
+`BRIDGE_DATA_DIR`, `BRIDGE_DESKTOP_HOST`, `BRIDGE_DAEMON_BIN`, `BRIDGE_CLAUDE_SIDECAR`, `BRIDGE_BROWSER_EXTENSION`, `BRIDGE_WORKER_OUTPUT_DIR`, `BRIDGE_WORKOS_CLIENT_ID` (the public client id for Bridge sign-in: baked in at build time, or set at run time for a staging environment; never a WorkOS API key), `BRIDGE_CLOUD_URL` (the Bridge Cloud address for sync: baked in at build time or set at run time; https only, or `http://127.0.0.1` for tests; debug builds default to staging), `BRIDGE_READ_POOL` (`off` sends every pooled read back through the writer lock; an escape hatch for one release, see [`docs/latency.md`](docs/latency.md)), `BRIDGE_PREWARM` (`off` stops Bridge from starting an agent ahead of its message: Claude, Codex or OpenCode while a new chat is typed, and the stopped agent of a chat that is opened or typed in; every such Send launches cold, see [`docs/latency.md`](docs/latency.md)). Provider CLIs (`codex`, `claude`, `opencode`) are optional — a missing binary shows its adapter as unavailable instead of blocking startup, so check `command -v` when debugging discovery. Vendor runtimes under `runtimes/` are pinned npm closures installed with `npm ci --ignore-scripts` and verified by receipt.
 
 ## PR review reply attribution
 

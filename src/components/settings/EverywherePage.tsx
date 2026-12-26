@@ -21,7 +21,7 @@ import {
 import { MAC_GLYPHS } from "../../lib/platform";
 import type { AdapterDescriptor } from "../../types";
 import type {
-  EverywhereAccess, EverywhereConnector, EverywhereHistoryScope, EverywhereOverview, EverywhereRecentAssist, EverywhereSettings,
+  AppshotDestination, EverywhereAccess, EverywhereConnector, EverywhereHistoryScope, EverywhereOverview, EverywhereRecentAssist, EverywhereSettings,
   EverywhereSettingsSnapshot, EverywhereStats,
 } from "../../protocol/generated/protocol";
 import { HarnessMark } from "../harnessMarks";
@@ -30,6 +30,12 @@ import { PAGES } from "./sections";
 import {
   GhostButton, PrimaryButton, Select, SettingsGroup, SettingsPage, SettingsRow, StatusPill, Switch, TextButton, useSavedFlash,
 } from "./kit";
+
+const APPSHOT_DESTINATION_OPTIONS: { value: AppshotDestination; label: string; description: string }[] = [
+  { value: "automatic", label: "Automatic", description: "The chat you were typing in, else the chat you used in the last minute, else a new chat." },
+  { value: "current_chat", label: "Current chat", description: "The chat open in Bridge. With none open, a new chat." },
+  { value: "new_chat", label: "New chat", description: "Always a new chat." },
+];
 
 /** How often the numbers refresh while the page is open. */
 const OVERVIEW_REFRESH_MS = 15_000;
@@ -142,6 +148,14 @@ export function EverywherePage({ adapters, onError }: {
       setNative(await bridgeApi.requestEverywhereAccess());
     } catch (error) {
       onError(friendlyError(error, "Couldn't open the Accessibility settings."));
+    }
+  };
+
+  const requestScreenRecording = async () => {
+    try {
+      setNative(await bridgeApi.requestEverywhereScreenRecording());
+    } catch (error) {
+      onError(friendlyError(error, "Couldn't open the Screen Recording settings."));
     }
   };
 
@@ -274,6 +288,45 @@ export function EverywherePage({ adapters, onError }: {
           saved={isFlashed("showEdgeHandle")}
           control={<Switch label="Edge handle" checked={settings.showEdgeHandle} disabled={busy} onChange={next => void persist({ ...settings, showEdgeHandle: next }, "showEdgeHandle")} />}
         />
+      </SettingsGroup>
+
+      <SettingsGroup anchor="everywhere-appshots" label="Appshots" note="Password managers and private windows are never captured">
+        <SettingsRow
+          anchor="everywhere-appshots-switch"
+          label={<span className="flex items-center gap-2">Appshots <KbdGroup><Kbd>Left {MAC_GLYPHS.alt}</Kbd><Kbd>Right {MAC_GLYPHS.alt}</Kbd></KbdGroup></span>}
+          description={native.supported
+            ? "Press both Option keys in any app to attach its window, as a picture and its text, to a chat. Bridge's own window comes as a picture only. Nothing is sent until you send it."
+            : "Appshots run in the Mac app."}
+          saved={isFlashed("appshots")}
+          control={<Switch label="Appshots" checked={settings.appshots ?? false} disabled={busy} onChange={next => void persist({ ...settings, appshots: next }, "appshots")} />}
+        />
+        <SettingsRow
+          anchor="everywhere-appshot-destination"
+          label="Destination"
+          description={APPSHOT_DESTINATION_OPTIONS.find(option => option.value === (settings.appshotDestination ?? "automatic"))?.description}
+          saved={isFlashed("appshotDestination")}
+          control={<Select
+            label="Appshot destination"
+            value={settings.appshotDestination ?? "automatic"}
+            disabled={busy || !settings.appshots}
+            options={APPSHOT_DESTINATION_OPTIONS.map(({ value, label }) => ({ value, label }))}
+            onChange={value => void persist({ ...settings, appshotDestination: value as AppshotDestination }, "appshotDestination")}
+          />}
+        />
+        {settings.appshots && native.supported && <SettingsRow
+          label="Accessibility"
+          description="Needed for the shortcut and for the window's text."
+          control={native.accessibility
+            ? <StatusPill tone="success">Allowed</StatusPill>
+            : <PrimaryButton onClick={() => void requestAccess()}>Allow</PrimaryButton>}
+        />}
+        {settings.appshots && native.supported && <SettingsRow
+          label="Screen Recording"
+          description={`Needed for the picture. Without it, an appshot carries only the window's text.${native.screenRecording ? "" : " Restart Bridge after you allow it."}`}
+          control={native.screenRecording
+            ? <StatusPill tone="success">Allowed</StatusPill>
+            : <PrimaryButton onClick={() => void requestScreenRecording()}>Allow</PrimaryButton>}
+        />}
       </SettingsGroup>
 
       <SettingsGroup anchor="everywhere-model" label="Model">

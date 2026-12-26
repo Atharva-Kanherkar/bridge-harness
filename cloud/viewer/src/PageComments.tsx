@@ -15,6 +15,7 @@ import {
 import { MessageSquare, MessageSquarePlus } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { CommentRail } from "./CommentRail";
+import { ReaderFrame } from "./ReaderFrame";
 import {
   anchorFor,
   commentsApi,
@@ -64,10 +65,19 @@ function pointAt(x: number, y: number): { node: Node; offset: number } | null {
 export function PageComments({
   artifactId,
   version,
+  title,
+  fills,
+  actions,
+  footer,
   children,
 }: {
   artifactId: string;
   version: string;
+  title: string;
+  fills: boolean;
+  /** The page's other actions, beside the Comments button. */
+  actions: ReactNode;
+  footer: ReactNode;
   children: ReactNode;
 }) {
   const api = useMemo(() => commentsApi(artifactId), [artifactId]);
@@ -179,6 +189,21 @@ export function PageComments({
     return () => document.removeEventListener("selectionchange", changed);
   }, [comments?.can_comment]);
 
+  const close = useCallback(() => {
+    setOpen(false);
+    setDraft(null);
+    setActive(null);
+  }, []);
+  useEffect(() => {
+    if (!open) return;
+    const pressed = (event: KeyboardEvent) => {
+      // In a comment being written, Escape must not throw the words away.
+      if (event.key === "Escape" && !(event.target instanceof HTMLTextAreaElement)) close();
+    };
+    document.addEventListener("keydown", pressed);
+    return () => document.removeEventListener("keydown", pressed);
+  }, [open, close]);
+
   const comment = () => {
     const node = root.current;
     if (!node || !selection) return;
@@ -208,10 +233,13 @@ export function PageComments({
   const openCount =
     comments?.threads.filter((thread) => !thread.resolved).length ?? 0;
   return (
-    <div className="flex flex-col gap-6 lg:flex-row lg:items-start lg:gap-10">
-      <div className="flex min-w-0 flex-1 flex-col gap-3">
-        {comments && (
-          <div className="flex justify-end">
+    <ReaderFrame
+      title={title}
+      fills={fills}
+      footer={footer}
+      actions={
+        <>
+          {comments && (
             <Button
               variant="ghost"
               size="compact"
@@ -224,51 +252,52 @@ export function PageComments({
                 <span className="text-muted-foreground">{openCount}</span>
               )}
             </Button>
+          )}
+          {actions}
+        </>
+      }
+      panel={
+        open &&
+        comments && (
+          <CommentRail
+            comments={comments}
+            placed={placed}
+            draft={draft}
+            active={active}
+            actions={api}
+            onChanged={reread}
+            onActivate={setActive}
+            onCancelDraft={() => setDraft(null)}
+            onClose={close}
+          />
+        )
+      }
+    >
+      <div ref={root} className="relative" onClick={clicked}>
+        {children}
+        {selection && (
+          <div
+            className="absolute z-40 -translate-x-1/2 -translate-y-full pb-2 print:hidden"
+            style={{ top: selection.top, left: selection.left }}
+            data-comment-skip=""
+          >
+            <div className="rounded-panel bg-popover p-1 shadow-lg ring-1 ring-border">
+              <Button
+                size="compact"
+                variant="ghost"
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  comment();
+                }}
+              >
+                <MessageSquarePlus aria-hidden="true" />
+                Comment
+              </Button>
+            </div>
           </div>
         )}
-        <div ref={root} className="relative" onClick={clicked}>
-          {children}
-          {selection && (
-            <div
-              className="absolute z-40 -translate-x-1/2 -translate-y-full pb-2"
-              style={{ top: selection.top, left: selection.left }}
-              data-comment-skip=""
-            >
-              <div className="rounded-panel bg-popover p-1 shadow-lg ring-1 ring-border">
-                <Button
-                  size="compact"
-                  variant="ghost"
-                  onMouseDown={(event) => event.preventDefault()}
-                  onClick={(event) => {
-                    event.stopPropagation();
-                    comment();
-                  }}
-                >
-                  <MessageSquarePlus aria-hidden="true" />
-                  Comment
-                </Button>
-              </div>
-            </div>
-          )}
-        </div>
       </div>
-      {open && comments && (
-        <CommentRail
-          comments={comments}
-          placed={placed}
-          draft={draft}
-          active={active}
-          actions={api}
-          onChanged={reread}
-          onActivate={setActive}
-          onCancelDraft={() => setDraft(null)}
-          onClose={() => {
-            setOpen(false);
-            setDraft(null);
-            setActive(null);
-          }}
-        />
-      )}
-    </div>
+    </ReaderFrame>
   );
 }

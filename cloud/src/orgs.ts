@@ -41,6 +41,7 @@ import {
   type PendingInvite,
   type Role,
 } from "./directory";
+import { offboardArtifacts } from "./offboard-artifacts";
 import type { Env } from "./env";
 import {
   nonTelemetryPart,
@@ -52,6 +53,7 @@ import {
   telemetryPart,
   type TelemetryLevel,
   artifactPart,
+  retentionShortened,
 } from "./policy";
 import { badRequest, HttpError, json, notFound } from "./http";
 import { enqueuePurge, purgePeople } from "./artifact-tokens";
@@ -67,9 +69,11 @@ import {
   parseCreateOrgInput,
   parseCreateTeamInput,
   parseInviteInput,
+  parsePolicyExpected,
   parsePolicyPatch,
   parseShareRecordInput,
   parseUpdateTeamInput,
+  isReservedCollection,
   readJson,
   strictQuery,
   validRecordRef,
@@ -94,14 +98,14 @@ import {
 } from "./workos";
 
 const iso = (ms: number) => new Date(ms).toISOString();
-const ORG_ADMIN_ROLES: readonly Role[] = ["org_owner", "org_admin"];
+export const ORG_ADMIN_ROLES: readonly Role[] = ["org_owner", "org_admin"];
 
 function storeFor(env: Env, ownerId: string) {
   return env.OWNER_STORE.get(env.OWNER_STORE.idFromName(ownerId));
 }
 
 function actorOf(ctx: Context): Actor {
-  return { personId: ctx.caller.personId, deviceId: ctx.deviceId };
+  return { personId: ctx.caller.personId, deviceId: ctx.deviceId, agent: ctx.agent ?? null };
 }
 
 async function requireOrgAccess(ctx: Context): Promise<OrgAccess> {
@@ -219,7 +223,12 @@ export async function reconcileInvitesOnMe(ctx: Context): Promise<void> {
     try {
       const invitation = await readWorkosInvitation(ctx.env, invite.invitation_id, org.workosOrganizationId);
       if (invitation?.state === "revoked") {
-        await dropPendingInvite(db, { orgId: org.orgId, invitationId: invite.invitation_id, action: null }, actorOf(ctx), now);
+        await dropPendingInvite(
+          db,
+          { orgId: org.orgId, invitationId: invite.invitation_id, action: null },
+          { personId: ctx.caller.personId, deviceId: ctx.deviceId },
+          now,
+        );
         return;
       }
       if (invitation?.state !== "accepted" || invitation.accepted_user_id !== personId) return;
@@ -303,6 +312,7 @@ export async function updatePolicyHandler(ctx: Context): Promise<Response> {
   const access = await requireOrgAccess(ctx);
   requireOrgAdmin(access.role);
   const patch = parsePolicyPatch(await readJson(ctx.request));
+  const expected = parsePolicyExpected(ctx.request.headers.get("x-bridge-if-policy"));
   const db = ctx.env.DB;
   for (let attempt = 0; attempt < 3; attempt += 1) {
     const stored = await db
@@ -311,11 +321,18 @@ export async function updatePolicyHandler(ctx: Context): Promise<Response> {
       .first<{ policy: string }>();
     if (!stored) throw notFound();
     const before = publicPolicy(parsePolicy(stored.policy));
+    if (expected && !samePolicy(before, { ...before, ...expected })) {
+      throw new HttpError(409, "policy_moved", "The policy changed before this approval was applied.");
+    }
     const after = { ...before, ...patch };
     if (samePolicy(before, after)) return json(200, { policy: before });
     // Who may delete telemetry, and how soon it goes, are the org owner's to widen (#1436).
+    // So is how soon artifacts expire (A11).
     const ownerOnly =
-      after.telemetry_self_delete !== before.telemetry_self_delete || after.telemetry_retention_days < before.telemetry_retention_days;
+      after.telemetry_self_delete !== before.telemetry_self_delete ||
+      after.telemetry_retention_days < before.telemetry_retention_days ||
+      retentionShortened(before.artifact_retention_days_private, after.artifact_retention_days_private) ||
+      retentionShortened(before.artifact_retention_days_shared, after.artifact_retention_days_shared);
     if (ownerOnly && access.role !== "org_owner") throw new HttpError(403, "role_required");
     const audits: { action: "policy.update" | "policy.telemetry_changed"; before: object; after: object }[] = [];
     const [syncBefore, syncAfter] = [nonTelemetryPart(before), nonTelemetryPart(after)];
@@ -347,7 +364,9 @@ export async function updatePolicyHandler(ctx: Context): Promise<Response> {
              '$.artifact_people_outside_org', json(?14),
              '$.artifact_agent_publish', ?15,
              '$.artifact_agent_comments', ?16,
-             '$.telemetry_self_delete', json(?18)),
+             '$.telemetry_self_delete', json(?18),
+             '$.artifact_retention_days_private', json(?19),
+             '$.artifact_retention_days_shared', json(?20)),
              policy_epoch = policy_epoch + ?17
            WHERE id = ?1 AND deleted_at IS NULL AND policy = ?2`,
         )
@@ -370,6 +389,8 @@ export async function updatePolicyHandler(ctx: Context): Promise<Response> {
           after.artifact_agent_comments,
           artifactsChanged ? 1 : 0,
           JSON.stringify(after.telemetry_self_delete),
+          JSON.stringify(after.artifact_retention_days_private),
+          JSON.stringify(after.artifact_retention_days_shared),
         ),
       // Each row is written only if the statement before it wrote: the
       // update, then the first row.
@@ -416,6 +437,9 @@ export async function lockRecordHandler(ctx: Context): Promise<Response> {
     throw notFound();
   }
   if (!validRecordRef(collection, recordId)) throw notFound();
+  if (isReservedCollection(collection)) {
+    throw new HttpError(400, "reserved_collection", "This kind of record has its own routes.");
+  }
   const { owner } = target;
   if (owner.kind !== "org" || owner.org_id === null) {
     throw new HttpError(403, "lock_org_only", "Only an organization's own records can be locked.");
@@ -756,6 +780,9 @@ export async function removeMemberHandler(ctx: Context): Promise<Response> {
     iso(ctx.now),
   );
   if (!removed) await handleMembershipConflict(ctx, access, targetPersonId);
+  if (access.owner.kind === "org" && access.owner.org_id) {
+    await offboardArtifacts(ctx.env, { orgId: access.owner.org_id, personId: targetPersonId, managed: false, ownerIds: [], at: iso(ctx.now) });
+  }
   await purgePeople(ctx.env, [targetPersonId]);
   if (access.owner.kind === "org") {
     await removeWorkosOrgMembershipIfConfigured(ctx.env, access.owner.org_id, targetPersonId);
@@ -790,6 +817,9 @@ export async function leaveOwnerHandler(ctx: Context): Promise<Response> {
     iso(ctx.now),
   );
   if (!left) await handleMembershipConflict(ctx, access, ctx.caller.personId);
+  if (access.owner.kind === "org" && access.owner.org_id) {
+    await offboardArtifacts(ctx.env, { orgId: access.owner.org_id, personId: ctx.caller.personId, managed: false, ownerIds: [], at: iso(ctx.now) });
+  }
   await purgePeople(ctx.env, [ctx.caller.personId]);
   if (access.owner.kind === "org") {
     await removeWorkosOrgMembershipIfConfigured(ctx.env, access.owner.org_id, ctx.caller.personId);
@@ -820,6 +850,10 @@ export async function shareRecordHandler(ctx: Context): Promise<Response> {
   }
 
   const input = parseShareRecordInput(await readJson(ctx.request));
+  // A skill is published to a team through its own route, never copied.
+  if (isReservedCollection(input.collection)) {
+    throw new HttpError(400, "reserved_collection", "Publish a skill to a team from the Skills page.");
+  }
   // A team's workflow is edited and removed only by its writers, so only a
   // writer may share one there: nobody is left holding a copy they cannot
   // change or take back.

@@ -1,5 +1,7 @@
 use crate::{
-    adapters::{AdapterRuntime, ResumeRequest, ShutdownReason, StartRequest, TurnContext},
+    adapters::{
+        AdapterRuntime, LaunchFingerprint, ResumeRequest, ShutdownReason, StartRequest, StartedAdapter, TurnContext, UnopenedChat,
+    },
     tool_selection::ToolLaunch,
     binary,
     context_inventory::{
@@ -16,7 +18,7 @@ use std::{
     path::PathBuf,
     process::{Child, ChildStdin, ChildStdout, Command, Stdio},
     sync::{
-        atomic::{AtomicI64, Ordering},
+        atomic::{AtomicBool, AtomicI64, Ordering},
         Arc, Mutex, MutexGuard, OnceLock,
     },
 };
@@ -47,11 +49,13 @@ pub struct CodexRuntime {
     turn_steer_id: AtomicI64,
     sandbox_policy: Option<Value>,
     context_inventory: Mutex<Vec<AdapterContextInventory>>,
-    realtime_voice: bool,
     /// The chat's speed (`StartRequest::speed`), re-stated on every turn.
     service_tier: Option<String>,
     stopped: bool,
     stderr_tail: crate::adapters::StderrTail,
+    /// The chat's team rules for Bridge's commit hook, when the hook is on
+    /// (`taste::commit_hook`).
+    commit_rules: Option<crate::taste::commit_hook::RulesFile>,
 }
 
 pub struct StartedCodex {
@@ -89,12 +93,34 @@ impl Spawned {
     }
 }
 
+/// A process past every check that comes before its thread request.
+struct Ready {
+    spawned: Spawned,
+    startup_messages: Vec<Value>,
+    skills_dropped: bool,
+    /// The process runs with Bridge's commit hook.
+    hooked: bool,
+}
+
+impl Ready {
+    /// Send `thread_request` (id 2) and wait for its reply.
+    fn open(self, thread_request: &Value) -> Result<Opened, BridgeError> {
+        let Self { mut spawned, mut startup_messages, skills_dropped, hooked } = self;
+        write_value(&spawned.writer, thread_request)?;
+        let (response, mut later_messages) = wait_for_response(&mut spawned.reader, 2)?;
+        startup_messages.append(&mut later_messages);
+        Ok(Opened { spawned, response, startup_messages, skills_dropped, hooked })
+    }
+}
+
 /// A process whose thread request has its reply.
 struct Opened {
     spawned: Spawned,
     response: Value,
     startup_messages: Vec<Value>,
     skills_dropped: bool,
+    /// The process runs with Bridge's commit hook.
+    hooked: bool,
 }
 
 struct SpawnedChildGuard {
@@ -136,6 +162,68 @@ pub fn resume(request: ResumeRequest<'_>) -> Result<StartedCodex, BridgeError> {
         request.fork,
         None,
     )
+}
+
+/// Set once Codex refused to start with [`lookup::text_only`]: a Codex that
+/// does not know one of the settings ends at once.
+static TEXT_ONLY_REFUSED: AtomicBool = AtomicBool::new(false);
+
+/// `start` for a short text Bridge asks for itself, such as a chat title: the
+/// request carries the caller's instructions and nothing of Codex's own coding
+/// prompt, skills or agents, and next to none of its tools. Any trouble falls
+/// back to [`start`].
+pub fn start_completion(request: StartRequest<'_>) -> Result<StartedCodex, BridgeError> {
+    if request.read_only_sandbox.is_some() {
+        return start(request);
+    }
+    let mut launcher = Launcher::new(request)?;
+    match open_text_only(&mut launcher, &TEXT_ONLY_REFUSED) {
+        Some(opened) => started(opened, &request, ContextLifecyclePhase::Start, None, None),
+        None => start(request),
+    }
+}
+
+/// The thread of a text completion, or `None` when Codex would not open it.
+fn open_text_only(launcher: &mut Launcher<'_>, refused: &AtomicBool) -> Option<Opened> {
+    if refused.load(Ordering::Relaxed) {
+        return None;
+    }
+    let cwd = launcher.request.cwd;
+    // The first process only reports the config, which names the servers to
+    // turn off: each of them would start for a run that never calls it.
+    let mut first = launcher.spawn(None, false).ok()?;
+    handshake(&mut first, None).ok()?;
+    let (first, read, _) = request_within(first, &config_read_request(cwd), CONFIG_READ_ID, CONFIG_READ_WAIT).ok()?;
+    drop(first);
+    let servers = connectors_off::inventory(read.get("result").unwrap_or(&Value::Null)).ok()?.servers;
+
+    launcher.switches = lookup::text_only(&servers);
+    let mut spawned = launcher.spawn(None, false).ok()?;
+    let startup_messages = match handshake(&mut spawned, launcher.request.on_progress) {
+        Ok(messages) => messages,
+        Err(error) => {
+            refused.store(true, Ordering::Relaxed);
+            crate::diagnostics::record(&format!("bridge: Codex did not start for text only, using its normal start: {error}"));
+            return None;
+        }
+    };
+    let ready = Ready { spawned, startup_messages, skills_dropped: false, hooked: false };
+    ready.open(&thread_request("thread/start", completion_thread_params(&launcher.request))).ok()
+}
+
+/// The `thread/start` parameters of a text completion. `baseInstructions`
+/// takes the place of Codex's coding prompt.
+fn completion_thread_params(request: &StartRequest<'_>) -> Value {
+    const PLAIN: &str = "Answer the request with text only.";
+    let mut params = new_thread_params(request);
+    let instructions = request.instructions.map(str::trim).filter(|value| !value.is_empty()).unwrap_or(PLAIN);
+    if let Some(fields) = params.as_object_mut() {
+        fields.remove("developerInstructions");
+    }
+    params["baseInstructions"] = json!(instructions);
+    params["approvalPolicy"] = json!("never");
+    params["sandbox"] = json!("read-only");
+    params
 }
 
 /// `start` for an interactive chat, with the tool launch of the chat.
@@ -334,71 +422,91 @@ fn isolation_composition(macos: bool, runtime_network_denied: bool, replay: bool
     }
 }
 
-fn launch(
-    request: StartRequest<'_>,
-    resume_thread_id: Option<&str>,
-    fork: bool,
-    tools: Option<&ToolLaunch>,
-) -> Result<StartedCodex, BridgeError> {
-    let StartRequest {
-        session_id: bridge_session_id,
-        cwd,
-        model,
-        effort,
-        speed,
-        instructions,
-        write_mode,
-        read_only_sandbox,
-        briefing,
-        interactive,
-        account,
-        on_progress,
-    } = request;
-    // Codex cannot express one connector tool's exact identity, so a briefing
-    // policy here would be decoration. Refused at the boundary with the reason,
-    // never accepted-and-ignored.
-    if briefing.is_some() {
-        return Err(BridgeError::Invalid(
-            crate::briefing_policy::adapter_may_brief("codex")
-                .err()
-                .map(|error| error.reason())
-                .unwrap_or_else(|| "Codex cannot enforce briefing authority".into()),
-        ));
-    }
-    let binary = resolve_runtime()
-        .ok_or_else(|| BridgeError::Invalid(NOT_INSTALLED.into()))?;
-    ensure_supported_version(&binary)?;
-    // macOS cannot apply a second Seatbelt inside Bridge's: the inner
-    // `sandbox_apply` is rejected with EPERM before the command starts. Compose
-    // exactly one OS boundary instead of two. Normally that boundary is Codex's
-    // own `workspaceWrite` policy, which enforces the same workspace immutability
-    // and the per-delegation network flag. When the opt-in total egress denial is
-    // on, only the outer Bridge profile can express "deny all network", so the
-    // outer layer is kept and Codex's own sandbox is turned off rather than nested.
-    let composition = isolation_composition(
-        cfg!(target_os = "macos"),
-        read_only_sandbox.is_some_and(|sandbox| sandbox.runtime_network_denied()),
-        read_only_sandbox.is_some_and(|sandbox| sandbox.is_replay()),
-    );
-    let outer_sandbox = read_only_sandbox.filter(|_| composition.outer_bridge_sandbox);
-    let sandbox_policy = read_only_sandbox.map(|sandbox| {
-        if composition.nested_provider_sandbox {
-            json!({
-                "type": "workspaceWrite",
-                "writableRoots": [sandbox.output_dir().to_string_lossy()],
-                "networkAccess": sandbox.network_allowed(),
-            })
-        } else {
-            json!({ "type": "dangerFullAccess" })
+/// What a launch settles before it spawns: the binary, the sandbox layers,
+/// Bridge's own server and the commit hook for team rules.
+struct Launcher<'a> {
+    request: StartRequest<'a>,
+    binary: PathBuf,
+    composition: IsolationComposition,
+    bridge_server: Option<crate::mcp_apps::ServerLaunch>,
+    commit_hook: Option<(crate::taste::commit_hook::CodexHook, crate::taste::commit_hook::RulesFile)>,
+    /// More root `-c` values, for a text completion ([`lookup::text_only`]).
+    switches: Vec<String>,
+}
+
+impl<'a> Launcher<'a> {
+    fn new(request: StartRequest<'a>) -> Result<Self, BridgeError> {
+        let StartRequest { session_id, write_mode, read_only_sandbox, briefing, interactive, .. } = request;
+        // Codex cannot express one connector tool's exact identity, so a briefing
+        // policy here would be decoration. Refused at the boundary with the reason,
+        // never accepted-and-ignored.
+        if briefing.is_some() {
+            return Err(BridgeError::Invalid(
+                crate::briefing_policy::adapter_may_brief("codex")
+                    .err()
+                    .map(|error| error.reason())
+                    .unwrap_or_else(|| "Codex cannot enforce briefing authority".into()),
+            ));
         }
-    });
-    // An interactive chat gets Bridge's `bridge` server alongside the
-    // user's own servers.
-    let bridge_server = crate::mcp_apps::attaches_to(interactive, write_mode, read_only_sandbox, briefing)
-        .then(|| crate::mcp_apps::ServerLaunch::for_session(bridge_session_id.filter(|_| interactive)))
-        .flatten();
-    let spawn = |tools: Option<&ToolLaunch>| -> Result<Spawned, BridgeError> {
-        let mut command = app_server_command(&binary, cwd, outer_sandbox, bridge_server.as_ref(), tools)?;
+        let binary = resolve_runtime()
+            .ok_or_else(|| BridgeError::Invalid(NOT_INSTALLED.into()))?;
+        ensure_supported_version(&binary)?;
+        // macOS cannot apply a second Seatbelt inside Bridge's: the inner
+        // `sandbox_apply` is rejected with EPERM before the command starts. Compose
+        // exactly one OS boundary instead of two. Normally that boundary is Codex's
+        // own `workspaceWrite` policy, which enforces the same workspace immutability
+        // and the per-delegation network flag. When the opt-in total egress denial is
+        // on, only the outer Bridge profile can express "deny all network", so the
+        // outer layer is kept and Codex's own sandbox is turned off rather than nested.
+        let composition = isolation_composition(
+            cfg!(target_os = "macos"),
+            read_only_sandbox.is_some_and(|sandbox| sandbox.runtime_network_denied()),
+            read_only_sandbox.is_some_and(|sandbox| sandbox.is_replay()),
+        );
+        // An interactive chat gets Bridge's `bridge` server alongside the
+        // user's own servers.
+        let bridge_server = crate::mcp_apps::server_for(session_id, interactive, write_mode, read_only_sandbox, briefing);
+        // A chat whose rules file was prepared at launch (team rules with paths
+        // apply to it) gets Bridge's team-rule commit hook; its rules come
+        // through that file, named in the environment (`taste::commit_hook`).
+        let commit_hook = (interactive && read_only_sandbox.is_none())
+            .then(|| crate::taste::commit_hook::CodexHook::for_chat(session_id))
+            .flatten();
+        Ok(Self { request, binary, composition, bridge_server, commit_hook, switches: Vec::new() })
+    }
+
+    fn hook(&self) -> Option<&crate::taste::commit_hook::CodexHook> {
+        self.commit_hook.as_ref().map(|(hook, _)| hook)
+    }
+
+    fn sandbox_policy(&self) -> Option<Value> {
+        self.request.read_only_sandbox.map(|sandbox| {
+            if self.composition.nested_provider_sandbox {
+                json!({
+                    "type": "workspaceWrite",
+                    "writableRoots": [sandbox.output_dir().to_string_lossy()],
+                    "networkAccess": sandbox.network_allowed(),
+                })
+            } else {
+                json!({ "type": "dangerFullAccess" })
+            }
+        })
+    }
+
+    /// The app-server command. `hooked` false is a process with no part of
+    /// the hook: no overrides, no rules file, as if the chat had no team rules.
+    fn command(&self, tools: Option<&ToolLaunch>, hooked: bool) -> Result<Command, BridgeError> {
+        let StartRequest { cwd, read_only_sandbox, account, .. } = self.request;
+        let commit_hook = self.commit_hook.as_ref().filter(|_| hooked);
+        let mut overrides = commit_hook.map(|(hook, _)| hook.overrides()).unwrap_or_default();
+        overrides.extend_from_slice(&self.switches);
+        let outer_sandbox = read_only_sandbox.filter(|_| self.composition.outer_bridge_sandbox);
+        let mut command = app_server_command(&self.binary, cwd, outer_sandbox, self.bridge_server.as_ref(), tools, &overrides)?;
+        if let Some((hook, file)) = commit_hook {
+            command
+                .env(crate::taste::commit_hook::RULES_ENV, file.path())
+                .env(crate::taste::commit_hook::NODE_ENV, &hook.node);
+        }
         command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -435,13 +543,52 @@ fn launch(
             crate::credential_broker::apply_proxy_pass(&mut command);
         }
         crate::adapters::configure_process_group(&mut command);
-        if let Some(on_progress) = on_progress {
+        Ok(command)
+    }
+
+    fn spawn(&self, tools: Option<&ToolLaunch>, hooked: bool) -> Result<Spawned, BridgeError> {
+        let mut command = self.command(tools, hooked)?;
+        if let Some(on_progress) = self.request.on_progress {
             on_progress(crate::adapters::StartupPhase::Spawning);
         }
         let spawned_at = std::time::Instant::now();
         Spawned::new(command.spawn()?, spawned_at)
-    };
-    let (method, params, lifecycle_phase) = if let Some(thread_id) = resume_thread_id.filter(|_| fork) {
+    }
+
+    /// The adoption key of a warm process (`crate::chat_prewarm`): the
+    /// command, every parameter of the thread it will open, and `settings`
+    /// ([`settings_stamp`]).
+    fn fingerprint(&self, tools: Option<&ToolLaunch>, hooked: bool, settings: &str) -> Result<LaunchFingerprint, BridgeError> {
+        let mut fingerprint = LaunchFingerprint::of_command(&self.command(tools, hooked)?, self.request.account, &[]);
+        for (name, value) in new_thread_params(&self.request).as_object().into_iter().flatten() {
+            fingerprint.insert(name, value.to_string());
+        }
+        fingerprint.insert("settingsStamp", settings);
+        Ok(fingerprint)
+    }
+}
+
+/// The `thread/start` parameters of a launch.
+fn new_thread_params(request: &StartRequest<'_>) -> Value {
+    let mut params = thread_start_params(request.cwd, request.model, request.effort, request.instructions, request.write_mode);
+    apply_thread_service_tier(&mut params, request.speed);
+    keep_no_rollout(&mut params, crate::incognito::launch_is_incognito(request.session_id));
+    params
+}
+
+fn thread_request(method: &str, params: Value) -> Value {
+    json!({"method":method,"id":2,"params":params})
+}
+
+fn launch(
+    request: StartRequest<'_>,
+    resume_thread_id: Option<&str>,
+    fork: bool,
+    tools: Option<&ToolLaunch>,
+) -> Result<StartedCodex, BridgeError> {
+    let StartRequest { session_id, cwd, model, effort, speed, instructions, write_mode, on_progress, .. } = request;
+    let launcher = Launcher::new(request)?;
+    let (method, mut params, lifecycle_phase) = if let Some(thread_id) = resume_thread_id.filter(|_| fork) {
         (
             "thread/fork",
             thread_fork_params(thread_id, cwd, model, instructions, write_mode),
@@ -454,19 +601,45 @@ fn launch(
             ContextLifecyclePhase::Resume,
         )
     } else {
-        (
-            "thread/start",
-            thread_start_params(cwd, model, effort, instructions, write_mode),
-            ContextLifecyclePhase::Start,
-        )
+        ("thread/start", new_thread_params(&request), ContextLifecyclePhase::Start)
     };
-    let mut params = params;
-    apply_thread_service_tier(&mut params, speed);
-    keep_no_rollout(&mut params, crate::incognito::launch_is_incognito(bridge_session_id));
-    let thread_request = json!({"method":method,"id":2,"params":params});
-    let Opened { spawned, response, startup_messages, skills_dropped } =
-        open_thread(spawn, tools, cwd, &thread_request, on_progress, CONFIG_READ_WAIT)?;
-    let realtime_voice = supports_realtime_voice();
+    if resume_thread_id.is_some() {
+        apply_thread_service_tier(&mut params, speed);
+        keep_no_rollout(&mut params, crate::incognito::launch_is_incognito(session_id));
+    }
+    let opened = open_thread(
+        |tools, hooked| launcher.spawn(tools, hooked),
+        tools,
+        cwd,
+        &thread_request(method, params),
+        on_progress,
+        CONFIG_READ_WAIT,
+        launcher.hook(),
+        &HOOKS_UNSUPPORTED,
+    );
+    let hooked = opened.as_ref().is_ok_and(|opened| opened.hooked);
+    let sandbox_policy = launcher.sandbox_policy();
+    // A chat that ended up without the hook keeps no rules file.
+    let commit_rules = match launcher.commit_hook {
+        Some((_, file)) if hooked => Some(file),
+        Some((_, file)) => {
+            file.remove();
+            None
+        }
+        None => None,
+    };
+    started(opened?, &request, lifecycle_phase, sandbox_policy, commit_rules)
+}
+
+/// The runtime of a process whose thread is open.
+fn started(
+    opened: Opened,
+    request: &StartRequest<'_>,
+    lifecycle_phase: ContextLifecyclePhase,
+    sandbox_policy: Option<Value>,
+    commit_rules: Option<crate::taste::commit_hook::RulesFile>,
+) -> Result<StartedCodex, BridgeError> {
+    let Opened { spawned, response, startup_messages, skills_dropped, .. } = opened;
     let Spawned { child, writer, reader, stderr_tail, .. } = spawned;
     let thread_id = response
         .pointer("/result/thread/id")
@@ -477,7 +650,7 @@ fn launch(
             ))
         })?
         .to_owned();
-    if let Some(on_progress) = on_progress {
+    if let Some(on_progress) = request.on_progress {
         on_progress(crate::adapters::StartupPhase::SessionOpen);
     }
     Ok(StartedCodex {
@@ -485,22 +658,111 @@ fn launch(
             writer,
             child: child.disarm(),
             thread_id,
-            cwd: cwd.to_owned(),
+            cwd: request.cwd.to_owned(),
             current_turn: Arc::new(Mutex::new(None)),
             request_id: AtomicI64::new(10),
             turn_start_id: AtomicI64::new(TURN_START_REQUEST_ID_BASE),
             turn_steer_id: AtomicI64::new(TURN_STEER_REQUEST_ID_BASE),
             sandbox_policy,
             context_inventory: Mutex::new(codex_context_inventory(lifecycle_phase)?),
-            realtime_voice,
-            service_tier: speed.map(str::trim).filter(|value| !value.is_empty()).map(str::to_owned),
+            service_tier: request.speed.map(str::trim).filter(|value| !value.is_empty()).map(str::to_owned),
             stopped: false,
             stderr_tail,
+            commit_rules,
         },
         reader,
         startup_messages,
         skills_dropped,
     })
+}
+
+/// A `codex app-server` past its handshake, with no thread in it. Codex marks
+/// the chat's folder trusted in the person's `config.toml` when a thread
+/// starts there, so the thread waits for the chat.
+pub struct WarmCodex {
+    ready: Ready,
+    /// The rules file its commit hook reads. It stays when this drops: a chat
+    /// that starts cold instead reads the same one.
+    commit_rules: Option<crate::taste::commit_hook::RulesFile>,
+}
+
+/// The process [`start_chat`] would spawn for `request`, up to its thread, and
+/// its fingerprint. `None` for a launch that has to check its connectors.
+pub fn prewarm_chat(request: StartRequest<'_>, tools: Option<&ToolLaunch>) -> Result<Option<(WarmCodex, LaunchFingerprint)>, BridgeError> {
+    if request.read_only_sandbox.is_some() || tools.is_some_and(|tools| tools.connectors_off) {
+        return Ok(None);
+    }
+    let launcher = Launcher::new(request)?;
+    // Before the process reads them.
+    let settings = settings_stamp(&request);
+    let ready = open_process(
+        &mut |tools, hooked| launcher.spawn(tools, hooked),
+        tools,
+        request.cwd,
+        None,
+        CONFIG_READ_WAIT,
+        launcher.hook(),
+        &HOOKS_UNSUPPORTED,
+    )?;
+    let fingerprint = launcher.fingerprint(tools, ready.hooked, &settings)?;
+    let commit_rules = launcher.commit_hook.filter(|_| ready.hooked).map(|(_, file)| file);
+    Ok(Some((WarmCodex { ready, commit_rules }, fingerprint)))
+}
+
+/// The fingerprint of the launch [`start_chat`] would make. Spawns nothing.
+pub fn chat_fingerprint(request: StartRequest<'_>, tools: Option<&ToolLaunch>) -> Result<Option<LaunchFingerprint>, BridgeError> {
+    if request.read_only_sandbox.is_some() || tools.is_some_and(|tools| tools.connectors_off) {
+        return Ok(None);
+    }
+    let launcher = Launcher::new(request)?;
+    let hooked = launcher.hook().is_some() && !HOOKS_UNSUPPORTED.load(Ordering::Relaxed);
+    launcher.fingerprint(tools, hooked, &settings_stamp(&request)).map(Some)
+}
+
+/// The settings and the login Codex reads as it starts: its home's (the
+/// account's own, when the chat has one) and the project's.
+fn settings_stamp(request: &StartRequest<'_>) -> String {
+    let home = request
+        .account
+        .and_then(|account| account.value("CODEX_HOME"))
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("CODEX_HOME").map(PathBuf::from))
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".codex")));
+    let mut files: Vec<PathBuf> = home.iter().flat_map(|home| ["config.toml", "hooks.json", "auth.json"].map(|name| home.join(name))).collect();
+    for folder in crate::adapters::project_folders(std::path::Path::new(request.cwd)) {
+        files.extend(["config.toml", "hooks.json"].map(|name| folder.join(".codex").join(name)));
+    }
+    crate::adapters::files_stamp(&files)
+}
+
+impl UnopenedChat for WarmCodex {
+    fn process_id(&self) -> u32 {
+        self.ready.spawned.child.child.as_ref().map_or(0, Child::id)
+    }
+
+    fn exited(&mut self) -> bool {
+        !matches!(self.ready.spawned.child.child_mut().try_wait(), Ok(None))
+    }
+
+    fn open(self: Box<Self>, request: StartRequest<'_>) -> Result<StartedAdapter, BridgeError> {
+        let Self { ready, commit_rules } = *self;
+        let opened = ready.open(&thread_request("thread/start", new_thread_params(&request)))?;
+        if commit_rules.is_none() {
+            crate::taste::commit_hook::discard_prepared(request.session_id);
+        }
+        started(opened, &request, ContextLifecyclePhase::Start, None, commit_rules).map(StartedAdapter::from)
+    }
+}
+
+impl From<StartedCodex> for StartedAdapter {
+    fn from(started: StartedCodex) -> Self {
+        Self {
+            runtime: Box::new(started.runtime),
+            reader: Box::new(started.reader),
+            startup_messages: started.startup_messages,
+            skills_dropped: started.skills_dropped,
+        }
+    }
 }
 
 /// The longest wait of a launch for the `config/read` reply of its process.
@@ -524,25 +786,79 @@ fn handshake(spawned: &mut Spawned, on_progress: Option<crate::adapters::Startup
 /// The id of the `config/read` request of the skills check.
 const CONFIG_READ_ID: i64 = 4;
 
-/// Spawn the app-server with `tools`, run its handshake and send
-/// `thread_request` (id 2). A `skills.config` value replaces a `skills` key
-/// of the user, so a launch with a skills part first reads the config of its
-/// own process. When the reply does not show that no such key exists, the
-/// process stops before a thread starts, and one more process starts with no
-/// skills part. The result reports the drop.
+/// [`open_process`] and `thread_request` (id 2) in it.
+#[allow(clippy::too_many_arguments)]
 fn open_thread(
-    mut spawn: impl FnMut(Option<&ToolLaunch>) -> Result<Spawned, BridgeError>,
+    mut spawn: impl FnMut(Option<&ToolLaunch>, bool) -> Result<Spawned, BridgeError>,
     tools: Option<&ToolLaunch>,
     cwd: &str,
     thread_request: &Value,
     on_progress: Option<crate::adapters::StartupProgress<'_>>,
     wait: std::time::Duration,
+    commit_hook: Option<&crate::taste::commit_hook::CodexHook>,
+    unsupported: &AtomicBool,
 ) -> Result<Opened, BridgeError> {
     if tools.is_some_and(|tools| tools.connectors_off) {
-        return open_connectors_off(spawn, cwd, thread_request, on_progress, wait);
+        return open_connectors_off(|tools| spawn(tools, false), cwd, thread_request, on_progress, wait);
     }
-    let mut spawned = spawn(tools)?;
-    let mut startup_messages = handshake(&mut spawned, on_progress)?;
+    open_process(&mut spawn, tools, cwd, on_progress, wait, commit_hook, unsupported)?.open(thread_request)
+}
+
+/// Spawn the app-server with `tools` and run its handshake. A `skills.config`
+/// value replaces a `skills` key of the user, so a launch with a skills part
+/// first reads the config of its own process. When the reply does not show
+/// that no such key exists, the process stops before a thread starts, and one
+/// more process starts with no skills part. The result reports the drop.
+///
+/// `spawn` takes whether the process gets Bridge's commit hook. Any trouble
+/// with the hook leaves the chat on a fresh process without any of it, never
+/// without a chat; a Codex that cannot take it at all sets `unsupported`, so
+/// later launches start without it at once.
+fn open_process(
+    spawn: &mut dyn FnMut(Option<&ToolLaunch>, bool) -> Result<Spawned, BridgeError>,
+    tools: Option<&ToolLaunch>,
+    cwd: &str,
+    on_progress: Option<crate::adapters::StartupProgress<'_>>,
+    wait: std::time::Duration,
+    commit_hook: Option<&crate::taste::commit_hook::CodexHook>,
+    unsupported: &AtomicBool,
+) -> Result<Ready, BridgeError> {
+    let commit_hook = commit_hook.filter(|_| !unsupported.load(Ordering::Relaxed));
+    let mut hooked = commit_hook.is_some();
+    let started = spawn(tools, hooked).and_then(|mut spawned| Ok((handshake(&mut spawned, on_progress)?, spawned)));
+    let (mut startup_messages, mut spawned) = match started {
+        Ok(started) => started,
+        // A Codex that refuses the hook's `-c` values fails here. Only a
+        // launch that then works without them says so for the next ones.
+        Err(error) if hooked => {
+            eprintln!("[bridge] Codex did not start with the commit hook for team rules, starting it without: {error}");
+            hooked = false;
+            let mut spawned = spawn(tools, false)?;
+            let messages = handshake(&mut spawned, on_progress)?;
+            unsupported.store(true, Ordering::Relaxed);
+            (messages, spawned)
+        }
+        Err(error) => return Err(error),
+    };
+    // Before the thread: Codex reads hook trust when a thread starts, so trust
+    // written later waits for the next launch.
+    if let Some(hook) = commit_hook.filter(|_| hooked) {
+        match trust_commit_hook(spawned, hook, cwd, wait) {
+            Ok((trusted, mut frames)) => {
+                spawned = trusted;
+                startup_messages.append(&mut frames);
+            }
+            Err(failure) => {
+                eprintln!("[bridge] Codex commit hook for team rules is off for this chat: {}", failure.reason);
+                if failure.unsupported {
+                    unsupported.store(true, Ordering::Relaxed);
+                }
+                hooked = false;
+                spawned = spawn(tools, false)?;
+                startup_messages = handshake(&mut spawned, on_progress)?;
+            }
+        }
+    }
     let mut skills_dropped = false;
     if tools.is_some_and(ToolLaunch::has_codex_skills) {
         match checked_config(spawned, cwd, wait) {
@@ -552,22 +868,62 @@ fn open_thread(
             }
             None => {
                 let without = tools.map(ToolLaunch::without_codex_skills);
-                spawned = spawn(without.as_ref())?;
+                spawned = spawn(without.as_ref(), hooked)?;
                 startup_messages = handshake(&mut spawned, on_progress)?;
                 skills_dropped = true;
             }
         }
     }
-    write_value(&spawned.writer, thread_request)?;
-    let (response, mut later_messages) = wait_for_response(&mut spawned.reader, 2)?;
-    startup_messages.append(&mut later_messages);
-    Ok(Opened { spawned, response, startup_messages, skills_dropped })
+    Ok(Ready { spawned, startup_messages, skills_dropped, hooked })
 }
 
 /// The id of the `mcpServerStatus/list` request of a connectors-off launch.
 const STATUS_ID: i64 = 6;
 /// The longest wait for that list: servers that are off report at once.
 const STATUS_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// The ids of the `hooks/list` and `config/value/write` requests of a launch
+/// with Bridge's commit hook.
+const HOOKS_LIST_ID: i64 = 7;
+const TRUST_WRITE_ID: i64 = 8;
+
+/// Set once a Codex could not take the hook or answer for it (an older
+/// Codex), so later launches start without it instead of starting Codex
+/// twice each time.
+static HOOKS_UNSUPPORTED: AtomicBool = AtomicBool::new(false);
+
+/// Why the hook is off for one launch.
+struct TrustFailure {
+    reason: String,
+    /// This Codex cannot list or trust hooks at all, not only this time.
+    unsupported: bool,
+}
+
+/// Make Codex trust Bridge's commit hook: `hooks/list`, and when the hook is
+/// not trusted yet, one `config/value/write` of its hash into the person's
+/// Codex config. The only change Bridge makes there, said in
+/// `docs/team-rules.md`.
+fn trust_commit_hook(
+    spawned: Spawned,
+    hook: &crate::taste::commit_hook::CodexHook,
+    cwd: &str,
+    wait: std::time::Duration,
+) -> Result<(Spawned, Vec<Value>), TrustFailure> {
+    let unsupported = |reason: String| TrustFailure { reason, unsupported: true };
+    let list = json!({"method": "hooks/list", "id": HOOKS_LIST_ID, "params": {"cwds": [cwd]}});
+    let (spawned, listed, mut frames) = request_within(spawned, &list, HOOKS_LIST_ID, wait).map_err(unsupported)?;
+    // A list without one clear entry of Bridge's is about this launch only.
+    let Some(params) = hook
+        .trust_params(listed.get("result").unwrap_or(&Value::Null))
+        .map_err(|reason| TrustFailure { reason, unsupported: false })?
+    else {
+        return Ok((spawned, frames));
+    };
+    let write = json!({"method": "config/value/write", "id": TRUST_WRITE_ID, "params": params});
+    let (spawned, _, mut more) = request_within(spawned, &write, TRUST_WRITE_ID, wait).map_err(unsupported)?;
+    frames.append(&mut more);
+    Ok((spawned, frames))
+}
 
 fn config_read_request(cwd: &str) -> Value {
     json!({"method": "config/read", "id": CONFIG_READ_ID, "params": {"cwd": cwd, "includeLayers": true}})
@@ -621,7 +977,7 @@ fn open_connectors_off(
     if !reachable.is_empty() {
         return Err(refuse(format!("{} still offer tools", reachable.join(", "))));
     }
-    Ok(Opened { spawned, response, startup_messages, skills_dropped: false })
+    Ok(Opened { spawned, response, startup_messages, skills_dropped: false, hooked: false })
 }
 
 /// Everywhere's Codex lookup, which the person allowed at their own risk (see
@@ -712,10 +1068,10 @@ pub fn start_lookup(request: StartRequest<'_>, scope: &[String], wait: std::time
             turn_steer_id: AtomicI64::new(TURN_STEER_REQUEST_ID_BASE),
             sandbox_policy: None,
             context_inventory: Mutex::new(codex_context_inventory(ContextLifecyclePhase::Start)?),
-            realtime_voice: false,
             service_tier: None,
             stopped: false,
             stderr_tail,
+            commit_rules: None,
         },
         reader,
         startup_messages,
@@ -821,11 +1177,12 @@ fn app_server_command(
     outer_sandbox: Option<&crate::worker_sandbox::ReadOnlySandbox>,
     bridge_server: Option<&crate::mcp_apps::ServerLaunch>,
     tools: Option<&ToolLaunch>,
+    hook_overrides: &[String],
 ) -> Result<Command, BridgeError> {
     let mut command = crate::worker_sandbox::command(program, outer_sandbox)?;
     binary::hydrate_command_path(&mut command);
     let selection = tools.map(crate::tool_selection::codex_overrides).unwrap_or_default();
-    for value in chat_config_overrides(bridge_server).iter().chain(&selection) {
+    for value in chat_config_overrides(bridge_server).iter().chain(&selection).chain(hook_overrides) {
         command.args(["-c", value]);
     }
     command.args(["app-server", "--listen", "stdio://"]).current_dir(std::path::Path::new(cwd));
@@ -1067,47 +1424,6 @@ fn schema_supports_resume(schema: &str) -> bool {
     schema.contains("thread/resume") && schema.contains("ThreadResumeParams")
 }
 
-fn schema_supports_realtime_voice(schema: &str) -> bool {
-    ["thread/realtime/start", "thread/realtime/appendAudio", "thread/realtime/stop", "ThreadRealtimeStartParams", "ThreadRealtimeAppendAudioParams"]
-        .into_iter().all(|needle| schema.contains(needle))
-}
-
-fn realtime_start_params(thread_id: &str) -> Value {
-    json!({
-        "threadId": thread_id,
-        "outputModality": "text",
-        "clientManagedHandoffs": true,
-        "includeStartupContext": false,
-    })
-}
-
-fn realtime_append_audio_params(
-    thread_id: &str,
-    data: &str,
-    sample_rate: u32,
-    channels: u16,
-    samples_per_channel: u32,
-) -> Value {
-    json!({
-        "threadId": thread_id,
-        "audio": {
-            "data": data,
-            "sampleRate": sample_rate,
-            "numChannels": channels,
-            "samplesPerChannel": samples_per_channel,
-        },
-    })
-}
-
-fn realtime_stop_params(thread_id: &str) -> Value {
-    json!({"threadId": thread_id})
-}
-
-pub fn supports_realtime_voice() -> bool {
-    static SUPPORTS: OnceLock<bool> = OnceLock::new();
-    *SUPPORTS.get_or_init(|| schema_declares(schema_supports_realtime_voice))
-}
-
 impl CodexRuntime {
     fn terminate(&mut self) {
         if self.stopped {
@@ -1117,6 +1433,9 @@ impl CodexRuntime {
         let _ = crate::adapters::terminate_process_group(self.child.id());
         let _ = self.child.kill();
         let _ = self.child.wait();
+        if let Some(file) = &self.commit_rules {
+            file.remove();
+        }
     }
     pub fn start_turn(&self, text: &str, context: TurnContext<'_>) -> Result<(), BridgeError> {
         self.start_turn_with_images(text, context, &[])
@@ -1159,24 +1478,6 @@ impl CodexRuntime {
             &self.writer,
             &json!({"method":method,"id":id,"params":params}),
         )
-    }
-    fn start_voice_dictation(&self) -> Result<(), BridgeError> {
-        self.request("thread/realtime/start", realtime_start_params(&self.thread_id))
-    }
-    fn append_voice_audio(&self, data: &str, sample_rate: u32, channels: u16, samples_per_channel: u32) -> Result<(), BridgeError> {
-        self.request(
-            "thread/realtime/appendAudio",
-            realtime_append_audio_params(
-                &self.thread_id,
-                data,
-                sample_rate,
-                channels,
-                samples_per_channel,
-            ),
-        )
-    }
-    fn stop_voice_dictation(&self) -> Result<(), BridgeError> {
-        self.request("thread/realtime/stop", realtime_stop_params(&self.thread_id))
     }
 }
 
@@ -1270,6 +1571,14 @@ impl AdapterRuntime for CodexRuntime {
         self.child.id()
     }
     /// Inventory or a read on this thread's MCP connection, with no model turn.
+    /// Written for Bridge's commit hook (`commit-check.mjs`), which Codex runs
+    /// in a process of its own. Nothing to do when the hook is off.
+    fn set_commit_rules(&self, rules: &[Value]) -> Result<(), BridgeError> {
+        match &self.commit_rules {
+            Some(file) => file.write(rules),
+            None => Ok(()),
+        }
+    }
     fn app_control(&self, id: &str, request: &Value) -> Result<(), BridgeError> {
         write_value(&self.writer, &crate::apps::codex::request_frame(id, &self.thread_id, &self.cwd, request)?)
     }
@@ -1305,10 +1614,6 @@ impl AdapterRuntime for CodexRuntime {
     fn send_turn_with_images(&self, text: &str, context: TurnContext<'_>, images: &[bridge_protocol::messages::TurnImage]) -> Result<(), BridgeError> {
         self.start_turn_with_images(text, context, images)
     }
-    fn supports_voice_dictation(&self) -> bool { self.realtime_voice }
-    fn voice_start(&self) -> Result<(), BridgeError> { self.start_voice_dictation() }
-    fn voice_append(&self, data: &str, sample_rate: u32, channels: u16, samples_per_channel: u32) -> Result<(), BridgeError> { self.append_voice_audio(data, sample_rate, channels, samples_per_channel) }
-    fn voice_stop(&self) -> Result<(), BridgeError> { self.stop_voice_dictation() }
     fn interrupt(&self) -> Result<(), BridgeError> {
         CodexRuntime::interrupt(self)
     }
@@ -1693,6 +1998,158 @@ fn wait_for_response(
 mod tests {
     use super::*;
 
+    fn chat_request(cwd: &str) -> StartRequest<'_> {
+        StartRequest {
+            session_id: Some("chat"),
+            cwd,
+            model: Some("gpt-5"),
+            effort: Some("high"),
+            speed: None,
+            instructions: Some("Be brief."),
+            write_mode: Some(WriteMode::Isolated),
+            read_only_sandbox: None,
+            briefing: None,
+            interactive: true,
+            account: None,
+            on_progress: None,
+        }
+    }
+
+    /// A Codex that logs its arguments and requests, reports one MCP server,
+    /// and ends at once on a text-only launch while `refuse` exists.
+    fn text_only_launcher<'a>(folder: &std::path::Path, request: StartRequest<'a>) -> Launcher<'a> {
+        let binary = folder.join("codex");
+        let log = folder.join("log");
+        let refuse = folder.join("refuse");
+        crate::test_exec::write_executable(
+            &binary,
+            format!(
+                r#"#!/bin/sh
+echo "args $*" >> '{log}'
+case "$*" in *agents.enabled=false*) [ -e '{refuse}' ] && exit 1;; esac
+while IFS= read -r line; do
+  echo "$line" >> '{log}'
+  case "$line" in
+    *'"method":"initialize"'*) echo '{{"id":1,"result":{{}}}}';;
+    *config/read*) echo '{{"id":4,"result":{{"config":{{"mcp_servers":{{"github":{{}}}}}}}}}}';;
+    *thread/start*) echo '{{"id":2,"result":{{"thread":{{"id":"titles"}}}}}}';;
+  esac
+done
+"#,
+                log = log.display(),
+                refuse = refuse.display(),
+            ),
+        )
+        .unwrap();
+        Launcher {
+            request,
+            binary,
+            composition: isolation_composition(cfg!(target_os = "macos"), false, false),
+            bridge_server: None,
+            commit_hook: None,
+            switches: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_text_completion_opens_with_the_servers_off_and_its_own_instructions() {
+        let folder = tempfile::tempdir().unwrap();
+        let cwd = folder.path().to_string_lossy().into_owned();
+        let mut launcher = text_only_launcher(folder.path(), chat_request(&cwd));
+        let refused = AtomicBool::new(false);
+        let opened = open_text_only(&mut launcher, &refused).expect("the thread opens");
+        assert_eq!(opened.response["result"]["thread"]["id"], "titles");
+        drop(opened);
+        assert!(!refused.load(Ordering::Relaxed));
+        let log = std::fs::read_to_string(folder.path().join("log")).unwrap();
+        let launches: Vec<&str> = log.lines().filter(|line| line.starts_with("args ")).collect();
+        assert_eq!(launches.len(), 2, "{log}");
+        assert_eq!(launches[0], "args app-server --listen stdio://");
+        assert!(launches[1].contains("-c mcp_servers.github.enabled=false"), "{}", launches[1]);
+        let thread: Value = log.lines().find(|line| line.contains("thread/start")).map(|line| serde_json::from_str(line).unwrap()).unwrap();
+        assert_eq!(thread["params"]["baseInstructions"], "Be brief.");
+        assert_eq!(thread["params"]["sandbox"], "read-only");
+        assert_eq!(thread["params"]["approvalPolicy"], "never");
+        assert!(thread["params"].get("developerInstructions").is_none());
+    }
+
+    #[test]
+    fn a_codex_that_refuses_the_settings_is_asked_once() {
+        let folder = tempfile::tempdir().unwrap();
+        std::fs::write(folder.path().join("refuse"), "").unwrap();
+        let cwd = folder.path().to_string_lossy().into_owned();
+        let mut launcher = text_only_launcher(folder.path(), chat_request(&cwd));
+        let refused = AtomicBool::new(false);
+        assert!(open_text_only(&mut launcher, &refused).is_none());
+        assert!(refused.load(Ordering::Relaxed));
+        assert!(open_text_only(&mut launcher, &refused).is_none());
+        let log = std::fs::read_to_string(folder.path().join("log")).unwrap();
+        assert_eq!(log.lines().filter(|line| line.starts_with("args ")).count(), 2, "the second try starts nothing: {log}");
+    }
+
+    #[test]
+    fn a_warm_process_is_the_launch_of_the_same_request_and_of_no_other() {
+        let folder = tempfile::tempdir().unwrap();
+        let request = chat_request(folder.path().to_str().unwrap());
+        let launcher = |request| Launcher {
+            request,
+            binary: "/bin/codex".into(),
+            composition: isolation_composition(true, false, false),
+            bridge_server: None,
+            commit_hook: None,
+            switches: Vec::new(),
+        };
+        let key = |request| launcher(request).fingerprint(None, false, "stamp").unwrap();
+        let warm = key(request);
+        assert!(warm.diff(&key(request)).is_empty());
+        assert_eq!(warm.diff(&launcher(request).fingerprint(None, false, "other").unwrap()), ["settingsStamp"]);
+        assert_eq!(warm.diff(&key(StartRequest { model: Some("gpt-5-mini"), ..request })), ["model"]);
+        assert!(!warm.diff(&key(StartRequest { write_mode: Some(WriteMode::Full), ..request })).is_empty());
+        assert!(!warm.diff(&key(StartRequest { instructions: None, ..request })).is_empty());
+        assert!(!warm.diff(&key(StartRequest { speed: Some("fast"), ..request })).is_empty());
+        let work = crate::provider_accounts::AccountLaunch::for_tests("codex", &[("CODEX_HOME", "/work")]);
+        assert_eq!(warm.diff(&key(StartRequest { account: Some(&work), ..request })), ["account"]);
+        let tools = ToolLaunch { harness: "codex".into(), ..gate_tools(&["review"]) };
+        assert_eq!(warm.diff(&launcher(request).fingerprint(Some(&tools), false, "stamp").unwrap()), ["args"]);
+    }
+
+    /// The process a draft warms hears the handshake only; `thread/start`,
+    /// which makes Codex write to the person's settings, waits for the chat.
+    #[cfg(unix)]
+    #[test]
+    fn a_warm_process_opens_its_thread_when_the_chat_starts() {
+        let folder = tempfile::tempdir().unwrap();
+        let log = folder.path().join("log");
+        let script = r#"while IFS= read -r line; do
+  printf '%s\n' "$line" >> "$LOG"
+  case "$line" in
+    *'"method":"initialize"'*) printf '%s\n' '{"id":1,"result":{}}' ;;
+    *'"method":"thread/start"'*) printf '%s\n' '{"method":"noise"}' '{"id":2,"result":{"thread":{"id":"thread-1"}}}' ;;
+  esac
+done"#;
+        let mut spawn = |_: Option<&ToolLaunch>, _: bool| {
+            let mut command = Command::new("sh");
+            command.args(["-c", script]).env("LOG", &log).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+            Spawned::new(command.spawn()?, std::time::Instant::now())
+        };
+        let methods = || -> Vec<String> {
+            let sent = std::fs::read_to_string(&log).unwrap();
+            sent.lines().map(|line| serde_json::from_str::<Value>(line).unwrap()["method"].as_str().unwrap().to_owned()).collect()
+        };
+        let cwd = folder.path().to_str().unwrap();
+        let ready = open_process(&mut spawn, None, cwd, None, GATE_WAIT, None, &AtomicBool::new(false)).unwrap();
+        let mut warm = Box::new(WarmCodex { ready, commit_rules: None });
+        assert!(!warm.exited() && warm.process_id() > 0);
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        assert_eq!(methods(), ["initialize", "initialized"]);
+
+        let mut started = warm.open(chat_request(cwd)).unwrap();
+        assert_eq!(methods(), ["initialize", "initialized", "thread/start"]);
+        assert_eq!(started.runtime.provider_session_id(), "thread-1");
+        assert!(started.startup_messages.contains(&json!({"method": "noise"})));
+        started.runtime.stop(ShutdownReason::Completed);
+    }
+
     #[test]
     fn a_read_only_worker_gets_exactly_one_os_sandbox_layer() {
         // macOS cannot apply a second Seatbelt inside Bridge's: the inner
@@ -1738,7 +2195,7 @@ mod tests {
             turn_start_id: AtomicI64::new(TURN_START_REQUEST_ID_BASE),
             turn_steer_id: AtomicI64::new(TURN_STEER_REQUEST_ID_BASE),
             sandbox_policy: None, context_inventory: Mutex::new(vec![]),
-            stopped: false, stderr_tail: Default::default(), realtime_voice: false, service_tier: None,
+            stopped: false, stderr_tail: Default::default(), service_tier: None, commit_rules: None,
         };
         assert!(runtime.supports_active_turn_steering());
         let images = [bridge_protocol::messages::TurnImage { media_type: "image/png".into(), base64_data: "cG5n".into() }];
@@ -1954,39 +2411,6 @@ mod tests {
     }
 
     #[test]
-    fn realtime_voice_requires_the_complete_experimental_surface() {
-        let complete = "thread/realtime/start thread/realtime/appendAudio thread/realtime/stop ThreadRealtimeStartParams ThreadRealtimeAppendAudioParams";
-        assert!(schema_supports_realtime_voice(complete));
-        assert!(!schema_supports_realtime_voice("thread/realtime/start thread/realtime/appendAudio ThreadRealtimeStartParams ThreadRealtimeAppendAudioParams"));
-    }
-
-    #[test]
-    fn realtime_voice_requests_match_the_generated_codex_schema() {
-        assert_eq!(
-            realtime_start_params("thread-1"),
-            json!({
-                "threadId": "thread-1",
-                "outputModality": "text",
-                "clientManagedHandoffs": true,
-                "includeStartupContext": false,
-            })
-        );
-        assert_eq!(
-            realtime_append_audio_params("thread-1", "AAE=", 16_000, 1, 2),
-            json!({
-                "threadId": "thread-1",
-                "audio": {
-                    "data": "AAE=",
-                    "sampleRate": 16_000,
-                    "numChannels": 1,
-                    "samplesPerChannel": 2,
-                },
-            })
-        );
-        assert_eq!(realtime_stop_params("thread-1"), json!({"threadId":"thread-1"}));
-    }
-
-    #[test]
     fn thread_params_preserve_runtime_configuration() {
         let params = thread_start_params(
             "/tmp/work",
@@ -2129,13 +2553,6 @@ mod tests {
         assert_eq!(params["approvalPolicy"], "on-request");
         assert_eq!(params["developerInstructions"], "restored rules");
         assert!(params.get("ephemeral").is_none());
-    }
-    #[test]
-    fn turn_request_is_structured_json_not_terminal_text() {
-        let value = json!({"method":"turn/start","id":10,"params":{"threadId":"t","input":[{"type":"text","text":"hello","text_elements":[]}]}});
-        assert_eq!(value["method"], "turn/start");
-        assert!(value.to_string().contains("text_elements"));
-        assert!(!value.to_string().contains("\\u001b"));
     }
 
     #[test]
@@ -2573,7 +2990,7 @@ mod tests {
     }
 
     fn fake_command(bridge_server: Option<&crate::mcp_apps::ServerLaunch>, tools: Option<&ToolLaunch>) -> Command {
-        app_server_command(std::path::Path::new(FAKE_CODEX), "/w", None, bridge_server, tools).unwrap()
+        app_server_command(std::path::Path::new(FAKE_CODEX), "/w", None, bridge_server, tools, &[]).unwrap()
     }
 
     /// The arguments of the real `codex app-server` command after the program
@@ -2588,6 +3005,19 @@ mod tests {
     /// The `-c` values ahead of the subcommand.
     fn config_values(args: &[String]) -> Vec<String> {
         args.chunks(2).take_while(|pair| pair[0] == "-c").map(|pair| pair[1].clone()).collect()
+    }
+
+    #[test]
+    fn the_commit_hook_overrides_follow_the_chats_own() {
+        let hook = vec!["features.hooks=true".to_owned(), "hooks.PreToolUse=[]".to_owned()];
+        let launch = bridge_launch();
+        let command = app_server_command(std::path::Path::new(FAKE_CODEX), "/w", None, Some(&launch), None, &hook).unwrap();
+        let args: Vec<String> = command.get_args().map(|arg| arg.to_string_lossy().into_owned()).collect();
+        let start = if command.get_program() == FAKE_CODEX { 0 } else { args.iter().position(|arg| arg == FAKE_CODEX).unwrap() + 1 };
+        let values = config_values(&args[start..]);
+        assert_eq!(values[values.len() - 2..], hook[..], "the hook comes last, after Bridge's server");
+        assert!(values.iter().any(|value| value.starts_with("mcp_servers.bridge")));
+        assert!(!config_values(&launch_args(Some(&launch), None)).iter().any(|value| value.starts_with("hooks.")), "none without it");
     }
 
     fn codex_tools(servers_off: &[&str], codex_apps_off: bool, codex_skills_off: &[&str]) -> ToolLaunch {
@@ -2734,7 +3164,7 @@ done"#;
         let folder = tempfile::tempdir().unwrap();
         let log = folder.path().join("requests.log");
         let spawned = Mutex::new(Vec::new());
-        let spawn = |tools: Option<&ToolLaunch>| -> Result<Spawned, BridgeError> {
+        let spawn = |tools: Option<&ToolLaunch>, _hooked: bool| -> Result<Spawned, BridgeError> {
             let mut command = Command::new("sh");
             command.args(["-c", GATE_SCRIPT]).env("LOG", &log).env("CONFIG_REPLY", config_reply);
             command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
@@ -2744,7 +3174,7 @@ done"#;
             Spawned::new(child, std::time::Instant::now())
         };
         let thread_request = json!({"method": "thread/start", "id": 2, "params": {"cwd": GATE_CWD}});
-        let opened = open_thread(spawn, tools, GATE_CWD, &thread_request, None, wait);
+        let opened = open_thread(spawn, tools, GATE_CWD, &thread_request, None, wait, None, &AtomicBool::new(false));
         let log = std::fs::read_to_string(&log).unwrap_or_default();
         let processes = spawned
             .into_inner()
@@ -2930,7 +3360,7 @@ done"#;
             turn_start_id: AtomicI64::new(TURN_START_REQUEST_ID_BASE),
             turn_steer_id: AtomicI64::new(TURN_STEER_REQUEST_ID_BASE),
             sandbox_policy: None, context_inventory: Mutex::new(vec![]),
-            stopped: false, stderr_tail: Default::default(), realtime_voice: false, service_tier: None,
+            stopped: false, stderr_tail: Default::default(), service_tier: None, commit_rules: None,
         };
         let mut next = || {
             let mut line = String::new();
@@ -2941,6 +3371,106 @@ done"#;
         assert_eq!(next(), json!({"id": "bridge-app:skills:k1", "method": "skills/list", "params": {"cwds": ["/work/repo"]}}));
         runtime.app_control("c1", &json!({"kind": "config"})).unwrap();
         assert_eq!(next(), json!({"id": "bridge-app:config:c1", "method": "config/read", "params": {"cwd": "/work/repo", "includeLayers": true}}));
+    }
+
+    /// A stand-in app-server for launches with the commit hook. A process
+    /// started with the hook (`$HOOKED` 1) exits at `initialize` when
+    /// `$REFUSE` is `start`, and answers `hooks/list` with an error when it
+    /// is `list`; otherwise `hooks/list` shows the hook, trusted.
+    #[cfg(unix)]
+    const HOOK_SCRIPT: &str = r#"while IFS= read -r line; do
+  printf '%s %s\n' "$$" "$line" >> "$LOG"
+  case "$line" in
+    *'"method":"initialize"'*) if [ "$HOOKED" = 1 ] && [ "$REFUSE" = start ]; then exit 1; fi; printf '%s\n' '{"id":1,"result":{}}' ;;
+    *'"method":"hooks/list"'*) if [ "$REFUSE" = list ]; then printf '%s\n' '{"id":7,"error":{"code":-32601,"message":"unknown method"}}'; else printf '%s\n' "$LISTED"; fi ;;
+    *'"method":"thread/'*) printf '%s\n' '{"id":2,"result":{"thread":{"id":"thread-1"}}}' ;;
+  esac
+done"#;
+
+    /// One launch with the commit hook on [`HOOK_SCRIPT`]: whether it opened
+    /// with the hook, and for each process whether it got the hook and the
+    /// methods it read.
+    #[cfg(unix)]
+    fn hook_launch(refuse: &str, unsupported: &AtomicBool) -> (bool, Vec<(bool, Vec<String>)>) {
+        let hook = crate::taste::commit_hook::CodexHook { command: "/bin/sh '/b/commit-check.sh'".into(), node: "/usr/bin/node".into() };
+        let listed = json!({"id": 7, "result": {"data": [{"hooks": [{"key": "/<session-flags>/config.toml:pre_tool_use:0:0", "eventName": "preToolUse", "source": "sessionFlags", "command": hook.command, "trustStatus": "trusted", "currentHash": "sha256:b"}]}]}});
+        let folder = tempfile::tempdir().unwrap();
+        let log = folder.path().join("requests.log");
+        let spawned = Mutex::new(Vec::new());
+        let spawn = |_tools: Option<&ToolLaunch>, hooked: bool| -> Result<Spawned, BridgeError> {
+            let mut command = Command::new("sh");
+            command
+                .args(["-c", HOOK_SCRIPT])
+                .env("LOG", &log)
+                .env("HOOKED", if hooked { "1" } else { "0" })
+                .env("REFUSE", refuse)
+                .env("LISTED", listed.to_string());
+            command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+            crate::adapters::configure_process_group(&mut command);
+            let child = command.spawn()?;
+            spawned.lock().unwrap().push((child.id(), hooked));
+            Spawned::new(child, std::time::Instant::now())
+        };
+        let thread_request = json!({"method": "thread/start", "id": 2, "params": {"cwd": GATE_CWD}});
+        let opened = open_thread(spawn, None, GATE_CWD, &thread_request, None, GATE_WAIT, Some(&hook), unsupported).unwrap();
+        assert_eq!(opened.response["result"]["thread"]["id"], "thread-1", "a chat either way");
+        let log = std::fs::read_to_string(&log).unwrap_or_default();
+        let processes = spawned
+            .into_inner()
+            .unwrap()
+            .into_iter()
+            .map(|(pid, hooked)| {
+                let methods = log
+                    .lines()
+                    .filter_map(|line| line.split_once(' '))
+                    .filter(|(id, _)| id.parse() == Ok(pid))
+                    .filter_map(|(_, request)| serde_json::from_str::<Value>(request).ok()?["method"].as_str().map(str::to_owned))
+                    .collect();
+                (hooked, methods)
+            })
+            .collect();
+        (opened.hooked, processes)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_codex_that_takes_the_hook_starts_once_with_it() {
+        let unsupported = AtomicBool::new(false);
+        let (hooked, processes) = hook_launch("none", &unsupported);
+        assert!(hooked);
+        assert_eq!(processes, [(true, vec!["initialize".into(), "initialized".into(), "hooks/list".into(), "thread/start".into()])]);
+        assert!(!unsupported.load(Ordering::Relaxed));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_codex_that_refuses_the_hook_at_start_gets_a_chat_without_any_of_it() {
+        let unsupported = AtomicBool::new(false);
+        let (hooked, processes) = hook_launch("start", &unsupported);
+        assert!(!hooked, "the chat runs without the hook");
+        assert_eq!(processes.len(), 2, "{processes:?}");
+        assert!(processes[0].0 && !processes[1].0, "the retry is started without the hook: {processes:?}");
+        assert_eq!(processes[1].1, ["initialize", "initialized", "thread/start"]);
+        assert!(unsupported.load(Ordering::Relaxed), "the retry worked, so this Codex cannot take it");
+
+        let (hooked, processes) = hook_launch("start", &unsupported);
+        assert!(!hooked);
+        assert_eq!(processes, [(false, vec!["initialize".into(), "initialized".into(), "thread/start".into()])], "the next launch starts once, without it");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_codex_that_cannot_list_hooks_gets_a_chat_without_any_of_it() {
+        let unsupported = AtomicBool::new(false);
+        let (hooked, processes) = hook_launch("list", &unsupported);
+        assert!(!hooked);
+        assert_eq!(processes.len(), 2, "{processes:?}");
+        assert_eq!(processes[0], (true, vec!["initialize".into(), "initialized".into(), "hooks/list".into()]), "no thread on the hooked process");
+        assert_eq!(processes[1], (false, vec!["initialize".into(), "initialized".into(), "thread/start".into()]), "a fresh process without the hook");
+        assert!(unsupported.load(Ordering::Relaxed));
+
+        let (_, processes) = hook_launch("list", &unsupported);
+        assert_eq!(processes, [(false, vec!["initialize".into(), "initialized".into(), "thread/start".into()])], "the next launch starts once, without it");
     }
 
     /// A stand-in app-server for a connectors-off launch: like [`GATE_SCRIPT`],
@@ -2964,7 +3494,7 @@ done"#;
         let log = folder.path().join("requests.log");
         let spawned = Mutex::new(Vec::new());
         let reply = |result: &Value| if result.is_null() { String::new() } else { json!({"id": 4, "result": result}).to_string() };
-        let spawn = |tools: Option<&ToolLaunch>| -> Result<Spawned, BridgeError> {
+        let spawn = |tools: Option<&ToolLaunch>, _hooked: bool| -> Result<Spawned, BridgeError> {
             let mut command = Command::new("sh");
             command
                 .args(["-c", OFF_SCRIPT])
@@ -2979,7 +3509,7 @@ done"#;
         };
         let thread_request = json!({"method": "thread/start", "id": 2, "params": {"cwd": GATE_CWD}});
         let off = ToolLaunch::connectors_off("codex");
-        let opened = open_thread(spawn, Some(&off), GATE_CWD, &thread_request, None, wait);
+        let opened = open_thread(spawn, Some(&off), GATE_CWD, &thread_request, None, wait, None, &AtomicBool::new(false));
         let log = std::fs::read_to_string(&log).unwrap_or_default();
         let processes = spawned
             .into_inner()

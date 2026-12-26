@@ -5,6 +5,7 @@ pub use bridge_core::{
 
 pub mod agent_batch;
 pub mod daemon_host;
+mod dev_capture;
 mod dock_badge;
 mod embedded_browser;
 mod everywhere_native;
@@ -21,8 +22,11 @@ pub mod notifications;
 pub mod quick_prompt;
 mod diagnostics;
 mod nightly_updater;
+mod export_file;
+mod machines;
 mod preview_isolation;
 mod recovery_prompt;
+mod host_start;
 
 use bridge_core::api;
 use bridge_core::managed_agents;
@@ -366,6 +370,30 @@ fn open_personal_app_surface(app_id: String, state: State<'_, Arc<BridgeCore>>) 
 }
 
 #[tauri::command(async)]
+fn open_page_app_block(page_id: String, block_id: String, app_id: String, snapshot: bool, state: State<'_, Arc<BridgeCore>>) -> impl std::future::Future<Output = Result<wire::PersonalAppSurfaceOpen, BridgeError>> {
+    let core = state.inner().clone();
+    blocking("open an app block", move || api::open_page_app_block(&core, &wire::OpenPageAppBlockParams { page_id, block_id, app_id, snapshot }))
+}
+
+#[tauri::command(async)]
+fn get_artifact_app_connection(artifact_id: String, block_id: String, block_content_hash: String, ask: Option<bool>, state: State<'_, Arc<BridgeCore>>) -> impl std::future::Future<Output = Result<wire::ArtifactAppConnection, BridgeError>> {
+    let core = state.inner().clone();
+    blocking("check an app block's connection", move || api::get_artifact_app_connection(&core, &wire::GetArtifactAppConnectionParams { artifact_id, block_id, block_content_hash, ask }))
+}
+
+#[tauri::command(async)]
+fn approve_artifact_app_connection(artifact_id: String, block_id: String, block_content_hash: String, connection: wire::PersonalAppConnection, state: State<'_, Arc<BridgeCore>>) -> impl std::future::Future<Output = Result<wire::ApproveArtifactAppConnectionResult, BridgeError>> {
+    let core = state.inner().clone();
+    blocking("approve an app block", move || api::approve_artifact_app_connection(&core, &wire::ApproveArtifactAppConnectionParams { artifact_id, block_id, block_content_hash, connection }))
+}
+
+#[tauri::command(async)]
+fn call_artifact_app_tool(open_id: String, block_content_hash: String, tool: String, arguments: serde_json::Value, approval_token: Option<String>, state: State<'_, Arc<BridgeCore>>) -> impl std::future::Future<Output = Result<wire::PersonalAppCallResult, BridgeError>> {
+    let core = state.inner().clone();
+    blocking("call an app block tool", move || api::call_artifact_app_tool(&core, &wire::CallArtifactAppToolParams { open_id, block_content_hash, tool, arguments, approval_token }))
+}
+
+#[tauri::command(async)]
 fn close_personal_app_surface(open_id: String, state: State<'_, Arc<BridgeCore>>) -> impl std::future::Future<Output = Result<wire::ClosePersonalAppSurfaceResult, BridgeError>> {
     let core = state.inner().clone();
     blocking("close a personal app", move || api::close_personal_app_surface(&core, &wire::ClosePersonalAppSurfaceParams { open_id }))
@@ -516,6 +544,30 @@ async fn carry_trail_brief(trail_id: String, session_id: String, items: Vec<Stri
 async fn list_trail_candidates(trail_id: String, kind: wire::TrailMemberKind, query: Option<String>, state: State<'_, Arc<BridgeCore>>) -> Result<wire::ListTrailCandidatesResult, BridgeError> {
     let core = state.inner().clone();
     blocking("list trail candidates", move || api::list_trail_candidates(&core, &wire::ListTrailCandidatesParams { trail_id, kind, query })).await
+}
+
+#[tauri::command]
+async fn get_trail_grouping(preview: Option<bool>, state: State<'_, Arc<BridgeCore>>) -> Result<wire::GetTrailGroupingResult, BridgeError> {
+    let core = state.inner().clone();
+    blocking("read trail grouping", move || api::get_trail_grouping(&core, preview.unwrap_or_default())).await
+}
+
+#[tauri::command]
+async fn set_trail_grouping(enabled: bool, state: State<'_, Arc<BridgeCore>>) -> Result<wire::SetTrailGroupingResult, BridgeError> {
+    let core = state.inner().clone();
+    blocking("set trail grouping", move || api::set_trail_grouping(&core, enabled)).await
+}
+
+#[tauri::command]
+async fn answer_trail_suggestion(session_id: String, accept: bool, state: State<'_, Arc<BridgeCore>>) -> Result<wire::AnswerTrailSuggestionResult, BridgeError> {
+    let core = state.inner().clone();
+    blocking("answer a trail question", move || api::answer_trail_suggestion(&core, &session_id, accept)).await
+}
+
+#[tauri::command]
+async fn dissolve_trail(trail_id: String, state: State<'_, Arc<BridgeCore>>) -> Result<wire::DissolveTrailResult, BridgeError> {
+    let core = state.inner().clone();
+    blocking("ungroup a trail", move || api::dissolve_trail(&core, &trail_id)).await
 }
 
 #[tauri::command]
@@ -942,6 +994,50 @@ async fn execute_skill_change(
 }
 
 #[tauri::command]
+async fn list_shared_skills(
+    owner_id: String,
+    state: State<'_, Arc<BridgeCore>>,
+) -> Result<bridge_protocol::messages::SharedSkillList, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Shared skills", move || api::list_shared_skills(&core, &owner_id)).await
+}
+
+#[tauri::command]
+async fn preview_shared_skill_publish(
+    skill_id: String,
+    owner_id: String,
+    state: State<'_, Arc<BridgeCore>>,
+) -> Result<bridge_protocol::messages::SharedSkillPublishPreview, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Shared skill preview", move || {
+        api::preview_shared_skill_publish(&core, &bridge_protocol::messages::PreviewSharedSkillPublishParams { skill_id, owner_id })
+    })
+    .await
+}
+
+#[tauri::command]
+async fn publish_shared_skill(
+    confirmation_id: String,
+    state: State<'_, Arc<BridgeCore>>,
+) -> Result<bridge_protocol::messages::SharedSkill, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Shared skill publish", move || api::publish_shared_skill(&core, &confirmation_id)).await
+}
+
+#[tauri::command]
+async fn remove_shared_skill(
+    owner_id: String,
+    record_id: String,
+    state: State<'_, Arc<BridgeCore>>,
+) -> Result<bridge_protocol::messages::SharedSkillList, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Shared skill removal", move || {
+        api::remove_shared_skill(&core, &bridge_protocol::messages::RemoveSharedSkillParams { owner_id, record_id })
+    })
+    .await
+}
+
+#[tauri::command]
 async fn automation_catalog(
     state: State<'_, Arc<BridgeCore>>,
 ) -> Result<automations::AutomationCatalog, BridgeError> {
@@ -1225,11 +1321,12 @@ async fn start_review(
     number: u64,
     harnesses: Option<Vec<String>>,
     trigger: Option<bridge_protocol::messages::ReviewTrigger>,
+    fresh: Option<bool>,
     state: State<'_, Arc<BridgeCore>>,
 ) -> Result<bridge_protocol::messages::ReviewJobResult, BridgeError> {
     let core = state.inner().clone();
     blocking("Review", move || {
-        api::start_review(&core, &bridge_protocol::messages::StartReviewParams { workspace_id, number, harnesses, trigger })
+        api::start_review(&core, &bridge_protocol::messages::StartReviewParams { workspace_id, number, harnesses, trigger, fresh })
     })
     .await
 }
@@ -1369,6 +1466,24 @@ async fn list_bench_runs(
     let core = state.inner().clone();
     let params = bridge_protocol::messages::ListBenchRunsParams { workspace_id };
     blocking("Bridge Bench", move || api::list_bench_runs(&core, &params)).await
+}
+
+#[tauri::command]
+async fn list_devices(state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::DeviceList, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Devices", move || api::list_devices(&core)).await
+}
+
+#[tauri::command]
+async fn open_device(device: String, state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::DeviceStream, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Devices", move || api::open_device(&core, &bridge_protocol::messages::OpenDeviceParams { device })).await
+}
+
+#[tauri::command]
+async fn shut_down_device(device: String, state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::DeviceShutDown, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Devices", move || api::shut_down_device(&core, &bridge_protocol::messages::ShutDownDeviceParams { device })).await
 }
 
 #[tauri::command]
@@ -1612,6 +1727,21 @@ async fn get_earlier_entries(
     let core = state.inner().clone();
     blocking("Earlier history", move || {
         api::get_earlier_entries(&core, &session_id, &before_entry_id, limit)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn get_session_history(
+    session_id: String,
+    cursor: Option<String>,
+    max_entries: Option<u32>,
+    max_bytes: Option<u32>,
+    state: State<'_, Arc<BridgeCore>>,
+) -> Result<bridge_core::model::SessionHistoryPage, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Chat history", move || {
+        api::get_session_history(&core, &session_id, cursor.as_deref(), max_entries, max_bytes)
     })
     .await
 }
@@ -1929,6 +2059,42 @@ async fn share_taste_rule(record_id: String, team_owner_id: String, state: State
     blocking("Share taste rule", move || api::share_taste_rule(&core, &bridge_protocol::messages::ShareTasteRuleParams { record_id, team_owner_id })).await
 }
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
+async fn propose_playbook(
+    org_id: String,
+    target_owner_id: String,
+    title: String,
+    text: String,
+    rule_kind: Option<String>,
+    path_globs: Option<Vec<String>>,
+    reason: Option<String>,
+    state: State<'_, Arc<BridgeCore>>,
+) -> Result<bridge_protocol::messages::Playbook, BridgeError> {
+    let core = state.inner().clone();
+    let params = bridge_protocol::messages::ProposePlaybookParams { org_id, target_owner_id, title, text, rule_kind, path_globs: path_globs.unwrap_or_default(), reason };
+    blocking("Propose playbook", move || api::propose_playbook(&core, &params)).await
+}
+#[tauri::command]
+async fn list_my_playbooks(org_id: String, state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::MyPlaybooks, BridgeError> {
+    let core = state.inner().clone();
+    blocking("List my playbooks", move || api::list_my_playbooks(&core, &bridge_protocol::messages::ListMyPlaybooksParams { org_id })).await
+}
+#[tauri::command]
+async fn list_playbook_drafts(state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::PlaybookDrafts, BridgeError> {
+    let core = state.inner().clone();
+    blocking("List playbook drafts", move || api::list_playbook_drafts(&core)).await
+}
+#[tauri::command]
+async fn resolve_playbook_draft(
+    draft_id: String,
+    action: bridge_protocol::messages::PlaybookDraftAction,
+    target_owner_id: Option<String>,
+    state: State<'_, Arc<BridgeCore>>,
+) -> Result<bridge_protocol::messages::ResolvePlaybookDraftResult, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Resolve playbook draft", move || api::resolve_playbook_draft(&core, &bridge_protocol::messages::ResolvePlaybookDraftParams { draft_id, action, target_owner_id })).await
+}
+#[tauri::command]
 async fn list_companions(state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::CompanionList, BridgeError> {
     let core = state.inner().clone();
     blocking("List paired iPhones", move || api::list_companions(&core)).await
@@ -1993,6 +2159,98 @@ async fn get_app_preferences(state: State<'_, Arc<BridgeCore>>) -> Result<bridge
 #[tauri::command]
 async fn save_app_preferences(values: bridge_protocol::messages::AppPreferenceValues, state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::AppPreferences, BridgeError> { api::save_app_preferences(state.inner(), &bridge_protocol::messages::SaveAppPreferencesParams { values }) }
 #[tauri::command]
+async fn get_folder_trust(workspace_id: String, account: Option<String>, state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::FolderTrust, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Folder trust", move || api::get_folder_trust(&core, &bridge_protocol::messages::GetFolderTrustParams { workspace_id, account })).await
+}
+#[tauri::command]
+async fn list_themes(state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::ThemeLibrary, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Theme list", move || api::list_themes(&core)).await
+}
+#[tauri::command]
+async fn save_theme(expected_revision: u64, theme: serde_json::Value, replace: Option<bool>, state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::ThemeWriteResult, BridgeError> {
+    let core = state.inner().clone();
+    let params = bridge_protocol::messages::SaveThemeParams { expected_revision, theme, replace: replace.unwrap_or_default() };
+    blocking("Theme save", move || api::save_theme(&core, &params)).await
+}
+#[tauri::command]
+async fn remove_theme(expected_revision: u64, theme_id: String, state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::ThemeWriteResult, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Theme removal", move || api::remove_theme(&core, &bridge_protocol::messages::RemoveThemeParams { expected_revision, theme_id })).await
+}
+#[tauri::command]
+async fn select_themes(expected_revision: u64, light: Option<String>, dark: Option<String>, state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::ThemeWriteResult, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Theme choice", move || api::select_themes(&core, &bridge_protocol::messages::SelectThemesParams { expected_revision, light, dark })).await
+}
+
+#[tauri::command]
+async fn save_theme_pack(expected_revision: u64, collection_id: String, themes: Vec<serde_json::Value>, state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::ThemeWriteResult, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Theme pack save", move || api::save_theme_pack(&core, &bridge_protocol::messages::SaveThemePackParams { expected_revision, collection_id, themes })).await
+}
+
+#[tauri::command]
+async fn search_open_vsx(query: String, sort: Option<bridge_protocol::messages::OpenVsxSort>) -> Result<bridge_protocol::messages::OpenVsxSearchResult, BridgeError> {
+    blocking("Theme search", move || api::search_open_vsx(&bridge_protocol::messages::SearchOpenVsxParams { query, sort: sort.unwrap_or_default() })).await
+}
+
+#[tauri::command]
+async fn get_theme_draft(draft_id: String, content_hash: String, state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::ThemeDraft, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Theme draft", move || api::get_theme_draft(&core, &bridge_protocol::messages::GetThemeDraftParams { draft_id, content_hash })).await
+}
+#[tauri::command]
+async fn share_theme(theme_id: String, update: Option<bool>, include_css: Option<bool>, core: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::SharedThemePage, bridge_core::artifacts::ArtifactError> {
+    let core = core.inner().clone();
+    artifact_blocking(move || api::share_theme(&core, &bridge_protocol::messages::ShareThemeParams { theme_id, update: update.unwrap_or_default(), include_css: include_css.unwrap_or_default() })).await
+}
+#[tauri::command]
+async fn browse_theme_list(list_id: Option<String>, sort: Option<bridge_protocol::messages::ThemeListSort>, mode: Option<bridge_protocol::messages::ThemeAppearance>, query: Option<String>, after: Option<String>, core: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::ThemeListPage, bridge_core::artifacts::ArtifactError> {
+    let core = core.inner().clone();
+    artifact_blocking(move || api::browse_theme_list(&core, &bridge_protocol::messages::BrowseThemeListParams { list_id, sort: sort.unwrap_or_default(), mode, query, after })).await
+}
+#[tauri::command]
+async fn take_listed_theme(list_id: Option<String>, listing_id: String, hash: String, core: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::ThemeFile, bridge_core::artifacts::ArtifactError> {
+    let core = core.inner().clone();
+    artifact_blocking(move || api::take_listed_theme(&core, &bridge_protocol::messages::TakeListedThemeParams { list_id, listing_id, hash })).await
+}
+#[tauri::command]
+async fn take_linked_theme(link: String, core: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::ThemeFile, bridge_core::artifacts::ArtifactError> {
+    let core = core.inner().clone();
+    artifact_blocking(move || api::take_linked_theme(&core, &bridge_protocol::messages::TakeLinkedThemeParams { link })).await
+}
+#[tauri::command]
+async fn read_listed_picture(list_id: String, picture: String, core: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::ArtifactImage, bridge_core::artifacts::ArtifactError> {
+    let core = core.inner().clone();
+    artifact_blocking(move || api::read_listed_picture(&core, &bridge_protocol::messages::ReadListedPictureParams { list_id, picture })).await
+}
+#[tauri::command]
+async fn publish_theme(theme_id: String, list_id: Option<String>, mine: bool, named: Option<bool>, listing_id: Option<String>, include_css: Option<bool>, core: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::ThemeListing, bridge_core::artifacts::ArtifactError> {
+    let core = core.inner().clone();
+    artifact_blocking(move || api::publish_theme(&core, &bridge_protocol::messages::PublishThemeParams { theme_id, list_id, mine, named: named.unwrap_or_default(), listing_id, include_css: include_css.unwrap_or_default() })).await
+}
+#[tauri::command]
+async fn list_my_listed_themes(core: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::ThemeListings, bridge_core::artifacts::ArtifactError> {
+    let core = core.inner().clone();
+    artifact_blocking(move || api::list_my_listed_themes(&core)).await
+}
+#[tauri::command]
+async fn list_waiting_themes(list_id: String, core: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::WaitingThemes, bridge_core::artifacts::ArtifactError> {
+    let core = core.inner().clone();
+    artifact_blocking(move || api::list_waiting_themes(&core, &bridge_protocol::messages::ListWaitingThemesParams { list_id })).await
+}
+#[tauri::command]
+async fn act_on_listed_theme(listing_id: String, action: bridge_protocol::messages::ListedThemeAction, hash: Option<String>, reason: Option<String>, report: Option<bridge_protocol::messages::ThemeReportReason>, core: State<'_, Arc<BridgeCore>>) -> Result<(), bridge_core::artifacts::ArtifactError> {
+    let core = core.inner().clone();
+    artifact_blocking(move || api::act_on_listed_theme(&core, &bridge_protocol::messages::ActOnListedThemeParams { listing_id, action, hash, reason, report })).await
+}
+#[tauri::command]
+async fn download_open_vsx_pack(extension_id: String) -> Result<bridge_protocol::messages::OpenVsxPack, BridgeError> {
+    blocking("Theme download", move || api::download_open_vsx_pack(&bridge_protocol::messages::DownloadOpenVsxPackParams { extension_id })).await
+}
+#[tauri::command]
 async fn resolve_chat_settings(workspace_id: Option<String>, overrides:bridge_protocol::messages::ChatDefaults, expected_revision:Option<bridge_protocol::messages::ChatDefaultsRevision>, state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::ResolvedChatSettings, BridgeError> { api::resolve_chat_settings(state.inner(),&bridge_protocol::messages::ResolveChatSettingsParams {workspace_id,overrides,expected_revision}) }
 #[tauri::command]
 async fn create_configured_chat(workspace_id: Option<String>, overrides:bridge_protocol::messages::ChatDefaults, expected_revision:bridge_protocol::messages::ChatDefaultsRevision, title:Option<String>, tool_selection:Option<bridge_protocol::messages::ChatToolSelection>, auto_mode:Option<bool>, incognito:Option<bool>, state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::ConfiguredChatResult, BridgeError> {
@@ -2010,6 +2268,12 @@ async fn create_configured_chat_session(workspace_id: Option<String>, overrides:
 async fn prewarm_chat(workspace_id: Option<String>, overrides:bridge_protocol::messages::ChatDefaults, expected_revision:bridge_protocol::messages::ChatDefaultsRevision, tool_selection:Option<bridge_protocol::messages::ChatToolSelection>, speed:Option<String>, reserved_id:Option<String>, state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::PrewarmChatResult, BridgeError> {
     let core=state.inner().clone();
     tauri::async_runtime::spawn_blocking(move ||api::prewarm_chat(&core,&bridge_protocol::messages::PrewarmChatParams {workspace_id,overrides,expected_revision,tool_selection,speed,reserved_id},None)).await.map_err(|e|BridgeError::Invalid(e.to_string()))?
+}
+/// Answers at once; the agent starts on its own thread.
+#[tauri::command]
+async fn warm_chat(session_id:String, state: State<'_, Arc<BridgeCore>>) -> Result<(), BridgeError> {
+    let core=state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move ||api::warm_chat(&core,&bridge_protocol::messages::WarmChatParams {session_id})).await.map_err(|e|BridgeError::Invalid(e.to_string()))?
 }
 /// Stops a process: off the async runtime.
 #[tauri::command]
@@ -2195,6 +2459,12 @@ async fn list_notes(query: Option<String>, tags: Option<Vec<String>>, kind: Opti
 }
 
 #[tauri::command]
+async fn export_page(id: String, core: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::NotePageExport, BridgeError> {
+    let core = core.inner().clone();
+    blocking("export page", move || api::export_page(&core, &bridge_protocol::messages::ExportPageParams { id })).await
+}
+
+#[tauri::command]
 async fn read_page(id: String, core: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::NotePage, BridgeError> {
     let core = core.inner().clone();
     blocking("read page", move || api::read_page(&core, &bridge_protocol::messages::ReadPageParams { id })).await
@@ -2368,6 +2638,12 @@ async fn restore_artifact_version(artifact_id: String, hash: String, core: State
 }
 
 #[tauri::command]
+async fn put_artifact_og_image(artifact_id: String, png: String, core: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::Artifact, bridge_core::artifacts::ArtifactError> {
+    let core = core.inner().clone();
+    artifact_blocking(move || api::put_artifact_og_image(&core, &bridge_protocol::messages::PutArtifactOgImageParams { artifact_id, png })).await
+}
+
+#[tauri::command]
 async fn reset_artifact_link(artifact_id: String, core: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::Artifact, bridge_core::artifacts::ArtifactError> {
     let core = core.inner().clone();
     artifact_blocking(move || api::reset_artifact_link(&core, &bridge_protocol::messages::ResetArtifactLinkParams { artifact_id })).await
@@ -2422,9 +2698,45 @@ async fn pin_shared_page(page_id: String, pinned: bool, core: State<'_, Arc<Brid
 }
 
 #[tauri::command]
+async fn get_artifact_storage(page_id: String, block_id: String, scope: bridge_protocol::messages::BlockStorageScope, key: String, core: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::ArtifactStorageValue, bridge_core::artifacts::ArtifactError> {
+    let core = core.inner().clone();
+    artifact_blocking(move || api::get_artifact_storage(&core, &bridge_protocol::messages::GetArtifactStorageParams { page_id, block_id, scope, key })).await
+}
+
+#[tauri::command]
+async fn set_artifact_storage(page_id: String, block_id: String, scope: bridge_protocol::messages::BlockStorageScope, key: String, value: String, if_rev: Option<u64>, core: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::ArtifactStorageWritten, bridge_core::artifacts::ArtifactError> {
+    let core = core.inner().clone();
+    artifact_blocking(move || api::set_artifact_storage(&core, &bridge_protocol::messages::SetArtifactStorageParams { page_id, block_id, scope, key, value, if_rev })).await
+}
+
+#[tauri::command]
+async fn delete_artifact_storage(page_id: String, block_id: String, scope: bridge_protocol::messages::BlockStorageScope, key: String, if_rev: Option<u64>, core: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::ArtifactStorageDeleted, bridge_core::artifacts::ArtifactError> {
+    let core = core.inner().clone();
+    artifact_blocking(move || api::delete_artifact_storage(&core, &bridge_protocol::messages::DeleteArtifactStorageParams { page_id, block_id, scope, key, if_rev })).await
+}
+
+#[tauri::command]
+async fn list_artifact_storage(page_id: String, block_id: String, scope: bridge_protocol::messages::BlockStorageScope, prefix: Option<String>, cursor: Option<String>, limit: Option<u32>, core: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::ArtifactStorageList, bridge_core::artifacts::ArtifactError> {
+    let core = core.inner().clone();
+    artifact_blocking(move || api::list_artifact_storage(&core, &bridge_protocol::messages::ListArtifactStorageParams { page_id, block_id, scope, prefix, cursor, limit })).await
+}
+
+#[tauri::command]
 async fn remove_shared_page(page_id: String, core: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::RemoveSharedPageResult, bridge_core::artifacts::ArtifactError> {
     let core = core.inner().clone();
     artifact_blocking(move || api::remove_shared_page(&core, &bridge_protocol::messages::RemoveSharedPageParams { page_id })).await
+}
+
+#[tauri::command]
+async fn get_org_change(id: String, core: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::OrgChange, BridgeError> {
+    let core = core.inner().clone();
+    blocking("read an agent's organization change", move || api::get_org_change(&core, &bridge_protocol::messages::GetOrgChangeParams { id })).await
+}
+
+#[tauri::command]
+async fn decide_org_change(id: String, decision: bridge_protocol::messages::ArtifactAccessDecision, core: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::OrgChange, BridgeError> {
+    let core = core.inner().clone();
+    blocking("decide an agent's organization change", move || api::decide_org_change(&core, &bridge_protocol::messages::DecideOrgChangeParams { id, decision })).await
 }
 
 #[tauri::command]
@@ -2601,6 +2913,21 @@ async fn run_org_insight(
     let params = bridge_protocol::messages::RunOrgInsightParams { org_id, scope, from, to };
     // One or two harness turns and Bridge Cloud calls: off the async runtime.
     tauri::async_runtime::spawn_blocking(move || api::usage_run_org_insight(&core, &params))
+        .await
+        .map_err(|error| BridgeError::Invalid(error.to_string()))?
+}
+
+#[tauri::command]
+async fn draft_org_playbook(
+    org_id: String,
+    target_owner_id: String,
+    finding_id: Option<String>,
+    state: State<'_, Arc<BridgeCore>>,
+) -> Result<bridge_protocol::messages::UsageDraftOrgPlaybookResult, BridgeError> {
+    let core = state.inner().clone();
+    let params = bridge_protocol::messages::DraftOrgPlaybookParams { org_id, target_owner_id, finding_id };
+    // One or two harness turns and Bridge Cloud calls: off the async runtime.
+    tauri::async_runtime::spawn_blocking(move || api::usage_draft_org_playbook(&core, &params))
         .await
         .map_err(|error| BridgeError::Invalid(error.to_string()))?
 }
@@ -3390,12 +3717,19 @@ async fn create_chat(
 async fn approve_auto_plan(
     session_id: String,
     plan_id: String,
+    sandbox: Option<wire::AutoSandboxSetup>,
     state: State<'_, Arc<BridgeCore>>,
 ) -> Result<wire::AutoRunActionResult, BridgeError> {
     // Approval starts the provider, which can take a while: keep it on the
     // blocking pool, as a chat start is.
     let core = state.inner().clone();
-    blocking("Auto plan approval", move || api::approve_auto_plan(&core, &session_id, &plan_id)).await
+    blocking("Auto plan approval", move || api::approve_auto_plan(&core, &session_id, &plan_id, sandbox)).await
+}
+
+#[tauri::command]
+async fn get_auto_sandbox(session_id: String, plan_id: String, state: State<'_, Arc<BridgeCore>>) -> Result<wire::AutoSandboxOffer, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Auto sandbox proposal", move || api::get_auto_sandbox(&core, &session_id, &plan_id)).await
 }
 
 #[tauri::command]
@@ -3827,12 +4161,20 @@ async fn submit_input(
     session_id: String,
     text: String,
     attachments: Option<Vec<bridge_protocol::messages::TurnImage>>,
+    windows: Option<Vec<bridge_protocol::messages::TurnWindow>>,
     active_turn_input: Option<bridge_protocol::messages::ActiveTurnInput>,
     state: State<'_, Arc<BridgeCore>>,
 ) -> Result<bridge_protocol::messages::SubmitInputResult, BridgeError> {
     let core = state.inner().clone();
     blocking("Input submission", move || {
-        api::submit_input_with_preference(&core, session_id, text, attachments.unwrap_or_default(), active_turn_input)
+        api::submit_input_with_windows(
+            &core,
+            session_id,
+            text,
+            attachments.unwrap_or_default(),
+            windows.unwrap_or_default(),
+            active_turn_input,
+        )
     })
     .await
 }
@@ -3843,9 +4185,9 @@ async fn voice_capabilities(session_id: Option<String>, state: State<'_, Arc<Bri
     blocking("Voice capabilities", move || api::voice_capabilities(&core, bridge_protocol::messages::VoiceCapabilitiesParams { session_id })).await
 }
 #[tauri::command]
-async fn voice_start(owner_key: String, session_id: Option<String>, provider: bridge_protocol::messages::VoiceProviderId, state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::VoiceStartResult, BridgeError> {
+async fn voice_start(owner_key: String, session_id: Option<String>, provider: bridge_protocol::messages::VoiceProviderId, language: Option<String>, state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::VoiceStartResult, BridgeError> {
     let core = state.inner().clone();
-    blocking("Voice startup", move || api::voice_start(&core, bridge_protocol::messages::VoiceStartParams { owner_key, session_id, provider })).await
+    blocking("Voice startup", move || api::voice_start(&core, bridge_protocol::messages::VoiceStartParams { owner_key, session_id, provider, language })).await
 }
 #[tauri::command]
 async fn voice_append(voice_session_id: String, sequence: u32, data: String, samples_per_channel: u32, state: State<'_, Arc<BridgeCore>>) -> Result<(), BridgeError> {
@@ -3868,15 +4210,78 @@ async fn voice_local_status(state: State<'_, Arc<BridgeCore>>) -> Result<bridge_
     blocking("Local voice status", move || api::voice_local_status(&core)).await
 }
 #[tauri::command]
-async fn voice_local_setup(confirm_download: bool, state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::VoiceLocalStatusResult, BridgeError> {
+async fn voice_local_setup(confirm_download: bool, model_id: Option<String>, state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::VoiceLocalStatusResult, BridgeError> {
     let core = state.inner().clone();
-    blocking("Local voice setup", move || api::voice_local_setup(&core, bridge_protocol::messages::VoiceLocalSetupParams { confirm_download })).await
+    blocking("Local voice setup", move || api::voice_local_setup(&core, bridge_protocol::messages::VoiceLocalSetupParams { confirm_download, model_id })).await
 }
 #[tauri::command]
-async fn voice_local_remove(confirm_removal: bool, state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::VoiceLocalStatusResult, BridgeError> {
+async fn voice_local_remove(confirm_removal: bool, model_id: Option<String>, state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::VoiceLocalStatusResult, BridgeError> {
     let core = state.inner().clone();
-    blocking("Local voice removal", move || api::voice_local_remove(&core, bridge_protocol::messages::VoiceLocalRemoveParams { confirm_removal })).await
+    blocking("Local voice removal", move || api::voice_local_remove(&core, bridge_protocol::messages::VoiceLocalRemoveParams { confirm_removal, model_id })).await
 }
+#[allow(clippy::let_underscore_must_use)]
+mod voice_commands {
+    use super::{blocking, Arc, BridgeCore, BridgeError, State};
+    use bridge_core::api;
+
+    #[tauri::command]
+    pub async fn voice_config_get(
+        state: State<'_, Arc<BridgeCore>>,
+    ) -> Result<bridge_protocol::messages::VoiceConfigResult, BridgeError> {
+        let core = state.inner().clone();
+        blocking("Voice config", move || api::voice_config_get(&core)).await
+    }
+
+    #[tauri::command]
+    pub async fn voice_config_set(
+        provider: Option<bridge_protocol::messages::VoiceProviderId>,
+        local_model_id: Option<String>,
+        cloud_provider: Option<bridge_protocol::messages::VoiceCloudProviderId>,
+        cloud_model_id: Option<String>,
+        language: Option<String>,
+        state: State<'_, Arc<BridgeCore>>,
+    ) -> Result<bridge_protocol::messages::VoiceConfigResult, BridgeError> {
+        let core = state.inner().clone();
+        blocking("Voice config update", move || {
+            api::voice_config_update(
+                &core,
+                bridge_protocol::messages::VoiceConfigSetParams {
+                    provider,
+                    local_model_id,
+                    cloud_provider,
+                    cloud_model_id,
+                    language,
+                },
+            )
+        })
+        .await
+    }
+
+    #[tauri::command]
+    pub async fn voice_cloud_key_set(
+        provider: bridge_protocol::messages::VoiceCloudProviderId,
+        api_key: Option<String>,
+        state: State<'_, Arc<BridgeCore>>,
+    ) -> Result<bridge_protocol::messages::VoiceConfigResult, BridgeError> {
+        let core = state.inner().clone();
+        blocking("Voice cloud key", move || {
+            api::voice_cloud_key_set(
+                &core,
+                bridge_protocol::messages::VoiceCloudKeySetParams { provider, api_key },
+            )
+        })
+        .await
+    }
+
+    #[tauri::command]
+    pub async fn voice_local_prewarm(state: State<'_, Arc<BridgeCore>>) -> Result<(), BridgeError> {
+        let core = state.inner().clone();
+        blocking("Local voice prewarm", move || api::voice_local_prewarm(&core)).await
+    }
+}
+use voice_commands::{
+    voice_cloud_key_set, voice_config_get, voice_config_set, voice_local_prewarm,
+};
 
 /// Directly reserve a configured specialist worker. The browser supplies only
 /// the token and objective; every execution characteristic is host-resolved.
@@ -3932,6 +4337,12 @@ async fn read_workspace_file(
         api::read_workspace_file(&core, &workspace_id, &path)
     })
     .await
+}
+
+/// Read a picked file as an image attachment, if it is an image.
+#[tauri::command]
+async fn read_image_file(path: String) -> Result<wire::ReadImageFileResult, BridgeError> {
+    blocking("Picked file read", move || api::read_image_file(&path)).await
 }
 
 /// Write one workspace file. Fails rather than clobbering when the bytes on
@@ -4378,6 +4789,68 @@ async fn get_topics(
 }
 
 #[tauri::command]
+async fn get_memory_sources(
+    state: State<'_, Arc<BridgeCore>>,
+) -> Result<bridge_protocol::messages::MemorySources, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Get memory sources", move || api::get_memory_sources(&core)).await
+}
+
+#[tauri::command]
+async fn get_memory_story(
+    record_id: String,
+    state: State<'_, Arc<BridgeCore>>,
+) -> Result<bridge_protocol::messages::MemoryStory, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Get memory story", move || api::get_memory_story(&core, &record_id)).await
+}
+
+#[tauri::command]
+async fn get_new_chat_memories(
+    state: State<'_, Arc<BridgeCore>>,
+) -> Result<bridge_protocol::messages::NewChatMemories, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Get new chat memories", move || api::get_new_chat_memories(&core)).await
+}
+
+#[tauri::command]
+async fn list_memory_projects(
+    state: State<'_, Arc<BridgeCore>>,
+) -> Result<bridge_protocol::messages::ListMemoryProjectsResult, BridgeError> {
+    let core = state.inner().clone();
+    blocking("List memory projects", move || api::list_memory_projects(&core)).await
+}
+
+#[tauri::command]
+async fn move_memory_record(
+    record_id: String,
+    scope_key: String,
+    state: State<'_, Arc<BridgeCore>>,
+) -> Result<bridge_protocol::messages::MemoryRecord, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Move memory record", move || api::move_memory_record(&core, &record_id, &scope_key)).await
+}
+
+#[tauri::command]
+async fn learn_from_chat(
+    session_id: String,
+    rest_of: Option<String>,
+    state: State<'_, Arc<BridgeCore>>,
+) -> Result<bridge_protocol::messages::ChatLearning, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Learn from chat", move || api::learn_from_chat(&core, &session_id, rest_of.as_deref())).await
+}
+
+#[tauri::command]
+async fn get_chat_learning(
+    run_id: String,
+    state: State<'_, Arc<BridgeCore>>,
+) -> Result<bridge_protocol::messages::ChatLearning, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Get chat learning", move || api::get_chat_learning(&core, &run_id)).await
+}
+
+#[tauri::command]
 async fn get_memory_model(
     state: State<'_, Arc<BridgeCore>>,
 ) -> Result<bridge_protocol::messages::MemoryModelSettings, BridgeError> {
@@ -4726,6 +5199,33 @@ async fn workspace_changes(
 }
 
 #[tauri::command]
+async fn workspace_source_control(
+    workspace_id: String,
+    state: State<'_, Arc<BridgeCore>>,
+) -> Result<bridge_core::source_control::WorkspaceSourceControl, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Workspace source control", move || {
+        api::workspace_source_control(&core, &workspace_id)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn workspace_file_diff(
+    workspace_id: String,
+    path: String,
+    previous_path: Option<String>,
+    area: bridge_protocol::messages::SourceControlArea,
+    state: State<'_, Arc<BridgeCore>>,
+) -> Result<bridge_core::source_control::SourceControlFileDiff, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Workspace file diff", move || {
+        api::workspace_file_diff(&core, &workspace_id, &path, previous_path.as_deref(), area)
+    })
+    .await
+}
+
+#[tauri::command]
 async fn session_changes(
     session_id: String,
     include_patches: Option<bool>,
@@ -4819,6 +5319,10 @@ pub enum HostMode {
 
 const PACKAGED_SMOKE_ENV: &str = "BRIDGE_PACKAGED_SMOKE";
 const PACKAGED_SMOKE_LINK_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+/// How long the smoke run keeps the window open once the daemon answers. A bad
+/// AppKit reference crashes only when the run loop drains its pool, seconds
+/// after launch, so an immediate exit would miss it.
+const PACKAGED_SMOKE_SETTLE: std::time::Duration = std::time::Duration::from_secs(30);
 const PACKAGED_SMOKE_PASS_MARKER: &str = "bridge: packaged smoke health check passed";
 const PACKAGED_SMOKE_FAIL_MARKER: &str = "bridge: packaged smoke health check failed:";
 
@@ -4901,6 +5405,7 @@ fn start_packaged_smoke(app: &AppHandle, host: Option<&HostMode>) {
                 .and_then(|health| validate_packaged_smoke_health(&health, &expected_database));
             match result {
                 Ok(()) => {
+                    std::thread::sleep(PACKAGED_SMOKE_SETTLE);
                     eprintln!(
                         "{PACKAGED_SMOKE_PASS_MARKER}: {}",
                         expected_database.display()
@@ -4922,6 +5427,12 @@ pub struct DaemonHostRuntime {
 }
 
 impl DaemonHostRuntime {
+    /// One without a connection.
+    #[cfg(test)]
+    fn idle() -> Self {
+        Self { proxy: Arc::default(), stop: Arc::default(), supervisor: std::sync::Mutex::new(None) }
+    }
+
     fn shutdown(&self) {
         self.stop.store(true, std::sync::atomic::Ordering::SeqCst);
         self.proxy.disconnect();
@@ -4962,10 +5473,15 @@ fn linux_default_data_dir() -> Option<PathBuf> {
     Some(base.join("dev.bridge.deck"))
 }
 
+/// The start of this process's host, and the webview calls waiting for it.
+type DesktopHostStart = host_start::HostStart<Result<HostMode, FailedHostStart>, tauri::ipc::Invoke<tauri::Wry>>;
+
+/// Open the window and begin starting the host behind it. `ended` runs on the
+/// main thread once that start has ended.
 fn select_host(
     app: &tauri::App,
-    host: &std::sync::OnceLock<HostMode>,
-    damaged: &std::sync::Mutex<Option<recovery_prompt::DamagedStart>>,
+    start: &Arc<DesktopHostStart>,
+    ended: impl FnOnce(&AppHandle) + Send + 'static,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let data = daemon_host::desktop_data_dir(
         app.path().app_data_dir()?,
@@ -4974,6 +5490,7 @@ fn select_host(
     // The single-instance plugin focuses an existing window. This OS lease
     // also closes simultaneous-launch races before either copy starts a backend.
     app.manage(daemon_host::DesktopLease::acquire(&data)?);
+    app.manage(machines::Machines::new(&data));
     // Config windows normally build before our setup hook, where a failure
     // becomes a Tauri panic in did_finish_launching. Build explicitly so the
     // same startup-error handling covers the window and the runtime host.
@@ -4995,6 +5512,7 @@ fn select_host(
     create_window()?;
     if let Some(window) = app.get_webview_window("main") {
         let window = window.as_ref().window();
+        window_chrome::install_titlebar_toolbar(&window);
         window_chrome::apply_wallpaper_tint(&window);
         window_chrome::sync_fullscreen_chrome(&window);
     }
@@ -5019,17 +5537,7 @@ fn select_host(
     let _ = app.listen("bridge-reveal-main", move |_event| {
         let handle = reveal_handle.clone();
         let _ = reveal_handle.run_on_main_thread(move || {
-            if let Some(window) = handle.get_webview_window("main") {
-                if let Err(error) = window.show() {
-                    eprintln!("bridge: could not show the main window ({error})");
-                }
-                if let Err(error) = window.unminimize() {
-                    eprintln!("bridge: could not unminimize the main window ({error})");
-                }
-                if let Err(error) = window.set_focus() {
-                    eprintln!("bridge: could not set focus the main window ({error})");
-                }
-            }
+            main_window::reveal(&handle);
         });
     });
     let handle = app.handle().clone();
@@ -5057,33 +5565,80 @@ fn select_host(
     } else {
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../browser-extension")
     };
-    match start_host(app, &data, &extension_path) {
-        Ok(mode) => {
-            let _ = host.set(mode);
-            Ok(())
+    let (handle, ending) = (app.handle().clone(), app.handle().clone());
+    start.begin(
+        move |cancelled| {
+            diagnostics::native_boundary(|| start_host(&handle, &data, &extension_path, cancelled))
+                .unwrap_or_else(|panic| Err(HostStartError::Other(panic.into())))
+                .map_err(|error| match error {
+                    HostStartError::Damaged { detail, recover_with } => {
+                        FailedHostStart::Damaged(recovery_prompt::DamagedStart { data, extension_path, detail, recover_with })
+                    }
+                    HostStartError::Other(error) => FailedHostStart::Other(error.to_string()),
+                })
+        },
+        move || {
+            let app = ending.clone();
+            if let Err(error) = ending.run_on_main_thread(move || ended(&app)) {
+                diagnostics::record(&format!("Bridge could not finish starting on the main thread: {error}"));
+            }
+        },
+    )?;
+    Ok(())
+}
+
+/// Why the host did not start, as the main thread acts on it.
+enum FailedHostStart {
+    /// The recovery prompt starts the host once a person has chosen, or quits.
+    Damaged(recovery_prompt::DamagedStart),
+    /// Today's "Bridge could not start".
+    Other(String),
+}
+
+/// The menu-bar meter and Everywhere. Both are best-effort: neither may fail
+/// startup. Both read their settings from the host as they start, so they
+/// start once it is up. The panel is built hidden and up front so the first
+/// click shows a rendered window rather than booting one.
+fn install_native_surfaces(app: &AppHandle, host: &Arc<std::sync::OnceLock<HostMode>>, started: bool) {
+    let native_menu = if started {
+        diagnostics::native_boundary(|| menu_bar::install(app, host.clone())).and_then(|r| r)
+    } else { Ok(false) };
+    if !matches!(native_menu, Ok(true)) {
+        if let Err(error) = native_menu { diagnostics::record(&format!("Native Menu Bar unavailable: {error}")); }
+        if let Err(error) = meter_tray::build_panel(app) {
+            eprintln!("bridge: could not create the usage panel ({error})");
         }
-        // The host stays unset: the recovery prompt shown at Ready starts it
-        // once a person has chosen, or quits.
-        Err(HostStartError::Damaged { detail, recover_with }) => {
-            diagnostics::record(&format!("Bridge's database is damaged: {detail}"));
-            *damaged.lock().unwrap_or_else(std::sync::PoisonError::into_inner) =
-                Some(recovery_prompt::DamagedStart { data, extension_path, detail, recover_with });
-            Ok(())
+        if let Err(error) = meter_tray::build(app) {
+            eprintln!("bridge: could not create the usage tray ({error})");
         }
-        Err(HostStartError::Other(error)) => Err(error),
+    }
+    if started {
+        let everywhere = diagnostics::native_boundary(|| everywhere_native::install(app, host.clone())).and_then(|r| r);
+        if let Err(error) = everywhere {
+            diagnostics::record(&format!("Bridge Everywhere unavailable: {error}"));
+        }
     }
 }
 
 /// Start the host `BRIDGE_DESKTOP_HOST` selects.
-fn start_host(app: &tauri::App, data: &std::path::Path, extension_path: &std::path::Path) -> Result<HostMode, HostStartError> {
+///
+/// `cancelled` is set when the app quits meanwhile. The daemon launch then
+/// gives up, and the in-app host never takes its place.
+fn start_host(
+    app: &AppHandle,
+    data: &std::path::Path,
+    extension_path: &std::path::Path,
+    cancelled: &std::sync::atomic::AtomicBool,
+) -> Result<HostMode, HostStartError> {
     let preference = daemon_host::host_preference().map_err(|error| HostStartError::Other(error.into()))?;
     let (data, extension_path) = (data.to_path_buf(), extension_path.to_path_buf());
     match preference {
         daemon_host::HostPreference::EmbeddedOnly => {
-            setup_embedded(app.handle(), data.clone(), extension_path.clone()).map(|()| HostMode::Embedded)
+            setup_embedded(app, data.clone(), extension_path.clone()).map(|()| HostMode::Embedded)
         }
-        preference => match start_daemon_host(app.handle().clone(), data.clone(), extension_path.clone(), None) {
+        preference => match start_daemon_host(app.clone(), data.clone(), extension_path.clone(), None, cancelled) {
             Ok(proxy) => Ok(HostMode::Daemon(proxy)),
+            Err(error) if cancelled.load(std::sync::atomic::Ordering::SeqCst) => Err(HostStartError::Other(error.into())),
             Err(error) => match after_daemon_failure(preference, &error) {
                 AfterDaemonFailure::PromptRecovery => Err(HostStartError::Damaged {
                     detail: error.to_string(),
@@ -5091,7 +5646,7 @@ fn start_host(app: &tauri::App, data: &std::path::Path, extension_path: &std::pa
                 }),
                 AfterDaemonFailure::RunEmbedded => {
                     eprintln!("bridge: daemon host unavailable ({error}); running embedded");
-                    setup_embedded(app.handle(), data.clone(), extension_path.clone()).map(|()| HostMode::Embedded)
+                    setup_embedded(app, data.clone(), extension_path.clone()).map(|()| HostMode::Embedded)
                 }
                 AfterDaemonFailure::Fail => {
                     eprintln!("bridge: {error}");
@@ -5145,6 +5700,7 @@ fn start_daemon_host(
     data_dir: PathBuf,
     browser_extension: PathBuf,
     recovery: Option<bridge_core::database_recovery::RecoveryChoice>,
+    cancelled: &std::sync::atomic::AtomicBool,
 ) -> Result<Arc<DaemonHostRuntime>, daemon_host::LaunchError> {
     let mut launcher = daemon_host::Launcher::new(
         data_dir,
@@ -5154,8 +5710,41 @@ fn start_daemon_host(
     if let Some(choice) = recovery {
         launcher = launcher.with_recovery(choice);
     }
-    let clients = launcher.ensure()?;
+    let clients = launcher.ensure_unless(cancelled)?;
     eprintln!("bridge: attached to bridged (desktop runs as a daemon client)");
+    run_daemon_client(app, launcher, clients, EventSource::ThisComputer)
+}
+
+/// Whose events a daemon connection carries. Only the main window can show
+/// another machine: the meter, the quick prompt and the menu bar are always
+/// about this computer.
+pub(crate) enum EventSource {
+    ThisComputer,
+    /// Another machine, and whether the main window shows it now.
+    Machine(Arc<std::sync::atomic::AtomicBool>),
+}
+
+impl EventSource {
+    /// Whether a listener hears an event from here. `away` is whether the
+    /// main window shows another machine.
+    fn reaches(&self, listener: &tauri::EventTarget, away: bool) -> bool {
+        use tauri::EventTarget::{AnyLabel, Webview, WebviewWindow, Window};
+        let main = matches!(listener, AnyLabel { label } | Webview { label } | WebviewWindow { label } | Window { label } if label == main_window::LABEL);
+        match self {
+            EventSource::ThisComputer => !(main && away),
+            EventSource::Machine(shown) => main && shown.load(std::sync::atomic::Ordering::SeqCst),
+        }
+    }
+}
+
+/// Hand a connection to a supervisor thread that keeps it alive and forwards
+/// its notifications to the windows that are about its machine.
+fn run_daemon_client(
+    app: AppHandle,
+    connector: impl daemon_host::Connector + Send + 'static,
+    clients: Vec<Arc<bridge_client::DaemonClient>>,
+    source: EventSource,
+) -> Result<Arc<DaemonHostRuntime>, daemon_host::LaunchError> {
     let proxy = Arc::new(daemon_host::DaemonProxy::default());
     let supervisor_proxy = proxy.clone();
     let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -5166,7 +5755,8 @@ fn start_daemon_host(
         agent_batch::FLUSH_WINDOW,
         agent_batch::MAX_BATCH,
         move |kind, payload| {
-            let _ = app.emit(kind, payload);
+            let away = machines::elsewhere(&app);
+            let _ = app.emit_filter(kind, payload, |listener| source.reaches(listener, away));
         },
     );
     let supervisor = std::thread::Builder::new()
@@ -5174,11 +5764,12 @@ fn start_daemon_host(
         .spawn(move || {
             daemon_host::supervise(
                 &supervisor_proxy,
-                launcher,
+                connector,
                 Some(clients),
                 &supervisor_stop,
                 |kind, payload| batcher.emit(kind, payload),
             );
+            batcher.stop();
         })
         .map_err(|error| daemon_host::LaunchError::Other(format!("could not start the daemon supervisor: {error}")))?;
     Ok(Arc::new(DaemonHostRuntime {
@@ -5334,18 +5925,14 @@ pub fn run() -> i32 {
         }
     }
     // A launch the webview has not collected yet (a first start with flags).
-    let pending_launch: Arc<std::sync::Mutex<Option<launch::Launch>>> =
-        Arc::new(std::sync::Mutex::new(initial_launch.filter(|launch| !matches!(launch, launch::Launch::Omarchy { .. }))));
-    let setup_pending_launch = pending_launch.clone();
+    let launches = Arc::new(launch::Inbox::new(initial_launch.filter(|launch| !matches!(launch, launch::Launch::Omarchy { .. }))));
+    let (setup_launches, second_launch) = (launches.clone(), launches.clone());
     let packaged_smoke = packaged_smoke_requested(std::env::var_os(PACKAGED_SMOKE_ENV).as_deref());
     let host: Arc<std::sync::OnceLock<HostMode>> = Arc::new(std::sync::OnceLock::new());
     let setup_slot = host.clone();
     let exit_host = host.clone();
-    // Filled in setup when the database is damaged; taken at Ready to ask
-    // a person what to do.
-    let damaged: Arc<std::sync::Mutex<Option<recovery_prompt::DamagedStart>>> =
-        Arc::new(std::sync::Mutex::new(None));
-    let setup_damaged = damaged.clone();
+    let host_start = DesktopHostStart::new();
+    let (setup_start, exit_start) = (host_start.clone(), host_start.clone());
     let embedded_commands: Box<dyn Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send + Sync> =
         Box::new(tauri::generate_handler![
             health,
@@ -5392,6 +5979,7 @@ pub fn run() -> i32 {
             lock_personal_app,
             delete_personal_app,
             open_personal_app_surface,
+            open_page_app_block,
             close_personal_app_surface,
             initiative_create,
             initiative_list,
@@ -5414,6 +6002,10 @@ pub fn run() -> i32 {
             preview_trail_brief,
             carry_trail_brief,
             list_trail_candidates,
+            get_trail_grouping,
+            set_trail_grouping,
+            answer_trail_suggestion,
+            dissolve_trail,
             list_outgoing,
             update_outgoing,
             copy_outgoing,
@@ -5472,6 +6064,10 @@ pub fn run() -> i32 {
             skill_suggestions,
             preview_skill_change,
             execute_skill_change,
+            list_shared_skills,
+            preview_shared_skill_publish,
+            publish_shared_skill,
+            remove_shared_skill,
             automation_catalog,
             save_automation,
             execute_automation_action,
@@ -5516,6 +6112,9 @@ pub fn run() -> i32 {
             bench_run,
             bench_result,
             list_bench_runs,
+            list_devices,
+            open_device,
+            shut_down_device,
             get_state,
             get_app_state,
             get_app_state_delta,
@@ -5524,6 +6123,7 @@ pub fn run() -> i32 {
             get_session_forest,
             get_session_forest_digest,
             get_earlier_entries,
+            get_session_history,
             get_context_breakdown,
             get_context_breakdown_digest,
             get_context_windows,
@@ -5572,6 +6172,10 @@ pub fn run() -> i32 {
             list_cloud_owners,
             leave_cloud_owner,
             share_taste_rule,
+            propose_playbook,
+            list_my_playbooks,
+            list_playbook_drafts,
+            resolve_playbook_draft,
             list_companions,
             begin_companion_pairing,
             remove_companion,
@@ -5585,7 +6189,25 @@ pub fn run() -> i32 {
             revoke_phone_device,
             reset_phone_link,
             get_app_preferences,
+            get_folder_trust,
             save_app_preferences,
+            list_themes,
+            save_theme,
+            remove_theme,
+            select_themes,
+            save_theme_pack,
+            get_theme_draft,
+            share_theme,
+            browse_theme_list,
+            take_listed_theme,
+            take_linked_theme,
+            read_listed_picture,
+            publish_theme,
+            list_my_listed_themes,
+            list_waiting_themes,
+            act_on_listed_theme,
+            search_open_vsx,
+            download_open_vsx_pack,
             resolve_chat_settings,
             create_configured_chat,
             create_configured_chat_session,
@@ -5623,6 +6245,7 @@ pub fn run() -> i32 {
             empty_trash,
             list_notes,
             read_page,
+            export_page,
             capture_note,
             create_page,
             edit_page,
@@ -5639,6 +6262,7 @@ pub fn run() -> i32 {
             delete_artifact_version,
             restore_artifact_version,
             reset_artifact_link,
+            put_artifact_og_image,
             revoke_artifact_invite,
             decide_artifact_access_request,
             open_artifact_link,
@@ -5647,10 +6271,19 @@ pub fn run() -> i32 {
             read_artifact_image,
             sync_shared_page,
             pin_shared_page,
+            get_artifact_storage,
+            set_artifact_storage,
+            delete_artifact_storage,
+            list_artifact_storage,
+            get_artifact_app_connection,
+            approve_artifact_app_connection,
+            call_artifact_app_tool,
             remove_shared_page,
             copy_shared_page,
             get_agent_artifact_change,
             decide_agent_artifact_change,
+            get_org_change,
+            decide_org_change,
             create_database,
             update_schema,
             save_view,
@@ -5685,6 +6318,7 @@ pub fn run() -> i32 {
             scan_history,
             insights,
             run_org_insight,
+            draft_org_playbook,
             list_org_insights,
             record_presence,
             screen_time,
@@ -5793,10 +6427,12 @@ pub fn run() -> i32 {
             send_turn,
             submit_input,
             approve_auto_plan,
+            get_auto_sandbox,
             revise_auto_plan,
             cancel_auto_run,
             prewarm_chat,
             cancel_chat_prewarm,
+            warm_chat,
             voice_capabilities,
             voice_start,
             voice_append,
@@ -5805,10 +6441,15 @@ pub fn run() -> i32 {
             voice_local_status,
             voice_local_setup,
             voice_local_remove,
+            voice_local_prewarm,
+            voice_config_get,
+            voice_config_set,
+            voice_cloud_key_set,
             dispatch_agent_shortcut,
             list_workspace_files,
             list_workspace_tree,
             read_workspace_file,
+            read_image_file,
             write_workspace_file,
             compact_session,
             search_session_entries,
@@ -5853,6 +6494,13 @@ pub fn run() -> i32 {
             get_cleanup_suggestions,
             clean_up,
             get_topics,
+            get_memory_sources,
+            get_memory_story,
+            get_new_chat_memories,
+            list_memory_projects,
+            move_memory_record,
+            learn_from_chat,
+            get_chat_learning,
             interrupt_turn,
             retry_worker_task,
             refresh_account_usage,
@@ -5870,6 +6518,8 @@ pub fn run() -> i32 {
             unarchive_project,
             list_archived_projects,
             workspace_changes,
+            workspace_source_control,
+            workspace_file_diff,
             session_changes,
             commit_session_changes,
             prepare_push_session_branch,
@@ -5877,8 +6527,32 @@ pub fn run() -> i32 {
             github_prepare_open_pull_request,
             github_open_pull_request
         ]);
+    // One webview call through whichever host runs.
+    let call_host = host.clone();
+    let host_calls: Arc<dyn Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send + Sync> =
+        Arc::new(move |invoke| match call_host.get() {
+            Some(HostMode::Daemon(_)) if machines::COMMANDS.contains(&invoke.message.command()) => machines::commands(invoke),
+            Some(HostMode::Daemon(runtime)) => {
+                // The menu bar meter is about this computer's accounts.
+                let away = (invoke.message.webview_ref().label() != meter_tray::PANEL_LABEL)
+                    .then(|| invoke.message.webview_ref().try_state::<machines::Machines>()?.proxy())
+                    .flatten();
+                daemon_host::proxy_invoke(away.unwrap_or_else(|| runtime.proxy.clone()), invoke)
+            }
+            Some(HostMode::Embedded) => embedded_commands(invoke),
+            Some(HostMode::Failed(message)) => {
+                invoke.resolver.reject(message.clone());
+                true
+            }
+            // A damaged database is waiting for a person's choice.
+            None => {
+                invoke.resolver.reject(recovery_prompt::not_ready_message());
+                true
+            }
+        });
+    let setup_calls = host_calls.clone();
     let application = tauri::Builder::default()
-        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+        .plugin(tauri_plugin_single_instance::init(move |app, args, _cwd| {
             // A second launch hands its argv over here and exits.
             let launch = launch::parse(args.get(1..).unwrap_or_default());
             if let Some(launch::Launch::Omarchy { action: launch::OmarchyAction::Retint, .. }) = launch {
@@ -5890,18 +6564,8 @@ pub fn run() -> i32 {
                 deliver_launch(app, launch::Launch::Quick);
                 return;
             }
-            if let Some(window) = app.get_webview_window("main") {
-                if let Err(error) = window.show() {
-                    eprintln!("bridge: could not show the main window ({error})");
-                }
-                if let Err(error) = window.unminimize() {
-                    eprintln!("bridge: could not unminimize the main window ({error})");
-                }
-                if let Err(error) = window.set_focus() {
-                    eprintln!("bridge: could not set focus the main window ({error})");
-                }
-            }
-            if let Some(launch) = launch {
+            main_window::reveal(app);
+            if let Some(launch) = launch.and_then(|launch| second_launch.arrive(launch)) {
                 deliver_launch(app, launch);
             }
         }))
@@ -5917,44 +6581,56 @@ pub fn run() -> i32 {
             // The webview asks once it is listening; hand over a launch
             // request this copy was started with.
             let request_handle = app.handle().clone();
-            let pending = setup_pending_launch.clone();
+            let waiting = setup_launches.clone();
             let _ = app.listen(launch::LAUNCH_REQUEST_EVENT, move |_| {
-                let taken = pending.lock().ok().and_then(|mut slot| slot.take());
-                if let Some(launch) = taken {
+                for launch in waiting.collect() {
                     deliver_launch(&request_handle, launch);
                 }
             });
             // Tauri panics on a setup Err inside tao's non-unwinding Cocoa
             // did_finish_launching callback. Preserve the actual error and
             // show it once Ready arrives, outside the setup callback.
-            let result = diagnostics::native_boundary(|| select_host(app, &setup_slot, &setup_damaged))
+            let (started_slot, start, calls) = (setup_slot.clone(), setup_start.clone(), setup_calls.clone());
+            let ended = move |app: &AppHandle| {
+                let Some(outcome) = start.take_outcome() else {
+                    return;
+                };
+                let mut damaged = None;
+                let mut failure = None;
+                match outcome {
+                    Ok(mode) => {
+                        let _ = started_slot.set(mode);
+                    }
+                    Err(FailedHostStart::Damaged(start)) => {
+                        diagnostics::record(&format!("Bridge's database is damaged: {}", start.detail));
+                        damaged = Some(start);
+                    }
+                    Err(FailedHostStart::Other(error)) => {
+                        let message = format!("Bridge could not start: {error}");
+                        diagnostics::record(&message);
+                        let _ = started_slot.set(HostMode::Failed(message.clone()));
+                        failure = Some(message);
+                    }
+                }
+                for call in start.release() {
+                    calls(call);
+                }
+                install_native_surfaces(app, &started_slot, failure.is_none());
+                if packaged_smoke {
+                    start_packaged_smoke(app, started_slot.get());
+                } else if let Some(start) = damaged {
+                    recovery_prompt::show(app.clone(), started_slot, start);
+                } else if let Some(message) = failure {
+                    show_startup_failure(app, &message);
+                }
+            };
+            let result = diagnostics::native_boundary(|| select_host(app, &setup_start, ended))
                 .and_then(|result| result.map_err(|error| error.to_string()));
-            // The menu-bar meter is best-effort: neither the panel nor the
-            // tray may fail startup. The panel is built hidden and up front so
-            // the first click shows a rendered window rather than booting one.
-            let native_menu = if result.is_ok() {
-                diagnostics::native_boundary(|| menu_bar::install(app, setup_slot.clone())).and_then(|r| r)
-            } else { Ok(false) };
-            if !matches!(native_menu, Ok(true)) {
-                if let Err(error) = native_menu { diagnostics::record(&format!("Native Menu Bar unavailable: {error}")); }
-                if let Err(error) = meter_tray::build_panel(app) {
-                    eprintln!("bridge: could not create the usage panel ({error})");
-                }
-                if let Err(error) = meter_tray::build(app) {
-                    eprintln!("bridge: could not create the usage tray ({error})");
-                }
-            }
-            // Everywhere is best-effort too: without it the app runs as before.
-            if result.is_ok() {
-                let everywhere = diagnostics::native_boundary(|| everywhere_native::install(app, setup_slot.clone())).and_then(|r| r);
-                if let Err(error) = everywhere {
-                    diagnostics::record(&format!("Bridge Everywhere unavailable: {error}"));
-                }
-            }
             if let Err(error) = result {
                 let message = format!("Bridge could not start: {error}");
                 diagnostics::record(&message);
                 let _ = setup_slot.set(HostMode::Failed(message));
+                install_native_surfaces(app.handle(), &setup_slot, false);
             }
             Ok(())
         })
@@ -6005,28 +6681,28 @@ pub fn run() -> i32 {
             if matches!(invoke.message.command(), "check_nightly_update" | "install_nightly_update" | "ensure_update_installable") {
                 return nightly_updater::commands(invoke);
             }
+            if export_file::COMMANDS.contains(&invoke.message.command()) {
+                return export_file::commands(invoke);
+            }
             if invoke.message.command() == "isolate_app_previews" {
                 return preview_isolation::commands(invoke);
             }
             if everywhere_native::COMMANDS.contains(&invoke.message.command()) {
                 return everywhere_native::commands(invoke);
             }
-            match host.get() {
-                Some(HostMode::Daemon(runtime)) => {
-                    daemon_host::proxy_invoke(runtime.proxy.clone(), invoke)
-                }
-                Some(HostMode::Embedded) => embedded_commands(invoke),
-                Some(HostMode::Failed(message)) => {
-                    invoke.resolver.reject(message.clone());
-                    true
-                }
-                // Invokes cannot arrive before setup finishes; refuse rather
-                // than panic if that assumption ever breaks.
-                None => {
-                    invoke.resolver.reject(recovery_prompt::not_ready_message());
-                    true
-                }
+            if dev_capture::COMMANDS.contains(&invoke.message.command()) {
+                return dev_capture::commands(invoke);
             }
+            // The page loads while the host starts; what it asks for waits.
+            let invoke = if host.get().is_none() {
+                match host_start.hold(invoke) {
+                    Some(invoke) => invoke,
+                    None => return true,
+                }
+            } else {
+                invoke
+            };
+            host_calls(invoke)
         })
         .build(tauri::generate_context!());
     let app = match application {
@@ -6039,22 +6715,31 @@ pub fn run() -> i32 {
     diagnostics::install(app.path().app_log_dir().ok());
     app.run_return(move |app, event| {
         if matches!(event, tauri::RunEvent::Ready) {
-            let damaged_start = damaged
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .take();
-            if packaged_smoke {
-                start_packaged_smoke(app, exit_host.get());
-            } else if let Some(start) = damaged_start {
-                recovery_prompt::show(app.clone(), exit_host.clone(), start);
-            } else if let Some(HostMode::Failed(message)) = exit_host.get() {
-                show_startup_failure(app, message);
+            // Only setup itself can have failed by now; the host start ends on
+            // this thread after it.
+            if let Some(HostMode::Failed(message)) = exit_host.get() {
+                if packaged_smoke {
+                    start_packaged_smoke(app, exit_host.get());
+                } else {
+                    show_startup_failure(app, message);
+                }
             }
         }
         // A Dock-icon click brings back a main window that close hid.
         #[cfg(target_os = "macos")]
         if let tauri::RunEvent::Reopen { has_visible_windows, .. } = &event {
             main_window::handle_reopen(app, *has_visible_windows);
+        }
+        // A `bridge://` link opened in a browser or another app. It can come
+        // before the window is there, when it is what started Bridge.
+        #[cfg(target_os = "macos")]
+        if let tauri::RunEvent::Opened { urls } = &event {
+            for launch in urls.iter().filter_map(|url| launch::from_link(url.as_str())) {
+                main_window::reveal(app);
+                if let Some(launch) = launches.arrive(launch) {
+                    deliver_launch(app, launch);
+                }
+            }
         }
         // An in-process database recovery is never cut off by a quit: the
         // quit is held off and carried out once the recovery has ended.
@@ -6070,6 +6755,15 @@ pub fn run() -> i32 {
             menu_bar::shutdown();
             everywhere_native::shutdown();
             bridge_core::provider_usage::shutdown();
+            // A quit during the start: stop it, and take over a host that came
+            // up in the meantime so it is shut down like any other.
+            exit_start.cancel();
+            if let Some(Ok(mode)) = exit_start.take_outcome() {
+                let _ = exit_host.set(mode);
+            }
+            if let Some(machines) = app.try_state::<machines::Machines>() {
+                machines.shutdown();
+            }
             match exit_host.get() {
                 Some(HostMode::Daemon(runtime)) => runtime.shutdown(),
                 Some(HostMode::Embedded) => {
@@ -6088,6 +6782,7 @@ pub fn run() -> i32 {
             if let Some(HostMode::Embedded) = exit_host.get() {
                 if let Some(core) = app.try_state::<Arc<BridgeCore>>() {
                     core.chat_prewarm.shutdown(core.inner());
+                    core.auto_runs.cancel_all();
                 }
             }
         }
@@ -6428,6 +7123,26 @@ mod tests {
             "bridge-protocol declares methods for commands that are not registered; \
              the registry and generate_handler![...] must stay 1:1"
         );
+    }
+
+    #[test]
+    fn each_window_hears_its_own_machine() {
+        let shown = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let machine = EventSource::Machine(shown.clone());
+        let main = tauri::EventTarget::webview_window(main_window::LABEL);
+        let meter = tauri::EventTarget::webview_window("meter");
+        let menu_bar = tauri::EventTarget::app();
+        for (listener, away, local, remote) in [
+            (&main, false, true, true),
+            (&main, true, false, true),
+            (&meter, true, true, false),
+            (&menu_bar, true, true, false),
+        ] {
+            assert_eq!(EventSource::ThisComputer.reaches(listener, away), local, "{listener:?} away={away}");
+            assert_eq!(machine.reaches(listener, away), remote, "{listener:?} away={away}");
+        }
+        shown.store(false, std::sync::atomic::Ordering::SeqCst);
+        assert!(!machine.reaches(&main, true), "a machine that was left stays quiet");
     }
 
     #[test]
@@ -7333,11 +8048,6 @@ mod tests {
         ] {
             assert_eq!(store::status(value), expected);
         }
-    }
-
-    #[test]
-    fn local_history_snapshot_schedule_is_periodic() {
-        assert_eq!(HISTORY_SNAPSHOT_INTERVAL, Duration::from_secs(15 * 60));
     }
 
     #[test]

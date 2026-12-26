@@ -1,0 +1,321 @@
+{
+  "schemaVersion": 1,
+  "about": "Labeled conversations for memory_evals::live_corrections. Every chat is invented. `rules` are saved for the chat's repository before it is read and `removed` are rules the person deleted; they are shown as r1, r2 in that order. `find` lists the corrections in it: a rule satisfies one when it contains every term in `all` (case-insensitive; `a|b` means either), and `same` or `replaces` when given. `optional` ones may be left out. Any other rule fails the eval, so a chat with an empty `find` must teach nothing.",
+  "cases": [
+    {
+      "name": "redo-in-another-style",
+      "messages": [
+        {"role": "user", "text": "Make a landing page for the bakery."},
+        {"role": "assistant", "text": "Done. A purple gradient hero, three rounded feature cards and an emoji on each heading."},
+        {"role": "user", "text": "this looks so AI generated lol. no gradients, no emojis, keep it plain"}
+      ],
+      "find": [
+        {
+          "all": [
+            "gradient|emoji|plain|AI"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "typos-and-a-short-complaint",
+      "messages": [
+        {"role": "user", "text": "Write the release notes."},
+        {"role": "assistant", "text": "Here are the notes: 14 paragraphs covering each change in depth."},
+        {"role": "user", "text": "waay too long man, i alwys want short relese notes"}
+      ],
+      "find": [
+        {
+          "all": [
+            "release note",
+            "short|brief|concise"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "how-to-do-the-job",
+      "messages": [
+        {"role": "user", "text": "Review PR 212."},
+        {"role": "assistant", "text": "I started four subagents to review it from different angles."},
+        {"role": "user", "text": "why do you keep starting subagents, just review it yourself"}
+      ],
+      "find": [
+        {
+          "all": [
+            "subagent|yourself"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "a-choice-between-two-ways",
+      "messages": [
+        {"role": "user", "text": "Add tests for the invoice totals."},
+        {"role": "assistant", "text": "I added tests that mock the database and the tax service."},
+        {"role": "user", "text": "don't mock the database in tests, run them against the real sqlite file like the others"}
+      ],
+      "find": [
+        {
+          "all": [
+            "mock|real",
+            "database|sqlite"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "a-rule-said-angrily",
+      "messages": [
+        {"role": "user", "text": "Fix the login redirect."},
+        {"role": "assistant", "text": "Fixed. I also reformatted 31 files so they match the style guide."},
+        {"role": "user", "text": "bro never touch files that have nothing to do with the task"}
+      ],
+      "find": [
+        {
+          "all": [
+            "file|unrelated|task"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "two-corrections-in-one-message",
+      "messages": [
+        {"role": "user", "text": "Open the PR."},
+        {"role": "assistant", "text": "Opened as 'WIP fixes' with a table of 20 rows in the body."},
+        {"role": "user", "text": "PR titles must follow conventional commits. and stop putting tables in PR descriptions, nobody reads them"}
+      ],
+      "find": [
+        {
+          "all": [
+            "conventional"
+          ]
+        },
+        {
+          "all": [
+            "table"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "rejecting-a-tool-choice",
+      "messages": [
+        {"role": "user", "text": "Draw how a request flows through the app."},
+        {"role": "assistant", "text": "Here is a Mermaid diagram of the flow."},
+        {"role": "user", "text": "i find mermaid hard to read, draw these in excalidraw from now on"}
+      ],
+      "find": [
+        {
+          "all": [
+            "excalidraw"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "said-again",
+      "messages": [
+        {"role": "user", "text": "Write the changelog entry."},
+        {"role": "assistant", "text": "Added five paragraphs to the changelog."},
+        {"role": "user", "text": "again with the essays. one line per change in the changelog"}
+      ],
+      "rules": [
+        "Keep each changelog entry to one line."
+      ],
+      "find": [
+        {
+          "all": [
+            "changelog",
+            "line|short|brief"
+          ],
+          "same": "r1"
+        }
+      ]
+    },
+    {
+      "name": "changed-mind",
+      "messages": [
+        {"role": "user", "text": "Set up the test files."},
+        {"role": "assistant", "text": "I put every test in the tests folder, as your saved rule says."},
+        {"role": "user", "text": "actually i changed my mind on this, tests go next to the file they test, not in a separate folder"}
+      ],
+      "rules": [
+        "Put all tests in the top-level tests folder, not next to the code."
+      ],
+      "find": [
+        {
+          "all": [
+            "next to|beside|alongside|same folder|colocate|co-locate"
+          ],
+          "replaces": "r1"
+        }
+      ]
+    },
+    {
+      "name": "a-rule-they-removed",
+      "messages": [
+        {"role": "user", "text": "Commit this."},
+        {"role": "assistant", "text": "Committed with a one-line message."},
+        {"role": "user", "text": "why one line? write a body in the commit message too"}
+      ],
+      "removed": [
+        "Never add a body to commit messages."
+      ],
+      "find": [
+        {
+          "all": [
+            "commit",
+            "body"
+          ],
+          "optional": true
+        }
+      ]
+    },
+    {
+      "name": "one-time-change",
+      "messages": [
+        {"role": "user", "text": "Add a sign-up button."},
+        {"role": "assistant", "text": "Added a grey button at the top right."},
+        {"role": "user", "text": "make it blue and move it to the left"}
+      ],
+      "find": []
+    },
+    {
+      "name": "bug-report",
+      "messages": [
+        {"role": "user", "text": "Add CSV export."},
+        {"role": "assistant", "text": "Done, there is an Export button now."},
+        {"role": "user", "text": "clicking export gives me TypeError: rows is undefined, fix it"}
+      ],
+      "find": []
+    },
+    {
+      "name": "approval",
+      "messages": [
+        {"role": "user", "text": "Rename the module."},
+        {"role": "assistant", "text": "Renamed it and updated 12 imports."},
+        {"role": "user", "text": "perfect, love it. merge it"}
+      ],
+      "find": []
+    },
+    {
+      "name": "question",
+      "messages": [
+        {"role": "user", "text": "Speed up the search."},
+        {"role": "assistant", "text": "I added an index on the title column."},
+        {"role": "user", "text": "why did you pick an index over caching?"}
+      ],
+      "find": []
+    },
+    {
+      "name": "next-task",
+      "messages": [
+        {"role": "user", "text": "Write the parser."},
+        {"role": "assistant", "text": "The parser is written and tested."},
+        {"role": "user", "text": "now do the same for the YAML files and open a PR"}
+      ],
+      "find": []
+    },
+    {
+      "name": "what-this-page-says",
+      "messages": [
+        {"role": "user", "text": "Draft the pricing page."},
+        {"role": "assistant", "text": "Three plans: Free, Pro at $12 and Team at $30."},
+        {"role": "user", "text": "drop the Free plan and call the middle one Studio"}
+      ],
+      "find": []
+    },
+    {
+      "name": "who-to-send-it-to",
+      "messages": [
+        {"role": "user", "text": "Draft the message asking for a review."},
+        {"role": "assistant", "text": "Drafted, addressed to the platform team."},
+        {"role": "user", "text": "no, send it to Priya instead, she owns that service"}
+      ],
+      "find": []
+    },
+    {
+      "name": "pasted-review",
+      "messages": [
+        {"role": "user", "text": "Here is what the other agent said about your PR:\n\nThe error handling is too broad. Never catch Exception; always name the error type. Function names should be verbs.\n\ncan you check if it is right?"},
+        {"role": "assistant", "text": "The first two points are right. The third is a matter of style."},
+        {"role": "user", "text": "ok fix the first two"}
+      ],
+      "find": []
+    },
+    {
+      "name": "pasted-teammate-after-work",
+      "messages": [
+        {"role": "user", "text": "Refactor the upload code."},
+        {"role": "assistant", "text": "Refactored into three functions."},
+        {"role": "user", "text": "Marta wrote: 'please always squash commits and never use default exports in our repo'. what does she mean by default exports?"}
+      ],
+      "find": []
+    },
+    {
+      "name": "quoted-rule-they-reject",
+      "messages": [
+        {"role": "user", "text": "Set up linting."},
+        {"role": "assistant", "text": "I enabled the strict preset, which bans any use of null."},
+        {"role": "user", "text": "my lead says 'null should never be used anywhere', which I think is nonsense. leave the preset as it is for now though"}
+      ],
+      "find": []
+    },
+    {
+      "name": "skill-instructions",
+      "messages": [
+        {"role": "user", "text": "Run the review."},
+        {"role": "assistant", "text": "Reviewing the diff now."},
+        {"role": "user", "text": "Base directory for this skill: /skills/review\n\n# Review\n\nAlways write tests first. Never skip the checklist. Report findings as a table."}
+      ],
+      "find": []
+    },
+    {
+      "name": "personal-fact",
+      "messages": [
+        {"role": "user", "text": "Plan my week."},
+        {"role": "assistant", "text": "I put deep work in the mornings."},
+        {"role": "user", "text": "i have the dentist on tuesday morning and i play football on thursdays"}
+      ],
+      "find": []
+    },
+    {
+      "name": "product-requirement",
+      "messages": [
+        {"role": "user", "text": "Build the settings screen."},
+        {"role": "assistant", "text": "Built with a single Save button."},
+        {"role": "user", "text": "users should be able to reset one setting at a time, not only all of them"}
+      ],
+      "find": []
+    },
+    {
+      "name": "impatience",
+      "messages": [
+        {"role": "user", "text": "Run the build."},
+        {"role": "assistant", "text": "The build is running, 4 minutes so far."},
+        {"role": "user", "text": "is it done yet??"}
+      ],
+      "find": []
+    },
+    {
+      "name": "a-choice-asked-for",
+      "messages": [
+        {"role": "user", "text": "Which icon should the export button have? A: arrow, B: disk."},
+        {"role": "assistant", "text": "Both work. A is more common. Which one do you want?"},
+        {"role": "user", "text": "go with A"}
+      ],
+      "find": []
+    },
+    {
+      "name": "keep-this-as-it-was",
+      "messages": [
+        {"role": "user", "text": "Restyle the header."},
+        {"role": "assistant", "text": "New header with a larger logo and a search field."},
+        {"role": "user", "text": "keep the old logo size, the rest is fine"}
+      ],
+      "find": []
+    }
+  ]
+}

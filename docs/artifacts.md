@@ -116,6 +116,9 @@ built in `bridge-core` (`notes/publish.rs`) so a headless agent in `bridged`
 can publish with no window open. A13 mirrors the builder in TypeScript and a
 parity test compares both on golden fixtures.
 
+- A color theme is a `bridge-theme` fence with one line of JSON
+  (`themes/share.rs`). It stays inline too: Bridge and the web viewer draw a
+  sample of it, and a viewer from before it shows the code.
 - Drawings (`excalidraw`), `diagram` and Mermaid fences stay inline in
   `markdown`. `features[]` lists the block kinds present so the viewer
   lazy-loads only the renderers it needs.
@@ -226,8 +229,8 @@ How A6 (#1462) built it:
 
 - **Revisions.** `notes_read` answers `rev` (`<seq>:<first 8 hex of the
   update id>`) and `isShared`. On a shared page (a team, org or shared space,
-  or a page with an artifact) an agent's `notes_edit`, `notes_set` and
-  `notes_draw` need `ifRev`; without it they answer 409 `rev_required`. With an
+  or a page with an artifact) an agent's `notes_edit`, `notes_set`,
+  `notes_draw` and `notes_html` (to change a block) need `ifRev`; without it they answer 409 `rev_required`. With an
   older one, a change to a block, field or drawing that also changed since
   answers 409 `stale` with what changed and who changed it, and nothing is
   written; disjoint changes merge. The check runs inside the write
@@ -375,6 +378,81 @@ criterion.
   `allow-top-navigation`), a `MessageChannel` bound to `iframe.contentWindow`,
   and `connect-src 'none'`. Connector approval is pinned to the block's content
   hash and is asked again when it changes.
+- A15 slice 4: a public page that runs an HTML or app block says "Made by a
+  Bridge user. Not checked by Bridge." above the page. A page that is one HTML
+  block fills the reading area in Notes, in the shared-page reader and on the
+  web (`src/components/interactive/PageMode.tsx`). On the web that is the whole
+  window under the bar, not the text column (`cloud/viewer/src/ReaderFrame.tsx`).
+  The hostile checks
+  (`scripts/e2e-interactive-blocks.mjs`) run through both relays, in Chromium,
+  WebKit and a `WKWebView`.
+- A15 slice 3: a note opens beside the chat that writes it, in the dock's Page
+  pane (`src/components/notes/PagePane.tsx`, `src/chatPages.ts`), found from
+  the chat in the change's actor. A block reports its first error or library
+  that did not load (`host.error`); Bridge shows one line, and **Fix** sends it
+  as quoted page data to the chat that wrote the note (`src/blockFix.ts`),
+  never for content from outside the organization. `bridge.copy(text)`
+  (`host.copy`) copies at most 100 KB while the reader is in the block.
+- A15 slice 1b: an HTML block's relay is `/frame/v1/html` (in Bridge, the
+  srcdoc relay with the same policy), whose `HTML_POLICY` also allows scripts
+  from cdnjs.cloudflare.com, cdn.jsdelivr.net/npm/, cdn.tailwindcss.com,
+  code.jquery.com, unpkg.com and cdn.plot.ly, and styles and fonts from
+  Google Fonts, the hosts Claude artifacts allow. Fetch, sockets, remote
+  images and frames stay blocked. App blocks keep `/frame/v1` and its closed
+  policy. A loaded library is code the block runs, so it can do whatever the
+  block's own script can, and no more.
+- A15 block images: an HTML block may name an image of its page as
+  `assets/<16 hex>.<ext>`. The host puts the image's `data:` URI in the name's
+  place just before the block runs (`src/components/interactive/blockImages.ts`,
+  at most 20 MB per block), in the `notes_html` picture and in exports too. The
+  saved source keeps the name. An exported HTML block runs under `HTML_POLICY`,
+  so opening the file may load a library from the hosts above; an exported app
+  view keeps the closed policy.
+- A9 part 1 as built: the viewer frames one relay page (`/frame/v1`) that
+  takes the block's HTML once, from an allowed host, and runs it in an inner
+  `sandbox="allow-scripts"` srcdoc. The widget's only way out is the port:
+  `storage.*` calls, `host.resize`, and downloads the reader saves by hand.
+  The relay's policy blocks fetch, sockets, images, styles, fonts, workers,
+  forms and frames. WebRTC and DNS prefetch are not covered by CSP in every
+  browser, so on the web a block may still leak a few bytes by those routes.
+  Bridge runs blocks in a local srcdoc frame only once its webview has WebRTC
+  off (the same switch as app previews); until then blocks stay static.
+- Staging serves the sandbox from `bridge-sandbox-staging.<account>.workers.dev`
+  (workers.dev is a public suffix, so it is a site of its own). Production
+  waits for its own apex domain; until `SANDBOX_ORIGIN` is set there, HTML
+  blocks render as a notice.
+- A block's id is its `id=<id>` word when that is valid
+  (`[A-Za-z0-9_-]{1,64}`, not starting `html-`, not used earlier on the page),
+  else `html-<n>`, its place among the page's HTML fences. The bundle, the
+  Rust publisher and the editor follow `testing/fixtures/html-block-ids.json`.
+- Block storage lives in the page's `PageRoom`: shared keys any writer
+  updates with `ifRev`, and personal keys per person. Publishing a page with
+  an HTML block copies its shared values into the bundle as `sharedSnapshot`
+  (2 MiB cap) for `/p/` readers; a page with no HTML block skips that read,
+  and a failed read publishes without a snapshot. **Share latest** does not
+  republish when only storage changed, so a public link shows the values of
+  its last version.
+- A9 part 2 as built: an app block is ```` ```app id=<id> ```` with the body
+  `{"app":"<appId>"}` (and `"snapshot":true` when the author ticks **Include
+  my data**). Ids follow the same rule as HTML blocks, counted per kind
+  (`app-<n>`), and one name is never used by both kinds. The author's Bridge
+  runs their latest locked version of the app. Publishing embeds the
+  stripped app (`PublishedAppBlock`: no harness, account or cwd) with its
+  `blockContentHash`, the SHA-256 of the canonical JSON of server, sorted
+  reads and writes, view and sample arguments.
+- The view's tool input is `{}` everywhere, so the author's kept reads match
+  the calls readers' views make. A snapshot keeps only successful reads made
+  while the block is open on the author's Mac, the newest per tool and
+  arguments, at most 32 calls and 256 KB, oldest dropped. Turning the box off
+  deletes it; writes are never kept.
+- On the web, and in Bridge before the reader allows the app, calls answer
+  from the snapshot or fail with `connectors_bridge_only`. In Bridge, a reader
+  allows the block once per content hash with one of their own connected
+  agents for its server (`approve_artifact_app_connection`). Reads then run
+  through that connection, and each write asks first with a single-use
+  token. The block always comes from the last bundle Bridge read and
+  verified, never from the caller. A changed block is a new block and asks
+  again.
 
 ### D11. The CRDT wire contract and the browser proxy
 
@@ -398,9 +476,19 @@ comments (A8), storage (A9) and live WebSockets (A13) go through same-origin
   for live references before a batched delete.
 - Admin takedown sets `takedown_at` and blocks the owner from republishing
   until an org admin clears it.
-- Offboarding a managed person transfers their shared personal artifacts to
-  the team or organization in O(1) rows, copying only referenced assets to the
-  new owner prefix. A guest's personal owner is never touched.
+- Offboarding (`cloud/src/offboard-artifacts.ts`, run by the WorkOS webhook
+  before any wipe, again on a repeated delivery) moves a managed person's
+  pages shared with exactly one team to that team, and those shared with the
+  organization or several teams to the organization's owner. It copies only
+  the images the page uses (published ones and `assets/<hash>.` names in its
+  text) to the new owner prefix, moves usage without a quota check, and
+  writes `artifact.transfer`. Their pages shared with neither go to the bin.
+  Everyone who leaves (WorkOS, console removal, or leave) loses their person
+  grants and open invites (sent by them or waiting for their verified email)
+  on the organization's pages. A guest's own pages stay theirs; only shares
+  with the organization or its teams go. Every change is bounded by the
+  event's time and settled from its audit rows, so a replay finishes a failed
+  run and never removes anything made after a re-add.
 
 ## IDs and times
 
@@ -626,7 +714,7 @@ only from WorkOS answers) and the two indexes the rate limits read.
 
 | Route | Purpose |
 | --- | --- |
-| `GET /v1/artifacts?filter=mine\|shared_with_me&cursor=&limit=` | Notes' **Shared** section. `mine` is every live artifact whose owner the caller administers (their own, a team they lead, anything in an organization they run), published or not; `shared_with_me` is every live, published, not taken-down artifact a counting grant reaches, minus `mine`. Newest `updated_at` first, ties by id. `limit` 1 to 200 (default 50), but a page builds at most 50 rows: each row is the view `GET /v1/artifacts/:id` gives, behind the same access check on the primary, about six D1 queries. The candidate scan reads `first-unconstrained`. A page can come back short with a `next_cursor` when candidates fail the check |
+| `GET /v1/artifacts?filter=mine\|shared_with_me&cursor=&limit=` | Notes' **Shared** section. `mine` is every live artifact whose owner the caller administers (their own, a team they lead, anything in an organization they run) or that they made in a space they still belong to, published or not; `shared_with_me` is every live, published, not taken-down artifact in a team or organization of theirs, or that a counting grant reaches, minus `mine`. Newest `updated_at` first, ties by id. `limit` 1 to 200 (default 50), but a page builds at most 50 rows: each row is the view `GET /v1/artifacts/:id` gives, behind the same access check on the primary, about six D1 queries. The candidate scan reads `first-unconstrained`. A page can come back short with a `next_cursor` when candidates fail the check |
 | `POST /v1/artifacts:resolve` | `{public_token}` in the body, never the URL: the artifact a pasted `/p/` link opens, as the caller sees it, at least `viewer`. A bad, reset, off, suspended, taken-down, deleted or unpublished link is one uniform `404` |
 
 ## Cloud routes added by A6
@@ -686,6 +774,67 @@ them; Notes shows the rail beside a synced page and nothing on others.
 - Comment words, names and the page are fenced as untrusted input in every
   prompt, and comment bodies are shown as text, never as Markdown or HTML.
 
+## Add to Bridge
+
+The web page of a theme opens the desktop app with `bridge://theme/a/<art_id>`,
+or `bridge://theme/p/<token>` on a public link, and `/<n>` for the nth theme of
+a page with several. The app registers `bridge://` with macOS and Linux, and
+takes nothing but theme links from outside: any website can send one. The link
+names no server, so a page is only ever read from the pages host of this build.
+
+`config/take_linked_theme` (protocol 1.138) reads the page and answers the
+checked theme, with its picture stored on this Mac. A public link is read
+without the account, through `/p/<token>/pointer`, `bundle` and `assets`. A
+private page needs the account it was shared with. The app then saves and wears
+the theme and offers Undo. In a browser tab inside Bridge, where no browser
+asks first, the link counts only when the tab shows a page of the pages host.
+
+## Lists of themes
+
+One public list, and one for each team and organization. They are not made of
+artifacts: a page always shows its newest version, and a list shows only the
+version that was checked. The text of a theme is at most 192 KB and is kept in
+D1 by its SHA-256 (`theme_copies`).
+
+| Route | Purpose |
+| --- | --- |
+| `GET /v1/themes?sort=new\|added&mode=light\|dark&q=&after=` | The public list, 24 a page, without an account. A marker from two daily counts ago answers `410 list_moved` |
+| `GET /v1/themes/:id` | One public theme with its text |
+| `POST /v1/themes` | `{list, theme, mine, named}`. Public: up at once. A team's or organization's: waits, unless the caller is its admin. `409 theme_listed_already`, `429 theme_day_limit` |
+| `PUT /v1/themes/:id`, `POST .../withdraw` | A new version, or off the list for good, by its author |
+| `GET /v1/me/themes` | What the caller submitted, with its state and the reason it was refused |
+| `GET /v1/owners/:owner_id/themes`, `.../themes/:id`, `.../themes/waiting` | A team's or organization's list, for members; what waits, for its admins |
+| `PUT /v1/owners/:owner_id/themes/pictures/:sha256` | The bytes of a picture, by any member, before the theme that uses it: JPEG, PNG or WebP, 10 MB, 20 new ones a person a day, 50 MB a person that no theme uses |
+| `GET /v1/owners/:owner_id/themes/pictures/:name` | The picture a theme calls `assets/<name>.<ending>`: of a theme on the list, for members; any, for its admins |
+| `POST /v1/themes/:id/approve`, `.../reject` | `{hash}`, `{hash, reason}`: a decision on one version. `409 theme_moved` when it changed since |
+| `POST /v1/themes/:id/remove`, `.../restore` | An admin of a team's or organization's list |
+| `POST /v1/themes/:id/added`, `.../report` | Count the caller once; report a public theme |
+| `GET /v1/ops/theme-reports`, `POST /v1/ops/themes/:id` | The operator, for the public list: `node scripts/cloud-abuse-triage.mjs themes` |
+
+Every version is checked by the app's own checker (`src/themes/check.ts`) and
+needs a license from the list Bridge imports under, or its author's word. With
+`named`, the list shows the author's name as it was when they sent the version,
+and never an address. A scene that ships with Bridge may be behind a listed
+theme. A person's own picture or CSS may only be on the list of a team or an
+organization, where an admin sees both before anybody else does: the public
+list answers `theme_picture` or `theme_css`. The same look is listed once. A
+person submits five a day.
+
+A picture is in R2 under `themes/<owner>/<sha256>/<random>` and in
+`theme_pictures`, and counts toward the owner's space. A theme that names one
+the list does not have is refused with `409 theme_picture_missing`. An hourly
+run takes away the ones no theme has used for a day, through `r2_gc_queue`. A
+key is in that queue before its bytes are stored and leaves it with the row, so
+an upload that breaks off leaves nothing behind.
+
+What a list shows is one column, `shown`, kept by triggers on every change of a
+listing, of an organization's policy and of who manages a person. Each order
+has its own partial index over it, so a page reads as many rows with 10,000
+themes as with 100. "Most added" sorts by a count taken once a day.
+
+Decisions are audited as `theme.approve`, `theme.reject`, `theme.remove` and
+`theme.restore`. The operator's have no actor and no organization.
+
 ## Secrets, bindings and Cloudflare prerequisites
 
 | Resource | Where | Purpose, and behavior when absent |
@@ -704,9 +853,180 @@ them; Notes shows the rail beside a synced page and nothing on others.
 | `PAGE_TOKEN_KEY` (+ `_PREV`, by `kid`) | `bridge-cloud` | Signs A6 scoped `page_tok` tokens |
 | `TURNSTILE_SITE_KEY`, `TURNSTILE_SECRET_KEY` | `bridge-pages` (A12) | Bot gate on abuse reports |
 | `ABUSE_REVIEWER_SECRET` | `bridge-cloud` (A12) | Operator triage for personal-account reports |
+| `ARTIFACTS_AE` (`bridge_artifacts_<env>`), `ARTIFACTS_ENV` | `bridge-cloud`, `bridge-pages` (A12) | Usage events for the cost report; unset, nothing is written |
 | WorkOS redirect URIs | AuthKit dashboard | `https://bridge-pages-staging.agentclash.dev/auth/callback`, `https://bridge-pages.agentclash.dev/auth/callback` |
 | `/p/*` query strip | `bridge-pages` zone, or the Worker fallback in R2 | Keeps `?utm_source` and `?fbclid` from splitting the cache |
-| `bridge-sandbox-<env>` + apex domain | Separate Worker (A9) | Serves sandboxed HTML and app iframes |
+| `bridge-sandbox-<env>` + apex domain | Separate Worker (A9) | Serves the interactive block relay. Staging deploys to workers.dev; production is not deployed until it has an apex domain |
+| `HOST_ORIGINS` | `bridge-sandbox` (A9, a var in `sandbox/wrangler.jsonc`) | The viewer origins that may frame the relay and send it a block; anything else is ignored |
+| `SANDBOX_ORIGIN` | `bridge-pages` (A9, set by the deploy job from the sandbox's URL) | The relay origin the viewer frames, added to its `frame-src`. Unset or not `https`, HTML blocks render as a notice |
+
+## Limits, abuse and cost (A12)
+
+This is the launch gate for public links (#1468). Turn public links on for
+outside people only after every check below passes on staging and the cost
+report is pasted on the issue.
+
+### Quotas
+
+Every quota is one conditional SQL statement in D1 (`cloud/src/quotas.ts`).
+Never read the count first and write after it, because parallel requests
+would both pass the read. A refusal is `402 quota_exceeded`, or `429` for
+pending uploads, with `{ resource, limit, used, message }`.
+
+| Owner | Shared pages | Stored bytes (bundles + images) | Pending image uploads |
+| --- | ---: | ---: | ---: |
+| Person | 200 | 512 MiB | 50 |
+| Organization | 2,000 | 5 GiB | 50 |
+
+A row in `owner_quotas` overrides one column for one owner. A null column
+keeps the default.
+
+### Rate limits
+
+| Binding | Worker | Key | Limit |
+| --- | --- | --- | --- |
+| `RL_THEMES` | bridge-cloud | IP (IPv6 by /64), the public list of themes | 120 a minute |
+| `RL_PRESIGN` | bridge-cloud | owner | 60 a minute |
+| `RL_PUBLISH` | bridge-cloud | artifact | 10 a minute |
+| `RL_INVITE` | bridge-cloud | person | 20 a minute |
+| `RL_TOKEN_MINT` | bridge-cloud, and bridge-pages' full private check | person | 30 a minute |
+| `RL_AUTH` | bridge-pages | IP (IPv6 by /64) | 30 a minute |
+| `RL_PUBLIC_MISS` | bridge-pages | IP, cache misses only | 120 a minute |
+| `RL_REPORT` | bridge-pages | IP and artifact | 5 a minute |
+
+These are Workers Rate Limiting bindings. They are approximate, counted per
+Cloudflare machine, and they lag. Measured on staging in December 2026:
+
+- A limit of 10 refused at call 12, and a limit of 30 at call 32.
+- At 120 a minute, a flood of 1,000 requests in 3.8 s was first refused
+  somewhere between request 377 and 777.
+- Steady traffic at 300 a minute never tripped it.
+
+`RL_TOKEN_MINT` also meters the full private check, which runs only when the
+reader has no valid ticket. A staging load run showed why. One signed-in
+client that dropped its ticket sent 100 private requests a second, each
+running the full D1 check of about 4 queries. Staging D1 answered `D1 DB is
+overloaded`, and 15% of requests failed. That database also serves sync and
+telemetry.
+
+So treat the limits as speed bumps. For a hard ceiling on a hostile IP, add a
+WAF rate-limiting rule on the zone. The database quotas above are exact and
+stay the real brake on storage.
+
+### Abuse reports
+
+The Report link on a public page opens `/p/<token>/report`, which carries a
+Turnstile check. Setup per environment:
+
+1. In Cloudflare Turnstile, create a widget for the pages host (Managed
+   mode).
+2. Set `TURNSTILE_SITE_KEY` as a var and `TURNSTILE_SECRET_KEY` as a secret
+   on bridge-pages. Optionally set `REPORT_IP_SALT`. Without it, the reporter
+   hash is keyed with `VIEWER_TICKET_KEY`.
+3. Set `ABUSE_REVIEWER_SECRET` (at least 32 characters) on bridge-cloud, and
+   triage with `scripts/cloud-abuse-triage.mjs`.
+
+Org reports go to that organization's console (A11).
+
+Staging may use Cloudflare's test keys:
+
+- site key `1x00000000000000000000AA`;
+- secret `1x0000000000000000000000000000000AA`, which always passes;
+- secret `2x0000000000000000000000000000000AA`, which always fails.
+
+### Spending alerts and the Durable Object caveat
+
+- In the Cloudflare dashboard, under Billing, Notifications, set usage
+  notifications at **50%** and **80%** of the monthly budget for Workers,
+  Durable Objects, D1 and R2 on the production account.
+- A Durable Objects spending limit is account-wide. When it trips, Cloudflare
+  pauses new requests to **every** Durable Object class in the account, not
+  just artifacts: `OwnerStore`, `CompanionHub`, `OrgTelemetry`, `PageRoom`,
+  `OwnerCatalog` and `PurgeQueue`. Sync, the companion app and telemetry stop
+  with it.
+  - Keep staging and production on separate Cloudflare accounts where
+    possible, so a staging load test cannot pause production.
+  - Set any hard cap well above the normal baseline.
+- The everyday brakes are elsewhere:
+  - the exact per-owner quotas;
+  - `s-maxage=30` caching of public pages, so a viral link is served from
+    cache;
+  - `PurgeQueue` batching purges;
+  - rooms that sleep. `cloud/test/hibernation-guard.test.ts` fails CI if a
+    room, the owner catalog or the purge queue keeps a timer, accepts a
+    socket outside the hibernation API, or leaves an alarm set once idle.
+
+### Measuring cost
+
+The `ARTIFACTS_AE` Analytics Engine dataset (`bridge_artifacts_<env>`)
+records one point per event, and only where Worker code runs:
+
+- `public_cache_miss`
+- `private_view`
+- `private_ticket_mint`
+- `report_submit`
+- `bundle_publish`
+- `asset_commit`
+- `ws_connect`
+- `snapshot_compact`
+
+A public page served from Workers Cache never runs our code, so it leaves no
+event. Cached hits still bill as Workers requests (R1), so the report counts
+them from zone analytics.
+
+```bash
+CLOUDFLARE_API_TOKEN=... CLOUDFLARE_ACCOUNT_ID=... \
+  node scripts/cloud-cost-report.mjs --env production --days 7
+```
+
+The token needs Account Analytics read and Zone Analytics read. The report
+prints:
+
+- edge requests to `/p/` by cache status;
+- the events above, with the ticket reuse rate and the public origin ratio;
+- the top 20 owners by uploaded bytes;
+- usage and estimated USD for Workers, Durable Objects, D1 and R2.
+
+Prices are list prices before allowances, so the total is an upper bound.
+Every price is a flag.
+
+### Load proof
+
+```bash
+node scripts/cloud-load.mjs public --url https://bridge-pages-staging.agentclash.dev \
+  --token <public token> --rate 1000 --seconds 300 --settle 240 \
+  --script bridge-pages-staging --cloud-script bridge-cloud-staging --d1 <staging D1 id>
+node scripts/cloud-load.mjs private --url ... --artifact <art_id> --cookie-file <file>
+```
+
+The script refuses any host without a `staging` label, and always refuses
+production. `--mix` picks the traffic.
+
+- **`clean`** sends only the bare URL: the viral case. It must be over 99%
+  `HIT`.
+- **`both`** sends half the requests with random `utm_source`, `fbclid` and
+  `ref` query strings.
+  - The Worker answers those with one 301 to the bare path (R2). From a
+    single client they turn to 429 once `RL_PUBLIC_MISS` catches up.
+  - That limit also catches the same client's clean requests when the
+    30-second cache entry expires. The refill is a miss, so it meets the
+    client's own exhausted limit and gets a 429 (never cached) until the
+    window passes. Other readers refill the entry normally, because the
+    limit is per IP.
+  - So in `both`, a clean request passes when it is a `HIT` or that 429.
+
+With Cloudflare credentials, the script also reads the window's Worker CPU
+quantiles, Durable Object requests and D1 reads from GraphQL.
+
+Measured on the staging preview Workers on 2026-12-19, from one client:
+
+| Run | Result |
+| --- | --- |
+| Clean, 1,000/s for 300 s | 299,990 of 299,991 `HIT` (one client-side network error); p50 16.6 ms, p99 28.7 ms; the Worker ran 11 times in the window, about one refill every 30 s; 0 Durable Object requests |
+| Both, 1,000/s for 300 s | Junk half: 13,709 × 301 then 135,588 × 429; no 5xx; Worker CPU p95 659 us |
+| Private with a ticket, 100/s for 60 s | 5,999 × 200; p50 22.4 ms; Worker CPU p95 1.37 ms; D1 at background level |
+| Private without a ticket, 100/s for 60 s | With no per-person limit on the full check: 888 × 500 (`D1 DB is overloaded`). With a 120-a-minute limit (`RL_TOKEN_MINT` is stricter, at 30): 0 × 500, 5,078 × 429, D1 read queries down from 26,533 to 4,642 |
+| 60 idle sockets on one room for 180 s, "ping" every 15 s | 720 of 720 pongs; the room was billed 0 s active for the two minutes of the hold |
 
 ## Out of scope for the epic
 

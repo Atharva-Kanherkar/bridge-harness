@@ -1,5 +1,6 @@
 import { DurableObject } from "cloudflare:workers";
-import { decodeUpdate, mergeUpdates } from "yjs";
+import { applyUpdate, decodeUpdate, Doc, mergeUpdates } from "yjs";
+import { recordEvent } from "./artifact-events";
 import { iso, sha256Hex, updateIdOf } from "./bytes";
 import { getDevice, sessionRevoked } from "./directory";
 import type { Env } from "./env";
@@ -8,6 +9,7 @@ import { decodeFrame, encodeFrame, KIND } from "./live-frames";
 import { enforceNotesPolicy, pageAccess, primary } from "./page-access";
 import { ACTOR, clampHlc, PAGE_LIMITS } from "./pages";
 import { CommentStore, type AddCommentInput, type AddCommentResult, type DispatchView, type Outcome, type StoredComment, type ThreadView } from "./room-comments";
+import { StorageStore, type StorageAddress, type StorageList, type StorageScope, type StorageSnapshot, type StorageValue } from "./room-storage";
 
 /**
  * One shared page's write authority: a SQLite-backed Durable Object per page,
@@ -31,7 +33,8 @@ import { CommentStore, type AddCommentInput, type AddCommentResult, type Dispatc
  * `meta` keys: `owner_id`, `org_id`, `page_id`, `artifact_id`, `seq`,
  * `encoding` (`yjs-v1`), `compaction_failures`, `compaction_status`,
  * `dirty_catalog`, `storage_bytes`, `storage_keys`, `last_editor_actor`,
- * `last_editor_person_id`, `last_editor_hlc`.
+ * `last_editor_person_id`, `last_editor_hlc`, and `storage_personal:<personId>`
+ * (A9, one per reader with `personal` block state).
  *
  * `version_images` (A2) lists the image hashes each version references, so
  * deleting or pruning a version can release exactly its images.
@@ -245,6 +248,10 @@ export interface RemovedVersion {
 }
 
 const ACTIVE_SNAPSHOT = "SELECT * FROM snapshots WHERE superseded_at IS NULL ORDER BY upto_seq DESC LIMIT 1";
+/** An image a page names, as the Mac writes it: `assets/<16 hex>.<ext>`. */
+const IMAGE_REF = /assets\/([0-9a-f]{16})\./g;
+/** Past this much page data, a transfer does not decode the page for image names. */
+const IMAGE_REF_MAX_BYTES = 24 * 1024 * 1024;
 
 /** The live lane's limits (A7). */
 export const LIVE_LIMITS = {
@@ -529,6 +536,7 @@ export class PageRoom extends DurableObject<Env> {
     const pair = new WebSocketPair();
     const client = pair[0];
     const server = pair[1];
+    recordEvent(this.env, "ws_connect", { owner: identity.ownerId, org: this.meta("org_id"), status: 101 });
     this.ctx.acceptWebSocket(server, [`p:${identity.personId}`, `sid:${identity.sessionId}`, `d:${identity.deviceId}`].map((tag) => tag.slice(0, 256)));
     const attachment: LiveAttachment = {
       ...identity,
@@ -829,6 +837,86 @@ export class PageRoom extends DurableObject<Env> {
     return this.ctx.getWebSockets().length;
   }
 
+  // ---------------------------------------------------------------- owner transfer (A11)
+
+  /**
+   * What this page counts against its owner: the active snapshot and the
+   * stored versions of `artifactId` (keys under `artifacts/<id>/`, as
+   * `getVersion` reads them). A transfer moves exactly these bytes. Null when
+   * `ownerId` is not the room's owner.
+   */
+  ownerUsage(ownerId: string, artifactId: string): { snapshot_bytes: number; bundle_bytes: number } | null {
+    if (this.meta("owner_id") !== ownerId) return null;
+    const prefix = `artifacts/${artifactId}/`;
+    const snapshot = this.ctx.storage.sql.exec<SnapshotMeta>(ACTIVE_SNAPSHOT).toArray()[0];
+    const versions = this.ctx.storage.sql
+      .exec<{ bytes: number | null }>("SELECT sum(size_bytes) AS bytes FROM versions WHERE substr(r2_key, 1, ?) = ?", prefix.length, prefix)
+      .toArray()[0];
+    return { snapshot_bytes: snapshot?.size_bytes ?? 0, bundle_bytes: versions?.bytes ?? 0 };
+  }
+
+  /**
+   * The short image hashes (`assets/<16 hex>.<ext>`) the page's body text
+   * names, so a transfer copies the images a teammate's Mac will ask for,
+   * published or not. Only `Y.Text("body")` is read: the note's other roots
+   * are maps. Chunks are applied one at a time, and a page past
+   * `IMAGE_REF_MAX_BYTES` (or whose snapshot object is gone) answers no
+   * references rather than risk the isolate: its published images still move.
+   * Null when `ownerId` is not the room's owner.
+   */
+  async imageRefs(ownerId: string): Promise<string[] | null> {
+    if (this.meta("owner_id") !== ownerId) return null;
+    const snapshot = this.ctx.storage.sql.exec<SnapshotMeta>(ACTIVE_SNAPSHOT).toArray()[0];
+    const tail = this.ctx.storage.sql.exec<{ bytes: number | null }>("SELECT sum(length(bytes)) AS bytes FROM updates").toArray()[0];
+    if ((snapshot?.size_bytes ?? 0) + (tail?.bytes ?? 0) > IMAGE_REF_MAX_BYTES) return [];
+    const doc = new Doc();
+    try {
+      if (snapshot) {
+        const object = await this.env.PAGES_BUCKET.get(snapshot.r2_key);
+        if (!object) return [];
+        applyUpdate(doc, new Uint8Array(await object.arrayBuffer()));
+      }
+      for (const row of this.ctx.storage.sql.exec<{ bytes: ArrayBuffer }>("SELECT bytes FROM updates ORDER BY seq")) {
+        applyUpdate(doc, new Uint8Array(row.bytes));
+      }
+      if (!doc.share.has("body")) return [];
+      const found = new Set<string>();
+      for (const match of doc.getText("body").toString().matchAll(IMAGE_REF)) {
+        if (match[1]) found.add(match[1]);
+      }
+      return [...found].toSorted();
+    } finally {
+      doc.destroy();
+    }
+  }
+
+  /**
+   * Hand the page from `from` to `to`, when its owner leaves the organization.
+   * True only when this call moved it: the new owner's feed learns the page at
+   * once, open agent dispatches (whose agent was the leaver's) are canceled,
+   * and sockets opened under the old owner close on the Worker's recheck. A
+   * repeat changes nothing and only finishes a catalog flush a failure left.
+   */
+  async transferOwner(from: string, to: string, orgId: string): Promise<boolean> {
+    const owner = this.meta("owner_id");
+    if (owner === from) {
+      const at = new Date().toISOString();
+      this.ctx.storage.transactionSync(() => {
+        this.setMeta("owner_id", to);
+        this.setMeta("org_id", orgId);
+        this.ctx.storage.sql.exec(
+          `UPDATE agent_dispatches SET status = 'canceled', error_code = 'owner_left', claim_token = NULL, lease_expires_at = NULL, updated_at = ?
+           WHERE status IN ('queued', 'claimed', 'running')`,
+          at,
+        );
+      });
+      await this.flushCatalog(Date.now());
+      return true;
+    }
+    if (owner === to && this.meta("dirty_catalog") === "1") await this.flushCatalog(Date.now());
+    return false;
+  }
+
   // ---------------------------------------------------------------- comments (A8)
 
   /**
@@ -958,6 +1046,38 @@ export class PageRoom extends DurableObject<Env> {
     } catch {
       return false;
     }
+  }
+
+  // ---------------------------------------------------------------- block storage (A9)
+
+  /**
+   * One storage call in a transaction. A room whose owner is not `ownerId`
+   * answers 404 like a missing page. The Worker has checked the caller's role
+   * and the row's bounds; `at.owner` is the verified person for `personal`.
+   */
+  private storage<T>(ownerId: string, run: (store: StorageStore) => T): T | { ok: false; status: number; error: string } {
+    if (this.meta("owner_id") !== ownerId) return { ok: false, status: 404, error: "not_found" };
+    return this.ctx.storage.transactionSync(() => run(new StorageStore(this.ctx.storage.sql)));
+  }
+
+  async storageGet(ownerId: string, at: StorageAddress): Promise<Outcome<StorageValue>> {
+    return this.storage(ownerId, (store) => ({ ok: true as const, ...store.get(at) }));
+  }
+
+  async storageSet(ownerId: string, at: StorageAddress, value: string, ifRev: number | null, personId: string): Promise<Outcome<{ rev: number }>> {
+    return this.storage(ownerId, (store) => store.set(at, value, ifRev, personId, Date.now()));
+  }
+
+  async storageDelete(ownerId: string, at: StorageAddress, ifRev: number | null): Promise<Outcome<{ deleted: boolean }>> {
+    return this.storage(ownerId, (store) => store.delete(at, ifRev));
+  }
+
+  async storageList(ownerId: string, blockId: string, scope: StorageScope, owner: string, prefix: string, cursor: string | null, limit: number): Promise<Outcome<StorageList>> {
+    return this.storage(ownerId, (store) => ({ ok: true as const, ...store.list(blockId, scope, owner, prefix, cursor, limit) }));
+  }
+
+  async storageSnapshot(ownerId: string): Promise<Outcome<{ snapshot: StorageSnapshot }>> {
+    return this.storage(ownerId, (store) => ({ ok: true as const, snapshot: store.snapshot() }));
   }
 
   // ---------------------------------------------------------------- catalog and alarm
@@ -1090,6 +1210,7 @@ export class PageRoom extends DurableObject<Env> {
     const sha256 = await sha256Hex(merged);
     const r2Key = `pages/${pageId}/state/${sha256}.yjs`;
     await this.env.PAGES_BUCKET.put(r2Key, merged, { sha256 });
+    recordEvent(this.env, "snapshot_compact", { owner: this.meta("owner_id"), org: this.meta("org_id"), bytesOut: merged.byteLength });
     const at = iso(now);
     this.ctx.storage.transactionSync(() => {
       // Advance upto_seq even when merging a retried update yields the prior snapshot hash.

@@ -14,7 +14,7 @@
  * messages from its own window count.
  */
 
-import { useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ChartColumn, ChevronRight, Maximize2, Minimize2, Minus, Plus } from "lucide-react";
 import { Dialog, DialogPopup } from "@/components/ui/dialog";
 import { BlockAction } from "@/components/ui/block-action";
@@ -26,14 +26,30 @@ import { FrameActionsContext } from "../mcp-apps/frameActions";
 import { useNearViewport } from "../mcp-apps/McpAppFrame";
 import { frameHeight, pageDocument, readContentHeight, readEscape, readImageRequest, readLinkRequest, renderTheme, themeMessage, type ImageRequest } from "../html-render/page";
 import { htmlRenderInput, htmlRenderRefusal, htmlRenderState, htmlRenderTitle } from "../transcript/htmlRender";
-import { useDarkTheme } from "./Markdown";
+import { useAppearance } from "../appearance";
 import { useLatest } from "../useLatest";
 
 export const ZOOM_MIN = 50;
 export const ZOOM_MAX = 200;
 export const ZOOM_STEP = 25;
 
+/** How long a page shown before may take to draw itself again, on screen: a
+ *  browser may pause a page that is not. Until then a height under the one it
+ *  had is a page still loading, not a shorter page. */
+const REDRAW_MS = 1500;
 const MAX_REMEMBERED = 200;
+
+/** Where a mounted page is in drawing itself. */
+interface Redraw {
+  /** Drawn: any height it reports is its height. */
+  done: boolean;
+  /** Has reported a height since it was mounted. */
+  reported: boolean;
+  onScreen: boolean;
+  /** The last height it reported, when under the one it had. */
+  shorter?: number;
+  timer?: ReturnType<typeof setTimeout>;
+}
 /** The height each page last reported, so a remounted frame opens at it. */
 const rememberedHeights = new Map<string, number>();
 
@@ -60,7 +76,9 @@ interface FrameProps {
 /** The sandboxed page. Theme changes are posted to it, never reloaded. */
 export function HtmlRenderFrame({ html, title, className, onContentHeight, onEscape, focusOnLoad = false }: FrameProps) {
   const frame = useRef<HTMLIFrameElement>(null);
-  const dark = useDarkTheme();
+  // Two themes can both be dark, so the page is told on every change of color.
+  const colors = useAppearance();
+  const dark = colors.startsWith("dark");
   const appearance = dark ? "dark" : "light";
   const actions = useContext(FrameActionsContext);
   const [srcDoc] = useState(() => pageDocument(html, renderTheme(appearance)));
@@ -74,7 +92,7 @@ export function HtmlRenderFrame({ html, title, className, onContentHeight, onEsc
   useEffect(() => {
     const node = frame.current;
     node?.contentWindow?.postMessage(themeMessage(renderTheme(appearance, node)), "*");
-  }, [appearance]);
+  }, [appearance, colors]);
 
   // At commit, not after paint: a fast page posts its height before effects run.
   useLayoutEffect(() => {
@@ -185,10 +203,49 @@ function ShownPage({ id, html, title, agentHeight }: { id: string; html: string;
   const [expanded, setExpanded] = useState(false);
   const [ref, near] = useNearViewport<HTMLDivElement>();
   const height = frameHeight(agentHeight, contentHeight);
+  const redraw = useRef<Redraw>({ done: contentHeight === undefined, reported: false, onScreen: false });
+  const apply = useCallback((next: number) => { remember(id, next); setContentHeight(next); }, [id]);
+  /** Count the time to draw only while the page is on screen, from its first report. */
+  const count = useCallback(() => {
+    const page = redraw.current;
+    clearTimeout(page.timer);
+    if (page.done || !page.reported || !page.onScreen) return;
+    page.timer = setTimeout(() => {
+      page.done = true;
+      if (page.shorter !== undefined) apply(page.shorter);
+      page.shorter = undefined;
+    }, REDRAW_MS);
+  }, [apply]);
+  useEffect(() => {
+    const node = ref.current;
+    if (!near || !node) return;
+    const show = (onScreen: boolean) => { redraw.current.onScreen = onScreen; count(); };
+    let observer: IntersectionObserver | undefined;
+    if (typeof IntersectionObserver === "undefined") show(true);
+    else {
+      observer = new IntersectionObserver(entries => show(entries[entries.length - 1].isIntersecting));
+      observer.observe(node);
+    }
+    return () => {
+      observer?.disconnect();
+      clearTimeout(redraw.current.timer);
+      // The page goes with its frame: the next one draws from the start.
+      redraw.current = { done: false, reported: false, onScreen: false };
+    };
+  }, [near, ref, count]);
+  const fit = (next: number) => {
+    const page = redraw.current;
+    const held = !page.done && contentHeight !== undefined && next < contentHeight;
+    page.shorter = held ? next : undefined;
+    if (!held) apply(next);
+    if (page.reported) return;
+    page.reported = true;
+    count();
+  };
   return (
     <div ref={ref} data-html-render-state="shown" className="rich-block min-w-0" style={{ height }}>
       {near
-        ? <HtmlRenderFrame html={html} title={title} className="h-full" onContentHeight={next => { remember(id, next); setContentHeight(next); }} />
+        ? <HtmlRenderFrame html={html} title={title} className="h-full" onContentHeight={fit} />
         : <div aria-hidden="true" className="h-full" />}
       <div className="rich-block-actions">
         <Tip label="Open full screen"><BlockAction floating onClick={() => setExpanded(true)} aria-label="Open full screen">

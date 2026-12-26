@@ -160,10 +160,68 @@ pub fn page_head(theme_rule: &str) -> String {
     )
 }
 
+/// The policy an HTML block in a note runs under (A15): inline code, the six
+/// library hosts and Google Fonts, no other network. The same text as
+/// `HTML_POLICY` in `shared/interactive/frame.ts`; a test holds them equal.
+pub const BLOCK_CSP: &str = "default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' https://cdnjs.cloudflare.com https://cdn.jsdelivr.net/npm/ https://cdn.tailwindcss.com https://code.jquery.com https://unpkg.com https://cdn.plot.ly; style-src 'unsafe-inline' https://fonts.googleapis.com; font-src data: https://fonts.gstatic.com; img-src data: blob:; media-src data: blob:; worker-src blob:; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'";
+
+/// The base style a note's block gets, as `initialStyle` in
+/// `src/components/interactive/widget.ts` writes it; a test holds them equal.
+pub const BLOCK_BODY_CSS: &str = "body{margin:0;font-family:var(--font-sans,system-ui);color:var(--color-text-primary,CanvasText);background:transparent}";
+/// The tallest a block in a note grows before it scrolls inside its frame:
+/// `LIMITS.maxHeight` in `src/components/interactive/rpc.ts`.
+pub const BLOCK_MAX_HEIGHT: u32 = 1200;
+/// The MCP Apps names a block also gets, each from one of the page's own
+/// variables, as `src/mcp-apps/styleVariables.ts` maps them.
+pub const BLOCK_ALIASES: [(&str, &str); 6] = [
+    ("--color-background-primary", "--card"),
+    ("--color-background-secondary", "--muted"),
+    ("--color-text-primary", "--foreground"),
+    ("--color-text-secondary", "--muted-foreground"),
+    ("--color-border-primary", "--border"),
+    ("--color-ring-primary", "--ring"),
+];
+/// What a block meets in its sandboxed frame that a plain page does not: no
+/// storage or cookies, no dialogs, and `window.bridge` with nothing saved.
+const BLOCK_SANDBOX: &str = r#"(()=>{"use strict";
+const refuse=()=>{throw new DOMException("The document is sandboxed and lacks the 'allow-same-origin' flag.","SecurityError");};
+for(const name of ["localStorage","sessionStorage"])Object.defineProperty(window,name,{get:refuse});
+Object.defineProperty(document,"cookie",{get:refuse,set:refuse});
+window.alert=()=>undefined;window.confirm=()=>false;window.prompt=()=>null;window.print=()=>undefined;
+const storage=Object.freeze({get:async()=>({value:null,rev:0}),set:async()=>({rev:1}),delete:async()=>({deleted:false}),list:async()=>({items:[],cursor:null})});
+Object.defineProperty(window,"bridge",{value:Object.freeze({storage,download:async()=>({saved:false}),copy:async()=>({copied:false}),resize:()=>undefined})});
+})();"#;
+
+/// A note's HTML block as the preview loads it: the policy, theme and base
+/// style its frame in the note has, on the note's own background.
+pub fn block_document(html: &str, appearance: Appearance) -> String {
+    let aliases: String = BLOCK_ALIASES.iter().map(|(name, source)| format!("{name}:var({source});")).collect();
+    let head = format!(
+        "<meta charset=\"utf-8\"><meta http-equiv=\"Content-Security-Policy\" content=\"{BLOCK_CSP}\"><style>{}:root{{{aliases}}}html{{background:var(--background)}}{BLOCK_BODY_CSS}</style><script>{BLOCK_SANDBOX}</script>",
+        theme_rule(appearance)
+    );
+    with_head(html, &head)
+}
+
+/// The functions a theme's scene draws with (`themes_draft`).
+const SCENE_KIT: &str = include_str!("../themes/scene-kit.js");
+
+/// A theme's scene as it is pictured: a page exactly as large as the picture,
+/// under the limits of a note's block, with [`SCENE_KIT`] and no styles of ours.
+pub fn scene_document(html: &str) -> String {
+    let head = format!(
+        "<meta charset=\"utf-8\"><meta http-equiv=\"Content-Security-Policy\" content=\"{BLOCK_CSP}\"><style>html,body{{margin:0;width:100%;height:100%;overflow:hidden;background:#000}}</style><script>{BLOCK_SANDBOX}</script><script>{SCENE_KIT}</script>"
+    );
+    with_head(html, &head)
+}
+
 /// The page as a browser loads it: a leading doctype, then the head, then the
 /// model's markup.
 pub fn page_document(html: &str, appearance: Appearance) -> String {
-    let head = page_head(&theme_rule(appearance));
+    with_head(html, &page_head(&theme_rule(appearance)))
+}
+
+fn with_head(html: &str, head: &str) -> String {
     match leading_doctype().and_then(|pattern| pattern.find(html)) {
         Some(doctype) => format!("{}{head}{}", doctype.as_str().trim_start(), &html[doctype.end()..]),
         None => format!("<!doctype html>{head}{html}"),
@@ -451,7 +509,7 @@ pub fn page_problems(html: &str, local_images: bool) -> Vec<String> {
 
 const LAYOUT_GUIDE: &str = "Layout: the frame is as wide as the reply column (728px on a typical window) and sits on the chat background. Leave html and body without a background color, an outer card or border, a banner title, or side padding; Bridge adds an 8px gutter you may override. Use fluid widths and wrap wide tables in a div with overflow-x:auto. A box that needs its own background gets 16px padding and var(--radius) corners. Give charts a fixed pixel height. Let content set the page height: vh units and height:100% on html or body are refused.";
 
-const THEME_GUIDE: &str = "Theme: color everything with the CSS variables Bridge sets on :root, so the page follows the light and dark theme: --background, --foreground, --muted, --card, --popover, --secondary, --border, --input, --ring, --primary, --accent, --destructive, --warning, --success, --info, --code-background (most have a matching -foreground; accent, destructive and warning also have -surface), --chart-1 to --chart-6 for series, --radius, --font-sans, --font-mono. The base sheet already sets the background, text color and font.";
+const THEME_GUIDE: &str = "Theme: color everything with the CSS variables Bridge sets on :root, so the page follows the light and dark theme: --background, --foreground, --muted (a background; quiet text is --muted-foreground), --card, --popover, --secondary, --border, --input, --ring, --primary, --accent, --destructive, --warning, --success, --info, --code-background (most have a matching -foreground; accent, destructive and warning also have -surface), --chart-1 to --chart-6 for series, --radius, --font-sans, --font-mono. The base sheet already sets the background, text color and font.";
 
 const PAGE_RULES: &str = "The page is self-contained: inline <style> and <script>. Scripts, styles and fonts may load from https CDNs. Images must be data: URIs or https URLs; local file paths and plain http do not load.";
 

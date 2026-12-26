@@ -106,6 +106,15 @@ pub struct State {
     pub insights: Vec<Value>,
     /// Every Slack message the digest sent.
     pub slack: Vec<String>,
+    /// Playbook proposals (#1440) as `(person, body)`, in order.
+    pub playbook_proposals: Vec<(String, Value)>,
+    /// The refusal every proposal gets, when set: `(status, code)`.
+    pub playbook_refusal: Option<(u16, String)>,
+    /// The playbook context every `GET .../playbooks/context` answers; none answers 404.
+    pub playbook_context: Option<Value>,
+    /// Each context request's query, and each posted draft as `(person, body)`.
+    pub playbook_context_queries: Vec<String>,
+    pub playbook_drafts: Vec<(String, Value)>,
     /// Shared pages (A5), by artifact id, in the cloud's keys. Only a
     /// person in `readers` reads one through `/v1/artifacts/:id`.
     pub artifacts: BTreeMap<String, Value>,
@@ -121,6 +130,24 @@ pub struct State {
     /// cloud's keys, in seq order. Only someone an artifact on that page
     /// gives `editor` or `owner` pushes or pulls.
     pub rooms: BTreeMap<String, (String, Vec<Value>)>,
+    /// Themes on lists, by listing id: the list (`public` or an owner id) and
+    /// the text of the version that is up. Its card is that text without `syntax`.
+    pub listed_themes: BTreeMap<String, (String, String)>,
+    /// What was sent about themes, as `(person, method and path, body)`.
+    pub theme_calls: Vec<(String, String, Value)>,
+    /// The refusal every one of those gets, when set: `(status, code)`.
+    pub theme_refusal: Option<(u16, String)>,
+    /// The list the one theme of the caller's is on, when it is not the public one.
+    pub theme_listed_on: Option<String>,
+    /// Pictures on lists of themes, by list and SHA-256.
+    pub theme_pictures: BTreeMap<(String, String), Vec<u8>>,
+    /// Who published the listed themes.
+    pub theme_author: Value,
+    /// Shared skills (#1483), as the cloud stores them, oldest first.
+    pub shared_skills: Vec<Value>,
+    pub skill_seq: u64,
+    /// Owners whose organization turned shared skills off.
+    pub skills_off: HashSet<String>,
 }
 
 impl State {
@@ -136,6 +163,16 @@ impl State {
 pub struct FakeCloud {
     pub config: Config,
     pub state: Arc<Mutex<State>>,
+    server: Arc<tiny_http::Server>,
+}
+
+/// Stops the server when the test ends: tiny_http keeps an accept thread and
+/// idle workers alive for as long as the server lives, and a whole test run
+/// that never stops them runs out of threads on macOS.
+impl Drop for FakeCloud {
+    fn drop(&mut self) {
+        self.server.unblock();
+    }
 }
 
 pub fn owner_of(person: &str) -> String {
@@ -144,14 +181,15 @@ pub fn owner_of(person: &str) -> String {
 
 impl FakeCloud {
     pub fn start() -> Self {
-        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let server = Arc::new(tiny_http::Server::http("127.0.0.1:0").unwrap());
+        let serving = server.clone();
         let port = server.server_addr().to_ip().unwrap().port();
         let state = Arc::new(Mutex::new(State::default()));
         let shared = state.clone();
         std::thread::spawn(move || {
-            for mut request in server.incoming_requests() {
-                let mut body = String::new();
-                request.as_reader().read_to_string(&mut body).ok();
+            for mut request in serving.incoming_requests() {
+                let mut body = Vec::new();
+                request.as_reader().read_to_end(&mut body).ok();
                 let header = |name: &str| {
                     request
                         .headers()
@@ -166,7 +204,8 @@ impl FakeCloud {
                     device: header("x-bridge-device"),
                     agent: header("x-bridge-agent"),
                     approved: header("x-bridge-agent-approved"),
-                    body: serde_json::from_str(&body).unwrap_or(Value::Null),
+                    body: serde_json::from_slice(&body).unwrap_or(Value::Null),
+                    bytes: body,
                 };
                 let (delay, held) = {
                     let mut state = shared.lock().unwrap();
@@ -207,7 +246,7 @@ impl FakeCloud {
                 }
             }
         });
-        Self { config: Config::parse(&format!("http://127.0.0.1:{port}")).unwrap(), state }
+        Self { config: Config::parse(&format!("http://127.0.0.1:{port}")).unwrap(), state, server }
     }
 
     /// A WorkOS session for `person`, reachable with `token`.
@@ -335,6 +374,7 @@ struct Call {
     agent: Option<String>,
     approved: Option<String>,
     body: Value,
+    bytes: Vec<u8>,
 }
 
 /// The routes the weekly organization digest calls: the decision settings'
@@ -367,6 +407,138 @@ fn insight_route(state: &mut State, call: &Call, person: &str, path: &str) -> (u
                 "names": {}, "created_by": { "person_id": person, "name": null }, "created_at": "2026-12-14T09:00:00.000Z",
             });
             (201, json!({ "insight": insight, "delivering": state.insight_slack_channels }))
+        }
+        _ => (404, json!({ "error": "not_found" })),
+    }
+}
+
+/// Shared skills (#1483) as `cloud/src/skills.ts` answers them, for members
+/// of `team_owners` and `org_owners`. Only the author changes or removes one.
+fn skill_route(state: &mut State, call: &Call, person: &str, path: &str) -> Option<(u16, Value)> {
+    let mut parts = path.strip_prefix("/v1/owners/")?.split('/');
+    let owner = parts.next()?.to_owned();
+    if parts.next()? != "skills" {
+        return None;
+    }
+    let id = parts.next().map(str::to_owned);
+    if !state.team_owners.contains(&owner) && !state.org_owners.contains(&owner) {
+        return Some((404, json!({ "error": "not_found" })));
+    }
+    let meta = |skill: &Value| {
+        let mut meta = skill.clone();
+        meta.as_object_mut().unwrap().remove("files");
+        meta
+    };
+    let off = state.skills_off.contains(&owner);
+    let admin = state.org_admin_owners.contains(&owner)
+        || state.team_admin_owners.contains(&owner)
+        || state.team_admins.contains(&(person.to_owned(), owner.clone()));
+    let found = id.as_ref().and_then(|id| state.shared_skills.iter().position(|skill| skill["owner_id"] == json!(owner) && skill["id"] == json!(id)));
+    let sized = |skill: &mut Value| {
+        let files = skill["files"].as_array().cloned().unwrap_or_default();
+        skill["file_count"] = json!(files.len());
+        skill["bytes"] = json!(files.iter().map(|file| file["text"].as_str().unwrap_or("").len()).sum::<usize>());
+    };
+    Some(match (call.method.as_str(), id.is_some(), found) {
+        // With skills off, an admin still lists and reads them, to remove them.
+        (_, _, _) if off && call.method != "DELETE" && !(admin && call.method == "GET") => (403, json!({ "error": "policy_collections_allowed" })),
+        ("GET", false, _) => {
+            let skills: Vec<Value> = state.shared_skills.iter().rev().filter(|skill| skill["owner_id"] == json!(owner)).map(meta).collect();
+            (200, json!({ "skills": skills, "disabled": off }))
+        }
+        ("POST", false, _) => {
+            if state.shared_skills.iter().any(|skill| skill["owner_id"] == json!(owner) && skill["slug"] == call.body["slug"]) {
+                return Some((409, json!({ "error": "slug_taken" })));
+            }
+            state.skill_seq += 1;
+            let mut name = person.to_owned();
+            name[..1].make_ascii_uppercase();
+            let mut skill = json!({
+                "id": format!("skl_{:032x}", state.skill_seq), "owner_id": owner, "name": call.body["name"], "slug": call.body["slug"],
+                "description": call.body["description"], "harnesses": call.body["harnesses"], "author_person_id": person,
+                "author_name": name, "version": 1, "rev": 1, "updated_at": "2026-12-20T00:00:00.000Z", "files": call.body["files"],
+            });
+            sized(&mut skill);
+            state.shared_skills.push(skill.clone());
+            (201, json!({ "skill": meta(&skill) }))
+        }
+        (_, true, None) => (404, json!({ "error": "skill_not_found" })),
+        ("GET", true, Some(index)) => (200, json!({ "skill": state.shared_skills[index], "disabled": off })),
+        ("PUT", true, Some(index)) => {
+            let skill = &mut state.shared_skills[index];
+            if skill["author_person_id"] != json!(person) {
+                return Some((403, json!({ "error": "role_required" })));
+            }
+            if call.body["base_rev"] != skill["rev"] {
+                return Some((409, json!({ "error": "stale", "rev": skill["rev"] })));
+            }
+            for key in ["name", "description", "harnesses", "files"] {
+                skill[key] = call.body[key].clone();
+            }
+            skill["version"] = json!(skill["version"].as_u64().unwrap() + 1);
+            skill["rev"] = json!(skill["rev"].as_u64().unwrap() + 1);
+            sized(skill);
+            (200, json!({ "skill": meta(skill) }))
+        }
+        ("DELETE", true, Some(index)) => {
+            if state.shared_skills[index]["author_person_id"] != json!(person) {
+                return Some((403, json!({ "error": "role_required" })));
+            }
+            let removed = state.shared_skills.remove(index);
+            (200, json!({ "removed": true, "id": removed["id"] }))
+        }
+        _ => (405, json!({ "error": "method_not_allowed" })),
+    })
+}
+
+/// Playbooks (#1440) as a member reaches them: propose, and read their own.
+fn playbook_route(state: &mut State, call: &Call, person: &str, path: &str) -> (u16, Value) {
+    let playbook = |index: usize, body: &Value| {
+        json!({ "playbook_id": format!("pb_{index}"), "kind": body["kind"], "source": "member", "status": "candidate",
+            "target_owner_id": body["target_owner_id"], "target_kind": "team", "title": body["title"], "text": body["text"],
+            "rule_kind": body["rule_kind"], "path_globs": body.get("path_globs").cloned().unwrap_or_else(|| json!([])), "required": false,
+            "reason": body.get("reason").cloned().unwrap_or(Value::Null), "primary_metric": null, "author_person_id": person,
+            "created_at": "2026-12-17T00:00:00.000Z", "decided_by": null, "decided_at": null, "comment": null,
+            "published_at": null, "published_record_id": null })
+    };
+    match (call.method.as_str(), path) {
+        ("POST", "/v1/organizations/org_1/playbooks/proposals") => {
+            if let Some((status, code)) = &state.playbook_refusal {
+                return (*status, json!({ "error": code }));
+            }
+            if !state.team_owners.iter().any(|team| call.body["target_owner_id"] == json!(team)) {
+                return (404, json!({ "error": "not_found" }));
+            }
+            state.playbook_proposals.push((person.to_owned(), call.body.clone()));
+            (201, json!({ "playbook": playbook(state.playbook_proposals.len(), &call.body) }))
+        }
+        ("GET", "/v1/organizations/org_1/playbooks/context") => {
+            state.playbook_context_queries.push(call.url.split_once('?').map(|(_, query)| query.to_owned()).unwrap_or_default());
+            match &state.playbook_context {
+                Some(context) => (200, context.clone()),
+                None => (404, json!({ "error": "not_found" })),
+            }
+        }
+        ("POST", "/v1/organizations/org_1/playbooks/drafts") => {
+            if let Some((status, code)) = &state.playbook_refusal {
+                return (*status, json!({ "error": code, "kind": "copied", "reason": "A playbook may not copy text a device sent." }));
+            }
+            state.playbook_drafts.push((person.to_owned(), call.body.clone()));
+            let proposal = &call.body["proposal"];
+            let mut made = playbook(state.playbook_drafts.len(), proposal);
+            made["kind"] = json!("rule");
+            made["source"] = json!("agent");
+            made["target_owner_id"] = json!("own_team_eng");
+            made["harness"] = call.body["harness"].clone();
+            made["model"] = call.body["model"].clone();
+            (201, json!({ "playbook": made }))
+        }
+        ("GET", "/v1/organizations/org_1/playbooks/mine") => {
+            let proposals: Vec<Value> = state.playbook_proposals.iter().enumerate()
+                .filter(|(_, (author, _))| author == person)
+                .map(|(index, (_, body))| playbook(index + 1, body))
+                .collect();
+            (200, json!({ "proposals": proposals, "active": [], "max_open_proposals": 5 }))
         }
         _ => (404, json!({ "error": "not_found" })),
     }
@@ -460,8 +632,7 @@ fn handle(state: &mut State, call: &Call) -> (u16, Value) {
             return (*status, json!({ "error": "fake_failure" }));
         }
     }
-    // The pages host on the same server: anonymous, as `bridge-pages` is.
-    if let Some(rest) = call.url.strip_prefix("/p/") { return pages_route(state, rest) }
+    if let Some(answer) = anonymous_route(state, call) { return answer }
     let Some((person, session)) = call.token.as_ref().and_then(|token| state.tokens.get(token)).cloned() else {
         return (401, json!({ "error": "unauthorized" }));
     };
@@ -481,10 +652,19 @@ fn handle(state: &mut State, call: &Call) -> (u16, Value) {
         }
     }
     let (path, query) = call.url.split_once('?').unwrap_or((call.url.as_str(), ""));
+    if let Some(answer) = theme_route(state, call, &person, device.is_some(), path) { return answer }
     if let Some(answer) = shared_route(state, call, &person, device.as_ref(), path, query) { return answer }
     if let Some(answer) = publish_route(state, call, &person, path) { return answer }
+    if let Some(answer) = skill_route(state, call, &person, path) { return answer }
     match (call.method.as_str(), path) {
         ("GET", "/v1/me") => me_route(state, &person),
+        (
+            _,
+            "/v1/organizations/org_1/playbooks/proposals"
+            | "/v1/organizations/org_1/playbooks/mine"
+            | "/v1/organizations/org_1/playbooks/context"
+            | "/v1/organizations/org_1/playbooks/drafts",
+        ) => playbook_route(state, call, &person, path),
         (_, "/v1/organizations/org_1/decisions/settings" | "/v1/organizations/org_1/telemetry/insights_context" | "/v1/organizations/org_1/insights") => {
             insight_route(state, call, &person, path)
         }
@@ -546,6 +726,73 @@ fn handle(state: &mut State, call: &Call) -> (u16, Value) {
     }
 }
 
+/// What needs nobody signed in.
+fn anonymous_route(state: &mut State, call: &Call) -> Option<(u16, Value)> {
+    // The pages host on the same server, as `bridge-pages` is.
+    if let Some(rest) = call.url.strip_prefix("/p/") { return Some(pages_route(state, rest)) }
+    let listed = call.method == "GET" && (call.url.starts_with("/v1/themes?") || call.url.starts_with("/v1/themes/"));
+    listed.then(|| theme_list(state, "public", call.url.trim_start_matches("/v1/themes")))
+}
+
+pub fn theme_hash(body: &str) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(body.as_bytes()).iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// A list, or with `/id` one theme of it with its text.
+fn theme_list(state: &State, list: &str, rest: &str) -> (u16, Value) {
+    let item = |id: &String, body: &String| {
+        let mut card: Value = serde_json::from_str(body).unwrap_or_default();
+        card.as_object_mut().map(|card| card.remove("syntax"));
+        json!({ "id": id, "hash": theme_hash(body), "added": 3, "listed_at": "2026-12-23T00:00:00.000Z", "author": state.theme_author, "card": card })
+    };
+    if let Some(id) = rest.strip_prefix('/') {
+        return match state.listed_themes.get_key_value(id) {
+            Some((id, (of, body))) if of == list => (200, json!({ "theme": item(id, body), "body": body })),
+            _ => (404, json!({ "error": "not_found" })),
+        };
+    }
+    let themes: Vec<Value> = state.listed_themes.iter().filter(|(_, (of, _))| of == list).map(|(id, (_, body))| item(id, body)).collect();
+    (200, json!({ "themes": themes, "next": null, "can_decide": list != "public" }))
+}
+
+/// Everything about lists of themes that needs an account.
+fn theme_route(state: &mut State, call: &Call, person: &str, registered: bool, path: &str) -> Option<(u16, Value)> {
+    let of_owner = path.strip_prefix("/v1/owners/").and_then(|rest| rest.split_once("/themes"));
+    if !path.starts_with("/v1/themes") && path != "/v1/me/themes" && of_owner.is_none() {
+        return None;
+    }
+    if !registered {
+        return Some((403, json!({ "error": "device_not_registered" })));
+    }
+    state.theme_calls.push((person.to_owned(), format!("{} {path}", call.method), call.body.clone()));
+    if let Some((status, code)) = &state.theme_refusal {
+        return Some((*status, json!({ "error": code })));
+    }
+    let listed_on = state.theme_listed_on.clone().unwrap_or_else(|| "public".into());
+    let mine = |state: &str, list: &str| json!({ "id": "thl_1", "list": list, "name": "Night", "state": state, "hash": null, "waiting_hash": null, "reason": "", "added": 0 });
+    if let Some((list, picture)) = of_owner.and_then(|(list, rest)| Some((list, rest.strip_prefix("/pictures/")?))) {
+        if call.method == "PUT" {
+            state.theme_pictures.insert((list.into(), picture.into()), call.bytes.clone());
+            return Some((201, json!({ "name": &picture[..16] })));
+        }
+        let found = state.theme_pictures.iter().find(|((of, hash), _)| of == list && hash.starts_with(picture));
+        return Some(found.map_or((404, json!({ "error": "not_found" })), |(_, bytes)| raw("image/png", bytes)));
+    }
+    Some(match (of_owner, path) {
+        (Some((list, "/waiting")), _) => {
+            let waiting = json!({ "id": "thl_2", "hash": "ab".repeat(32), "card": { "version": 1, "name": "Night", "appearance": "dark", "colors": { "canvas": "#101010" } }, "replaces": null, "author_name": "Ben", "submitted_at": "" });
+            let broken = json!({ "id": "thl_3", "hash": "cd".repeat(32), "card": { "version": 1, "name": "Night", "appearance": "dark", "colors": { "canvas": "red" } }, "replaces": "ab", "author_name": null, "submitted_at": "" });
+            (200, json!({ "waiting": [waiting, broken], "list": list }))
+        }
+        (Some((list, rest)), _) => theme_list(state, list, rest),
+        (None, "/v1/me/themes") => (200, json!({ "listings": [mine("hidden_by_organization", &listed_on)] })),
+        (None, "/v1/themes") => (201, json!({ "listing": mine("listed", "public") })),
+        (None, _) if call.method == "PUT" => (200, json!({ "listing": mine("listed", "public") })),
+        _ => (200, json!({})),
+    })
+}
+
 /// Shared with me, public links, readings and images (A5), or `None` for
 /// every other route.
 fn shared_route(state: &mut State, call: &Call, person: &str, device: Option<&(String, bool)>, path: &str, query: &str) -> Option<(u16, Value)> {
@@ -592,7 +839,8 @@ fn shared_route(state: &mut State, call: &Call, person: &str, device: Option<&(S
             }
             ("POST", _) if path.starts_with("/v1/pages/") && path.ends_with("/updates:push") => {
                 let page = path.trim_start_matches("/v1/pages/").trim_end_matches("/updates:push").to_owned();
-                if !edits(state, &person, &page) || state.rooms.get(&page).is_some_and(|(owner, _)| call.body["owner_id"] != json!(owner)) {
+                let own = call.body["owner_id"] == json!(state.personal_owner(&person));
+                if !(own || edits(state, &person, &page)) || state.rooms.get(&page).is_some_and(|(owner, _)| call.body["owner_id"] != json!(owner)) {
                     return Some((404, json!({ "error": "not_found" })));
                 }
                 let owner = call.body["owner_id"].as_str().unwrap_or_default().to_owned();
@@ -607,7 +855,8 @@ fn shared_route(state: &mut State, call: &Call, person: &str, device: Option<&(S
             }
             ("GET", _) if path.starts_with("/v1/pages/") && path.ends_with("/updates") => {
                 let page = path.trim_start_matches("/v1/pages/").trim_end_matches("/updates").to_owned();
-                if !edits(state, &person, &page) {
+                let own = state.rooms.get(&page).is_some_and(|(owner, _)| *owner == state.personal_owner(&person));
+                if !(own || edits(state, &person, &page)) {
                     return Some((404, json!({ "error": "not_found" })));
                 }
                 let after: u64 = query.split('&').find_map(|pair| pair.strip_prefix("after=")).and_then(|n| n.parse().ok()).unwrap_or(0);
@@ -632,6 +881,23 @@ fn shared_route(state: &mut State, call: &Call, person: &str, device: Option<&(S
 fn publish_route(state: &mut State, call: &Call, person: &str, path: &str) -> Option<(u16, Value)> {
     let person = person.to_owned();
     Some(match (call.method.as_str(), path) {
+        // The artifact of a page, made the first time it is published.
+        ("POST", _) if path.starts_with("/v1/pages/") && path.ends_with("/artifact") => {
+            let page = path.trim_start_matches("/v1/pages/").trim_end_matches("/artifact").to_owned();
+            let owner = state.personal_owner(&person);
+            if state.rooms.get(&page).is_none_or(|(own, _)| *own != owner) {
+                return Some((404, json!({ "error": "not_found" })));
+            }
+            let id = format!("art_{}", page.replace('-', "").chars().rev().take(24).collect::<String>());
+            state.readers.insert((person, id.clone()));
+            let artifact = state.artifacts.entry(id.clone()).or_insert_with(|| {
+                let mut artifact = artifact_json(&id, &page, "owner", None);
+                artifact["owner_id"] = json!(owner);
+                artifact["visibility"] = json!("private");
+                artifact
+            });
+            (200, json!({ "artifact": artifact.clone() }))
+        }
         // Publishing (A2): store a version bundle, then move the link the
         // way the cloud does, a person's publish at once and an automatic
         // one only forward and only while it shares the latest version.
@@ -647,6 +913,14 @@ fn publish_route(state: &mut State, call: &Call, person: &str, path: &str) -> Op
                 "actor": "person", "created_at": "2026-12-14T00:00:00.000Z", "is_current": false, "is_pinned": false,
             });
             (200, json!({ "created": true, "version": version }))
+        }
+        // Images are taken for stored already: an upload only ever goes to R2.
+        ("POST", _) if path.starts_with("/v1/pages/") && path.ends_with("/assets:presign") => {
+            let page = path.trim_start_matches("/v1/pages/").trim_end_matches("/assets:presign");
+            if state.rooms.get(page).is_none_or(|(owner, _)| *owner != state.personal_owner(&person)) {
+                return Some((404, json!({ "error": "not_found" })));
+            }
+            (200, json!({ "status": "exists" }))
         }
         ("POST", _) if path.starts_with("/v1/artifacts/") && path.ends_with("/current") => {
             let id = path.trim_start_matches("/v1/artifacts/").trim_end_matches("/current").to_owned();
@@ -686,9 +960,13 @@ fn raw(mime: &str, bytes: &[u8]) -> (u16, Value) {
     (200, json!({ "__raw": base64::Engine::encode(&base64::engine::general_purpose::STANDARD, bytes), "__mime": mime }))
 }
 
-/// `/p/<token>/bundle/<hash>.json` and `/p/<token>/assets/<sha256>`: only the
+/// `/p/<token>/pointer`, `/p/<token>/bundle/<hash>.json` and `/p/<token>/assets/<sha256>`: only the
 /// current version and its images, as `bridge-pages` serves them.
 fn pages_route(state: &mut State, rest: &str) -> (u16, Value) {
+    if let Some(token) = rest.strip_suffix("/pointer") {
+        let artifact = state.public_tokens.get(token).and_then(|id| state.artifacts.get(id));
+        return artifact.map_or((404, json!({ "error": "not_found" })), |artifact| (200, json!({ "artifact_id": null, "mode": "public", "current_version": artifact["current_version"] })));
+    }
     let mut parts = rest.split('/');
     let (Some(token), Some(kind), Some(file), None) = (parts.next(), parts.next(), parts.next(), parts.next()) else { return (404, json!({ "error": "not_found" })) };
     let Some(artifact) = state.public_tokens.get(token).and_then(|id| state.artifacts.get(id)) else { return (404, json!({ "error": "not_found" })) };

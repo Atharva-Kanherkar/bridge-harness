@@ -234,7 +234,6 @@ export class SessionFeed {
     this.reload?.request(0)
   }
 
-  // --- the stream -----------------------------------------------------------
 
   private attach(): void {
     const reload = new Coalesced(() => this.read(), RELOAD_MS, this.clock)
@@ -336,7 +335,6 @@ export class SessionFeed {
     this.publish({ ...this.view(), turn, stopped })
   }
 
-  // --- the stored history ---------------------------------------------------
 
   private async read(): Promise<void> {
     const first = this.snapshot.phase !== 'ready'
@@ -385,7 +383,6 @@ export class SessionFeed {
     return anchor !== null && !this.roots.has(anchor) ? anchor : null
   }
 
-  // --- what to draw -----------------------------------------------------------
 
   private view(): Pick<FeedSnapshot, 'rows' | 'asks' | 'sent'> {
     const items = composeTranscript(this.storedItems, reduceConversation(this.live))

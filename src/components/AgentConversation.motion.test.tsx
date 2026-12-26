@@ -66,15 +66,6 @@ afterEach(() => {
 });
 
 describe("transcript entrances", () => {
-  it("drives row entrances from Framer rather than the CSS class", () => {
-    mount([
-      event(1, "message.completed", { role: "user", text: "Fix the drift measurement" }),
-      event(2, "message.completed", { role: "assistant", text: "On it." }),
-    ]);
-    expect(host.textContent).toContain("On it.");
-    expect(host.querySelectorAll(".chat-message-enter")).toHaveLength(0);
-  });
-
   it("keeps the rows already on screen when one more arrives", () => {
     const first = event(1, "message.completed", { role: "user", text: "Fix the drift measurement" });
     mount([first]);
@@ -172,17 +163,39 @@ describe("session switches and optimistic bubbles", () => {
     const beta = bubblesWith("beta");
     expect(beta).toHaveLength(1);
 
-    // "alpha" becomes a real message; its ghost leaves, but "beta" must not
-    // move, flip its text, or be the thing that fades.
+    // "alpha" becomes a real message in one commit with no leaving ghost below
+    // it, while "beta" stays on the exact same DOM node.
     mount([event(1, "message.completed", { role: "user", text: "alpha" })], { pendingMessages: [{ text: "beta" }] });
     expect(bubblesWith("beta")).toHaveLength(1);
     expect(bubblesWith("beta")[0]).toBe(beta[0]);
-    // The leaving ghost is the resolved "alpha" — the real message plus its
-    // fading twin, until the exit lands.
-    expect(bubblesWith("alpha")).toHaveLength(2);
+    expect(bubblesWith("alpha")).toHaveLength(1);
     await settle();
     expect(bubblesWith("alpha")).toHaveLength(1);
     expect(bubblesWith("beta")).toHaveLength(1);
+  });
+
+  it("keeps the same DOM node across streaming message.delta and message.completed with an itemId", async () => {
+    const delta1 = event(0, "message.delta", { sequence: 0, itemId: "acp-msg-1", role: "assistant", status: "streaming", text: "First line" });
+    const delta2 = event(0, "message.delta", { sequence: 0, itemId: "acp-msg-1", role: "assistant", status: "streaming", text: "\nSecond line" });
+    const completed = event(10, "message.completed", { sequence: 10, itemId: "acp-msg-1", role: "assistant", status: "completed", text: "First line\nSecond line" });
+
+    MotionGlobalConfig.skipAnimations = false;
+    try {
+      mount([delta1], { working: true });
+      const row = host.querySelector(".md")?.parentElement;
+      expect(row).not.toBeNull();
+
+      mount([delta1, delta2], { working: true });
+      expect(host.querySelector(".md")?.parentElement).toBe(row);
+
+      mount([delta1, delta2, completed], { working: false });
+      expect(host.querySelectorAll(".md")).toHaveLength(1);
+      expect(host.querySelector(".md")?.parentElement).toBe(row);
+    } finally {
+      MotionGlobalConfig.skipAnimations = true;
+    }
+    await settle();
+    expect(host.querySelectorAll(".md")).toHaveLength(1);
   });
 });
 

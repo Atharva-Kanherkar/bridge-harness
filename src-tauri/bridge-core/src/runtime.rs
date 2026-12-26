@@ -563,6 +563,10 @@ pub struct BridgeCore {
     /// that interrupt provokes are dropped while the turn's end is kept, since
     /// that end is the boundary that delivers the steer.
     pub steer_requested: Mutex<std::collections::HashSet<String>>,
+    /// Team rules a chat's last send reminded it of, until the provider
+    /// starts that turn. A Codex `turn/start` can still be refused after the
+    /// write succeeded; then they are owed again (`taste::rule_reminders`).
+    pub unaccepted_rule_reminders: Mutex<std::collections::HashMap<String, Vec<String>>>,
     /// Last heartbeat copied into `worker_runtime.updated_at` for live UI
     /// visibility. Kept separate so frequent streaming frames only write to
     /// SQLite at a bounded cadence.
@@ -592,6 +596,10 @@ pub struct BridgeCore {
     /// runtimes map — is what keeps a concurrent start from racing a
     /// teardown/commit window and orphaning a live adapter.
     pub lifecycle_claims: Mutex<HashMap<String, &'static str>>,
+    /// Signalled when a claim is released.
+    pub(crate) lifecycle_released: std::sync::Condvar,
+    /// Agents started before a send that have had no turn yet.
+    pub(crate) unused_starts: crate::chat_warmup::UnusedStarts,
     /// The tool choice that each warm chat launched with. `start_chat`
     /// writes an entry after a launch succeeds. A send relaunches a chat
     /// whose stored revision differs.
@@ -641,9 +649,13 @@ pub struct BridgeCore {
     pub reviews: crate::reviews::ReviewRuntime,
     /// Bridge Bench: the run in flight and what Git said about old chats.
     pub bench: crate::bench::BenchRuntime,
+    /// Android devices open in this process, for panes and chats alike.
+    pub devices: Arc<crate::devices::service::Devices>,
     /// The prewarm of a new Claude chat: its reservations and its one warm
     /// process. See [`crate::chat_prewarm`].
     pub chat_prewarm: crate::chat_prewarm::ChatPrewarm,
+    /// The running turn of each chat, timed for `latency.turn`.
+    pub turn_clocks: crate::latency::TurnClocks,
 }
 
 /// An exclusive per-session lifecycle claim; released on drop.
@@ -668,6 +680,7 @@ impl Drop for SessionLifecycleClaim<'_> {
             .lock()
             .unwrap()
             .remove(&self.session_id);
+        self.core.lifecycle_released.notify_all();
     }
 }
 
@@ -756,7 +769,9 @@ impl BridgeCore {
         crate::team_telemetry::wake(self);
         // A warm process is no chat's yet; nothing else would stop it.
         self.chat_prewarm.shutdown(self);
+        self.auto_runs.cancel_all();
         self.bench.retire();
+        self.devices.close_all();
     }
 
     pub fn is_retired(&self) -> bool {
@@ -847,6 +862,34 @@ impl BridgeCore {
             core: self,
             session_id: session_id.to_owned(),
         })
+    }
+
+    /// [`Self::claim_session_lifecycle`] for an operation the person asked
+    /// for: it waits for a start that only their typing caused
+    /// (`crate::chat_warmup`) instead of failing on it. Hold no database lock.
+    pub(crate) fn claim_session_lifecycle_after_warmup(
+        &self,
+        session_id: &str,
+        operation: &'static str,
+    ) -> Result<SessionLifecycleClaim<'_>, BridgeError> {
+        self.wait_for_warmup(session_id);
+        self.claim_session_lifecycle(session_id, operation)
+    }
+
+    /// Wait for a start that typing caused to finish. False when none ran.
+    pub(crate) fn wait_for_warmup(&self, session_id: &str) -> bool {
+        let warming = |claims: &mut HashMap<String, &'static str>| {
+            claims.get(session_id) == Some(&crate::chat_warmup::OPERATION)
+        };
+        let mut claims = self.lifecycle_claims.lock().unwrap_or_else(PoisonError::into_inner);
+        if !warming(&mut *claims) {
+            return false;
+        }
+        let _released = self
+            .lifecycle_released
+            .wait_timeout_while(claims, crate::chat_warmup::LONGEST_WAIT, warming)
+            .unwrap_or_else(PoisonError::into_inner);
+        true
     }
 
     pub(crate) fn workspace_operation(&self, workspace_id: &str) -> Arc<Mutex<()>> {
@@ -948,6 +991,7 @@ impl BridgeCore {
             user_stop_requested: Mutex::new(std::collections::HashSet::new()),
             background_stops: Mutex::new(std::collections::HashSet::new()),
             steer_requested: Mutex::new(std::collections::HashSet::new()),
+            unaccepted_rule_reminders: Mutex::new(std::collections::HashMap::new()),
             events: EventBus::new(),
             notes: Arc::new(crate::notes::service::NotesService::open(scratch, Arc::new(|_: &str| false)).unwrap()),
             realtime: Default::default(),
@@ -958,6 +1002,8 @@ impl BridgeCore {
             auto_runs: Default::default(),
             sleep_guard: Default::default(),
             lifecycle_claims: Mutex::new(HashMap::new()),
+            lifecycle_released: std::sync::Condvar::new(),
+            unused_starts: Default::default(),
             applied_tools: Mutex::new(HashMap::new()),
             workspace_operations: Mutex::new(HashMap::new()),
             external_import_discoveries: Mutex::new(HashMap::new()),
@@ -972,7 +1018,9 @@ impl BridgeCore {
             early_compaction: crate::early_compaction::Tracker::default(),
             reviews: crate::reviews::ReviewRuntime::default(),
             bench: crate::bench::BenchRuntime::default(),
+            devices: Arc::new(crate::devices::service::Devices::new(scratch)),
             chat_prewarm: crate::chat_prewarm::ChatPrewarm::default(),
+            turn_clocks: crate::latency::TurnClocks::default(),
         }
     }
 
@@ -998,6 +1046,7 @@ impl BridgeCore {
         // `DatabaseDamaged` so the host can offer recovery; every other
         // failure is unchanged.
         let connection = store::open(&db_path).map_err(crate::database_recovery::mark_damage)?;
+        crate::folder_trust::remember(crate::app_preferences::read(&connection)?.values.folder_trust.as_ref());
         let telemetry_connection = store::open_telemetry(&telemetry_db_path)?;
         session_supervisor::SessionSupervisor::recover_tracked_adapter_processes(&connection)?;
         // Children beyond the per-session claims — discovery and control
@@ -1008,7 +1057,7 @@ impl BridgeCore {
         let ledger_root = config.data_dir.join("process-ledger");
         crate::process_ledger::register_ledger_root(&ledger_root);
         crate::claude_adapter::register_node_compile_cache_root(
-            config.data_dir.join("node-compile-cache"),
+            config.data_dir.join(crate::claude_adapter::SIDECAR_CACHE_DIR),
         );
         // Agents build inside their checkouts, which is what makes a worktree
         // cost gigabytes rather than megabytes. One cache per repository, kept
@@ -1023,6 +1072,7 @@ impl BridgeCore {
         // An app pane lives only as long as the window that drew it; none
         // survives a restart, and nor does a write waiting in one.
         crate::apps::open::remove_surfaces(&connection, None)?;
+        crate::apps::artifact_open::remove_opens(&connection)?;
         session_supervisor::SessionSupervisor::reconcile_workspace_statuses(&connection)?;
         // An Auto run still `running` belonged to a process that is gone. A
         // fresh boot drives no adapter and no sandbox run yet, so none is live.
@@ -1063,6 +1113,12 @@ impl BridgeCore {
                 &config.data_dir,
                 Some(Arc::new(move || events.publish(CoreEvent::AdaptersChanged))),
             );
+        }
+        // Read every harness's version now, off this thread, so the answers
+        // are cached by the time a client first asks for health.
+        {
+            let registry = adapter_registry.clone();
+            std::thread::spawn(move || registry.descriptors());
         }
         let credential_broker = Arc::new(credential_broker::CredentialBroker::new()?);
         // Names and sites only; values stay in the Keychain until a call.
@@ -1185,6 +1241,7 @@ impl BridgeCore {
             user_stop_requested: Mutex::new(std::collections::HashSet::new()),
             background_stops: Mutex::new(std::collections::HashSet::new()),
             steer_requested: Mutex::new(std::collections::HashSet::new()),
+            unaccepted_rule_reminders: Mutex::new(std::collections::HashMap::new()),
             events,
             notes,
             realtime,
@@ -1195,6 +1252,8 @@ impl BridgeCore {
             auto_runs: Default::default(),
             sleep_guard: Default::default(),
             lifecycle_claims: Mutex::new(HashMap::new()),
+            lifecycle_released: std::sync::Condvar::new(),
+            unused_starts: Default::default(),
             applied_tools: Mutex::new(HashMap::new()),
             workspace_operations: Mutex::new(HashMap::new()),
             external_import_discoveries: Mutex::new(HashMap::new()),
@@ -1209,7 +1268,9 @@ impl BridgeCore {
             early_compaction,
             reviews: crate::reviews::ReviewRuntime::default(),
             bench: crate::bench::BenchRuntime::default(),
+            devices: Arc::new(crate::devices::service::Devices::new(&config.data_dir)),
             chat_prewarm: crate::chat_prewarm::ChatPrewarm::default(),
+            turn_clocks: crate::latency::TurnClocks::default(),
         })
     }
 }

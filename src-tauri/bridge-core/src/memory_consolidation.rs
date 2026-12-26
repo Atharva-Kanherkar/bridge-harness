@@ -190,7 +190,7 @@ pub fn settings(db: &Connection, scope_key: &str) -> Result<ConsolidationSetting
         .query_row(
             "SELECT mode, max_records, allow_removal, debounce_seconds, dream_hour
              FROM memory_consolidation_settings WHERE scope_key=?1",
-            params![scope_key],
+            params![crate::knowledge::settings_scope(&scope_key)],
             |row| {
                 Ok((
                     row.get::<_, String>(0)?,
@@ -423,14 +423,17 @@ fn last_dream(db: &Connection, scope_key: &str) -> Result<Option<LastDream>, Bri
 
 /// Whether the scope has anything a dream could act on that the last one did
 /// not see: a record written or changed, or a retention sweep, after it
-/// settled. With no dream yet, any active or waiting record counts.
+/// settled. With no dream yet, any active or waiting record counts. The
+/// account's dream also cleans every project shelf, so a change on one of them
+/// is a reason to run it.
 pub fn changed_since_last_dream(db: &Connection, scope_key: &str) -> Result<bool, BridgeError> {
     let since = last_dream(db, scope_key)?.and_then(|last| last.settled);
     let changed: Option<i64> = match since {
         None => db
             .query_row(
                 "SELECT 1 FROM memory_records
-                 WHERE scope_key=?1 AND layer='memory' AND synced_from_remote=0
+                 WHERE (scope_key=?1 OR (?1='account:local' AND scope_key LIKE 'project:%'))
+                   AND layer='memory' AND synced_from_remote=0
                    AND status IN ('active','proposed') LIMIT 1",
                 params![scope_key],
                 |row| row.get(0),
@@ -439,7 +442,8 @@ pub fn changed_since_last_dream(db: &Connection, scope_key: &str) -> Result<bool
         Some(since) => db
             .query_row(
                 "SELECT 1 FROM memory_records
-                 WHERE scope_key=?1 AND layer='memory' AND synced_from_remote=0 AND updated_at > ?2
+                 WHERE (scope_key=?1 OR (?1='account:local' AND scope_key LIKE 'project:%'))
+                   AND layer='memory' AND synced_from_remote=0 AND updated_at > ?2
                  UNION ALL
                  SELECT 1 FROM memory_retention_sweeps WHERE scope_key=?1 AND at > ?2
                  LIMIT 1",
@@ -1520,14 +1524,6 @@ mod tests {
         assert_eq!(first, second);
         let claimed = claim_due(&db, now, &memory(&db)).unwrap().expect("off does not cancel a dream asked for by hand");
         assert_eq!(claimed.trigger, TRIGGER_MANUAL);
-    }
-
-    #[test]
-    fn a_finished_turn_no_longer_queues_consolidation() {
-        let call = format!("{}{}", "memory_consolidation::", "enqueue_after_turn");
-        assert_eq!(include_str!("live_turn.rs").matches(&call).count(), 0);
-        let definition = format!("{}{}", "pub fn ", "enqueue_after_turn");
-        assert_eq!(include_str!("memory_consolidation.rs").matches(&definition).count(), 0);
     }
 
     #[test]

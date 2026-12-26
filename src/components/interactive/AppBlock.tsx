@@ -1,0 +1,174 @@
+/**
+ * A personal-app block (A9): the app's view in the interactive block frame,
+ * under a header that says what it is, what it can reach and where its data
+ * comes from. Three surfaces use it: the author's page in Bridge (their own
+ * locked app, live), a shared page read in Bridge (the published app, live
+ * only through the reader's own approved connection) and the web viewer (the
+ * published app on the author's kept reads, if they chose to keep any).
+ *
+ * Every write waits for the reader: the call that would send it comes back
+ * as an offer, the sheet shows its exact JSON, and only Send runs it.
+ */
+
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { AppWindow } from "lucide-react";
+import type { CallToolResult } from "@modelcontextprotocol/client";
+import type { PersonalAppCallResult } from "../../protocol/generated/protocol";
+import { ConnectorApprovalSheet } from "../ConnectorApprovalSheet";
+import { useLatest } from "../../useLatest";
+import { connectionPhrase } from "../personalAppShared";
+import { CONNECTORS_BRIDGE_ONLY, type AppHooks } from "./appHost";
+import { InteractiveBlock, type BlockFrame, type SharedConsent } from "./InteractiveBlock";
+import type { BlockStorage } from "./rpc";
+
+/** What the header says about the app. */
+export interface AppBlockInfo {
+  name: string;
+  intent: string;
+  server: string;
+  reads: readonly string[];
+  writes: readonly string[];
+}
+
+/** Sends one call; a write first answers `approvalRequired`. */
+export type LiveSend = (tool: string, args: Record<string, unknown>, approvalToken?: string) => Promise<PersonalAppCallResult>;
+
+export const WRITE_WAITING = "Another action is waiting for approval";
+export const WRITE_DECLINED = "The person declined this action";
+export const CLOSED_BEFORE_SENT = "The block was closed before the action was sent";
+
+type Offer = Extract<PersonalAppCallResult, { kind: "approvalRequired" }> & { args: Record<string, unknown> };
+type Waiting = { offer: Offer; resolve: (result: CallToolResult) => void; reject: (error: Error) => void; sending: boolean };
+
+function toolResult(value: unknown): CallToolResult {
+  if (!value || typeof value !== "object" || !Array.isArray((value as { content?: unknown }).content)) throw new Error("Invalid MCP result"); // raw-error: the view's own call error
+  return value as CallToolResult;
+}
+
+const asError = (reason: unknown) => (reason instanceof Error ? reason : new Error(String(reason))); // raw-error: goes back to the block's view as its call's error, never shown by Bridge
+
+/** The view's `tools/call` over `send`, holding one write at a time for the reader. */
+export function useLiveTools(send: LiveSend | null) {
+  const [offer, setOffer] = useState<Offer | null>(null);
+  const [busy, setBusy] = useState(false);
+  const waiting = useRef<Waiting | null>(null);
+  useEffect(
+    () => () => {
+      const held = waiting.current;
+      waiting.current = null;
+      held?.reject(new Error(CLOSED_BEFORE_SENT));
+    },
+    [],
+  );
+  const callTool = useCallback(
+    async (tool: string, args: Record<string, unknown>): Promise<CallToolResult> => {
+      if (!send) throw new Error(CONNECTORS_BRIDGE_ONLY); // raw-error: the view's own call error, a fixed code
+      if (waiting.current) throw new Error(WRITE_WAITING);
+      const answer = await send(tool, args);
+      if (answer.kind === "result") return toolResult(answer.result);
+      if (waiting.current) throw new Error(WRITE_WAITING);
+      return new Promise<CallToolResult>((resolve, reject) => {
+        const next: Offer = { ...answer, args };
+        waiting.current = { offer: next, resolve, reject, sending: false };
+        setOffer(next);
+      });
+    },
+    [send],
+  );
+  const settle = () => {
+    waiting.current = null;
+    setOffer(null);
+  };
+  const approve = async () => {
+    const held = waiting.current;
+    if (!held || held.sending || !send) return;
+    held.sending = true;
+    setBusy(true);
+    try {
+      const answer = await send(held.offer.tool, held.offer.args, held.offer.token);
+      if (answer.kind !== "result") throw new Error("The action needs approving again");
+      held.resolve(toolResult(answer.result));
+    } catch (reason) {
+      held.reject(asError(reason));
+    } finally {
+      setBusy(false);
+      if (waiting.current === held) settle();
+    }
+  };
+  const deny = () => {
+    const held = waiting.current;
+    if (!held || held.sending) return;
+    settle();
+    held.reject(new Error(WRITE_DECLINED));
+  };
+  const review = offer && (
+    <ConnectorApprovalSheet
+      modal
+      busy={busy}
+      onApprove={() => void approve()}
+      onDeny={deny}
+      effect={`${offer.tool} on ${connectionPhrase(offer)}. Send makes this real request. Nothing is sent until you send it.`}
+      detail={offer.argumentsJson}
+    />
+  );
+  return { callTool, review };
+}
+
+const counted = (count: number, word: string) => `${count} ${count === 1 ? word : `${word}s`}`;
+
+/** "Dec 18, 2026, 3:04 PM", in the reader's own locale and zone. */
+export function asOf(at: string): string {
+  const date = new Date(at);
+  if (Number.isNaN(date.getTime())) return at;
+  return date.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+}
+
+interface Props {
+  info: AppBlockInfo;
+  view: string;
+  blockId: string;
+  frame: BlockFrame;
+  storage: BlockStorage;
+  consent: SharedConsent | null;
+  theme: "light" | "dark";
+  callTool: AppHooks["callTool"];
+  /** The tool input the view gets: none, as in the app's own pane, on every surface, so the author's kept reads match what readers' views ask for. */
+  input?: Record<string, unknown>;
+  /** When the data shown is the author's kept reads, their time. */
+  snapshotAt?: string | null;
+  /** A line under the header: why data is or is not live. */
+  status?: React.ReactNode;
+  /** Controls beside the header, such as the author's snapshot choice. */
+  actions?: React.ReactNode;
+  /** The write sheet, when the data is live. */
+  review?: React.ReactNode;
+  /** From outside the reader's organization: the view opens paused (A15). */
+  outside?: boolean;
+}
+
+export function AppBlockView({ info, view, blockId, frame, storage, consent, theme, callTool, input, snapshotAt, status, actions, review, outside }: Props) {
+  const latest = useLatest(callTool);
+  // The frame keeps one host for the view; calls always reach the newest caller.
+  const app = useMemo<AppHooks>(() => ({ view, input: input ?? {}, callTool: (tool, args) => latest.current(tool, args) }), [view, input, latest]);
+  return (
+    <div className="my-3 overflow-hidden rounded-md border border-border" data-app-block={blockId}>
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 border-b border-border px-3 py-2">
+        <AppWindow aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
+        <span className="min-w-0 truncate text-ui font-medium text-foreground">{info.name}</span>
+        <span className="min-w-0 truncate text-meta text-muted-foreground">
+          {info.server} · {counted(info.reads.length, "read")}, {counted(info.writes.length, "write")}
+        </span>
+        <span className="flex-1" />
+        {snapshotAt && (
+          <span className="rounded-full border border-border px-2 py-0.5 text-meta text-muted-foreground" data-app-snapshot-at={snapshotAt}>
+            As of {asOf(snapshotAt)}
+          </span>
+        )}
+        {actions}
+      </div>
+      {status && <div className="border-b border-border px-3 py-2 text-meta text-muted-foreground">{status}</div>}
+      <InteractiveBlock html={view} blockId={blockId} frame={frame} storage={storage} consent={consent} theme={theme} app={app} outside={outside} className="my-0" />
+      {review}
+    </div>
+  );
+}

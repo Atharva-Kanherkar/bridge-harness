@@ -1,7 +1,9 @@
+import { runInDurableObject } from "cloudflare:test";
 import { env, exports } from "cloudflare:workers";
 import { exportJWK, generateKeyPair, SignJWT, type JWK } from "jose";
 import { vi } from "vitest";
 import { resetAuthCache } from "../src/auth";
+import type { OrgTelemetry } from "../src/org-telemetry";
 import type { Change } from "../src/validate";
 
 export const CLIENT_ID = "client_test_primary";
@@ -103,6 +105,8 @@ export interface CallOptions {
   token?: string | null;
   device?: string | null;
   body?: unknown;
+  /** Sent as they are, instead of a body in JSON. */
+  bytes?: Uint8Array<ArrayBuffer>;
   headers?: Record<string, string>;
 }
 
@@ -110,7 +114,7 @@ export async function call(path: string, options: CallOptions = {}): Promise<Res
   const headers = new Headers(options.headers);
   if (options.token) headers.set("authorization", `Bearer ${options.token}`);
   if (options.device) headers.set("x-bridge-device", options.device);
-  let body: string | undefined;
+  let body: string | Uint8Array<ArrayBuffer> | undefined = options.bytes;
   if (options.body !== undefined) {
     headers.set("content-type", "application/json");
     body = JSON.stringify(options.body);
@@ -232,4 +236,26 @@ export function recordPurges(): { tags: string[][]; stop: () => void } {
     },
   };
   return { tags, stop: () => delete target.PAGES_PURGE };
+}
+
+/**
+ * Makes a telemetry store's `method` throw what Cloudflare throws when the
+ * object's queue is too long, after `passing` calls that run, until the
+ * returned function puts it back. RPC finds methods on the class, so the
+ * prototype is what changes.
+ */
+export async function overloadStore(stub: DurableObjectStub<OrgTelemetry>, method: "ingest" | "ingestMany" | "roster", passing = 0): Promise<() => void> {
+  let prototype: OrgTelemetry | null = null;
+  await runInDurableObject(stub, (instance: OrgTelemetry) => {
+    prototype = Object.getPrototypeOf(instance) as OrgTelemetry;
+  });
+  if (prototype === null) throw new Error("no telemetry store");
+  const original = Reflect.get(prototype, method) as (...args: unknown[]) => unknown;
+  let calls = 0;
+  const spy = vi.spyOn(prototype as OrgTelemetry, method).mockImplementation(function (this: OrgTelemetry, ...args: unknown[]) {
+    calls += 1;
+    if (calls <= passing) return Reflect.apply(original, this, args) as never;
+    throw new Error("Durable Object is overloaded. Requests queued for too long.");
+  });
+  return () => spy.mockRestore();
 }

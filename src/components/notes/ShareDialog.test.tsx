@@ -5,7 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { bridgeApi } from "../../api";
 import { mockAskForAccess, mockPatchArtifact, mockPublishArtifact, mockShareArtifact, resetArtifactsMock } from "../../artifactsMock";
 import type { Artifact } from "../../types";
-import { audienceSentence, ShareDialog } from "./ShareDialog";
+import { audienceSentence, embedCode, ShareDialog } from "./ShareDialog";
 
 let host: HTMLDivElement;
 let root: Root;
@@ -259,4 +259,62 @@ it("shows the space's own members as read-only access, and shares the latest ver
   expect(switchOn("Always share the latest version")).toBe(false);
   await click("Always share the latest version");
   expect(switchOn("Always share the latest version")).toBe(true);
+});
+
+it("offers the embed code only while the public link is on, and copies the iframe", async () => {
+  const writeText = vi.fn(async (_text: string) => {});
+  Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+  const artifact = published();
+  await open(artifact);
+  expect(control("Copy embed code")).toBeUndefined();
+  await click("Anyone with the link can view");
+  await click("Copy embed code");
+  const snippet = writeText.mock.lastCall?.[0];
+  expect(snippet).toMatch(/^<iframe src="https:\/\/pages\.bridge\.test\/p\/pub_[^"]+\/embed" title="Launch plan" width="100%" height="600" style="border:0" referrerpolicy="no-referrer" loading="lazy"><\/iframe>$/);
+  expect(document.body.querySelector('[role="status"]')?.textContent).toBe("Embed code copied.");
+  await click("Anyone with the link can view");
+  expect(control("Copy embed code")).toBeUndefined();
+});
+
+it("gives the public link its card image when it turns on, and a failed upload stays quiet", async () => {
+  vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({ fillRect() {}, fillText() {}, measureText: (text: string) => ({ width: text.length * 10 }) } as never);
+  vi.spyOn(HTMLCanvasElement.prototype, "toDataURL").mockReturnValue("data:image/png;base64,iVBORw0KGgo=");
+  vi.spyOn(console, "warn").mockImplementation(() => {});
+  const put = vi.spyOn(bridgeApi, "putArtifactOgImage").mockRejectedValue(new Error("Bridge Cloud is unreachable."));
+  vi.spyOn(bridgeApi, "readNotePage").mockResolvedValue({ markdown: "Ship it." } as never);
+  const artifact = published();
+  await open(artifact);
+  await click("Anyone with the link can view");
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+  expect(put).toHaveBeenCalledWith(artifact.id, "iVBORw0KGgo=");
+  expect(document.body.querySelector('[role="alert"]')).toBeNull();
+  expect(control("Copy embed code")).toBeDefined();
+});
+
+it("builds no embed code while the link is paused, and escapes the title", () => {
+  const artifact = published();
+  const on = { ...artifact, publicLinkRole: "viewer" as const, title: `"><script>x</script>`, links: { ...artifact.links, publicUrl: "https://p.test/p/pub_a", embedUrl: "https://p.test/p/pub_a/embed" } };
+  expect(embedCode(on)).toContain('title="&quot;&gt;&lt;script&gt;x&lt;/script&gt;"');
+  expect(embedCode({ ...on, publicLinkSuspended: true })).toBeNull();
+  expect(embedCode({ ...on, publicLinkRole: null })).toBeNull();
+  expect(embedCode({ ...on, links: { ...on.links, embedUrl: null } })).toBeNull();
+});
+
+it("asks once before the public link goes on, when there is something to be sure of", async () => {
+  const share = vi.spyOn(bridgeApi, "shareArtifact");
+  act(() => root.render(<ShareDialog artifact={published()} publicQuestion="Did you make this?" onClose={() => {}} onChanged={() => {}} />));
+  await settle();
+  await click("Anyone with the link can view");
+  expect(document.body.querySelector('[role="alertdialog"]')?.textContent).toContain("Did you make this?");
+  expect([share.mock.calls.length, switchOn("Anyone with the link can view")]).toEqual([0, false]);
+  const cancels = [...document.body.querySelectorAll<HTMLElement>('[role="alertdialog"] button')];
+  await act(async () => cancels[0].click());
+  expect([share.mock.calls.length, document.body.querySelector('[role="alertdialog"]')]).toEqual([0, null]);
+  await click("Anyone with the link can view");
+  await click("Yes, turn it on");
+  expect(share.mock.calls).toEqual([[expect.objectContaining({ publicLink: "viewer" })]]);
+  expect([switchOn("Anyone with the link can view"), document.body.querySelector('[role="alertdialog"]')]).toEqual([true, null]);
+  // Off needs no question.
+  await click("Anyone with the link can view");
+  expect(share).toHaveBeenLastCalledWith(expect.objectContaining({ publicLink: "off" }));
 });

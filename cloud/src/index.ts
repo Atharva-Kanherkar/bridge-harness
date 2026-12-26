@@ -1,14 +1,18 @@
+import { runArtifactGc } from "./gc";
 import { parseAllowlist, verifyCaller } from "./auth";
 import { CONSOLE_ROUTE, corsOrigin, isConsoleRequest, preflight, serveConsole, withCors } from "./console";
-import { getDevice, sessionRevoked, touchDevice } from "./directory";
+import { agentStampOf, getDevice, sessionRevoked, touchDevice } from "./directory";
 import type { Env } from "./env";
-import { errorResponse, HttpError, notFound, unauthorized } from "./http";
+import { errorResponse, HttpError, notFound, OVERLOADED_RETRY_S, overloaded, unauthorized } from "./http";
 import { logRequest } from "./log";
 import { isPageToken, requirePageTokenLive, scopeFor, verifyPageToken } from "./page-tokens";
 import { ROUTES, type Context, type PublicRoute, type Route } from "./routes";
 import { wakeTelemetryStores } from "./telemetry-cron";
 import { parseDeviceHeader } from "./validate";
 import { workosApiBase } from "./workos-base";
+import { rateLimit } from "./rate-limit";
+import { countThemes } from "./theme-lists";
+import { sweepThemePictures } from "./theme-pictures";
 
 export { CompanionHub } from "./companion-hub";
 export { OrgTelemetry } from "./org-telemetry";
@@ -28,9 +32,18 @@ function match(method: string, pathname: string): Match {
     const found = route.pattern.exec(pathname);
     if (!found) continue;
     if (route.method === method) return { route, params: found.slice(1) };
+    if ("hidden" in route && route.hidden) continue;
     allow.push(route.method);
   }
   return allow.length > 0 ? { allow } : null;
+}
+
+/** The route's edge rate limit, after the caller is known (A12). */
+async function limitRoute(route: Route, ctx: Context): Promise<void> {
+  if (!route.limit) return;
+  // Route-table limits key only on the caller; a limit on a resource the
+  // caller names runs in its handler, after access is checked.
+  await rateLimit(ctx.env[route.limit.name], route.limit.name, `person:${ctx.caller.personId}`);
 }
 
 /**
@@ -53,7 +66,9 @@ async function handle(request: Request, env: Env, route: Route | PublicRoute, pa
     if (!token) throw unauthorized();
     await requirePageTokenLive(env, token, params[0] ?? "", scopeFor(route.name));
     const caller = { personId: token.minted_by, sessionId: `ptok:${token.jti}`, clientId: "page_tok" };
-    const ctx: Context = { request, env, url: new URL(request.url), params, caller, deviceId: token.jti, device: null, now, pageToken: token };
+    const agent = agentStampOf(request);
+    const ctx: Context = { request, env, url: new URL(request.url), params, caller, deviceId: token.jti, device: null, now, pageToken: token, agent };
+    await limitRoute(route, ctx);
     return route.handle(ctx);
   }
   const caller = await verifyCaller(
@@ -69,6 +84,7 @@ async function handle(request: Request, env: Env, route: Route | PublicRoute, pa
   if (await sessionRevoked(env.DB, caller.sessionId)) throw deviceRevoked();
 
   const deviceId = parseDeviceHeader(request.headers.get("x-bridge-device"));
+  const agent = agentStampOf(request);
   const device = await getDevice(env.DB, deviceId);
   if (device && device.person_id !== caller.personId) throw unauthorized();
   if (device && device.revoked_at !== null) throw deviceRevoked();
@@ -77,7 +93,8 @@ async function handle(request: Request, env: Env, route: Route | PublicRoute, pa
   }
   if (device) await touchDevice(env.DB, device, caller.sessionId, now);
 
-  const ctx: Context = { request, env, url: new URL(request.url), params, caller, deviceId, device, now };
+  const ctx: Context = { request, env, url: new URL(request.url), params, caller, deviceId, device, now, agent };
+  await limitRoute(route, ctx);
   return route.handle(ctx);
 }
 
@@ -122,6 +139,9 @@ export default {
         code = error.code;
         const allow = found && "allow" in found ? { allow: found.allow.join(", ") } : undefined;
         response = errorResponse(error, allow);
+      } else if (overloaded(error)) {
+        code = "busy";
+        response = errorResponse(new HttpError(503, "busy", undefined, { "retry-after": String(OVERLOADED_RETRY_S) }));
       } else {
         code = "internal";
         errorName = error instanceof Error ? error.constructor.name : typeof error;
@@ -140,8 +160,11 @@ export default {
     return response;
   },
 
-  /** The hourly cron: wake this hour's organizations' telemetry stores (#1436). */
+  /** The hourly cron: wake this hour's organizations' telemetry stores (#1436), collect artifacts (A11), count the themes people added, and take away the pictures no theme uses. */
   async scheduled(controller, env, ctx): Promise<void> {
     ctx.waitUntil(wakeTelemetryStores(env, controller.scheduledTime));
+    ctx.waitUntil(runArtifactGc(env, controller.scheduledTime));
+    ctx.waitUntil(countThemes(env, controller.scheduledTime));
+    ctx.waitUntil(sweepThemePictures(env, controller.scheduledTime));
   },
 } satisfies ExportedHandler<Env>;

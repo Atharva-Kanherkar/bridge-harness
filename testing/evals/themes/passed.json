@@ -1,0 +1,4 @@
+{
+  "claude": { "model": "claude-sonnet-5-5", "on": "2026-12-23", "used": 39, "leftAlone": 60, "changed": 19 },
+  "codex": { "model": "gpt-6.3-astra, and gpt-6.1-terra in a project", "on": "2026-12-23", "used": 40, "leftAlone": 60, "changed": 20 }
+}

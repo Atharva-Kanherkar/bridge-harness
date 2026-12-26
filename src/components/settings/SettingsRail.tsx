@@ -15,7 +15,7 @@
 import { useEffect, useState } from "react";
 import {
   Archive, ArrowDown, ArrowLeft, ArrowUp, Bell, Box, ChevronRight, CircleUser, Code, CornerDownLeft, Cpu, Database, Download, Globe, HardDrive, KeyRound, Keyboard, MessagesSquare, Mic,
-  Newspaper, PanelTopDashed, RefreshCw, ScrollText, Search, Settings2, ShieldCheck, SlidersHorizontal, Smartphone, Sparkles, type LucideIcon,
+  Newspaper, Palette, PanelTopDashed, RefreshCw, ScrollText, Search, Settings2, ShieldCheck, SlidersHorizontal, Smartphone, Sparkles, type LucideIcon,
 } from "lucide-react";
 import { APP_GLYPHS } from "../../apps/registry";
 import { ALL_PAGES, PAGES, RAIL_GROUPS, type PageId, type RailGroupId } from "./sections";
@@ -36,6 +36,7 @@ const resultId = (index: number) => `settings-search-result-${index}`;
 const PAGE_ICONS: Record<PageId, LucideIcon> = {
   account: CircleUser,
   general: SlidersHorizontal,
+  themes: Palette,
   notifications: Bell,
   voice: Mic,
   composer: Keyboard,
@@ -129,7 +130,7 @@ export function SettingsRail({ section, query, rows, onQueryChange, onSelect, on
   return <nav aria-label="Settings" className="u-vibrancy-sidebar flex w-full shrink-0 flex-col border-b border-foreground/10 bg-sidebar md:h-full md:w-[230px] md:border-r md:border-b-0">
     {/* The inset plus the button's margin lands on the search field's edge when
         the traffic lights are away, and just past them when they are not. */}
-    <div data-tauri-drag-region="deep" className="flex h-14 shrink-0 items-center u-traffic-inset pl-22 pr-2">
+    <div data-tauri-drag-region="deep" className="flex h-14 shrink-0 items-center u-traffic-inset pl-22 pr-2 traffic:h-13">
       {onExit && <Button variant="ghost" className="ml-2" onClick={onExit}><ArrowLeft aria-hidden="true" />Back to app</Button>}
     </div>
     <div className="flex shrink-0 items-center gap-2 px-4 pb-3">

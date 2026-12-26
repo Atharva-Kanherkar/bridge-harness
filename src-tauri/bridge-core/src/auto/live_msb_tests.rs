@@ -43,6 +43,10 @@ fn read_env(key: &str) -> Option<String> {
     }
 }
 
+pub(super) fn live_provider() -> MicrosandboxProvider {
+    MicrosandboxProvider::from_env(read_env, "autolive")
+}
+
 fn run_live_script(
     provider: Arc<MicrosandboxProvider>,
     dir: &Path,
@@ -68,6 +72,8 @@ fn run_live_script(
         })
     });
     execute_auto_run(ExecuteAutoRunParams {
+        closed: None,
+        on_stage: None,
         registry: Arc::new(AutoRunRegistry::new()),
         provider,
         executor: &executor,
@@ -342,7 +348,6 @@ mod harness_e2e {
             slug: &RepoSlug,
             _token: &str,
             number: u64,
-            _title: &str,
             _body: &str,
         ) -> Result<PullRef, DeliveryError> {
             Ok(PullRef {
@@ -693,6 +698,8 @@ mod harness_e2e {
 
         let started = std::time::Instant::now();
         let outcome = execute_auto_run(ExecuteAutoRunParams {
+            closed: None,
+            on_stage: None,
             registry: Arc::new(AutoRunRegistry::new()),
             provider: provider.clone(),
             executor,
@@ -853,6 +860,8 @@ mod harness_e2e {
         let executor = DirectExecutor::new();
 
         let outcome = execute_auto_run(ExecuteAutoRunParams {
+            closed: None,
+            on_stage: None,
             registry,
             provider: provider.clone(),
             executor: &executor,
@@ -949,6 +958,8 @@ mod harness_e2e {
             })
         });
         execute_auto_run(ExecuteAutoRunParams {
+            closed: None,
+            on_stage: None,
             registry: Arc::new(AutoRunRegistry::new()),
             provider,
             executor: &exec,
@@ -1015,6 +1026,10 @@ mod harness_e2e {
         assert!(run1.record.snapshot_digest.is_none(), "msb must not store fake snapshot_digest");
         let files_run1 = run_git(&run1.repo_path, &["show", "--stat", "--name-only", run1.record.head_sha.as_deref().unwrap()]);
         assert!(files_run1.contains("one.txt") && !files_run1.contains(".bridge/"), "unexpected run1 files: {files_run1}");
+
+        let on_this_mac = run_git(&run1.repo_path, &["var", "GIT_AUTHOR_IDENT"]);
+        let author = run_git(&run1.repo_path, &["log", "-1", "--format=%an <%ae>", run1.record.head_sha.as_deref().unwrap()]);
+        assert!(on_this_mac.starts_with(author.trim()), "the commit is by {author}");
 
         let run2 = run_probe_step(
             provider.clone(), &ws_root, &data_dir, &spec, "live-resume", "live-resume-2", Some("Add two.txt"), Some(&run1.record),

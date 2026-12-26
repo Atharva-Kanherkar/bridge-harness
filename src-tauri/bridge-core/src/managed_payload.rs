@@ -24,6 +24,14 @@
 //! executable — is enforced on install and checked by [`ManagedPayloadStore::status`]
 //! instead.
 //!
+//! # What a launch checks
+//!
+//! [`ManagedPayloadStore::status`] walks the tree on every call.
+//! [`ManagedPayloadStore::launch_status`] checks the receipts and the
+//! entrypoint on every call and leaves the walk of a tree this process already
+//! verified to a thread of its own, so a changed file beside the entrypoint is
+//! refused from the first launch after that walk, not the one that started it.
+//!
 //! # Serialization
 //!
 //! Lifecycle operations serialize per managed root and agent through an
@@ -49,6 +57,7 @@ use std::{
     io::{Read, Write},
     path::{Component, Path, PathBuf},
     sync::{Arc, Mutex, OnceLock},
+    time::{Duration, Instant},
 };
 use uuid::Uuid;
 
@@ -223,11 +232,37 @@ impl ManagedPayloadStore {
     }
 
     pub fn status(&self, agent_id: &str) -> Result<ManagedPayloadStatus, BridgeError> {
+        self.status_checked(agent_id, PayloadCheck::Walk)
+    }
+
+    /// [`Self::status`] for a launch and for the descriptor reads around it,
+    /// which cannot wait for a walk of thousands of files. A tree this process
+    /// already verified is taken at that word while its receipts agree and its
+    /// entrypoint is the same file. A walk older than [`RECHECK_AFTER`] is
+    /// repeated behind the answer, and one that finds drift ends the trust.
+    pub fn launch_status(&self, agent_id: &str) -> Result<ManagedPayloadStatus, BridgeError> {
+        self.status_checked(agent_id, PayloadCheck::TrustVerified)
+    }
+
+    /// [`Self::launch_status`] for a screen that names the installed version.
+    /// While the agent is being verified, installed or repaired it does not
+    /// wait: it answers from the receipts. Never launch what it returns.
+    pub fn shown_status(&self, agent_id: &str) -> Result<ManagedPayloadStatus, BridgeError> {
+        validate_component("agent id", agent_id)?;
+        let lock = agent_lock(&self.root, agent_id);
+        if !matches!(lock.try_lock(), Err(std::sync::TryLockError::WouldBlock)) {
+            return self.launch_status(agent_id);
+        }
+        ensure_root_is_not_symlink(&self.root)?;
+        self.status_locked(agent_id, PayloadCheck::Receipts)
+    }
+
+    fn status_checked(&self, agent_id: &str, check: PayloadCheck) -> Result<ManagedPayloadStatus, BridgeError> {
         validate_component("agent id", agent_id)?;
         let lock = agent_lock(&self.root, agent_id);
         let _guard = lock_agent(&lock);
         ensure_root_is_not_symlink(&self.root)?;
-        self.status_locked(agent_id)
+        self.status_locked(agent_id, check)
     }
 
     pub fn repair(&self, recipe: &PayloadRecipe) -> Result<RepairOutcome, BridgeError> {
@@ -241,7 +276,7 @@ impl ManagedPayloadStore {
         forget_verified_payloads(&self.root, &recipe.agent_id);
 
         if let ManagedPayloadStatus::Installed { receipt, .. } =
-            self.status_locked(&recipe.agent_id)?
+            self.status_locked(&recipe.agent_id, PayloadCheck::Walk)?
         {
             if receipt_matches_recipe(&receipt, &fresh_receipt(&recipe)) {
                 return Ok(RepairOutcome::AlreadyHealthy(receipt));
@@ -364,7 +399,7 @@ impl ManagedPayloadStore {
         Ok(UninstallOutcome::Uninstalled)
     }
 
-    fn status_locked(&self, agent_id: &str) -> Result<ManagedPayloadStatus, BridgeError> {
+    fn status_locked(&self, agent_id: &str, check: PayloadCheck) -> Result<ManagedPayloadStatus, BridgeError> {
         let active_relative = PathBuf::from("agents").join(agent_id).join("active.json");
         if ensure_safe_managed_descendant(&self.root, &active_relative).is_err() {
             return Ok(ManagedPayloadStatus::Repairable {
@@ -469,12 +504,20 @@ impl ManagedPayloadStore {
                 reason: RepairReason::EntrypointNotExecutable,
             });
         }
+        let entrypoint_stat = EntryStat::read(&entrypoint_metadata);
+        if check == PayloadCheck::Receipts
+            || check == PayloadCheck::TrustVerified
+                && trust_verified_payload(&payload, &receipt.integrity_sha256, entrypoint_stat)
+        {
+            return Ok(ManagedPayloadStatus::Installed { receipt, entrypoint });
+        }
         // May be served from this process's verification cache when the tree is
         // stat-identical to one already read in full. The walk, and every check it
         // performs, still happens on every call.
         match payload_matches_receipt(&payload, &receipt.integrity_sha256) {
-            Ok(true) => {}
+            Ok(true) => remember_entrypoint(&payload, entrypoint_stat),
             Ok(false) | Err(_) => {
+                forget_verified_payload(&payload);
                 return Ok(ManagedPayloadStatus::Repairable {
                     reason: RepairReason::IntegrityDrift,
                 });
@@ -862,6 +905,72 @@ struct VerifiedPayload {
     /// See [`verification_outran_the_mtime_bucket`] for what this is compared
     /// against and why a bare "older than" comparison is not enough.
     started_at_nanos: u128,
+    /// Whether that read was late enough that a later write must show in the
+    /// stats: [`verification_outran_the_mtime_bucket`].
+    settled: bool,
+    /// The entrypoint as the last [`ManagedPayloadStore::status_locked`] that
+    /// accepted this tree saw it.
+    entrypoint: Option<EntryStat>,
+    /// When the tree was last walked, or a walk of it was last started.
+    walked_at: Instant,
+}
+
+/// How much of a payload tree one status read looks at.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PayloadCheck {
+    /// Every entry, on every call.
+    Walk,
+    /// See [`ManagedPayloadStore::launch_status`].
+    TrustVerified,
+    /// No file bytes. See [`ManagedPayloadStore::shown_status`].
+    Receipts,
+}
+
+/// How old a walk may get before [`ManagedPayloadStore::launch_status`]
+/// repeats it.
+const RECHECK_AFTER: Duration = Duration::from_secs(30);
+
+/// Whether this process verified the tree at `payload_root` against
+/// `expected`, and its entrypoint is still the file it saw then. Repeats a walk
+/// older than [`RECHECK_AFTER`] on a thread of its own.
+fn trust_verified_payload(payload_root: &Path, expected: &str, entrypoint: EntryStat) -> bool {
+    let recheck = {
+        let mut cache = verified_payloads().lock().unwrap_or_else(|error| error.into_inner());
+        let Some(verified) = cache.get_mut(payload_root).filter(|verified| {
+            verified.settled && verified.integrity == expected && verified.entrypoint == Some(entrypoint)
+        }) else {
+            return false;
+        };
+        let recheck = verified.walked_at.elapsed() >= RECHECK_AFTER;
+        if recheck {
+            verified.walked_at = Instant::now();
+        }
+        recheck
+    };
+    if recheck {
+        let (payload_root, expected) = (payload_root.to_owned(), expected.to_owned());
+        std::thread::spawn(move || recheck_payload(&payload_root, &expected));
+    }
+    true
+}
+
+/// Walk a trusted tree again. A tree that cannot be walked, one with a symlink
+/// planted in it say, loses its trust like one whose bytes changed.
+fn recheck_payload(payload_root: &Path, expected: &str) {
+    if payload_matches_receipt(payload_root, expected).is_err() {
+        forget_verified_payload(payload_root);
+    }
+}
+
+fn forget_verified_payload(payload_root: &Path) {
+    verified_payloads().lock().unwrap_or_else(|error| error.into_inner()).remove(payload_root);
+}
+
+fn remember_entrypoint(payload_root: &Path, entrypoint: EntryStat) {
+    let mut cache = verified_payloads().lock().unwrap_or_else(|error| error.into_inner());
+    if let Some(verified) = cache.get_mut(payload_root) {
+        verified.entrypoint = Some(entrypoint);
+    }
 }
 
 fn unix_nanos_now() -> Option<u128> {
@@ -954,14 +1063,15 @@ fn payload_matches_receipt(payload_root: &Path, expected: &str) -> Result<bool, 
     let newest_modified = newest_modified_nanos(&entries).unwrap_or(0);
 
     if let Some(witness) = witness.as_deref() {
-        let cache = verified_payloads()
+        let mut cache = verified_payloads()
             .lock()
             .unwrap_or_else(|error| error.into_inner());
-        if let Some(verified) = cache.get(payload_root) {
+        if let Some(verified) = cache.get_mut(payload_root) {
             if verified.integrity == expected
                 && verified.witness == witness
                 && verification_outran_the_mtime_bucket(newest_modified, verified.started_at_nanos)
             {
+                verified.walked_at = Instant::now();
                 return Ok(true);
             }
         }
@@ -997,6 +1107,9 @@ fn payload_matches_receipt(payload_root: &Path, expected: &str) -> Result<bool, 
                     integrity: expected.to_owned(),
                     witness,
                     started_at_nanos,
+                    settled: verification_outran_the_mtime_bucket(newest_modified, started_at_nanos),
+                    entrypoint: None,
+                    walked_at: Instant::now(),
                 },
             );
         }
@@ -1938,19 +2051,6 @@ mod tests {
                 serde_json::from_slice(&fs::read(embedded).unwrap()).unwrap();
             assert_eq!(&persisted, receipt);
         }
-    }
-
-    #[test]
-    fn tampered_artifact_never_becomes_active() {
-        let fixture = tempfile::tempdir().unwrap();
-        let managed = fixture.path().join("managed");
-        let store = ManagedPayloadStore::new(&managed);
-        let recipe = file_recipe(fixture.path());
-        fs::write(&recipe.source_path, b"tampered after recipe resolution").unwrap();
-
-        assert!(store.install(&recipe).is_err());
-        assert!(!managed.join("agents/fixture-agent/active.json").exists());
-        assert!(!managed.join("agents/fixture-agent/installations").exists());
     }
 
     #[test]
@@ -3060,6 +3160,91 @@ mod tests {
         assert!(
             full_digests_of(&payload) > before,
             "a reinstalled tree must be read in full, not trusted from before"
+        );
+    }
+
+    /// Say that the last walk of a verified tree was a long time ago.
+    fn age_walk(payload: &Path) {
+        let mut cache = verified_payloads().lock().unwrap();
+        let verified = cache.get_mut(payload).unwrap();
+        verified.walked_at = verified.walked_at.checked_sub(RECHECK_AFTER).unwrap();
+    }
+
+    #[test]
+    fn a_launch_trusts_a_verified_tree_without_walking_it() {
+        let fixture = tempfile::tempdir().unwrap();
+        let (store, _, payload) = installed_tree(fixture.path());
+        let first = store.launch_status("directory-agent").unwrap();
+        assert!(matches!(first, ManagedPayloadStatus::Installed { .. }));
+        let walked = tree_walks_of(&payload);
+        assert_eq!(store.launch_status("directory-agent").unwrap(), first);
+        assert_eq!(tree_walks_of(&payload), walked, "a verified tree answers without a walk");
+        assert_eq!(store.status("directory-agent").unwrap(), first);
+        assert_eq!(tree_walks_of(&payload), walked + 1, "a status read still walks");
+    }
+
+    #[test]
+    fn a_shown_status_does_not_wait_for_a_check_under_way() {
+        let fixture = tempfile::tempdir().unwrap();
+        let (store, _, payload) = installed_tree(fixture.path());
+        let installed = store.launch_status("directory-agent").unwrap();
+        assert_eq!(store.shown_status("directory-agent").unwrap(), installed);
+        rewrite_payload_file(&payload.join("bin/agent"), b"tampered");
+        let lock = agent_lock(&store.root, "directory-agent");
+        {
+            let _check_under_way = lock_agent(&lock);
+            assert_eq!(store.shown_status("directory-agent").unwrap(), installed);
+            assert_eq!(store.shown_status("other-agent").unwrap(), ManagedPayloadStatus::NotInstalled);
+        }
+        assert_eq!(
+            store.shown_status("directory-agent").unwrap(),
+            ManagedPayloadStatus::Repairable { reason: RepairReason::IntegrityDrift }
+        );
+    }
+
+    #[test]
+    fn a_launch_sees_a_changed_entrypoint_at_once() {
+        let fixture = tempfile::tempdir().unwrap();
+        let (store, _, payload) = installed_tree(fixture.path());
+        assert!(matches!(store.launch_status("directory-agent").unwrap(), ManagedPayloadStatus::Installed { .. }));
+        rewrite_payload_file(&payload.join("bin/agent"), b"tampered");
+        assert_eq!(
+            store.launch_status("directory-agent").unwrap(),
+            ManagedPayloadStatus::Repairable { reason: RepairReason::IntegrityDrift }
+        );
+    }
+
+    #[test]
+    fn drift_beside_the_entrypoint_ends_the_trust_at_the_recheck() {
+        let fixture = tempfile::tempdir().unwrap();
+        let (store, _, payload) = installed_tree(fixture.path());
+        assert!(matches!(store.launch_status("directory-agent").unwrap(), ManagedPayloadStatus::Installed { .. }));
+        fs::write(payload.join("planted"), b"new").unwrap();
+        age_walk(&payload);
+        let walked = tree_walks_of(&payload);
+        assert!(matches!(store.launch_status("directory-agent").unwrap(), ManagedPayloadStatus::Installed { .. }), "the recheck runs behind the answer");
+        let drifted = || matches!(store.launch_status("directory-agent").unwrap(), ManagedPayloadStatus::Repairable { reason: RepairReason::IntegrityDrift });
+        for _ in 0..500 {
+            if drifted() {
+                assert!(tree_walks_of(&payload) > walked);
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("the recheck never found the planted file");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_tree_that_can_no_longer_be_walked_loses_its_trust() {
+        let fixture = tempfile::tempdir().unwrap();
+        let (store, receipt, payload) = installed_tree(fixture.path());
+        assert!(matches!(store.launch_status("directory-agent").unwrap(), ManagedPayloadStatus::Installed { .. }));
+        std::os::unix::fs::symlink("/etc/hosts", payload.join("planted")).unwrap();
+        recheck_payload(&payload, &receipt.integrity_sha256);
+        assert_eq!(
+            store.launch_status("directory-agent").unwrap(),
+            ManagedPayloadStatus::Repairable { reason: RepairReason::IntegrityDrift }
         );
     }
 

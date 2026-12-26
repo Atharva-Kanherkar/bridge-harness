@@ -509,6 +509,244 @@ fn a_warm_chat_with_the_same_revision_is_reused() {
     assert_eq!(tool_selection::applied_revision(&core, &chat), 1);
 }
 
+/// A chat that ran once and whose idle process was released.
+fn released(core: &Arc<BridgeCore>, script: &Shared, harness: &str) -> String {
+    let chat = chat_on(core, harness, None);
+    start_chat(core, chat.clone()).unwrap();
+    assert!(core.adapters.lock().unwrap().remove(&chat).is_some());
+    asked(script);
+    chat
+}
+
+#[test]
+fn typing_resumes_a_stopped_agent_once_and_says_nothing_to_it() {
+    let (_dir, core, script) = live();
+    for harness in ["claude", "codex", "opencode"] {
+        let chat = released(&core, &script, harness);
+        let thread = row_of(&core, &chat).1.unwrap();
+        assert!(resume_before_send(&core, &chat).unwrap(), "{harness}");
+        assert!(!resume_before_send(&core, &chat).unwrap(), "{harness}: it already runs");
+        assert_eq!(row_of(&core, &chat), ("ready".to_owned(), Some(thread.clone())), "{harness}");
+        assert!(core.unused_starts.snapshot().contains_key(&chat), "{harness}: nothing used it yet");
+        submit_input(&core, chat.clone(), "hello".into()).unwrap();
+        assert!(core.unused_starts.snapshot().is_empty(), "{harness}: the send used it");
+        assert_eq!(verbs(&asked(&script)), [("resume", Some(thread.as_str()))], "{harness}: the send starts nothing");
+        let sent = std::mem::take(&mut script.lock().unwrap().sent);
+        assert!(sent.len() == 1 && sent[0].1.contains("hello"), "{harness}: {sent:?}");
+    }
+}
+
+#[test]
+fn typing_starts_nothing_that_a_send_must_decide() {
+    let (dir, core, script) = live();
+    let set = |sql: &str, chat: &str| assert_eq!(core.db.lock().unwrap().execute(sql, params![chat]).unwrap(), 1, "{sql}");
+    // Never launched: there is no thread to resume.
+    let first = chat_on(&core, "claude", None);
+    let working = released(&core, &script, "claude");
+    set("UPDATE sessions SET status='working' WHERE id=?1", &working);
+    let archived = released(&core, &script, "claude");
+    set("UPDATE sessions SET archived_at='now' WHERE id=?1", &archived);
+    let fork = released(&core, &script, "claude");
+    set("UPDATE session_heads SET restoration_mode='native_fork' WHERE session_id=?1", &fork);
+    let sandboxed = released(&core, &script, "claude");
+    set("INSERT INTO auto_sandbox_chats(session_id,chat_json) VALUES(?1,'{}')", &sandboxed);
+    let gone = released(&core, &script, "claude");
+    let missing = dir.path().join("gone").to_string_lossy().into_owned();
+    core.db.lock().unwrap().execute("UPDATE sessions SET cwd=?2 WHERE id=?1", params![gone, missing]).unwrap();
+    for (what, chat) in [("first launch", &first), ("working", &working), ("archived", &archived), ("fork", &fork), ("sandbox", &sandboxed), ("no folder", &gone)] {
+        assert!(!resume_before_send(&core, chat).unwrap(), "{what}");
+    }
+    assert!(asked(&script).is_empty());
+    assert!(core.unused_starts.snapshot().is_empty());
+}
+
+#[test]
+fn a_thread_that_does_not_load_waits_for_the_send() {
+    let (_dir, core, script) = live();
+    for harness in ["claude", "codex", "opencode"] {
+        let chat = released(&core, &script, harness);
+        let before = row_of(&core, &chat);
+        let thread = before.1.clone().unwrap();
+        script.lock().unwrap().resume_error = Some("the provider did not answer".into());
+        let error = resume_before_send(&core, &chat).unwrap_err().to_string();
+        assert!(error.contains("did not answer"), "{harness}: {error}");
+        assert_eq!(verbs(&asked(&script)), [("resume", Some(thread.as_str()))], "{harness}: no other thread");
+        assert_eq!(row_of(&core, &chat), before, "{harness}");
+        assert_eq!(entry_count(&core, &chat, "session.resume_failed"), 0, "{harness}");
+        assert!(core.unused_starts.snapshot().is_empty(), "{harness}");
+
+        submit_input(&core, chat.clone(), "hello".into()).unwrap();
+        assert_eq!(asked(&script).iter().map(|launch| launch.verb).collect::<Vec<_>>(), ["resume", "start"], "{harness}: the send gives the thread up");
+        assert_eq!(entry_count(&core, &chat, "session.resume_failed"), 1, "{harness}");
+    }
+}
+
+/// V8
+#[test]
+fn a_failure_before_any_message_waits_for_the_send() {
+    let (_dir, core, script) = live();
+    let chat = released(&core, &script, "claude");
+    let entries = || store::session_entries(&core.db.lock().unwrap(), &chat).unwrap().into_iter().map(|entry| entry.kind).collect::<Vec<_>>();
+    let gone = || {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while core.adapters.lock().unwrap().contains_key(&chat) {
+            assert!(std::time::Instant::now() < deadline, "the failed agent stays");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    };
+    let (row, history) = (row_of(&core, &chat), entries());
+    script.lock().unwrap().output = vec![failed_turn()];
+    assert!(resume_before_send(&core, &chat).unwrap());
+    gone();
+    assert_eq!(row_of(&core, &chat), row);
+    assert_eq!(entries(), history);
+
+    // What the agent was asked for without a message, a compaction, is a turn.
+    assert!(resume_before_send(&core, &chat).unwrap());
+    let failed = |turn: Option<&str>| crate::chat_warmup::failed_unused(&core, &chat, &Mutex::new(turn.map(str::to_owned)), &failed_turn());
+    assert!(failed(None) && !failed(Some("turn-1")));
+    assert!(core.adapters.lock().unwrap().remove(&chat).is_some());
+
+    // The same failure of an agent that a send started is the chat's.
+    script.lock().unwrap().output = vec![failed_turn()];
+    start_chat(&core, chat.clone()).unwrap();
+    wait_for_entries(&core, &chat, "error", 1);
+    assert_eq!(row_of(&core, &chat).0, "failed");
+}
+
+#[test]
+fn the_first_message_by_any_path_ends_the_short_life() {
+    let (_dir, core, script) = live();
+    let chat = released(&core, &script, "claude");
+    let unused = || core.unused_starts.snapshot().contains_key(&chat);
+    let agent_ends = || assert!(core.adapters.lock().unwrap().remove(&chat).is_some());
+    assert!(resume_before_send(&core, &chat).unwrap());
+    assert!(unused());
+    session_input::enqueue(&core.db.lock().unwrap(), &chat, "a worker is done", "a worker is done").unwrap();
+    assert!(drain_queued_input(&core, &chat));
+    assert!(!unused(), "a queued message is a use too");
+
+    core.db.lock().unwrap().execute("UPDATE sessions SET status='ready' WHERE id=?1", [&chat]).unwrap();
+    agent_ends();
+    assert!(resume_before_send(&core, &chat).unwrap());
+    agent_ends();
+    assert!(unused(), "it died before a message");
+    start_chat(&core, chat.clone()).unwrap();
+    assert!(!unused(), "the next agent is not that one");
+}
+
+/// Make `chat` the orchestrator of a workspace just far enough behind its base
+/// to be told so.
+fn orchestrates_behind_its_base(core: &BridgeCore, dir: &Path, chat: &str) {
+    let repo = dir.join("behind");
+    std::fs::create_dir(&repo).unwrap();
+    let run = |args: &[&str]| assert!(crate::git::git_command(&repo).args(args).status().unwrap().success(), "git {args:?}");
+    let commit = || run(&["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", "change"]);
+    run(&["init", "-q", "-b", "main"]);
+    commit();
+    run(&["branch", "task"]);
+    for _ in 0..crate::git::BaseBranchDivergence::WARN_BEHIND {
+        commit();
+    }
+    run(&["checkout", "-q", "task"]);
+    let (db, path) = (core.db.lock().unwrap(), repo.to_string_lossy());
+    db.execute("INSERT INTO projects(id,name,path,created_at) VALUES('p','Demo',?1,'now')", params![path]).unwrap();
+    db.execute("INSERT INTO workspaces(id,project_id,city,title,branch,path,status,created_at) VALUES('w','p','Oslo','Task','task',?1,'idle','now')", params![path]).unwrap();
+    db.execute("UPDATE sessions SET kind='orchestrator',workspace_id='w',cwd=?2 WHERE id=?1", params![chat, path]).unwrap();
+}
+
+#[test]
+fn a_start_ahead_leaves_the_notice_of_a_stale_base_to_the_message() {
+    let pause = |millis| std::thread::sleep(std::time::Duration::from_millis(millis));
+    for opened_first in [true, false] {
+        let (dir, core, script) = live();
+        let chat = released(&core, &script, "claude");
+        orchestrates_behind_its_base(&core, dir.path(), &chat);
+        let told = |what: &str| script.lock().unwrap().sent.iter().filter(|(_, text)| text.contains(what)).count();
+        if opened_first {
+            assert!(resume_before_send(&core, &chat).unwrap());
+            pause(500);
+            assert!(script.lock().unwrap().sent.is_empty(), "a chat that is only opened tells its model nothing");
+        }
+        submit_input(&core, chat.clone(), "hello".into()).unwrap();
+        for _ in 0..1_000 {
+            if told("bridge-workspace-behind-base") > 0 {
+                break;
+            }
+            pause(10);
+        }
+        assert_eq!((told("hello"), told("bridge-workspace-behind-base")), (1, 1), "opened first: {opened_first}");
+    }
+}
+
+/// The time the lists show for a chat and sort it by.
+fn place_of(core: &BridgeCore, chat: &str) -> String {
+    store::session(&core.db.lock().unwrap(), chat).unwrap().unwrap().started_at.unwrap()
+}
+
+#[test]
+fn a_chat_keeps_its_place_until_its_first_message() {
+    let (_dir, core, script) = live();
+    let chat = released(&core, &script, "claude");
+    let launched_at = || -> String { core.db.lock().unwrap().query_row("SELECT started_at FROM sessions WHERE id=?1", [&chat], |row| row.get(0)).unwrap() };
+    let release = || assert!(core.adapters.lock().unwrap().remove(&chat).is_some());
+    let send = |text: &str| {
+        submit_input(&core, chat.clone(), text.into()).unwrap();
+        core.db.lock().unwrap().execute("UPDATE sessions SET status='ready' WHERE id=?1", [&chat]).unwrap();
+        place_of(&core, &chat)
+    };
+    let before = place_of(&core, &chat);
+    for opened in ["once", "twice"] {
+        let last = launched_at();
+        assert!(resume_before_send(&core, &chat).unwrap(), "{opened}");
+        assert!(launched_at() > last, "{opened}: the process has a start of its own");
+        assert_eq!(place_of(&core, &chat), before, "{opened}");
+        release();
+    }
+    assert!(resume_before_send(&core, &chat).unwrap());
+    let used = send("hello");
+    assert!(used > before, "the first message moves the chat");
+    assert_eq!(send("again"), used, "the next one does not");
+    release();
+    assert!(resume_before_send(&core, &chat).unwrap());
+    assert_eq!(place_of(&core, &chat), used, "opened after it was used");
+    release();
+    assert!(send("a start by the send") > used);
+    assert_eq!(place_of(&core, &chat), launched_at());
+}
+
+#[test]
+fn a_send_during_a_start_by_typing_waits_for_it() {
+    let (_dir, core, script) = live();
+    let chat = released(&core, &script, "claude");
+    // The launch blocks on the script until this guard goes.
+    let held = script.lock().unwrap();
+    let typing = std::thread::spawn({
+        let (core, chat) = (core.clone(), chat.clone());
+        move || resume_before_send(&core, &chat).unwrap()
+    });
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !core.lifecycle_claims.lock().unwrap().contains_key(&chat) {
+        assert!(std::time::Instant::now() < deadline, "typing claimed nothing");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let send = std::thread::spawn({
+        let (core, chat) = (core.clone(), chat.clone());
+        move || submit_input(&core, chat, "hello".into()).map(drop)
+    });
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    assert!(!send.is_finished(), "the send did not wait");
+    drop(held);
+    assert!(typing.join().unwrap());
+    send.join().unwrap().unwrap();
+    let launched = asked(&script);
+    assert_eq!(launched.iter().map(|launch| launch.verb).collect::<Vec<_>>(), ["resume"], "one start for both");
+    assert_eq!(script.lock().unwrap().sent.len(), 1);
+    // Any other operation still refuses a second one at once.
+    let _held = core.claim_session_lifecycle(&chat, "model switch").unwrap();
+    assert!(!core.wait_for_warmup(&chat));
+}
+
 #[test]
 fn the_exit_of_a_runtime_removes_its_applied_entry() {
     let (_dir, core, script) = live();
@@ -682,6 +920,91 @@ fn a_failed_resume_without_a_selection_change_keeps_the_existing_fallback() {
         assert_eq!(entry_count(&core, chat, "session.resume_failed"), 1);
     }
     assert_eq!(change_events(&core, &same).len(), 1, "an unchanged set writes no event");
+}
+
+/// A harness that notes who asked for its descriptor, and whether the asker
+/// held the database.
+struct Described {
+    live: Live,
+    core: Arc<std::sync::OnceLock<Arc<BridgeCore>>>,
+    seen: Arc<Mutex<Vec<(&'static str, bool)>>>,
+}
+
+impl HarnessAdapter for Described {
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+    fn descriptor(&self) -> AdapterDescriptor {
+        if let Some(core) = self.core.get() {
+            self.seen.lock().unwrap().push((self.live.id, core.db.try_lock().is_err()));
+        }
+        self.live.descriptor()
+    }
+    fn start(&self, request: StartRequest<'_>) -> Result<StartedAdapter, BridgeError> {
+        self.live.start(request)
+    }
+    fn resume(&self, request: ResumeRequest<'_>) -> Result<StartedAdapter, BridgeError> {
+        self.live.resume(request)
+    }
+    fn supports_native_resume(&self) -> bool {
+        true
+    }
+    fn normalize(&self, value: &Value) -> Vec<agent::NormalizedEvent> {
+        self.live.normalize(value)
+    }
+}
+
+#[test]
+fn a_start_describes_its_own_harness_only_and_not_under_the_database_lock() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut core = BridgeCore::for_tests(dir.path());
+    let (slot, seen) = (Arc::new(std::sync::OnceLock::new()), Arc::new(Mutex::new(Vec::new())));
+    let mut registry = AdapterRegistry::empty();
+    for id in ["claude", "codex"] {
+        let live = Live { id, script: Shared::default() };
+        registry.register(Box::new(Described { live, core: slot.clone(), seen: seen.clone() })).unwrap();
+    }
+    core.adapter_registry = Arc::new(registry);
+    let core = Arc::new(core);
+    let chat = chat_on(&core, "codex", None);
+    assert!(slot.set(core.clone()).is_ok());
+    start_chat(&core, chat).unwrap();
+    let seen = std::mem::take(&mut *seen.lock().unwrap());
+    assert!(!seen.is_empty(), "the launch settings are checked against the harness");
+    assert!(seen.iter().all(|described| *described == ("codex", false)), "{seen:?}");
+}
+
+#[test]
+fn a_resumed_thread_never_reads_the_history_it_holds_and_a_failed_resume_does() {
+    let (_dir, core, script) = live();
+    let told = |chat: &str, text: &str| {
+        let db = core.db.lock().unwrap();
+        session_forest::SessionForest::new(&db)
+            .append(chat, session_forest::EntryKind::AssistantMessage, json!({"text": text}))
+            .unwrap()
+    };
+    // History that cannot be projected: its first entry names a lost parent.
+    let broken = chat_on(&core, "codex", Some("thread-0"));
+    let entry = told(&broken, "The parser is in src/parser.rs.");
+    {
+        let db = core.db.lock().unwrap();
+        db.execute_batch("PRAGMA foreign_keys=OFF").unwrap();
+        db.execute("UPDATE session_entries SET parent_entry_id='lost' WHERE id=?1", [&entry.id]).unwrap();
+    }
+    assert!(restoration::checkpoint_context(&core.db.lock().unwrap(), &broken).is_err());
+    start_chat(&core, broken).unwrap();
+    assert_eq!(verbs(&asked(&script)), [("resume", Some("thread-0"))]);
+
+    let chat = chat_on(&core, "codex", Some("thread-0"));
+    told(&chat, "The parser is in src/parser.rs.");
+    script.lock().unwrap().resume_error = Some("the thread did not load".into());
+    start_chat(&core, chat).unwrap();
+    let launched = asked(&script);
+    let carried: Vec<_> = launched
+        .iter()
+        .map(|launch| (launch.verb, launch.instructions.as_deref().is_some_and(|text| text.contains("The parser is in src/parser.rs."))))
+        .collect();
+    assert_eq!(carried, [("resume", false), ("start", true)], "only the fallback carries the history");
 }
 
 #[test]
@@ -1780,9 +2103,20 @@ fn start_session_starts_a_new_session_when_none_is_reusable() {
     assert!(warm_thread(&core, &codex_chat).is_none());
 }
 
+#[test]
+fn the_launch_context_carries_the_browser_note_once() {
+    let (dir, core, _script) = live();
+    let chat = workspace_chat(&core, dir.path(), "codex", "codex-thread");
+    let (capabilities, _) = launch_context_parts(&core, &chat, None);
+    assert_eq!(capabilities.matches(PLAIN_BROWSER_CONTEXT).count(), 1);
+}
+
 mod off_trace;
 mod prewarm;
+mod adoption;
+mod prewarm_acp;
 mod prewarm_characterization;
+mod prewarm_unopened;
 mod send_latency;
 
 #[test]
@@ -2234,7 +2568,7 @@ fn idle_release_and_the_early_trigger_cannot_both_act() -> TestResult {
     // The release first: it stops the oldest idle runtime, the Claude chat,
     // and the sweep then finds no runtime to compact.
     let (world, _) = marked(CLAUDE_CHAT)?;
-    crate::runtime_budget::IdleRuntimes::default().maintain(&world.core);
+    crate::runtime_budget::IdleRuntimes::keeping(2).maintain(&world.core);
     assert!(!lock(&world.core.adapters).contains_key(CLAUDE_CHAT), "the release kept the Claude runtime");
     world.fire();
     assert!(world.compacts(CLAUDE_CHAT).is_empty() && world.attempts(CLAUDE_CHAT)?.is_empty());
@@ -2247,7 +2581,7 @@ fn idle_release_and_the_early_trigger_cannot_both_act() -> TestResult {
     world.levers.on_compact(move || {
         if let Some(core) = core.upgrade() {
             *lock(&seen) = Some(core.input_activity.try_read().is_err());
-            crate::runtime_budget::IdleRuntimes::default().maintain(&core);
+            crate::runtime_budget::IdleRuntimes::keeping(2).maintain(&core);
         }
     });
     world.fire();

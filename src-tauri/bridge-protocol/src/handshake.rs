@@ -548,10 +548,234 @@ pub const HANDSHAKE_METHOD: &str = "protocol/handshake";
 /// `memory/clean_up`, `memory/get_topics`, and `sorted` and `topics` on a
 /// dream's tally. Additive: a 1.114 client still pairs and never calls them; a
 /// 1.114 daemon refuses a 1.115 client.
+/// **1.116 lets a person propose a team playbook (#1440)**:
+/// `sync/propose_playbook`, `sync/list_my_playbooks`,
+/// `sync/list_playbook_drafts` and `sync/resolve_playbook_draft`. Additive: a
+/// 1.115 client still pairs and never calls them; a 1.115 daemon refuses a
+/// 1.116 client.
+/// **1.117 lets an admin draft a team playbook with an agent (#1440)**:
+/// `usage/draft_org_playbook`. Additive: a 1.116 client still pairs and never
+/// calls it; a 1.116 daemon refuses a 1.117 client.
+/// **1.118 runs HTML blocks with state** (artifacts A9):
+/// `artifacts/get_artifact_storage`, `set_artifact_storage`,
+/// `delete_artifact_storage` and `list_artifact_storage`, the
+/// `storage_conflict` error detail, and the `storage_keys`, `storage_bytes`
+/// and `personal_bytes` quotas. Additive: a 1.117 client still pairs and never
+/// calls them; a 1.117 daemon refuses a 1.118 client.
+/// **1.119 adds Android devices**: `devices/list_devices`,
+/// `devices/open_device`, `devices/shut_down_device` and the
+/// `allowDeviceTools` app preference. Additive: a 1.118 client still pairs and
+/// never calls them; a 1.118 daemon refuses a 1.119 client.
+/// **1.120 runs personal-app blocks in pages** (artifacts A9):
+/// `apps/open_page_app_block`, `artifacts/get_artifact_app_connection`,
+/// `artifacts/approve_artifact_app_connection`,
+/// `artifacts/call_artifact_app_tool`, and `ArtifactReading.apps`. Additive:
+/// a 1.119 client still pairs, never calls them and ignores the field; a
+/// 1.119 daemon refuses a 1.120 client.
+/// **1.122 adds source control for the Files and Changes panes**:
+/// `workspaces/workspace_source_control` and `workspaces/workspace_file_diff`.
+/// Additive: a 1.121 client still pairs and never calls them; a 1.121 daemon
+/// refuses a 1.122 client.
+/// **1.123 adds a public link's preview image** (artifacts A10):
+/// `artifacts/put_artifact_og_image`. Additive: a 1.122 client still pairs and
+/// never calls it; a 1.122 daemon refuses a 1.123 client.
+/// **1.124 pages a chat's history without its surroundings** (#1658):
+/// `sessions/get_session_history { sessionId, cursor?, maxEntries?, maxBytes? }`
+/// returns the head, a history revision, whole turns of the active branch and
+/// an opaque cursor for the page before them, with no Git and no workspace
+/// read. Additive: a 1.123 client still pairs and keeps using
+/// `sessions/get_session_forest`; a 1.123 daemon refuses a 1.124 client.
+/// **1.125 adds team and organization shared skills**:
+/// `skills/list_shared_skills`, `skills/preview_shared_skill_publish`,
+/// `skills/publish_shared_skill` and `skills/remove_shared_skill`, and
+/// `shared:<owner>:<record>` ids on `skills/preview_skill_change`. Additive: a
+/// 1.124 client still pairs and never calls them; a 1.124 daemon refuses a
+/// 1.125 client.
+/// **1.126 lets the person decide an agent's organization change**:
+/// `sync/get_org_change` and `sync/decide_org_change`, the card behind every
+/// `bridge-org` write tool. Additive: a 1.125 client still pairs and never
+/// calls them; a 1.125 daemon refuses a 1.126 client.
+///
+/// **1.127 lets a review continue the one before it**: `fresh` on
+/// `reviews/start_review`, and `resumedFromSha` on a review pass. Additive: a
+/// 1.126 client leaves `fresh` out, which follows the setting; a 1.126 daemon
+/// would refuse the field.
+///
+/// **1.128 adds saved color themes**: `config/list_themes`,
+/// `config/save_theme`, `config/remove_theme`, `config/select_themes` and the
+/// `config/themes_changed` hint. Additive: a 1.127 client still pairs and never
+/// calls them; a 1.127 daemon refuses a 1.128 client.
+///
+/// **1.129 adds themes from Open VSX**: `config/search_open_vsx`,
+/// `config/download_open_vsx_pack` and `config/save_theme_pack`. Additive: a
+/// 1.128 client still pairs and never calls them; a 1.128 daemon refuses a
+/// 1.129 client.
+///
+/// **1.130 adds color themes a chat proposes**: `config/get_theme_draft`, the
+/// card behind the `themes_draft` tool. Additive: a 1.129 client still pairs
+/// and never calls it; a 1.129 daemon refuses a 1.130 client.
+///
+/// **1.131 adds sharing a color theme**: `config/share_theme`, which puts a
+/// theme on a page and publishes it. Additive: a 1.130 client still pairs and
+/// never calls it; a 1.130 daemon refuses a 1.131 client.
+///
+/// **1.132 starts a stopped agent while the person types**:
+/// `sessions/warm_chat`. Additive: a 1.131 client still pairs and never calls
+/// it; a 1.131 daemon refuses a 1.132 client.
+///
+/// **1.133 adds lists of themes**: `config/browse_theme_list`,
+/// `take_listed_theme`, `publish_theme`, `list_my_listed_themes`,
+/// `list_waiting_themes` and `act_on_listed_theme`. Additive: a 1.132 client
+/// still pairs and never calls them; a 1.132 daemon refuses a 1.133 client.
+///
+/// **1.134 adds project knowledge**: `memory/list_memory_projects`,
+/// `memory/move_memory_record`, and `project` on a nightly change. Additive: a
+/// 1.133 client still pairs, never calls them and reads the change without its
+/// project; a 1.133 daemon refuses a 1.134 client.
+///
+/// **1.135 adds pictures to color themes**: `picture` on a theme file and on a
+/// theme draft. Additive: a 1.134 client still pairs and shows the colors; a
+/// 1.134 daemon refuses a 1.135 client, as it would drop the picture.
+///
+/// **1.136 adds learning from one chat on request**: `memory/learn_from_chat`
+/// and `memory/get_chat_learning`. Additive: a 1.135 client still pairs and
+/// never calls them; a 1.135 daemon refuses a 1.136 client.
+///
+/// **1.137 adds CSS to color themes**: `css` on a theme file, and
+/// `config/read_listed_picture` for the picture of a theme on a team's list.
+/// `config/share_theme` answers whether the page is up to date and changes one
+/// that is there only when asked. **A 1.137 daemon refuses older clients**:
+/// they would save a theme without the CSS it has. A 1.136 daemon refuses a
+/// 1.137 client, as it would refuse a theme with CSS.
+///
+/// **1.138 adds a theme by its link**: `config/take_linked_theme`, behind **Add
+/// to Bridge** on a shared page. Additive: a 1.137 client still pairs and never
+/// calls it; a 1.137 daemon refuses a 1.138 client.
+///
+/// **1.139 adds attaching any file from the composer**:
+/// `workspaces/read_image_file`. Additive: a 1.138 client still pairs and
+/// never calls it; a 1.138 daemon refuses a 1.139 client.
+///
+/// **1.140 runs an Auto plan in a closed sandbox**: `sandbox` on
+/// `sessions/approve_auto_plan`. Additive: a 1.139 client still pairs and its
+/// approvals run on this computer; a 1.139 daemon refuses a 1.140 client.
+///
+/// **1.141 proposes that sandbox's setup**: `sessions/get_auto_sandbox`.
+/// Additive: a 1.140 client still pairs; a 1.140 daemon refuses a 1.141 client.
+///
+/// **1.143 adds Appshots**: `appshots` and `appshotDestination` on Everywhere
+/// settings, and `windows` on `sessions/submit_input`, the text of a window
+/// attached with both Option keys. Additive: a 1.142 client still pairs and
+/// sends no windows; a 1.142 daemon refuses a 1.143 client.
+///
+/// **1.144 asks before a project's Claude files are left out**:
+/// `config/get_folder_trust` and `folderTrust` in the app preferences.
+/// Additive: a 1.143 client still pairs and never asks; a 1.143 daemon refuses
+/// a 1.144 client.
+///
+/// **1.145 lets the sidebar's trails make themselves**:
+/// `trails/get_trail_grouping`, `trails/set_trail_grouping`,
+/// `trails/answer_trail_suggestion`, `trails/dissolve_trail`, `suggestions` on
+/// `trails/list_trails` and `newTrail` on `trails/changed`. Additive: a 1.144
+/// client still pairs and never turns it on; a 1.144 daemon refuses a 1.145
+/// client.
+///
+/// **1.146 adds the story behind a memory**: `memory/get_memory_sources`,
+/// `memory/get_memory_story` and `memory/get_new_chat_memories`. Additive: a
+/// 1.145 client still pairs and never calls them; a 1.145 daemon refuses a
+/// 1.146 client.
 pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {
     major: 1,
-    minor: MEMORY_TOPICS_MINOR,
+    minor: MEMORY_STORY_MINOR,
 };
+
+/// The minor that added where a memory came from and what a new chat knows.
+pub const MEMORY_STORY_MINOR: u32 = 146;
+
+/// The minor that added trails that make themselves.
+pub const TRAIL_GROUPING_MINOR: u32 = 145;
+
+/// The minor that added asking whether to trust a project folder.
+pub const FOLDER_TRUST_MINOR: u32 = 144;
+
+/// The minor that added attaching another app's window to a chat.
+pub const APPSHOTS_MINOR: u32 = 143;
+
+/// **1.142 adds `caret` to app preferences**: how the composer draws its
+/// caret.
+pub const CARET_MINOR: u32 = 142;
+
+/// The minor that proposes the sandbox of an Auto plan.
+pub const AUTO_SANDBOX_SETUP_MINOR: u32 = 141;
+
+/// The minor that let an Auto plan run in a closed sandbox.
+pub const AUTO_SANDBOX_MINOR: u32 = 140;
+
+/// The minor that added attaching any file from the composer.
+pub const ATTACH_FILES_MINOR: u32 = 139;
+
+/// The minor that added a theme by its link.
+pub const LINKED_THEMES_MINOR: u32 = 138;
+
+/// The minor that added CSS to color themes, and pictures to lists of them.
+pub const THEME_CSS_MINOR: u32 = 137;
+
+/// The minor that added learning from one chat on request.
+pub const LEARN_FROM_CHAT_MINOR: u32 = 136;
+
+/// The minor that added pictures to color themes.
+pub const THEME_PICTURES_MINOR: u32 = 135;
+
+/// The minor that added project knowledge.
+pub const PROJECT_KNOWLEDGE_MINOR: u32 = 134;
+
+/// The minor that added lists of themes.
+pub const THEME_LISTS_MINOR: u32 = 133;
+
+/// The minor that starts a stopped agent while the person types.
+pub const WARM_CHAT_MINOR: u32 = 132;
+
+/// The minor that added sharing a color theme.
+pub const SHARED_THEMES_MINOR: u32 = 131;
+
+/// The minor that added color themes a chat proposes.
+pub const THEME_DRAFTS_MINOR: u32 = 130;
+
+/// The minor that added themes from Open VSX.
+pub const OPEN_VSX_MINOR: u32 = 129;
+
+/// The minor that added saved color themes.
+pub const THEMES_MINOR: u32 = 128;
+
+/// The minor that added re-reviews that continue the earlier session.
+pub const REVIEW_MEMORY_MINOR: u32 = 127;
+
+/// The minor that added agents' organization changes.
+pub const ORG_CHANGES_MINOR: u32 = 126;
+
+/// The minor that added team and organization shared skills.
+pub const SHARED_SKILLS_MINOR: u32 = 125;
+
+/// The minor that added `sessions/get_session_history`.
+pub const SESSION_HISTORY_MINOR: u32 = 124;
+
+/// The minor that added a public link's preview image.
+pub const OG_IMAGE_MINOR: u32 = 123;
+
+/// The minor that added the branch-aware source control reads.
+pub const SOURCE_CONTROL_MINOR: u32 = 122;
+
+/// The minor that added exporting a Notes page as files.
+pub const EXPORT_PAGE_MINOR: u32 = 121;
+
+/// The minor that added personal-app blocks in pages.
+pub const APP_BLOCKS_MINOR: u32 = 120;
+
+/// The minor that added interactive blocks' storage.
+pub const BLOCK_STORAGE_MINOR: u32 = 118;
+
+/// The first minor with the device methods.
+pub const DEVICES_MINOR: u32 = 119;
 
 /// The minor that added memory clean-up suggestions and topics.
 pub const MEMORY_TOPICS_MINOR: u32 = 115;
@@ -570,6 +794,12 @@ pub const CONNECT_HISTORY_MINOR: u32 = 111;
 
 /// The first minor with the tool calls display preference.
 pub const TOOL_CALLS_IN_CHAT_MINOR: u32 = 110;
+
+/// The minor that adds proposing team playbooks. See [`PROTOCOL_VERSION`].
+pub const PLAYBOOK_PROPOSALS_MINOR: u32 = 116;
+
+/// The minor that adds drafting team playbooks with an agent. See [`PROTOCOL_VERSION`].
+pub const PLAYBOOK_DRAFTS_MINOR: u32 = 117;
 
 /// The first minor where the person stops a background process.
 pub const BACKGROUND_STOP_MINOR: u32 = 108;
@@ -714,6 +944,10 @@ impl ProtocolVersion {
             && !(self.major == 1
                 && self.minor >= MULTI_STEP_MINOR
                 && client.minor < MULTI_STEP_MINOR)
+            // An older client drops the CSS of every theme it saves.
+            && !(self.major == 1
+                && self.minor >= THEME_CSS_MINOR
+                && client.minor < THEME_CSS_MINOR)
     }
 }
 
@@ -915,7 +1149,6 @@ mod tests {
             ProtocolVersion { major: 1, minor: 19 }.accepts(before_search),
             "chat search is additive: a 1.18 client still pairs with a 1.19 daemon"
         );
-        assert!(ProtocolVersion { major: 1, minor: 19 }.accepts(before_search));
     }
 
     #[test]
@@ -926,7 +1159,6 @@ mod tests {
             ProtocolVersion { major: 1, minor: 20 }.accepts(before),
             "context windows are additive: a 1.19 client still pairs with a 1.20 daemon"
         );
-        assert!(ProtocolVersion { major: 1, minor: 20 }.accepts(before));
     }
 
     #[test]
@@ -1255,7 +1487,6 @@ mod tests {
     #[test]
     fn workflow_import_is_additive() {
         let current = ProtocolVersion { major: 1, minor: WORKFLOW_IMPORT_MINOR };
-        assert!(PROTOCOL_VERSION.accepts(current));
         for minor in [78, 79, 80, 81, 82, 83] {
             let before = ProtocolVersion { major: 1, minor };
             assert!(current.accepts(before));
@@ -1266,7 +1497,6 @@ mod tests {
     #[test]
     fn everywhere_is_additive() {
         let current = ProtocolVersion { major: 1, minor: EVERYWHERE_MINOR };
-        assert!(PROTOCOL_VERSION.accepts(current));
         for minor in [80, 81, 82, 83, WORKFLOW_IMPORT_MINOR, FACTORY_MINOR, FACTORY_SANDBOX_MINOR] {
             let before = ProtocolVersion { major: 1, minor };
             assert!(current.accepts(before));
@@ -1277,7 +1507,6 @@ mod tests {
     #[test]
     fn chat_prewarm_is_additive() {
         let current = ProtocolVersion { major: 1, minor: PREWARM_CHAT_MINOR };
-        assert!(PROTOCOL_VERSION.accepts(current));
         assert_eq!(PREWARM_CHAT_MINOR, TERMINAL_HISTORY_MINOR + 1);
         for minor in [TELEMETRY_POLICY_MINOR, TEAM_TELEMETRY_STATUS_MINOR, TERMINAL_HISTORY_MINOR] {
             let before = ProtocolVersion { major: 1, minor };
@@ -1292,7 +1521,6 @@ mod tests {
     #[test]
     fn auto_plan_gate_is_additive() {
         let current = ProtocolVersion { major: 1, minor: AUTO_PLAN_GATE_MINOR };
-        assert!(PROTOCOL_VERSION.accepts(current));
         for minor in [FACTORY_MINOR, FACTORY_SANDBOX_MINOR, EVERYWHERE_MINOR] {
             let before = ProtocolVersion { major: 1, minor };
             assert!(current.accepts(before));
@@ -1303,7 +1531,6 @@ mod tests {
     #[test]
     fn auto_sandbox_runner_is_additive() {
         let current = ProtocolVersion { major: 1, minor: AUTO_SANDBOX_RUNNER_MINOR };
-        assert!(PROTOCOL_VERSION.accepts(current));
         for minor in [FACTORY_SANDBOX_MINOR, EVERYWHERE_MINOR, AUTO_PLAN_GATE_MINOR] {
             let before = ProtocolVersion { major: 1, minor };
             assert!(current.accepts(before));
@@ -1314,7 +1541,6 @@ mod tests {
     #[test]
     fn reverify_superseded_is_additive() {
         let current = ProtocolVersion { major: 1, minor: REVERIFY_SUPERSEDED_MINOR };
-        assert!(PROTOCOL_VERSION.accepts(current));
         for minor in [76, 77, 78, 79] {
             let before = ProtocolVersion { major: 1, minor };
             assert!(current.accepts(before));
@@ -1325,7 +1551,6 @@ mod tests {
     #[test]
     fn open_pull_request_methods_are_additive_for_older_clients() {
         let open = ProtocolVersion { major: 1, minor: OPEN_PULL_REQUEST_MINOR };
-        assert!(PROTOCOL_VERSION.accepts(open));
         for minor in [70, 71] {
             let before = ProtocolVersion { major: 1, minor };
             assert!(open.accepts(before), "a 1.{minor} client never opens a pull request");
@@ -1340,7 +1565,6 @@ mod tests {
     #[test]
     fn session_checkout_divergence_is_additive() {
         let before = ProtocolVersion { major: 1, minor: SESSION_CHECKOUT_DIVERGENCE_MINOR - 1 };
-        assert!(PROTOCOL_VERSION.accepts(before));
         assert!(!before.accepts(PROTOCOL_VERSION));
     }
 
@@ -1512,7 +1736,6 @@ mod tests {
             assert!(!PROTOCOL_VERSION.accepts(old), "client {minor} cannot decode sent states");
             assert!(!old.accepts(PROTOCOL_VERSION));
         }
-        assert!(PROTOCOL_VERSION.accepts(PROTOCOL_VERSION));
         assert!(ProtocolVersion { major: 1, minor: PROTOCOL_VERSION.minor + 1 }.accepts(PROTOCOL_VERSION));
     }
 
@@ -1648,7 +1871,6 @@ mod tests {
     fn orgs_teams_and_sharing_are_additive_over_1_80() {
         let before = ProtocolVersion { major: 1, minor: 80 };
         let orgs = ProtocolVersion { major: 1, minor: 81 };
-        assert!(PROTOCOL_VERSION.accepts(orgs));
         assert!(orgs.accepts(before), "a 1.80 client ignores optional shared markers and never calls org/share methods");
         assert!(!before.accepts(orgs), "a 1.81 client needs sync/list_cloud_owners, sync/leave_cloud_owner, and sync/share_taste_rule");
         assert!(orgs.accepts(orgs));
@@ -1674,7 +1896,6 @@ mod tests {
     fn the_policy_reason_is_additive_over_1_82() {
         let before = ProtocolVersion { major: 1, minor: 82 };
         let policy = ProtocolVersion { major: 1, minor: 83 };
-        assert!(PROTOCOL_VERSION.accepts(policy));
         assert!(policy.accepts(before), "a 1.82 client ignores the optional policyReason");
         assert!(!before.accepts(policy), "a 1.83 client reads policyReason to disable a switch");
         let status: crate::messages::SyncCollectionStatus =
@@ -1688,7 +1909,6 @@ mod tests {
     fn the_factory_methods_are_additive_over_1_84() {
         let before = ProtocolVersion { major: 1, minor: WORKFLOW_IMPORT_MINOR };
         let factory = ProtocolVersion { major: 1, minor: FACTORY_MINOR };
-        assert!(PROTOCOL_VERSION.accepts(factory), "later minors keep the factory methods");
         assert!(factory.accepts(before), "a 1.84 client never calls the factory methods");
         assert!(!before.accepts(factory), "a 1.85 client needs them");
         for method in ["factory/run_start", "factory/blueprint_approve", "factory/decision_resolve", "factory/initiative_get"] {
@@ -1700,7 +1920,6 @@ mod tests {
     fn sandbox_preflight_is_additive_over_1_85() {
         let before = ProtocolVersion { major: 1, minor: FACTORY_MINOR };
         let sandboxes = ProtocolVersion { major: 1, minor: FACTORY_SANDBOX_MINOR };
-        assert!(PROTOCOL_VERSION.accepts(sandboxes), "later minors keep the preflight");
         assert!(sandboxes.accepts(before), "a 1.85 client never calls the preflight");
         assert!(!before.accepts(sandboxes), "a 1.86 client needs it");
         assert!(MethodName::parse("factory/sandbox_preflight").is_some());
@@ -1711,7 +1930,6 @@ mod tests {
         let before = ProtocolVersion { major: 1, minor: AUTO_SANDBOX_RUNNER_MINOR };
         let people = ProtocolVersion { major: 1, minor: WORKFLOW_PEOPLE_MINOR };
         assert_eq!(WORKFLOW_PEOPLE_MINOR, AUTO_SANDBOX_RUNNER_MINOR + 1);
-        assert!(PROTOCOL_VERSION.accepts(people));
         assert!(people.accepts(before), "a 1.89 client ignores approvedByMe and myAlwaysAllow");
         assert!(!before.accepts(people), "a 1.90 client reads approvals per person");
     }
@@ -1721,7 +1939,6 @@ mod tests {
         let before = ProtocolVersion { major: 1, minor: WORKFLOW_PEOPLE_MINOR };
         let shared = ProtocolVersion { major: 1, minor: TEAM_SHARED_WORKFLOWS_MINOR };
         assert_eq!(TEAM_SHARED_WORKFLOWS_MINOR, WORKFLOW_PEOPLE_MINOR + 1);
-        assert!(PROTOCOL_VERSION.accepts(shared));
         assert!(shared.accepts(before), "a 1.90 client ignores owner and readOnly and never shares a workflow");
         assert!(!before.accepts(shared), "a 1.91 client needs workflows/share_workflow");
         for method in ["workflows/share_workflow", "workflows/copy_workflow_to_personal", "workflows/revoke_always_allow"] {
@@ -1734,7 +1951,6 @@ mod tests {
         let before = ProtocolVersion { major: 1, minor: TEAM_SHARED_WORKFLOWS_MINOR };
         let telemetry = ProtocolVersion { major: 1, minor: TELEMETRY_POLICY_MINOR };
         assert_eq!(TELEMETRY_POLICY_MINOR, TEAM_SHARED_WORKFLOWS_MINOR + 1);
-        assert!(PROTOCOL_VERSION.accepts(telemetry));
         assert!(telemetry.accepts(before), "a 1.91 client ignores telemetry on SyncStatus");
         assert!(!before.accepts(telemetry), "a 1.92 client needs sync/acknowledge_telemetry_notice");
         assert!(MethodName::parse("sync/acknowledge_telemetry_notice").is_some());
@@ -1745,7 +1961,6 @@ mod tests {
         let before = ProtocolVersion { major: 1, minor: TELEMETRY_POLICY_MINOR };
         let status = ProtocolVersion { major: 1, minor: TEAM_TELEMETRY_STATUS_MINOR };
         assert_eq!(TEAM_TELEMETRY_STATUS_MINOR, TELEMETRY_POLICY_MINOR + 1);
-        assert!(PROTOCOL_VERSION.accepts(status));
         assert!(status.accepts(before), "a 1.92 client never asks for the telemetry status");
         assert!(!before.accepts(status), "a 1.93 client needs account/telemetry_status");
         assert!(MethodName::parse("account/telemetry_status").is_some());
@@ -1756,7 +1971,6 @@ mod tests {
         let before = ProtocolVersion { major: 1, minor: TEAM_TELEMETRY_STATUS_MINOR };
         let history = ProtocolVersion { major: 1, minor: TERMINAL_HISTORY_MINOR };
         assert_eq!(TERMINAL_HISTORY_MINOR, TEAM_TELEMETRY_STATUS_MINOR + 1);
-        assert!(PROTOCOL_VERSION.accepts(history));
         assert!(history.accepts(before), "a 1.93 client never asks for terminal history");
         assert!(!before.accepts(history), "a 1.94 client needs terminal/list_terminal_history");
         for method in ["list_terminal_history", "reopen_terminal", "delete_terminal_history", "search_terminal_history"] {
@@ -1769,7 +1983,6 @@ mod tests {
         let before = ProtocolVersion { major: 1, minor: PREWARM_CHAT_MINOR };
         let admin = ProtocolVersion { major: 1, minor: GITHUB_ADMIN_MERGE_MINOR };
         assert_eq!(GITHUB_ADMIN_MERGE_MINOR, PREWARM_CHAT_MINOR + 1);
-        assert!(PROTOCOL_VERSION.accepts(admin));
         assert!(admin.accepts(before), "a 1.95 client never sends admin and ignores viewerCanBypass");
         assert!(!before.accepts(admin), "a 1.96 client may send admin, which a 1.95 daemon refuses at decode");
     }
@@ -1779,7 +1992,6 @@ mod tests {
         let before = ProtocolVersion { major: 1, minor: GITHUB_ADMIN_MERGE_MINOR };
         let artifacts = ProtocolVersion { major: 1, minor: ARTIFACTS_MINOR };
         assert_eq!(ARTIFACTS_MINOR, GITHUB_ADMIN_MERGE_MINOR + 1);
-        assert!(PROTOCOL_VERSION.accepts(artifacts));
         assert!(artifacts.accepts(before), "a 1.96 client never calls artifacts/*");
         assert!(!before.accepts(artifacts), "a 1.97 client needs the artifacts/* methods");
         for method in [
@@ -1797,7 +2009,6 @@ mod tests {
         let before = ProtocolVersion { major: 1, minor: ARTIFACTS_MINOR };
         let identity = ProtocolVersion { major: 1, minor: ACCOUNT_SIGN_IN_IDENTITY_MINOR };
         assert_eq!(ACCOUNT_SIGN_IN_IDENTITY_MINOR, ARTIFACTS_MINOR + 1);
-        assert!(PROTOCOL_VERSION.accepts(identity));
         assert!(identity.accepts(before), "a 1.97 client ignores signedInAs and usage account");
         assert!(!before.accepts(identity), "a 1.98 client reads signedInAs and usage account");
     }
@@ -1807,7 +2018,6 @@ mod tests {
         let before = ProtocolVersion { major: 1, minor: ACCOUNT_SIGN_IN_IDENTITY_MINOR };
         let delta = ProtocolVersion { major: 1, minor: APP_STATE_DELTA_MINOR };
         assert_eq!(APP_STATE_DELTA_MINOR, ACCOUNT_SIGN_IN_IDENTITY_MINOR + 1);
-        assert!(PROTOCOL_VERSION.accepts(delta));
         assert!(delta.accepts(before), "a 1.98 client still reads state/get_app_state");
         assert!(!before.accepts(delta), "a 1.99 client reads state/get_app_state_delta");
     }
@@ -1817,7 +2027,6 @@ mod tests {
         let before = ProtocolVersion { major: 1, minor: APP_STATE_DELTA_MINOR };
         let sharing = ProtocolVersion { major: 1, minor: ARTIFACT_SHARING_MINOR };
         assert_eq!(ARTIFACT_SHARING_MINOR, APP_STATE_DELTA_MINOR + 1);
-        assert!(PROTOCOL_VERSION.accepts(sharing));
         assert!(sharing.accepts(before), "a 1.99 client ignores accessRequests and inviteUrl");
         assert!(!before.accepts(sharing), "a 1.100 client calls artifacts/decide_artifact_access_request");
         assert!(MethodName::parse("artifacts/decide_artifact_access_request").is_some());
@@ -1828,7 +2037,6 @@ mod tests {
         let before = ProtocolVersion { major: 1, minor: ARTIFACT_SHARING_MINOR };
         let layout = ProtocolVersion { major: 1, minor: CHAT_LAYOUT_MINOR };
         assert_eq!(CHAT_LAYOUT_MINOR, ARTIFACT_SHARING_MINOR + 1);
-        assert!(PROTOCOL_VERSION.accepts(layout));
         assert!(layout.accepts(before), "a 1.100 client never calls the chat layout methods");
         assert!(!before.accepts(layout), "a 1.101 client reads sessions/get_chat_layout");
     }
@@ -1838,7 +2046,6 @@ mod tests {
         let before = ProtocolVersion { major: 1, minor: BENCH_MINOR };
         let phone = ProtocolVersion { major: 1, minor: PHONE_LINK_MINOR };
         assert_eq!(PHONE_LINK_MINOR, BENCH_MINOR + 1);
-        assert!(PROTOCOL_VERSION.accepts(phone));
         assert!(phone.accepts(before), "a 1.112 client never calls phone/*");
         assert!(!before.accepts(phone), "a 1.113 client needs phone/phone_link_status");
         for method in [
@@ -1859,7 +2066,6 @@ mod tests {
         let before = ProtocolVersion { major: 1, minor: CHAT_LAYOUT_MINOR };
         let reading = ProtocolVersion { major: 1, minor: ARTIFACT_READING_MINOR };
         assert_eq!(ARTIFACT_READING_MINOR, CHAT_LAYOUT_MINOR + 1);
-        assert!(PROTOCOL_VERSION.accepts(reading));
         assert!(reading.accepts(before), "a 1.101 client never calls artifacts/read_artifact");
         assert!(!before.accepts(reading), "a 1.102 client reads artifacts/read_artifact");
         assert!(MethodName::parse("artifacts/read_artifact").is_some());
@@ -1871,7 +2077,6 @@ mod tests {
         let before = ProtocolVersion { major: 1, minor: ARTIFACT_READING_MINOR };
         let editing = ProtocolVersion { major: 1, minor: SHARED_EDITING_MINOR };
         assert_eq!(SHARED_EDITING_MINOR, ARTIFACT_READING_MINOR + 1);
-        assert!(PROTOCOL_VERSION.accepts(editing));
         assert!(editing.accepts(before), "a 1.102 client never calls artifacts/sync_shared_page");
         assert!(!before.accepts(editing), "a 1.103 client edits shared pages");
         for method in ["sync_shared_page", "pin_shared_page", "remove_shared_page", "copy_shared_page"] {
@@ -1884,7 +2089,6 @@ mod tests {
         let before = ProtocolVersion { major: 1, minor: SHARED_EDITING_MINOR };
         let insights = ProtocolVersion { major: 1, minor: ORG_INSIGHTS_MINOR };
         assert_eq!(ORG_INSIGHTS_MINOR, SHARED_EDITING_MINOR + 1);
-        assert!(PROTOCOL_VERSION.accepts(insights));
         assert!(insights.accepts(before), "a 1.103 client never calls the org insight methods");
         assert!(!before.accepts(insights), "a 1.104 client calls usage/run_org_insight");
         assert!(MethodName::parse("usage/run_org_insight").is_some());
@@ -1896,7 +2100,6 @@ mod tests {
         let before = ProtocolVersion { major: 1, minor: ORG_INSIGHTS_MINOR };
         let shell = ProtocolVersion { major: 1, minor: SHELL_COMMAND_MINOR };
         assert_eq!(SHELL_COMMAND_MINOR, ORG_INSIGHTS_MINOR + 1);
-        assert!(PROTOCOL_VERSION.accepts(shell));
         assert!(shell.accepts(before), "a 1.104 client never calls sessions/run_shell_command");
         assert!(!before.accepts(shell), "a 1.105 client runs sessions/run_shell_command");
         assert!(MethodName::parse("sessions/run_shell_command").is_some());
@@ -1917,7 +2120,6 @@ mod tests {
         let before = ProtocolVersion { major: 1, minor: AGENT_TERMINAL_MINOR };
         let sharing = ProtocolVersion { major: 1, minor: AGENT_SHARING_MINOR };
         assert_eq!(AGENT_SHARING_MINOR, AGENT_TERMINAL_MINOR + 1);
-        assert!(PROTOCOL_VERSION.accepts(sharing));
         assert!(sharing.accepts(before), "a 1.106 client never calls artifacts/decide_agent_artifact_change");
         assert!(!before.accepts(sharing), "a 1.107 client decides agent changes");
         assert!(MethodName::parse("artifacts/get_agent_artifact_change").is_some());
@@ -1929,7 +2131,6 @@ mod tests {
         let before = ProtocolVersion { major: 1, minor: AGENT_SHARING_MINOR };
         let stop = ProtocolVersion { major: 1, minor: BACKGROUND_STOP_MINOR };
         assert_eq!(BACKGROUND_STOP_MINOR, AGENT_SHARING_MINOR + 1);
-        assert!(PROTOCOL_VERSION.accepts(stop));
         assert!(stop.accepts(before), "a 1.107 client never calls sessions/stop_background_task");
         assert!(!before.accepts(stop), "a 1.108 client stops background processes");
         assert!(MethodName::parse("sessions/stop_background_task").is_some());
@@ -1940,7 +2141,6 @@ mod tests {
         let before = ProtocolVersion { major: 1, minor: PHONE_LINK_MINOR };
         let live = ProtocolVersion { major: 1, minor: LIVE_PAGES_MINOR };
         assert_eq!(LIVE_PAGES_MINOR, PHONE_LINK_MINOR + 1);
-        assert!(PROTOCOL_VERSION.accepts(live));
         assert!(live.accepts(before), "a 1.113 client never calls the live page or comment methods");
         assert!(!before.accepts(live), "a 1.114 client opens live pages and comments");
         for method in [
@@ -1956,11 +2156,50 @@ mod tests {
     }
 
     #[test]
+    fn playbook_drafts_are_additive_over_1_116() {
+        let before = ProtocolVersion { major: 1, minor: PLAYBOOK_PROPOSALS_MINOR };
+        let drafts = ProtocolVersion { major: 1, minor: PLAYBOOK_DRAFTS_MINOR };
+        assert_eq!(PLAYBOOK_DRAFTS_MINOR, PLAYBOOK_PROPOSALS_MINOR + 1);
+        assert!(drafts.accepts(before), "a 1.116 client never drafts playbooks");
+        assert!(!before.accepts(drafts), "a 1.117 client drafts playbooks");
+        assert!(MethodName::parse("usage/draft_org_playbook").is_some());
+        let params: crate::messages::DraftOrgPlaybookParams =
+            serde_json::from_value(serde_json::json!({ "orgId": "org_1", "targetOwnerId": "own_team", "findingId": "fnd_1" })).unwrap();
+        assert_eq!(params.finding_id.as_deref(), Some("fnd_1"));
+        assert_eq!(serde_json::to_value(&params).unwrap()["targetOwnerId"], "own_team");
+        let bare: crate::messages::DraftOrgPlaybookParams = serde_json::from_value(serde_json::json!({ "orgId": "org_1", "targetOwnerId": "own_team" })).unwrap();
+        assert_eq!(bare.finding_id, None);
+        assert!(serde_json::from_value::<crate::messages::DraftOrgPlaybookParams>(serde_json::json!({ "orgId": "o", "targetOwnerId": "t", "extra": 1 })).is_err());
+        let nothing = crate::messages::UsageDraftOrgPlaybookResult { status: crate::messages::OrgPlaybookDraftStatus::Nothing, playbook: None, detail: Some("quiet".into()) };
+        assert_eq!(serde_json::to_value(&nothing).unwrap(), serde_json::json!({ "status": "nothing", "detail": "quiet" }));
+    }
+
+    #[test]
+    fn playbook_proposals_are_additive_over_1_115() {
+        let before = ProtocolVersion { major: 1, minor: MEMORY_TOPICS_MINOR };
+        let proposals = ProtocolVersion { major: 1, minor: PLAYBOOK_PROPOSALS_MINOR };
+        assert_eq!(PLAYBOOK_PROPOSALS_MINOR, MEMORY_TOPICS_MINOR + 1);
+        assert!(proposals.accepts(before), "a 1.115 client never calls the playbook methods");
+        assert!(!before.accepts(proposals), "a 1.116 client proposes playbooks");
+        for method in ["sync/propose_playbook", "sync/list_my_playbooks", "sync/list_playbook_drafts", "sync/resolve_playbook_draft"] {
+            assert!(MethodName::parse(method).is_some(), "{method}");
+        }
+    }
+
+    #[test]
+    fn devices_are_additive_over_1_118() {
+        let before = ProtocolVersion { major: 1, minor: BLOCK_STORAGE_MINOR };
+        let devices = ProtocolVersion { major: 1, minor: DEVICES_MINOR };
+        assert_eq!(DEVICES_MINOR, BLOCK_STORAGE_MINOR + 1);
+        assert!(devices.accepts(before), "a 1.118 client never calls the device methods");
+        assert!(!before.accepts(devices), "a 1.119 client calls methods a 1.118 daemon does not have");
+    }
+
+    #[test]
     fn bench_is_additive_over_1_111() {
         let before = ProtocolVersion { major: 1, minor: CONNECT_HISTORY_MINOR };
         let bench = ProtocolVersion { major: 1, minor: BENCH_MINOR };
         assert_eq!(BENCH_MINOR, CONNECT_HISTORY_MINOR + 1);
-        assert!(PROTOCOL_VERSION.accepts(bench));
         assert!(bench.accepts(before), "a 1.111 client never calls the bench methods");
         assert!(!before.accepts(bench), "a 1.112 client calls methods a 1.111 daemon does not have");
     }
@@ -1970,7 +2209,6 @@ mod tests {
         let before = ProtocolVersion { major: 1, minor: PROJECT_LAYOUT_MINOR };
         let preference = ProtocolVersion { major: 1, minor: TOOL_CALLS_IN_CHAT_MINOR };
         assert_eq!(TOOL_CALLS_IN_CHAT_MINOR, PROJECT_LAYOUT_MINOR + 1);
-        assert!(PROTOCOL_VERSION.accepts(preference));
         assert!(preference.accepts(before), "a 1.109 client still pairs with a 1.110 daemon");
         assert!(!before.accepts(preference), "a 1.110 client saves a field a 1.109 daemon refuses");
     }
@@ -1980,8 +2218,123 @@ mod tests {
         let before = ProtocolVersion { major: 1, minor: TOOL_CALLS_IN_CHAT_MINOR };
         let history = ProtocolVersion { major: 1, minor: CONNECT_HISTORY_MINOR };
         assert_eq!(CONNECT_HISTORY_MINOR, TOOL_CALLS_IN_CHAT_MINOR + 1);
-        assert!(PROTOCOL_VERSION.accepts(history));
         assert!(history.accepts(before), "a 1.110 client ignores the field");
+    }
+
+    #[test]
+    fn block_storage_is_additive_over_1_117() {
+        let before = ProtocolVersion { major: 1, minor: PLAYBOOK_DRAFTS_MINOR };
+        let storage = ProtocolVersion { major: 1, minor: BLOCK_STORAGE_MINOR };
+        assert_eq!(BLOCK_STORAGE_MINOR, PLAYBOOK_DRAFTS_MINOR + 1);
+        assert!(storage.accepts(before), "a 1.117 client never calls the block storage methods");
+        assert!(!before.accepts(storage), "a 1.118 client calls artifacts/get_artifact_storage");
+        for method in [
+            "artifacts/get_artifact_storage",
+            "artifacts/set_artifact_storage",
+            "artifacts/delete_artifact_storage",
+            "artifacts/list_artifact_storage",
+        ] {
+            assert!(MethodName::parse(method).is_some(), "{method}");
+        }
+    }
+
+    #[test]
+    fn source_control_is_additive_over_1_121() {
+        let before = ProtocolVersion { major: 1, minor: EXPORT_PAGE_MINOR };
+        let reads = ProtocolVersion { major: 1, minor: SOURCE_CONTROL_MINOR };
+        assert_eq!(SOURCE_CONTROL_MINOR, EXPORT_PAGE_MINOR + 1);
+        assert!(reads.accepts(before), "a 1.121 client never calls the source control reads");
+        assert!(!before.accepts(reads), "a 1.122 client calls workspaces/workspace_source_control");
+        for method in ["workspaces/workspace_source_control", "workspaces/workspace_file_diff"] {
+            assert!(MethodName::parse(method).is_some(), "{method}");
+        }
+    }
+
+    #[test]
+    fn review_memory_is_additive_over_1_126() {
+        let before = ProtocolVersion { major: 1, minor: ORG_CHANGES_MINOR };
+        let memory = ProtocolVersion { major: 1, minor: REVIEW_MEMORY_MINOR };
+        assert_eq!(REVIEW_MEMORY_MINOR, ORG_CHANGES_MINOR + 1);
+        assert!(memory.accepts(before), "a 1.126 client never sends `fresh`");
+        assert!(!before.accepts(memory), "a 1.126 daemon refuses `fresh`");
+        let old: crate::messages::StartReviewParams = serde_json::from_value(json!({"workspaceId": "w", "number": 7})).unwrap();
+        assert_eq!(old.fresh, None);
+    }
+
+    #[test]
+    fn org_changes_are_additive_over_1_125() {
+        let before = ProtocolVersion { major: 1, minor: SHARED_SKILLS_MINOR };
+        let changes = ProtocolVersion { major: 1, minor: ORG_CHANGES_MINOR };
+        assert_eq!(ORG_CHANGES_MINOR, SHARED_SKILLS_MINOR + 1);
+        assert!(changes.accepts(before), "a 1.125 client never calls the org change methods");
+        assert!(!before.accepts(changes), "a 1.126 client calls sync/decide_org_change");
+        for method in ["sync/get_org_change", "sync/decide_org_change"] {
+            assert!(MethodName::parse(method).is_some(), "{method}");
+        }
+    }
+
+    #[test]
+    fn shared_skills_are_additive_over_1_124() {
+        let before = ProtocolVersion { major: 1, minor: SESSION_HISTORY_MINOR };
+        let shared = ProtocolVersion { major: 1, minor: SHARED_SKILLS_MINOR };
+        assert_eq!(SHARED_SKILLS_MINOR, SESSION_HISTORY_MINOR + 1);
+        assert!(shared.accepts(before), "a 1.124 client never calls the shared skill methods");
+        assert!(!before.accepts(shared), "a 1.125 client calls skills/list_shared_skills");
+        for method in [
+            "skills/list_shared_skills",
+            "skills/preview_shared_skill_publish",
+            "skills/publish_shared_skill",
+            "skills/remove_shared_skill",
+        ] {
+            assert!(MethodName::parse(method).is_some(), "{method}");
+        }
+    }
+
+    #[test]
+    fn session_history_is_additive_over_1_123() {
+        let before = ProtocolVersion { major: 1, minor: OG_IMAGE_MINOR };
+        let history = ProtocolVersion { major: 1, minor: SESSION_HISTORY_MINOR };
+        assert_eq!(SESSION_HISTORY_MINOR, OG_IMAGE_MINOR + 1);
+        assert!(history.accepts(before), "a 1.123 client never calls sessions/get_session_history");
+        assert!(!before.accepts(history), "a 1.124 client calls sessions/get_session_history");
+        assert!(MethodName::parse("sessions/get_session_history").is_some());
+    }
+
+    #[test]
+    fn og_image_is_additive_over_1_122() {
+        let before = ProtocolVersion { major: 1, minor: SOURCE_CONTROL_MINOR };
+        let og = ProtocolVersion { major: 1, minor: OG_IMAGE_MINOR };
+        assert_eq!(OG_IMAGE_MINOR, SOURCE_CONTROL_MINOR + 1);
+        assert!(og.accepts(before), "a 1.122 client never calls artifacts/put_artifact_og_image");
+        assert!(!before.accepts(og), "a 1.123 client calls artifacts/put_artifact_og_image");
+        assert!(MethodName::parse("artifacts/put_artifact_og_image").is_some());
+    }
+
+    #[test]
+    fn export_page_is_additive_over_1_120() {
+        let before = ProtocolVersion { major: 1, minor: APP_BLOCKS_MINOR };
+        let export = ProtocolVersion { major: 1, minor: EXPORT_PAGE_MINOR };
+        assert_eq!(EXPORT_PAGE_MINOR, APP_BLOCKS_MINOR + 1);
+        assert!(export.accepts(before), "a 1.120 client never calls notes/export_page");
+        assert!(!before.accepts(export), "a 1.121 client calls notes/export_page");
+        assert!(MethodName::parse("notes/export_page").is_some());
+    }
+
+    #[test]
+    fn app_blocks_are_additive_over_1_119() {
+        let before = ProtocolVersion { major: 1, minor: DEVICES_MINOR };
+        let apps = ProtocolVersion { major: 1, minor: APP_BLOCKS_MINOR };
+        assert_eq!(APP_BLOCKS_MINOR, DEVICES_MINOR + 1);
+        assert!(apps.accepts(before), "a 1.119 client never calls the app block methods");
+        assert!(!before.accepts(apps), "a 1.120 client calls artifacts/get_artifact_app_connection");
+        for method in [
+            "apps/open_page_app_block",
+            "artifacts/get_artifact_app_connection",
+            "artifacts/approve_artifact_app_connection",
+            "artifacts/call_artifact_app_tool",
+        ] {
+            assert!(MethodName::parse(method).is_some(), "{method}");
+        }
     }
 
     #[test]
@@ -1989,7 +2342,6 @@ mod tests {
         let before = ProtocolVersion { major: 1, minor: LIVE_PAGES_MINOR };
         let topics = ProtocolVersion { major: 1, minor: MEMORY_TOPICS_MINOR };
         assert_eq!(MEMORY_TOPICS_MINOR, LIVE_PAGES_MINOR + 1);
-        assert_eq!(PROTOCOL_VERSION, topics);
         assert!(topics.accepts(before), "a 1.114 client never calls the clean-up or topic methods");
         assert!(!before.accepts(topics), "a 1.115 client reads memory/get_cleanup_suggestions");
         for method in ["memory/get_cleanup_suggestions", "memory/clean_up", "memory/get_topics"] {
@@ -2002,7 +2354,6 @@ mod tests {
         let before = ProtocolVersion { major: 1, minor: BACKGROUND_STOP_MINOR };
         let layout = ProtocolVersion { major: 1, minor: PROJECT_LAYOUT_MINOR };
         assert_eq!(PROJECT_LAYOUT_MINOR, BACKGROUND_STOP_MINOR + 1);
-        assert!(PROTOCOL_VERSION.accepts(layout));
         assert!(layout.accepts(before), "a 1.108 client never calls the project layout methods");
         assert!(!before.accepts(layout), "a 1.109 client reads workspaces/get_project_layout");
         for method in [
@@ -2013,6 +2364,204 @@ mod tests {
             "workspaces/arrange_projects",
             "workspaces/set_project_collapsed",
         ] {
+            assert!(MethodName::parse(method).is_some(), "{method}");
+        }
+    }
+
+    #[test]
+    fn themes_are_additive_over_1_127() {
+        let before = ProtocolVersion { major: 1, minor: REVIEW_MEMORY_MINOR };
+        let themes = ProtocolVersion { major: 1, minor: THEMES_MINOR };
+        assert_eq!(THEMES_MINOR, REVIEW_MEMORY_MINOR + 1);
+        assert!(themes.accepts(before), "a 1.127 client never calls the theme methods");
+        assert!(!before.accepts(themes), "a 1.128 client reads config/list_themes");
+        for method in ["config/list_themes", "config/save_theme", "config/remove_theme", "config/select_themes"] {
+            assert!(MethodName::parse(method).is_some(), "{method}");
+        }
+    }
+
+    #[test]
+    fn warm_chat_is_additive_over_1_131() {
+        let before = ProtocolVersion { major: 1, minor: SHARED_THEMES_MINOR };
+        let warm = ProtocolVersion { major: 1, minor: WARM_CHAT_MINOR };
+        assert_eq!(WARM_CHAT_MINOR, SHARED_THEMES_MINOR + 1);
+        assert!(warm.accepts(before), "a 1.131 client starts its agent on send");
+        assert!(!before.accepts(warm), "a 1.132 client calls sessions/warm_chat");
+        assert!(MethodName::parse("sessions/warm_chat").is_some());
+    }
+
+    #[test]
+    fn theme_drafts_are_additive_over_1_129() {
+        let before = ProtocolVersion { major: 1, minor: OPEN_VSX_MINOR };
+        let drafts = ProtocolVersion { major: 1, minor: THEME_DRAFTS_MINOR };
+        assert_eq!(THEME_DRAFTS_MINOR, OPEN_VSX_MINOR + 1);
+        assert!(drafts.accepts(before), "a 1.129 client never reads a draft");
+        assert!(!before.accepts(drafts), "a 1.130 client calls config/get_theme_draft");
+        assert!(MethodName::parse("config/get_theme_draft").is_some());
+    }
+
+    #[test]
+    fn theme_lists_are_additive_over_1_132() {
+        let before = ProtocolVersion { major: 1, minor: WARM_CHAT_MINOR };
+        let lists = ProtocolVersion { major: 1, minor: THEME_LISTS_MINOR };
+        assert_eq!(THEME_LISTS_MINOR, WARM_CHAT_MINOR + 1);
+        assert!(lists.accepts(before), "a 1.132 client never opens a list");
+        assert!(!before.accepts(lists), "a 1.133 client calls config/browse_theme_list");
+        for method in ["browse_theme_list", "take_listed_theme", "publish_theme", "list_my_listed_themes", "list_waiting_themes", "act_on_listed_theme"] {
+            assert!(MethodName::parse(&format!("config/{method}")).is_some(), "{method}");
+        }
+    }
+
+    #[test]
+    fn shared_themes_are_additive_over_1_130() {
+        let before = ProtocolVersion { major: 1, minor: THEME_DRAFTS_MINOR };
+        let shared = ProtocolVersion { major: 1, minor: SHARED_THEMES_MINOR };
+        assert_eq!(SHARED_THEMES_MINOR, THEME_DRAFTS_MINOR + 1);
+        assert!(shared.accepts(before), "a 1.130 client never shares a theme");
+        assert!(!before.accepts(shared), "a 1.131 client calls config/share_theme");
+        assert!(MethodName::parse("config/share_theme").is_some());
+    }
+
+    #[test]
+    fn open_vsx_themes_are_additive_over_1_128() {
+        let before = ProtocolVersion { major: 1, minor: THEMES_MINOR };
+        let open_vsx = ProtocolVersion { major: 1, minor: OPEN_VSX_MINOR };
+        assert_eq!(OPEN_VSX_MINOR, THEMES_MINOR + 1);
+        assert!(open_vsx.accepts(before), "a 1.128 client never looks for themes");
+        assert!(!before.accepts(open_vsx), "a 1.129 client calls config/search_open_vsx");
+        for method in ["config/search_open_vsx", "config/download_open_vsx_pack", "config/save_theme_pack"] {
+            assert!(MethodName::parse(method).is_some(), "{method}");
+        }
+    }
+
+    #[test]
+    fn learning_from_a_chat_is_additive_over_1_135() {
+        let before = ProtocolVersion { major: 1, minor: THEME_PICTURES_MINOR };
+        let learning = ProtocolVersion { major: 1, minor: LEARN_FROM_CHAT_MINOR };
+        assert_eq!(LEARN_FROM_CHAT_MINOR, THEME_PICTURES_MINOR + 1);
+        assert!(learning.accepts(before), "a 1.135 client never asks for a chat to be read");
+        assert!(!before.accepts(learning), "a 1.136 client calls memory/learn_from_chat");
+        for method in ["memory/learn_from_chat", "memory/get_chat_learning"] {
+            assert!(MethodName::parse(method).is_some(), "{method}");
+        }
+    }
+
+    #[test]
+    fn project_knowledge_is_additive_over_1_133() {
+        let before = ProtocolVersion { major: 1, minor: THEME_LISTS_MINOR };
+        let knowledge = ProtocolVersion { major: 1, minor: PROJECT_KNOWLEDGE_MINOR };
+        assert_eq!(PROJECT_KNOWLEDGE_MINOR, THEME_LISTS_MINOR + 1);
+        assert!(knowledge.accepts(before), "a 1.133 client never moves a memory");
+        assert!(!before.accepts(knowledge), "a 1.134 client calls memory/list_memory_projects");
+        for method in ["memory/list_memory_projects", "memory/move_memory_record"] {
+            assert!(MethodName::parse(method).is_some(), "{method}");
+        }
+    }
+
+    #[test]
+    fn theme_pictures_are_additive_over_1_134() {
+        let before = ProtocolVersion { major: 1, minor: PROJECT_KNOWLEDGE_MINOR };
+        let pictures = ProtocolVersion { major: 1, minor: THEME_PICTURES_MINOR };
+        assert_eq!(THEME_PICTURES_MINOR, PROJECT_KNOWLEDGE_MINOR + 1);
+        assert!(pictures.accepts(before), "a 1.134 client shows the colors of a theme with a picture");
+        assert!(!before.accepts(pictures), "a 1.134 daemon would save a theme without its picture");
+    }
+
+    #[test]
+    fn theme_css_pairs_only_with_a_client_that_keeps_it() {
+        let before = ProtocolVersion { major: 1, minor: LEARN_FROM_CHAT_MINOR };
+        let css = ProtocolVersion { major: 1, minor: THEME_CSS_MINOR };
+        assert_eq!(THEME_CSS_MINOR, LEARN_FROM_CHAT_MINOR + 1);
+        assert!(PROTOCOL_VERSION.accepts(css));
+        assert!(!css.accepts(before) && !PROTOCOL_VERSION.accepts(before), "a 1.136 client would save a theme without its CSS");
+        assert!(!before.accepts(css), "a 1.136 daemon refuses a theme with CSS");
+        assert!(MethodName::parse("config/read_listed_picture").is_some());
+    }
+
+    #[test]
+    fn a_theme_by_its_link_is_additive_over_1_137() {
+        let before = ProtocolVersion { major: 1, minor: THEME_CSS_MINOR };
+        let linked = ProtocolVersion { major: 1, minor: LINKED_THEMES_MINOR };
+        assert_eq!(LINKED_THEMES_MINOR, THEME_CSS_MINOR + 1);
+        assert!(linked.accepts(before), "a 1.137 client never opens a theme by its link");
+        assert!(!before.accepts(linked), "a 1.138 client calls config/take_linked_theme");
+        assert!(MethodName::parse("config/take_linked_theme").is_some());
+    }
+
+    #[test]
+    fn attaching_any_file_is_additive_over_1_138() {
+        let before = ProtocolVersion { major: 1, minor: LINKED_THEMES_MINOR };
+        let attach = ProtocolVersion { major: 1, minor: ATTACH_FILES_MINOR };
+        assert_eq!(ATTACH_FILES_MINOR, LINKED_THEMES_MINOR + 1);
+        assert!(attach.accepts(before), "a 1.138 client never reads a picked image");
+        assert!(!before.accepts(attach), "a 1.139 client calls workspaces/read_image_file");
+        assert!(MethodName::parse("workspaces/read_image_file").is_some());
+    }
+
+    #[test]
+    fn auto_sandboxes_are_additive_over_1_139() {
+        let before = ProtocolVersion { major: 1, minor: ATTACH_FILES_MINOR };
+        let sandboxes = ProtocolVersion { major: 1, minor: AUTO_SANDBOX_MINOR };
+        assert_eq!(AUTO_SANDBOX_MINOR, ATTACH_FILES_MINOR + 1);
+        assert!(sandboxes.accepts(before), "a 1.139 client approves plans for this computer");
+        assert!(!before.accepts(sandboxes), "a 1.139 daemon cannot run a plan in a sandbox");
+    }
+
+    #[test]
+    fn auto_sandbox_setups_are_additive_over_1_140() {
+        let before = ProtocolVersion { major: 1, minor: AUTO_SANDBOX_MINOR };
+        let setups = ProtocolVersion { major: 1, minor: AUTO_SANDBOX_SETUP_MINOR };
+        assert_eq!(AUTO_SANDBOX_SETUP_MINOR, AUTO_SANDBOX_MINOR + 1);
+        assert!(setups.accepts(before), "a 1.140 client writes its own setup");
+        assert!(!before.accepts(setups), "a 1.140 daemon has nothing to propose");
+        assert!(MethodName::parse("sessions/get_auto_sandbox").is_some());
+    }
+
+    #[test]
+    fn the_caret_preference_is_additive_over_1_141() {
+        let before = ProtocolVersion { major: 1, minor: AUTO_SANDBOX_SETUP_MINOR };
+        let caret = ProtocolVersion { major: 1, minor: CARET_MINOR };
+        assert_eq!(CARET_MINOR, AUTO_SANDBOX_SETUP_MINOR + 1);
+        assert!(caret.accepts(before), "a 1.141 client still pairs with a 1.142 daemon");
+        assert!(!before.accepts(caret), "a 1.142 client saves a field a 1.141 daemon refuses");
+    }
+
+    #[test]
+    fn appshots_are_additive_over_1_142() {
+        let before = ProtocolVersion { major: 1, minor: CARET_MINOR };
+        let appshots = ProtocolVersion { major: 1, minor: APPSHOTS_MINOR };
+        assert_eq!(APPSHOTS_MINOR, CARET_MINOR + 1);
+        assert!(appshots.accepts(before), "a 1.142 client sends no windows");
+        assert!(!before.accepts(appshots), "a 1.142 daemon would refuse a turn with windows");
+    }
+
+    #[test]
+    fn folder_trust_is_additive_over_1_143() {
+        let before = ProtocolVersion { major: 1, minor: APPSHOTS_MINOR };
+        let trust = ProtocolVersion { major: 1, minor: FOLDER_TRUST_MINOR };
+        assert_eq!(FOLDER_TRUST_MINOR, APPSHOTS_MINOR + 1);
+        assert!(trust.accepts(before), "a 1.143 client never asks");
+        assert!(!before.accepts(trust), "a 1.144 client calls config/get_folder_trust");
+        assert!(MethodName::parse("config/get_folder_trust").is_some());
+    }
+
+    #[test]
+    fn trail_grouping_is_additive_over_1_144() {
+        let before = ProtocolVersion { major: 1, minor: FOLDER_TRUST_MINOR };
+        let grouping = ProtocolVersion { major: 1, minor: TRAIL_GROUPING_MINOR };
+        assert_eq!(TRAIL_GROUPING_MINOR, FOLDER_TRUST_MINOR + 1);
+        assert!(grouping.accepts(before), "a 1.144 client never asks for grouping");
+        assert!(!before.accepts(grouping), "a 1.145 client would turn on what a 1.144 daemon lacks");
+    }
+
+    #[test]
+    fn memory_stories_are_additive_over_1_145() {
+        let before = ProtocolVersion { major: 1, minor: TRAIL_GROUPING_MINOR };
+        let stories = ProtocolVersion { major: 1, minor: MEMORY_STORY_MINOR };
+        assert_eq!(MEMORY_STORY_MINOR, TRAIL_GROUPING_MINOR + 1);
+        assert!(stories.accepts(before), "a 1.145 client never asks for a story");
+        assert!(!before.accepts(stories), "a 1.146 client reads memory/get_memory_story");
+        for method in ["memory/get_memory_sources", "memory/get_memory_story", "memory/get_new_chat_memories"] {
             assert!(MethodName::parse(method).is_some(), "{method}");
         }
     }

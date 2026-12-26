@@ -11,6 +11,7 @@ import {
   setCurrentHandler,
   unpublishArtifactHandler,
 } from "./artifacts";
+import { readStorageHandler, writeStorageHandler, deleteStorageHandler, snapshotStorageHandler } from "./page-storage";
 import {
   acceptInviteHandler,
   createInviteHandler,
@@ -20,6 +21,7 @@ import {
   patchArtifactHandler,
   putGrantHandler,
   requestAccessHandler,
+  putOgImageHandler,
   resetLinkHandler,
   revokeInviteHandler,
   shareHandler,
@@ -41,6 +43,7 @@ import {
   ownerAccess,
   registerDevice,
   revokeDevice,
+  type AgentStamp,
   type Device,
   type OwnerAccess,
 } from "./directory";
@@ -82,6 +85,15 @@ import {
   updatePolicyHandler,
   updateTeamHandler,
 } from "./orgs";
+import {
+  listOrgArtifactsHandler,
+  listOrgReportsHandler,
+  orgClearTakedownHandler,
+  orgDeleteHandler,
+  orgTakedownHandler,
+  orgUnpublishHandler,
+  resolveOrgReportHandler,
+} from "./org-artifacts";
 import type { Env } from "./env";
 import type { ChangeResult, Page } from "./owner-store";
 import {
@@ -107,7 +119,10 @@ import {
   importSeatsHandler,
   listSeatsHandler,
   seatCostHandler,
+  seatRoiHandler,
 } from "./seats";
+import { createIngestKeyHandler, listIngestKeysHandler, revokeIngestKeyHandler } from "./ingest-keys";
+import { otlpLogsHandler, otlpMetricsHandler } from "./otlp/route";
 import { archiveBudgetHandler, createBudgetHandler, listBudgetsHandler, myBudgetHandler, updateBudgetHandler } from "./budget-routes";
 import { findingSettingsHandler, listFindingsHandler, updateFindingHandler, updateFindingSettingsHandler } from "./finding-routes";
 import {
@@ -130,6 +145,22 @@ import {
   updateDecisionSettingsHandler,
   withdrawDecisionHandler,
 } from "./decision-routes";
+import {
+  createPlaybookHandler,
+  dismissPlaybookHandler,
+  draftPlaybookHandler,
+  playbookContextHandler,
+  getPlaybookHandler,
+  listPlaybooksHandler,
+  myPlaybooksHandler,
+  proposePlaybookHandler,
+  publishPlaybookHandler,
+  retirePlaybookHandler,
+  keepPlaybookHandler,
+  playbookResultsHandler,
+  reviewPlaybookHandler,
+  withdrawPlaybookHandler,
+} from "./playbook-routes";
 import { telemetryEraseHandler, telemetryExportHandler, telemetryPersonDeleteHandler } from "./telemetry-admin";
 import { ingestTelemetryHandler } from "./telemetry-ingest";
 import {
@@ -139,6 +170,7 @@ import {
   telemetryPersonHandler,
   telemetryQueryHandler,
   telemetryRepositoriesHandler,
+  outcomesHandler,
   telemetryRepositoryDetailHandler,
   telemetryRepositoryUsageHandler,
   telemetrySearchHandler,
@@ -151,10 +183,32 @@ import {
   telemetryTeamUsageHandler,
 } from "./telemetry-read";
 import { workosWebhook } from "./webhooks";
+import { getSkillHandler, listSkillsHandler, publishSkillHandler, removeSkillHandler, updateSkillHandler } from "./skills";
+import {
+  addedThemeHandler,
+  approveThemeHandler,
+  changeThemeHandler,
+  myThemesHandler,
+  opsThemeHandler,
+  ownerListHandler,
+  ownerThemeHandler,
+  publicListHandler,
+  publicThemeHandler,
+  rejectThemeHandler,
+  removeThemeHandler,
+  reportThemeHandler,
+  restoreThemeHandler,
+  submitThemeHandler,
+  themeReportsHandler,
+  waitingThemesHandler,
+  withdrawThemeHandler,
+} from "./theme-lists";
+import { getThemePictureHandler, putThemePictureHandler } from "./theme-pictures";
 import { mintPageTokenHandler, revokePageTokenHandler, type PageToken } from "./page-tokens";
 import { badRequest, HttpError, json, notFound } from "./http";
 import {
   DEVICE_ID,
+  isReservedCollection,
   LIMITS,
   OWNER_ID,
   parseDeviceInput,
@@ -163,8 +217,11 @@ import {
   queryInt,
   readJson,
   refusalFor,
+  RESERVED_COLLECTIONS,
   strictQuery,
+  type Refusal,
 } from "./validate";
+import { listReportsHandler, resolveReportHandler } from "./ops-reports";
 
 export interface Context {
   request: Request;
@@ -179,6 +236,8 @@ export interface Context {
   now: number;
   /** The page token this call came with (A6); null for a WorkOS token. */
   pageToken?: PageToken | null;
+  /** Validated agent stamp (`x-bridge-via` + `x-bridge-chat`), or null. */
+  agent?: AgentStamp | null;
 }
 
 export interface Route {
@@ -190,6 +249,8 @@ export interface Route {
   device: "any" | "registered";
   /** A page token (A6) may call it, for its own page, instead of a WorkOS token. */
   pageToken?: true;
+  /** An edge rate limit, keyed by the signed-in person or the artifact in the path (A12). */
+  limit?: { name: "RL_INVITE" | "RL_TOKEN_MINT"; key: "person" };
   handle: (ctx: Context) => Promise<Response>;
 }
 
@@ -202,6 +263,8 @@ export interface PublicRoute {
   pattern: RegExp;
   name: string;
   public: true;
+  /** Answers the plain 404 to a wrong method too, so its path is never confirmed (the ops routes). */
+  hidden?: true;
   handle: (ctx: PublicContext) => Promise<Response>;
 }
 
@@ -298,8 +361,14 @@ async function pushRecords(ctx: Context): Promise<Response> {
     throw badRequest("body.device_id: must match X-Bridge-Device");
   }
   // A malformed change keeps its own reason; the store would give it anyway.
-  const refusals = input.changes.map((change) =>
-    refusalFor(change) ? null : policyRefusal(policy, owner.kind, change.collection),
+  // A skill is written only through its own routes, which check its files
+  // and its author; nothing reaches it through a push.
+  const refusals = input.changes.map((change): Refusal | null =>
+    isReservedCollection(change.collection)
+      ? "reserved_collection"
+      : refusalFor(change)
+        ? null
+        : policyRefusal(policy, owner.kind, change.collection),
   );
   const admitted = input.changes.filter((_, index) => refusals[index] === null);
   let applied: ChangeResult[] = [];
@@ -340,7 +409,9 @@ async function pullRecords(ctx: Context): Promise<Response> {
   if (owner.kind === "person" && policy?.personal_sync === "off") {
     return json(200, { records: [], next_after: after, has_more: false });
   }
-  const page = await storeFor(ctx.env, owner.id).pull(after, limit);
+  // Shared skills stay out of sync: a member's Mac reads them when someone
+  // opens the Skills page, not every one on every pull.
+  const page = await storeFor(ctx.env, owner.id).pull(after, limit, RESERVED_COLLECTIONS);
   if ("gone" in page) throw notFound();
   return json(200, null, pageJson(page));
 }
@@ -418,6 +489,176 @@ export const ROUTES: (Route | PublicRoute)[] = [
     name: "/v1/owners/:owner_id/records",
     device: "registered",
     handle: pullRecords,
+  },
+  {
+    method: "POST",
+    pattern: /^\/v1\/owners\/([^/]+)\/skills$/,
+    name: "/v1/owners/:owner_id/skills",
+    device: "registered",
+    handle: publishSkillHandler,
+  },
+  {
+    method: "GET",
+    pattern: /^\/v1\/owners\/([^/]+)\/skills$/,
+    name: "/v1/owners/:owner_id/skills",
+    device: "registered",
+    handle: listSkillsHandler,
+  },
+  {
+    method: "GET",
+    pattern: /^\/v1\/owners\/([^/]+)\/skills\/([^/]+)$/,
+    name: "/v1/owners/:owner_id/skills/:skill_id",
+    device: "registered",
+    handle: getSkillHandler,
+  },
+  {
+    method: "PUT",
+    pattern: /^\/v1\/owners\/([^/]+)\/skills\/([^/]+)$/,
+    name: "/v1/owners/:owner_id/skills/:skill_id",
+    device: "registered",
+    handle: updateSkillHandler,
+  },
+  {
+    method: "DELETE",
+    pattern: /^\/v1\/owners\/([^/]+)\/skills\/([^/]+)$/,
+    name: "/v1/owners/:owner_id/skills/:skill_id",
+    device: "registered",
+    handle: removeSkillHandler,
+  },
+  {
+    method: "GET",
+    pattern: /^\/v1\/themes$/,
+    name: "/v1/themes",
+    public: true,
+    handle: publicListHandler,
+  },
+  {
+    method: "POST",
+    pattern: /^\/v1\/themes$/,
+    name: "/v1/themes",
+    device: "registered",
+    handle: submitThemeHandler,
+  },
+  {
+    method: "GET",
+    pattern: /^\/v1\/themes\/([^/]+)$/,
+    name: "/v1/themes/:id",
+    public: true,
+    handle: publicThemeHandler,
+  },
+  {
+    method: "PUT",
+    pattern: /^\/v1\/themes\/([^/]+)$/,
+    name: "/v1/themes/:id",
+    device: "registered",
+    handle: changeThemeHandler,
+  },
+  {
+    method: "POST",
+    pattern: /^\/v1\/themes\/([^/]+)\/withdraw$/,
+    name: "/v1/themes/:id/withdraw",
+    device: "registered",
+    handle: withdrawThemeHandler,
+  },
+  {
+    method: "POST",
+    pattern: /^\/v1\/themes\/([^/]+)\/approve$/,
+    name: "/v1/themes/:id/approve",
+    device: "registered",
+    handle: approveThemeHandler,
+  },
+  {
+    method: "POST",
+    pattern: /^\/v1\/themes\/([^/]+)\/reject$/,
+    name: "/v1/themes/:id/reject",
+    device: "registered",
+    handle: rejectThemeHandler,
+  },
+  {
+    method: "POST",
+    pattern: /^\/v1\/themes\/([^/]+)\/remove$/,
+    name: "/v1/themes/:id/remove",
+    device: "registered",
+    handle: removeThemeHandler,
+  },
+  {
+    method: "POST",
+    pattern: /^\/v1\/themes\/([^/]+)\/restore$/,
+    name: "/v1/themes/:id/restore",
+    device: "registered",
+    handle: restoreThemeHandler,
+  },
+  {
+    method: "POST",
+    pattern: /^\/v1\/themes\/([^/]+)\/added$/,
+    name: "/v1/themes/:id/added",
+    device: "registered",
+    handle: addedThemeHandler,
+  },
+  {
+    method: "POST",
+    pattern: /^\/v1\/themes\/([^/]+)\/report$/,
+    name: "/v1/themes/:id/report",
+    device: "registered",
+    handle: reportThemeHandler,
+  },
+  {
+    method: "GET",
+    pattern: /^\/v1\/me\/themes$/,
+    name: "/v1/me/themes",
+    device: "registered",
+    handle: myThemesHandler,
+  },
+  {
+    method: "GET",
+    pattern: /^\/v1\/owners\/([^/]+)\/themes$/,
+    name: "/v1/owners/:owner_id/themes",
+    device: "registered",
+    handle: ownerListHandler,
+  },
+  {
+    method: "GET",
+    pattern: /^\/v1\/owners\/([^/]+)\/themes\/waiting$/,
+    name: "/v1/owners/:owner_id/themes/waiting",
+    device: "registered",
+    handle: waitingThemesHandler,
+  },
+  {
+    method: "PUT",
+    pattern: /^\/v1\/owners\/([^/]+)\/themes\/pictures\/([^/]+)$/,
+    name: "/v1/owners/:owner_id/themes/pictures/:sha256",
+    device: "registered",
+    handle: putThemePictureHandler,
+  },
+  {
+    method: "GET",
+    pattern: /^\/v1\/owners\/([^/]+)\/themes\/pictures\/([^/]+)$/,
+    name: "/v1/owners/:owner_id/themes/pictures/:name",
+    device: "registered",
+    handle: getThemePictureHandler,
+  },
+  {
+    method: "GET",
+    pattern: /^\/v1\/owners\/([^/]+)\/themes\/([^/]+)$/,
+    name: "/v1/owners/:owner_id/themes/:id",
+    device: "registered",
+    handle: ownerThemeHandler,
+  },
+  {
+    method: "GET",
+    pattern: /^\/v1\/ops\/theme-reports$/,
+    name: "/v1/ops/theme-reports",
+    public: true,
+    hidden: true,
+    handle: themeReportsHandler,
+  },
+  {
+    method: "POST",
+    pattern: /^\/v1\/ops\/themes\/([^/]+)$/,
+    name: "/v1/ops/themes/:id",
+    public: true,
+    hidden: true,
+    handle: opsThemeHandler,
   },
   {
     method: "GET",
@@ -561,6 +802,55 @@ export const ROUTES: (Route | PublicRoute)[] = [
   },
   {
     method: "GET",
+    pattern: /^\/v1\/organizations\/([^/]+)\/artifacts$/,
+    name: "/v1/organizations/:org_id/artifacts",
+    device: "registered",
+    handle: listOrgArtifactsHandler,
+  },
+  {
+    method: "POST",
+    pattern: /^\/v1\/organizations\/([^/]+)\/artifacts\/([^/]+)\/unpublish$/,
+    name: "/v1/organizations/:org_id/artifacts/:id/unpublish",
+    device: "registered",
+    handle: orgUnpublishHandler,
+  },
+  {
+    method: "POST",
+    pattern: /^\/v1\/organizations\/([^/]+)\/artifacts\/([^/]+)\/takedown$/,
+    name: "/v1/organizations/:org_id/artifacts/:id/takedown",
+    device: "registered",
+    handle: orgTakedownHandler,
+  },
+  {
+    method: "POST",
+    pattern: /^\/v1\/organizations\/([^/]+)\/artifacts\/([^/]+)\/takedown:clear$/,
+    name: "/v1/organizations/:org_id/artifacts/:id/takedown:clear",
+    device: "registered",
+    handle: orgClearTakedownHandler,
+  },
+  {
+    method: "DELETE",
+    pattern: /^\/v1\/organizations\/([^/]+)\/artifacts\/([^/]+)$/,
+    name: "/v1/organizations/:org_id/artifacts/:id",
+    device: "registered",
+    handle: orgDeleteHandler,
+  },
+  {
+    method: "GET",
+    pattern: /^\/v1\/organizations\/([^/]+)\/artifact-reports$/,
+    name: "/v1/organizations/:org_id/artifact-reports",
+    device: "registered",
+    handle: listOrgReportsHandler,
+  },
+  {
+    method: "POST",
+    pattern: /^\/v1\/organizations\/([^/]+)\/artifact-reports\/([^/]+)\/resolve$/,
+    name: "/v1/organizations/:org_id/artifact-reports/:id/resolve",
+    device: "registered",
+    handle: resolveOrgReportHandler,
+  },
+  {
+    method: "GET",
     pattern: /^\/v1\/organizations\/([^/]+)\/telemetry\/sessions$/,
     name: "/v1/organizations/:org_id/telemetry/sessions",
     device: "registered",
@@ -645,6 +935,13 @@ export const ROUTES: (Route | PublicRoute)[] = [
   },
   {
     method: "GET",
+    pattern: /^\/v1\/organizations\/([^/]+)\/outcomes$/,
+    name: "/v1/organizations/:org_id/outcomes",
+    device: "registered",
+    handle: outcomesHandler,
+  },
+  {
+    method: "GET",
     pattern: /^\/v1\/organizations\/([^/]+)\/seats$/,
     name: "/v1/organizations/:org_id/seats",
     device: "registered",
@@ -670,6 +967,13 @@ export const ROUTES: (Route | PublicRoute)[] = [
     name: "/v1/organizations/:org_id/seats/detected",
     device: "registered",
     handle: detectedSeatsHandler,
+  },
+  {
+    method: "GET",
+    pattern: /^\/v1\/organizations\/([^/]+)\/seats\/roi$/,
+    name: "/v1/organizations/:org_id/seats/roi",
+    device: "registered",
+    handle: seatRoiHandler,
   },
   {
     method: "GET",
@@ -862,10 +1166,129 @@ export const ROUTES: (Route | PublicRoute)[] = [
   },
   {
     method: "GET",
+    pattern: /^\/v1\/organizations\/([^/]+)\/playbooks$/,
+    name: "/v1/organizations/:org_id/playbooks",
+    device: "registered",
+    handle: listPlaybooksHandler,
+  },
+  {
+    method: "POST",
+    pattern: /^\/v1\/organizations\/([^/]+)\/playbooks$/,
+    name: "/v1/organizations/:org_id/playbooks",
+    device: "registered",
+    handle: createPlaybookHandler,
+  },
+  {
+    method: "GET",
+    pattern: /^\/v1\/organizations\/([^/]+)\/playbooks\/mine$/,
+    name: "/v1/organizations/:org_id/playbooks/mine",
+    device: "registered",
+    handle: myPlaybooksHandler,
+  },
+  {
+    method: "GET",
+    pattern: /^\/v1\/organizations\/([^/]+)\/playbooks\/context$/,
+    name: "/v1/organizations/:org_id/playbooks/context",
+    device: "registered",
+    handle: playbookContextHandler,
+  },
+  {
+    method: "POST",
+    pattern: /^\/v1\/organizations\/([^/]+)\/playbooks\/drafts$/,
+    name: "/v1/organizations/:org_id/playbooks/drafts",
+    device: "registered",
+    handle: draftPlaybookHandler,
+  },
+  {
+    method: "POST",
+    pattern: /^\/v1\/organizations\/([^/]+)\/playbooks\/proposals$/,
+    name: "/v1/organizations/:org_id/playbooks/proposals",
+    device: "registered",
+    handle: proposePlaybookHandler,
+  },
+  {
+    method: "GET",
+    pattern: /^\/v1\/organizations\/([^/]+)\/playbooks\/(pbk_[0-9a-f]{32})$/,
+    name: "/v1/organizations/:org_id/playbooks/:playbook_id",
+    device: "registered",
+    handle: getPlaybookHandler,
+  },
+  {
+    method: "POST",
+    pattern: /^\/v1\/organizations\/([^/]+)\/playbooks\/([^/:]+):publish$/,
+    name: "/v1/organizations/:org_id/playbooks/:playbook_id:publish",
+    device: "registered",
+    handle: publishPlaybookHandler,
+  },
+  {
+    method: "POST",
+    pattern: /^\/v1\/organizations\/([^/]+)\/playbooks\/([^/:]+):dismiss$/,
+    name: "/v1/organizations/:org_id/playbooks/:playbook_id:dismiss",
+    device: "registered",
+    handle: dismissPlaybookHandler,
+  },
+  {
+    method: "POST",
+    pattern: /^\/v1\/organizations\/([^/]+)\/playbooks\/([^/:]+):withdraw$/,
+    name: "/v1/organizations/:org_id/playbooks/:playbook_id:withdraw",
+    device: "registered",
+    handle: withdrawPlaybookHandler,
+  },
+  {
+    method: "POST",
+    pattern: /^\/v1\/organizations\/([^/]+)\/playbooks\/([^/:]+):retire$/,
+    name: "/v1/organizations/:org_id/playbooks/:playbook_id:retire",
+    device: "registered",
+    handle: retirePlaybookHandler,
+  },
+  {
+    method: "POST",
+    pattern: /^\/v1\/organizations\/([^/]+)\/playbooks\/([^/:]+):keep$/,
+    name: "/v1/organizations/:org_id/playbooks/:playbook_id:keep",
+    device: "registered",
+    handle: keepPlaybookHandler,
+  },
+  {
+    method: "GET",
+    pattern: /^\/v1\/organizations\/([^/]+)\/playbooks\/(pbk_[0-9a-f]{32})\/results$/,
+    name: "/v1/organizations/:org_id/playbooks/:playbook_id/results",
+    device: "registered",
+    handle: playbookResultsHandler,
+  },
+  {
+    method: "GET",
+    pattern: /^\/v1\/organizations\/([^/]+)\/playbooks\/(pbk_[0-9a-f]{32})\/review$/,
+    name: "/v1/organizations/:org_id/playbooks/:playbook_id/review",
+    device: "registered",
+    handle: reviewPlaybookHandler,
+  },
+  {
+    method: "GET",
     pattern: /^\/v1\/me\/telemetry\/budget$/,
     name: "/v1/me/telemetry/budget",
     device: "registered",
     handle: myBudgetHandler,
+  },
+  {
+    method: "GET",
+    pattern: /^\/v1\/organizations\/([^/]+)\/ingest-keys$/,
+    name: "/v1/organizations/:org_id/ingest-keys",
+    device: "registered",
+    handle: listIngestKeysHandler,
+  },
+  {
+    method: "POST",
+    pattern: /^\/v1\/organizations\/([^/]+)\/ingest-keys$/,
+    name: "/v1/organizations/:org_id/ingest-keys",
+    device: "registered",
+    handle: createIngestKeyHandler,
+  },
+  {
+    method: "DELETE",
+    pattern: /^\/v1\/organizations\/([^/]+)\/ingest-keys\/([^/]+)$/,
+    name: "/v1/organizations/:org_id/ingest-keys/:key_id",
+    device: "registered",
+    handle: revokeIngestKeyHandler,
   },
   {
     method: "POST",
@@ -1000,6 +1423,34 @@ export const ROUTES: (Route | PublicRoute)[] = [
   },
   {
     method: "GET",
+    pattern: /^\/v1\/pages\/([^/]+)\/storage$/,
+    name: "/v1/pages/:page_id/storage",
+    device: "any",
+    handle: readStorageHandler,
+  },
+  {
+    method: "PUT",
+    pattern: /^\/v1\/pages\/([^/]+)\/storage$/,
+    name: "/v1/pages/:page_id/storage",
+    device: "any",
+    handle: writeStorageHandler,
+  },
+  {
+    method: "DELETE",
+    pattern: /^\/v1\/pages\/([^/]+)\/storage$/,
+    name: "/v1/pages/:page_id/storage",
+    device: "any",
+    handle: deleteStorageHandler,
+  },
+  {
+    method: "GET",
+    pattern: /^\/v1\/pages\/([^/]+)\/storage\/snapshot$/,
+    name: "/v1/pages/:page_id/storage/snapshot",
+    device: "any",
+    handle: snapshotStorageHandler,
+  },
+  {
+    method: "GET",
     pattern: /^\/v1\/pages\/([^/]+)\/comments$/,
     name: "/v1/pages/:page_id/comments",
     device: "any",
@@ -1118,6 +1569,7 @@ export const ROUTES: (Route | PublicRoute)[] = [
     pattern: /^\/v1\/pages\/([^/]+)\/tokens$/,
     name: "/v1/pages/:page_id/tokens",
     device: "registered",
+    limit: { name: "RL_TOKEN_MINT", key: "person" },
     handle: mintPageTokenHandler,
   },
   {
@@ -1199,6 +1651,13 @@ export const ROUTES: (Route | PublicRoute)[] = [
   },
   {
     method: "PUT",
+    pattern: /^\/v1\/artifacts\/([^/]+)\/og\/([^/]+)$/,
+    name: "/v1/artifacts/:artifact_id/og/:sha256",
+    device: "registered",
+    handle: putOgImageHandler,
+  },
+  {
+    method: "PUT",
     pattern: /^\/v1\/artifacts\/([^/]+)\/grants\/([^/]+)\/([^/]+)$/,
     name: "/v1/artifacts/:artifact_id/grants/:kind/:principal",
     device: "registered",
@@ -1216,6 +1675,7 @@ export const ROUTES: (Route | PublicRoute)[] = [
     pattern: /^\/v1\/artifacts\/([^/]+)\/invites$/,
     name: "/v1/artifacts/:artifact_id/invites",
     device: "registered",
+    limit: { name: "RL_INVITE", key: "person" },
     handle: createInviteHandler,
   },
   {
@@ -1230,6 +1690,7 @@ export const ROUTES: (Route | PublicRoute)[] = [
     pattern: /^\/v1\/artifact-invites\/accept$/,
     name: "/v1/artifact-invites/accept",
     device: "registered",
+    limit: { name: "RL_INVITE", key: "person" },
     handle: acceptInviteHandler,
   },
   {
@@ -1237,6 +1698,7 @@ export const ROUTES: (Route | PublicRoute)[] = [
     pattern: /^\/v1\/artifacts\/([^/]+)\/access-requests$/,
     name: "/v1/artifacts/:artifact_id/access-requests",
     device: "registered",
+    limit: { name: "RL_INVITE", key: "person" },
     handle: requestAccessHandler,
   },
   {
@@ -1295,6 +1757,15 @@ export const ROUTES: (Route | PublicRoute)[] = [
     device: "registered",
     handle: deleteVersionHandler,
   },
+  { method: "GET", pattern: /^\/v1\/ops\/artifact-reports$/, name: "/v1/ops/artifact-reports", public: true, hidden: true, handle: listReportsHandler },
+  {
+    method: "POST",
+    pattern: /^\/v1\/ops\/artifact-reports\/([^/]+)\/resolve$/,
+    name: "/v1/ops/artifact-reports/:report_id/resolve",
+    public: true,
+    hidden: true,
+    handle: resolveReportHandler,
+  },
   { method: "POST", pattern: /^\/v1\/companion\/pair$/, name: "/v1/companion/pair", public: true, handle: pairPhone },
   { method: "GET", pattern: /^\/v1\/companion$/, name: "/v1/companion", public: true, handle: getPhone },
   {
@@ -1305,6 +1776,9 @@ export const ROUTES: (Route | PublicRoute)[] = [
     handle: putPhoneTokens,
   },
   { method: "DELETE", pattern: /^\/v1\/companion$/, name: "/v1/companion", public: true, handle: deletePhone },
+  // OpenTelemetry from CI and machines without Bridge: an ingest key, not a WorkOS token (Team Dashboard 18).
+  { method: "POST", pattern: /^\/v1\/otlp\/v1\/logs$/, name: "/v1/otlp/v1/logs", public: true, handle: otlpLogsHandler },
+  { method: "POST", pattern: /^\/v1\/otlp\/v1\/metrics$/, name: "/v1/otlp/v1/metrics", public: true, handle: otlpMetricsHandler },
   {
     method: "POST",
     pattern: /^\/v1\/webhooks\/workos$/,

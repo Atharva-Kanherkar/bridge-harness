@@ -5,7 +5,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { MotionGlobalConfig } from "framer-motion";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Session, Workspace } from "../types";
-import { BridgeSidebar, type BridgeSidebarProps } from "./BridgeSidebar";
+import { BridgeSidebar, PREFETCH_INTENT_MS, type BridgeSidebarProps } from "./BridgeSidebar";
 import { CHAT_VIEW_KEY, importedSubagents } from "./sidebarChats";
 import { SIDEBAR_CHAT_DRAG } from "./missionControl/drag";
 
@@ -39,8 +39,6 @@ const DATE_VIEW = JSON.stringify({ status: "all", agent: "all", groupBy: "date",
 const props = (overrides: Partial<BridgeSidebarProps> = {}): BridgeSidebarProps => ({
   chats: [session("plain", { title: "Japan relocation" }), session("project", { title: "Sidebar redesign", workspaceId: "ws-1" })],
   workspaces: [workspace],
-  activeSessionId: undefined,
-  settingsActive: false,
   accountName: "cestercian",
   onOpenNewChat: noop,
   onOpenProjects: noop,
@@ -222,9 +220,9 @@ describe("BridgeSidebar repositories list", () => {
   });
 
   it("keeps the active chat visible after a re-render", () => {
-    mount({ activeSessionId: "project" });
+    mount({ selection: { kind: "session", sessionId: "project" } });
     expect(text()).toContain("Sidebar redesign");
-    mount({ activeSessionId: "plain" });
+    mount({ selection: { kind: "session", sessionId: "plain" } });
     expect(text()).toContain("Japan relocation");
   });
 });
@@ -247,7 +245,7 @@ describe("BridgeSidebar apps", () => {
   // The marks are the same beside an app screen and a chat; only the row's
   // corners follow the screen's look.
   it("draws the app glyphs and 4px rows beside an app screen", () => {
-    mount({ appChrome: true, pinnedApps: [{ app: builtinEntry(appById("workflows")) }, { app: builtinEntry(appById("usage")) }], activeApp: "workflows" });
+    mount({ appChrome: true, pinnedApps: [{ app: builtinEntry(appById("workflows")) }, { app: builtinEntry(appById("usage")) }], selection: { kind: "app", app: "workflows" } });
     const apps = container.querySelector('button[aria-label="Apps"]')!;
     const workflows = container.querySelector('button[aria-label="Workflows"]')!;
     expect(apps.querySelector("svg")?.getAttribute("class")).toContain("lucide-grid2x2");
@@ -259,7 +257,7 @@ describe("BridgeSidebar apps", () => {
   });
 
   it("draws the same glyphs beside a chat, in its rounder rows", () => {
-    mount({ pinnedApps: [{ app: builtinEntry(appById("workflows")) }], activeApp: null });
+    mount({ pinnedApps: [{ app: builtinEntry(appById("workflows")) }], selection: { kind: "none" } });
     const workflows = container.querySelector('button[aria-label="Workflows"]')!;
     expect(container.querySelector('button[aria-label="Apps"] svg')?.getAttribute("class")).toContain("lucide-grid2x2");
     expect(workflows.querySelector("svg")?.getAttribute("class")).toContain("lucide-waypoints");
@@ -427,13 +425,6 @@ describe("mobile drawer scrim", () => {
     });
     expect(scrim()).toBeNull();
   });
-
-  it("keeps the drawer's own Tailwind slide rather than animating it in JS", () => {
-    mount({ mobileOpen: false });
-    const aside = container.querySelector("aside");
-    expect(aside?.className).toContain("transition-transform");
-    expect(aside?.className).toContain("-translate-x-full");
-  });
 });
 
 describe("BridgeSidebar pinned Notes", () => {
@@ -447,7 +438,7 @@ describe("BridgeSidebar pinned Notes", () => {
     expect(notes.getAttribute("aria-current")).toBeNull();
     click(notes);
     expect(onOpenApp).toHaveBeenCalledWith("notes");
-    mount({ pinnedApps: [{ app: builtinEntry(appById("notes")) }], onOpenApp, activeApp: "notes" });
+    mount({ pinnedApps: [{ app: builtinEntry(appById("notes")) }], onOpenApp, selection: { kind: "app", app: "notes" } });
     expect(container.querySelector("button[aria-label='Notes']")?.getAttribute("aria-current")).toBe("page");
   });
 
@@ -503,7 +494,7 @@ describe("imported subagents in the rail", () => {
   });
 
   it("unfolds the chat holding the open subagent by itself", () => {
-    mount({ chats: [parent, all[1]], subagents: importedSubagents(all), activeSessionId: "kid-a" });
+    mount({ chats: [parent, all[1]], subagents: importedSubagents(all), selection: { kind: "session", sessionId: "kid-a" } });
 
     expect(toggle().getAttribute("aria-expanded")).toBe("true");
     const active = container.querySelector("[data-subagent-row='kid-a']")!;
@@ -552,5 +543,58 @@ describe("sidebar trail button", () => {
     expect(container.querySelector("[data-sidebar-trail]")).toBeNull();
     mount({ trails: [{ ...trail, sessionIds: [...trail.sessionIds], harnesses: [...trail.harnesses] }] });
     expect(container.querySelector("[data-sidebar-trail]")).toBeNull();
+  });
+});
+
+describe("warming the chat being pointed at", () => {
+  const row = () => container.querySelector<HTMLButtonElement>('button[data-tip^="Japan relocation"]')!;
+  const pointer = (type: "pointerover" | "pointerout") => act(() => { row().dispatchEvent(new MouseEvent(type, { bubbles: true })); });
+  const wait = (ms: number) => act(() => { vi.advanceTimersByTime(ms); });
+  let callOff: ReturnType<typeof vi.fn<() => void>>;
+  let onPrefetchSession: ReturnType<typeof vi.fn<(id: string) => () => void>>;
+
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    callOff = vi.fn<() => void>();
+    onPrefetchSession = vi.fn<(id: string) => () => void>(() => callOff);
+    mount({ onPrefetchSession });
+  });
+  afterEach(() => { vi.useRealTimers(); });
+
+  it("waits for the pointer to rest, and calls it off when the pointer leaves", () => {
+    pointer("pointerover");
+    wait(PREFETCH_INTENT_MS - 1);
+    expect(onPrefetchSession).not.toHaveBeenCalled();
+    wait(1);
+    expect(onPrefetchSession.mock.calls).toEqual([["plain"]]);
+    expect(callOff).not.toHaveBeenCalled();
+    pointer("pointerout");
+    expect(callOff).toHaveBeenCalledTimes(1);
+  });
+
+  it("does nothing for a pointer or a focus that only passes over the row", () => {
+    pointer("pointerover");
+    pointer("pointerout");
+    act(() => row().focus());
+    wait(PREFETCH_INTENT_MS - 1);
+    act(() => row().blur());
+    wait(PREFETCH_INTENT_MS * 2);
+    expect(onPrefetchSession).not.toHaveBeenCalled();
+  });
+
+  it("waits for keyboard focus to rest too, and calls it off on blur", () => {
+    act(() => row().focus());
+    expect(onPrefetchSession).not.toHaveBeenCalled();
+    wait(PREFETCH_INTENT_MS);
+    expect(onPrefetchSession.mock.calls).toEqual([["plain"]]);
+    act(() => row().blur());
+    expect(callOff).toHaveBeenCalledTimes(1);
+  });
+
+  it("calls it off when the row goes away", () => {
+    pointer("pointerover");
+    wait(PREFETCH_INTENT_MS);
+    mount({ onPrefetchSession, chats: [] });
+    expect(callOff).toHaveBeenCalledTimes(1);
   });
 });

@@ -55,6 +55,7 @@ pub(crate) const SYNCED: &[Synced] = &[
     Synced { id: "app.show_thinking", owner: Owner::AppPreferences, field: "showThinking", values: "true or false" },
     Synced { id: "app.auto_expand_edits", owner: Owner::AppPreferences, field: "autoExpandEdits", values: "true or false" },
     Synced { id: "app.tool_calls_in_chat", owner: Owner::AppPreferences, field: "toolCallsInChat", values: "showAll, hideSuccessful, hideAll or zen" },
+    Synced { id: "app.caret", owner: Owner::AppPreferences, field: "caret", values: "{style, blinking, motion, width, color}: the composer caret" },
     Synced { id: "chat.create_worktree", owner: Owner::ChatDefaults, field: "createWorktree", values: "true or false" },
     Synced { id: "chat.active_turn_input", owner: Owner::ChatDefaults, field: "activeTurnInput", values: "steer or queue" },
 ];
@@ -62,7 +63,10 @@ pub(crate) const SYNCED: &[Synced] = &[
 /// Settings that stay on this Mac: (where, field, why). `*` is every column
 /// of a settings table.
 pub(crate) const STAYS_LOCAL: &[(&str, &str, &str)] = &[
+    ("app_preferences", "allowDeviceTools", "lets chats drive the Android devices on this Mac: a security choice made per Mac"),
     ("app_preferences", "allowOpencodeAppCourier", "lets personal apps reach servers only OpenCode connects to: a security choice made per Mac"),
+    ("app_preferences", "warmStart", "names agents installed on this Mac"),
+    ("app_preferences", "folderTrust", "lets a folder on this Mac run its own hooks: a security choice made per Mac"),
     ("chat_defaults", "target", "can name an agent defined only on this Mac"),
     ("chat_defaults", "model", "names this Mac's model install and login"),
     ("chat_defaults", "effort", "belongs to the model, which stays local"),
@@ -74,6 +78,12 @@ pub(crate) const STAYS_LOCAL: &[(&str, &str, &str)] = &[
     ("memory_injection_settings", "*", "controls whether this Mac injects memories into local chats"),
     ("routing_evaluation_settings", "*", "names a harness and model installed on this Mac"),
     ("configuration_entries/phone_link", "*", "letting phones on the network into this Mac, and its port, are chosen per Mac"),
+    ("configuration_entries/theme_v1", "*", "a theme stays on this Mac until the person shares it"),
+    ("configuration_entries/theme_state_v1", "*", "names themes saved on this Mac"),
+    ("configuration_entries/theme_draft_v1", "*", "a theme a chat proposed on this Mac, not saved yet"),
+    ("configuration_entries/theme_page_v1", "*", "which page a theme of this Mac was shared on"),
+    ("configuration_entries/theme_local_css_v1", "*", "the CSS of a theme from when Bridge said it stays on this Mac"),
+    ("configuration_entries/theme_damaged_v1", "*", "copies of records this Mac could not read"),
 ];
 
 fn owner_values(db: &Connection, owner: Owner) -> Result<Map<String, Value>, BridgeError> {

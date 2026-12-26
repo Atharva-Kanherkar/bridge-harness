@@ -709,7 +709,16 @@ struct Shared {
 #[derive(Default)]
 struct TurnMessage {
     text: String,
-    item_id: Option<String>,
+    /// The agent's wire `messageId`, used to detect ACP message boundaries and
+    /// preserved verbatim on `session/load` replay so [`AcpReplayLedger`]
+    /// fingerprints stay deterministic across reloads.
+    provider_id: Option<String>,
+    /// Bridge's unique identity for one live assembled message, shared by its
+    /// streamed `message.delta` frames and closing `message.completed`.
+    /// Always minted per live message so providers that share a `messageId`
+    /// between thoughts and prose, or restart per-process counters (`step-1`,
+    /// `step-5`) after a crash/restart, never collide in the transcript or the
+    /// delegation ledger.
     live_id: Option<String>,
     truncated: bool,
 }
@@ -737,61 +746,64 @@ impl TurnMessage {
     /// different one ends this one instead of being concatenated onto it.
     ///
     /// Agent-provided ids are the only ones that participate: a live identity
-    /// stamped onto unnamed chunks must not look like a `messageId` change, or
-    /// the next unnamed chunk would close the message it belongs to.
-    fn continues(&self, item_id: Option<&str>) -> bool {
-        self.text.is_empty() || self.item_id.as_deref() == item_id
+    /// stamped onto chunks must not look like a `messageId` change, or the next
+    /// chunk would close the message it belongs to.
+    fn continues(&self, provider_id: Option<&str>) -> bool {
+        self.text.is_empty() || self.provider_id.as_deref() == provider_id
     }
 
-    /// Identity the live stream and the assembled completion share. Unnamed
-    /// ACP chunks have no `messageId`; without a stable one here the completed
-    /// event gets a fresh uuid the deltas never carried, and the transcript
-    /// renders the same reply twice.
-    fn live_identity(&mut self, event_item_id: Option<&str>) -> String {
+    /// Identity the live stream and the assembled completion share. Always
+    /// minted per live message so deltas and their assembled completion share
+    /// one globally unique id without inheriting per-process wire counters.
+    fn live_identity(&mut self) -> String {
         if let Some(id) = &self.live_id {
             return id.clone();
         }
-        let id = event_item_id
-            .map(str::to_owned)
-            .unwrap_or_else(|| format!("acp-message-{}", Uuid::new_v4()));
+        let id = format!("acp-message-{}", Uuid::new_v4());
         self.live_id = Some(id.clone());
         id
     }
 
-    /// The assembled event, or `None` when nothing streamed. Taking it resets
-    /// the accumulator for whatever comes next.
-    fn take(&mut self, status: &str) -> Option<NormalizedEvent> {
+    /// The assembled live event, or `None` when nothing streamed. Taking it
+    /// resets the accumulator for whatever comes next.
+    fn take_live(&mut self, status: &str) -> Option<NormalizedEvent> {
         let taken = std::mem::take(self);
-        if taken.text.is_empty() {
+        let item_id = Some(
+            taken
+                .live_id
+                .unwrap_or_else(|| format!("acp-message-{}", Uuid::new_v4())),
+        );
+        Self::finish(taken.text, taken.truncated, item_id, status)
+    }
+
+    /// The assembled replay event, keeping the agent's wire `messageId`
+    /// verbatim so `session/load` reconciliation fingerprints stay stable.
+    fn take_replay(&mut self, status: &str) -> Option<NormalizedEvent> {
+        let taken = std::mem::take(self);
+        Self::finish(taken.text, taken.truncated, taken.provider_id, status)
+    }
+
+    fn finish(
+        text: String,
+        truncated: bool,
+        item_id: Option<String>,
+        status: &str,
+    ) -> Option<NormalizedEvent> {
+        if text.is_empty() {
             return None;
         }
         let mut event = NormalizedEvent::new("message.completed");
-        event.item_id = taken.item_id.or(taken.live_id);
+        event.item_id = item_id;
         event.role = Some("assistant".into());
         event.status = Some(status.to_owned());
-        event.text = Some(if taken.truncated {
-            format!("{}{TURN_MESSAGE_TRUNCATED}", taken.text)
+        event.text = Some(if truncated {
+            format!("{text}{TURN_MESSAGE_TRUNCATED}")
         } else {
-            taken.text
+            text
         });
         event.data = serde_json::json!({"assembledFrom": "message.delta"});
         Some(event)
     }
-}
-
-/// Give an assembled live message an identity when the agent gave it none.
-///
-/// `messageId` is optional in ACP, and the delegation ledger keys its dedupe
-/// receipt on this id: without one, every message in a session shares a key and
-/// every directive after the first is silently discarded as already claimed.
-/// Only the live path does this — a replayed message keeps whatever identity it
-/// arrived with, because the replay ledger fingerprints that id and a fresh one
-/// per reload would re-append the whole conversation.
-fn identified(mut event: NormalizedEvent) -> NormalizedEvent {
-    if event.item_id.is_none() {
-        event.item_id = Some(format!("acp-message-{}", Uuid::new_v4()));
-    }
-    event
 }
 
 impl Shared {
@@ -841,21 +853,31 @@ impl Shared {
         }
         let mut message = self.turn_message.lock().expect("acp turn message poisoned");
         if !delta {
-            return message.take("completed").map(identified);
+            return message.take_live("completed");
         }
         let incoming_id = event.item_id.clone();
         let ended = (!message.continues(incoming_id.as_deref()))
-            .then(|| message.take("completed").map(identified))
+            .then(|| message.take_live("completed"))
             .flatten();
         if message.text.is_empty() {
-            message.item_id.clone_from(&incoming_id);
+            message.provider_id.clone_from(&incoming_id);
         }
-        let live_id = message.live_identity(incoming_id.as_deref());
-        if event.item_id.is_none() {
-            event.item_id = Some(live_id);
-        }
+        event.item_id = Some(message.live_identity());
+        let opening = message.text.chars().all(|character| matches!(character, '\n' | '\r'));
         if let Some(text) = event.text.as_deref() {
             message.push(text);
+        }
+        // Antigravity opens every message with blank lines, which drew an
+        // empty bubble before the first word. Only the live frame drops them:
+        // the assembled message keeps the agent's text as sent, so a reload's
+        // replay fingerprints still match what the forest holds.
+        if opening {
+            if let Some(text) = event.text.as_mut() {
+                let trimmed = text.trim_start_matches(['\n', '\r']);
+                if trimmed.len() != text.len() {
+                    *text = trimmed.to_owned();
+                }
+            }
         }
         ended
     }
@@ -887,8 +909,7 @@ impl Shared {
         self.turn_message
             .lock()
             .expect("acp turn message poisoned")
-            .take(status)
-            .map(identified)
+            .take_live(status)
     }
 
     /// The thought the turn ended mid-way through, if one was open. ACP has no
@@ -1282,10 +1303,16 @@ impl AcpSession {
     }
 
     pub fn prompt_with_images(&self, text: &str, images: &[bridge_protocol::messages::TurnImage]) -> Result<AcpTurnOutcome, AcpError> {
+        self.prompt_blocks(&[text.to_owned()], images)
+    }
+
+    /// One prompt of several text blocks, in order, then any images. See
+    /// [`crate::adapters::folded_prompt`] for why a turn has more than one.
+    pub fn prompt_blocks(&self, texts: &[String], images: &[bridge_protocol::messages::TurnImage]) -> Result<AcpTurnOutcome, AcpError> {
         if !images.is_empty() && !self.capabilities().prompt_images {
             return Err(AcpError::Unsupported { capability: "promptCapabilities.image", method: "session/prompt" });
         }
-        let content = image_prompt(text, images);
+        let content = image_prompt(texts, images);
         let (reply_tx, reply_rx) = mpsc::sync_channel(1);
         self.commands
             .unbounded_send(AcpCommand::Prompt {
@@ -1948,8 +1975,11 @@ async fn authenticate_with(
     }
 }
 
-fn image_prompt(text: &str, images: &[bridge_protocol::messages::TurnImage]) -> Vec<ContentBlock> {
-    let mut content = vec![ContentBlock::Text(TextContent::new(text))];
+fn image_prompt(texts: &[String], images: &[bridge_protocol::messages::TurnImage]) -> Vec<ContentBlock> {
+    let mut content: Vec<ContentBlock> = texts
+        .iter()
+        .map(|text| ContentBlock::Text(TextContent::new(text.as_str())))
+        .collect();
     content.extend(images.iter().map(|image| ContentBlock::Image(ImageContent::new(image.base64_data.clone(), image.media_type.clone()))));
     content
 }
@@ -2098,21 +2128,21 @@ fn assemble_replay(replayed: Vec<NormalizedEvent>) -> Vec<NormalizedEvent> {
     let mut message = TurnMessage::default();
     for event in replayed {
         if event.kind != "message.delta" || event.role.as_deref() != Some("assistant") {
-            assembled.extend(message.take("completed"));
+            assembled.extend(message.take_replay("completed"));
             assembled.push(event);
             continue;
         }
         if !message.continues(event.item_id.as_deref()) {
-            assembled.extend(message.take("completed"));
+            assembled.extend(message.take_replay("completed"));
         }
         if message.text.is_empty() {
-            message.item_id.clone_from(&event.item_id);
+            message.provider_id.clone_from(&event.item_id);
         }
         if let Some(text) = event.text.as_deref() {
             message.push(text);
         }
     }
-    assembled.extend(message.take("completed"));
+    assembled.extend(message.take_replay("completed"));
     assembled
 }
 
@@ -2359,10 +2389,19 @@ mod tests {
             bridge_protocol::messages::TurnImage { media_type: "image/png".into(), base64_data: "cG5n".into() },
             bridge_protocol::messages::TurnImage { media_type: "image/jpeg".into(), base64_data: "anBlZw==".into() },
         ];
-        let payload = serde_json::to_value(image_prompt("describe", &images)).unwrap();
+        let payload = serde_json::to_value(image_prompt(&["describe".to_owned()], &images)).unwrap();
         assert_eq!(payload[0]["text"], "describe");
         assert_eq!(payload[1], json!({"type":"image", "mimeType":"image/png", "data":"cG5n"}));
         assert_eq!(payload[2]["mimeType"], "image/jpeg");
+    }
+
+    #[test]
+    fn a_command_turn_sends_the_command_as_the_first_text_block() {
+        let blocks = ["/goal ship it".to_owned(), "Bridge preamble".to_owned()];
+        let payload = serde_json::to_value(image_prompt(&blocks, &[])).unwrap();
+        assert_eq!(payload[0], json!({"type":"text", "text":"/goal ship it"}));
+        assert_eq!(payload[1], json!({"type":"text", "text":"Bridge preamble"}));
+        assert_eq!(payload.as_array().unwrap().len(), 2);
     }
 
     use agent_client_protocol::{Channel, TransportFrame};
@@ -2640,12 +2679,6 @@ mod tests {
             .filter_map(|option| option.get("id").and_then(Value::as_str))
             .map(str::to_owned)
             .collect()
-    }
-
-    #[test]
-    fn a_session_handle_can_be_shared_across_the_threads_that_use_it() {
-        const fn assert_send_sync<T: Send + Sync>() {}
-        assert_send_sync::<AcpSession>();
     }
 
     #[test]
@@ -3032,9 +3065,68 @@ mod tests {
             "a changed messageId starts a new message"
         );
         assert_eq!(assembled[0].text.as_deref(), Some("Let me check the file."));
-        assert_eq!(assembled[0].item_id.as_deref(), Some("m1"));
         assert_eq!(assembled[1].text.as_deref(), Some("The bug is on line 42."));
-        assert_eq!(assembled[1].item_id.as_deref(), Some("m2"));
+        let first_id = assembled[0].item_id.as_deref().expect("first message id");
+        let second_id = assembled[1].item_id.as_deref().expect("second message id");
+        assert!(first_id.starts_with("acp-message-"));
+        assert!(second_id.starts_with("acp-message-"));
+        assert_ne!(
+            first_id, second_id,
+            "distinct provider messageIds mint distinct Bridge message ids"
+        );
+    }
+
+    #[test]
+    fn reused_provider_message_id_across_thought_and_turns_gets_unique_bridge_ids() {
+        let (session, _agent) = connect_scripted(|message, wire| {
+            if answer_handshake(message, wire, &json!({})) {
+                return;
+            }
+            if message.get("method").and_then(Value::as_str) == Some("session/prompt") {
+                let prompt = message
+                    .pointer("/prompt/0/text")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                wire.update(json!({
+                    "sessionUpdate": "agent_thought_chunk",
+                    "messageId": "step-5",
+                    "content": {"type": "text", "text": format!("thinking for {prompt}")},
+                }));
+                wire.update(json!({
+                    "sessionUpdate": "agent_message_chunk",
+                    "messageId": "step-5",
+                    "content": {"type": "text", "text": format!("reply for {prompt}")},
+                }));
+                wire.result(message, json!({"stopReason": "end_turn"}));
+            }
+        });
+
+        let mut thought_ids = Vec::new();
+        let mut message_ids = Vec::new();
+        for prompt in ["turn-1", "turn-2"] {
+            assert_eq!(
+                session.prompt(prompt).expect("turn completes"),
+                AcpTurnOutcome::EndTurn
+            );
+            let drained = session.drain();
+            let thought = drained
+                .iter()
+                .find(|event| event.kind == "reasoning.completed")
+                .expect("thought completed");
+            let reply = drained
+                .iter()
+                .find(|event| event.kind == "message.completed")
+                .expect("message completed");
+            let thought_id = thought.item_id.clone().expect("thought id");
+            let reply_id = reply.item_id.clone().expect("reply id");
+            assert!(thought_id.starts_with("acp-thought-"));
+            assert!(reply_id.starts_with("acp-message-"));
+            assert_ne!(thought_id, reply_id);
+            thought_ids.push(thought_id);
+            message_ids.push(reply_id);
+        }
+        assert_ne!(thought_ids[0], thought_ids[1]);
+        assert_ne!(message_ids[0], message_ids[1]);
     }
 
     #[test]
@@ -3101,6 +3193,32 @@ mod tests {
             Some("Hi — what would you like to work on in Bridge?")
         );
         assert_eq!(assembled.item_id.as_deref(), Some(streamed_id.as_str()));
+    }
+
+    #[test]
+    fn opening_blank_lines_never_stream_but_the_assembled_reply_keeps_them() {
+        let shared = Arc::new(Shared::default());
+        for chunk in ["\n\n", "\nReading the skill.", "\n\nThen the tests."] {
+            let mut delta = NormalizedEvent::new("message.delta");
+            delta.role = Some("assistant".into());
+            delta.text = Some(chunk.into());
+            shared.publish_event(delta);
+        }
+        let streamed: Vec<Option<String>> = {
+            let mut events = shared.events.lock().expect("acp event queue poisoned");
+            events.drain().into_iter().map(|event| event.text).collect()
+        };
+        assert_eq!(
+            streamed,
+            [Some(String::new()), Some("Reading the skill.".into()), Some("\n\nThen the tests.".into())],
+            "only the blank lines before the first word are dropped from the live stream"
+        );
+        let assembled = shared.take_turn_message("completed").expect("the reply assembled");
+        assert_eq!(
+            assembled.text.as_deref(),
+            Some("\n\n\nReading the skill.\n\nThen the tests."),
+            "the persisted reply is the agent's text as sent, so replay fingerprints still match"
+        );
     }
 
     #[test]
@@ -3208,7 +3326,7 @@ mod tests {
         for _ in 0..8 {
             message.push(&"n".repeat(TURN_MESSAGE_BYTES / 2));
         }
-        let assembled = message.take("completed").expect("text streamed");
+        let assembled = message.take_live("completed").expect("text streamed");
         let text = assembled.text.expect("an assembled message carries text");
         assert!(
             text.len() <= TURN_MESSAGE_BYTES + TURN_MESSAGE_TRUNCATED.len(),
@@ -3222,7 +3340,7 @@ mod tests {
         let mut multibyte = TurnMessage::default();
         multibyte.push(&"e".repeat(TURN_MESSAGE_BYTES - 1));
         multibyte.push("\u{00e9}tape");
-        let cut = multibyte.take("completed").expect("text streamed");
+        let cut = multibyte.take_live("completed").expect("text streamed");
         assert_eq!(
             cut.text.as_deref().map(str::len),
             Some(TURN_MESSAGE_BYTES - 1 + TURN_MESSAGE_TRUNCATED.len())

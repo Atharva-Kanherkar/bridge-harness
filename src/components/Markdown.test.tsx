@@ -1,10 +1,13 @@
 // @vitest-environment jsdom
 import { act } from "react";
+import { flushSync } from "react-dom";
 import { createRoot, type Root } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi, beforeAll } from "vitest";
 import { FileLinkContext, Markdown, MentionText, renderMathToHtml, RichFence, richFenceKind, splitBlocks, type FileLinks, loadMath } from "./Markdown";
 import * as highlight from "./highlight";
+import { currentAppearance } from "../appearance";
+import { drawnDiagrams } from "../drawnDiagrams";
 import { withNotesContext } from "../notesBrief";
 
 const mermaidMock = vi.hoisted(() => ({
@@ -20,6 +23,8 @@ describe("rich fences shared with the notes editor", () => {
     expect(richFenceKind(" Mermaid ")).toBe("mermaid");
     expect(richFenceKind("diagram")).toBe("diagram");
     expect(richFenceKind("HTML")).toBe("html");
+    expect(richFenceKind("html id=calc")).toBe("html");
+    expect(richFenceKind("mermaid  title")).toBe("mermaid");
     for (const alias of ["math", "latex", "tex"]) expect(richFenceKind(alias)).toBe("math");
     for (const plain of ["", "ts", "rust", "storage-plan", "mermaidx"]) expect(richFenceKind(plain), plain).toBeNull();
   });
@@ -166,6 +171,7 @@ describe("Mermaid rendering", () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    drawnDiagrams.clear();
     mermaidMock.parse.mockResolvedValue(true);
     mermaidMock.render.mockResolvedValue({ svg: '<svg data-testid="mermaid-svg"></svg>' });
     container = document.createElement("div");
@@ -249,6 +255,57 @@ describe("Mermaid rendering", () => {
     } finally {
       if (clientWidth) Object.defineProperty(HTMLElement.prototype, "clientWidth", clientWidth);
     }
+  });
+
+  it("comes back drawn, with no placeholder and no second drawing", async () => {
+    const chart = <Markdown text={"```mermaid\ngraph TD; Back-->Again;\n```"} />;
+    await act(async () => { root.render(chart); });
+    await act(async () => { root.render(null); });
+    let firstFrame: string | undefined;
+    await act(async () => {
+      flushSync(() => root.render(chart));
+      firstFrame = container.innerHTML;
+    });
+    expect(firstFrame).toContain("mermaid-svg");
+    expect(container.querySelector('[data-testid="mermaid-svg"]')).toBeTruthy();
+    expect(mermaidMock.render).toHaveBeenCalledTimes(1);
+  });
+
+  describe("remembering a diagram", () => {
+    const page = document.documentElement;
+    const chart = <Markdown text={"```mermaid\ngraph TD; Kept-->Colors;\n```"} />;
+    const code = "graph TD; Kept-->Colors;";
+    afterEach(() => { for (const name of ["still", "unnamed", "palette"]) delete page.dataset[name]; });
+
+    it("keeps one drawn right after a theme switch, under the new theme", async () => {
+      page.dataset.palette = "dusk";
+      page.dataset.still = "";
+      await act(async () => { root.render(chart); });
+      expect(drawnDiagrams.get(code, currentAppearance())).toContain("mermaid-svg");
+    });
+
+    it("does not keep one drawn while a color is dragged, also when the drag ends first", async () => {
+      page.dataset.palette = "dusk";
+      page.dataset.unnamed = "";
+      let drawn: (result: { svg: string }) => void = () => undefined;
+      mermaidMock.render.mockReturnValueOnce(new Promise(resolve => { drawn = resolve; }));
+      await act(async () => { root.render(chart); });
+      expect(mermaidMock.render).toHaveBeenCalledTimes(1);
+      delete page.dataset.unnamed;
+      await act(async () => { drawn({ svg: "<svg></svg>" }); });
+      expect(drawnDiagrams.size).toBe(0);
+    });
+
+    it("does not keep one whose colors changed while it was drawn", async () => {
+      page.dataset.palette = "dusk";
+      let drawn: (result: { svg: string }) => void = () => undefined;
+      mermaidMock.render.mockReturnValueOnce(new Promise(resolve => { drawn = resolve; }));
+      await act(async () => { root.render(chart); });
+      await act(async () => { page.dataset.palette = "ocean"; });
+      await act(async () => { drawn({ svg: "<svg></svg>" }); });
+      expect(drawnDiagrams.get(code, "light  dusk")).toBeUndefined();
+      await vi.waitFor(() => expect(drawnDiagrams.get(code, currentAppearance())).toContain("mermaid-svg"));
+    });
   });
 
   it("re-renders when the active theme changes", async () => {
@@ -640,11 +697,11 @@ describe("existing markdown behavior is preserved", () => {
 describe("lists and quotes as GitHub draws them", () => {
   it("nests an indented list under its item and keeps the outer numbering", () => {
     const html = renderToStaticMarkup(<Markdown text={"1. Open the picker\n   - pick Claude\n   - set Thinking\n2. Shrink the window\n3. Check\n   1. four rows\n   2. it scrolls"} />);
-    expect(html).toBe('<div class="md select-text"><ol><li>Open the picker<ul><li>pick Claude</li><li>set Thinking</li></ul></li><li>Shrink the window</li><li>Check<ol><li>four rows</li><li>it scrolls</li></ol></li></ol></div>');
+    expect(html).toBe('<div class="md select-text chat-markdown"><ol><li>Open the picker<ul><li>pick Claude</li><li>set Thinking</li></ul></li><li>Shrink the window</li><li>Check<ol><li>four rows</li><li>it scrolls</li></ol></li></ol></div>');
   });
 
   it("keeps counting across blank lines and from the number the list starts at", () => {
-    expect(renderToStaticMarkup(<Markdown text={"1. one\n\n2. two\n\n3. three"} />)).toBe('<div class="md select-text"><ol><li>one</li><li>two</li><li>three</li></ol></div>');
+    expect(renderToStaticMarkup(<Markdown text={"1. one\n\n2. two\n\n3. three"} />)).toBe('<div class="md select-text chat-markdown"><ol><li>one</li><li>two</li><li>three</li></ol></div>');
     expect(renderToStaticMarkup(<Markdown text={"Then:\n\n4. four\n5. five"} />)).toContain('<ol start="4"><li>four</li><li>five</li></ol>');
   });
 
@@ -656,7 +713,7 @@ describe("lists and quotes as GitHub draws them", () => {
 
   it("renders the blocks inside a quote", () => {
     const html = renderToStaticMarkup(<Markdown text={"> ## v1.2\n>\n> - fixed a crash\n> - faster"} />);
-    expect(html).toBe('<div class="md select-text"><blockquote><h2>v1.2</h2><ul><li>fixed a crash</li><li>faster</li></ul></blockquote></div>');
+    expect(html).toBe('<div class="md select-text chat-markdown"><blockquote><h2>v1.2</h2><ul><li>fixed a crash</li><li>faster</li></ul></blockquote></div>');
   });
 
   it("draws a GitHub alert as a labelled note instead of printing [!WARNING]", () => {
@@ -701,7 +758,7 @@ describe("file links out of prose", () => {
 
   it("opens a workspace file named in inline code, at its line", () => {
     mount("The guard moved in `src/App.tsx:42` yesterday.");
-    const button = container.querySelector('button[aria-label="Open src/App.tsx in the Code pane"]')!;
+    const button = container.querySelector('button[aria-label="Open src/App.tsx in Files"]')!;
     expect(button.textContent).toBe("src/App.tsx:42");
     click(button);
     expect(open).toHaveBeenCalledWith("src/App.tsx", 42);
@@ -709,7 +766,7 @@ describe("file links out of prose", () => {
 
   it("opens without a line when the code span has no suffix", () => {
     mount("See `src/api.ts` for the boundary.");
-    click(container.querySelector('button[aria-label="Open src/api.ts in the Code pane"]')!);
+    click(container.querySelector('button[aria-label="Open src/api.ts in Files"]')!);
     expect(open).toHaveBeenCalledWith("src/api.ts", undefined);
   });
 
@@ -721,7 +778,7 @@ describe("file links out of prose", () => {
 
   it("opens a mention in plain message text", () => {
     mount("please fix @src/App.tsx first");
-    const button = container.querySelector('button[aria-label="Open src/App.tsx in the Code pane"]')!;
+    const button = container.querySelector('button[aria-label="Open src/App.tsx in Files"]')!;
     expect(button.textContent).toBe("@src/App.tsx");
     click(button);
     expect(open).toHaveBeenCalledWith("src/App.tsx");

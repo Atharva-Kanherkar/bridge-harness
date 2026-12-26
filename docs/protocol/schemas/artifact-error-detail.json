@@ -3,15 +3,40 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "definitions": {
     "ArtifactQuotaResource": {
-      "description": "The quota an [`ArtifactErrorDetail::QuotaExceeded`] names, as in `owner_quotas`.",
-      "enum": [
-        "artifacts",
-        "total_bytes",
-        "versions_per_artifact",
-        "asset_bytes",
-        "pending_uploads"
-      ],
-      "type": "string"
+      "description": "The quota an [`ArtifactErrorDetail::QuotaExceeded`] names, as in `owner_quotas`, and per page for interactive blocks' state (A9).",
+      "oneOf": [
+        {
+          "enum": [
+            "artifacts",
+            "total_bytes",
+            "versions_per_artifact",
+            "asset_bytes",
+            "pending_uploads"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "Keys a page's blocks hold, at most 5,000.",
+          "enum": [
+            "storage_keys"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "Bytes of keys and values a page's blocks hold, at most 20 MiB.",
+          "enum": [
+            "storage_bytes"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "One person's `personal` bytes on a page, at most 512 KiB.",
+          "enum": [
+            "personal_bytes"
+          ],
+          "type": "string"
+        }
+      ]
     }
   },
   "description": "Why an `artifacts/*` call was refused, carried in the JSON-RPC error's `data`. Each kind has its own error code (3100 to 3104).",
@@ -118,6 +143,33 @@
       "required": [
         "kind",
         "reason"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "An interactive block's `ifRev` no longer matched (A9). Comes with code `artifact_stale`; the block gets the value that is there now.",
+      "properties": {
+        "currentRev": {
+          "format": "uint64",
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "currentValue": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "kind": {
+          "enum": [
+            "storage_conflict"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "currentRev",
+        "kind"
       ],
       "type": "object"
     }

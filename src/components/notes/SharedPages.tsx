@@ -8,7 +8,7 @@ import { ChevronRight, CloudOff, Copy, ExternalLink, FileText, Lock, RotateCw, T
 import { Pin, Pinned } from "../pinIcons";
 import { clsx } from "clsx";
 import { bridgeApi } from "../../api";
-import { splitBundlePieces, type BundlePiece } from "../../artifactBundle";
+import { onlyHtmlBlock, pieceKeys, splitBundlePieces, themeCode, type BundlePiece } from "../../artifactBundle";
 import { isAppArtifactLink, pagesOrigin } from "../../artifactLinks";
 import { errorMessage, friendlyError } from "../../errors";
 import { relativeTime } from "../../connectorSurface";
@@ -21,11 +21,21 @@ import { PaneState } from "@/components/ui/pane";
 import { RowButton } from "@/components/ui/row";
 import { Segmented } from "@/components/ui/segmented";
 import { Skeleton, SkeletonRegion, SkeletonText } from "@/components/ui/skeleton";
-import { Markdown, useDarkTheme } from "../Markdown";
+import { Markdown } from "../Markdown";
+import { useDarkTheme } from "../../appearance";
+import { assetHash } from "../interactive/blockImages";
+import { InteractiveBlock } from "../interactive/InteractiveBlock";
+import { PageMode } from "../interactive/PageMode";
+import { ReaderAppBlock } from "../interactive/ReaderAppBlock";
+import { bridgeStorage } from "../interactive/bridgeStorage";
+import { sharedConsent } from "../interactive/stores";
+import { blockGuard, guardKey } from "../interactive/guard";
+import { useIsolatedPreviews } from "../interactive/useIsolation";
 import { parseScene } from "./editor/drawingScene";
 import { NoteOutline } from "./NoteOutline";
 import { Pill, PrimaryButton } from "./NotesUi";
 
+const SharedTheme = lazy(() => import("../themes/SharedTheme").then(module => ({ default: module.SharedThemeBlock })));
 const DrawingPreview = lazy(() => import("./editor/drawingCanvas").then(module => ({ default: module.DrawingPreview })));
 
 /** How often the Shared list re-reads while Notes is open. */
@@ -197,9 +207,10 @@ function SharedRow({ artifact, mine, active, onOpen }: { artifact: Artifact; min
 
 // ---------------------------------------------------------------- reader
 
-/** The reading split into Markdown runs and the Notes blocks between them. */
-export function readingParts(markdown: string): BundlePiece[] {
-  return splitBundlePieces(markdown, { notices: false });
+/** The reading split into Markdown runs and the Notes blocks between them.
+ *  `interactive` runs HTML blocks (A9); otherwise they stay static Markdown. */
+export function readingParts(markdown: string, interactive = false): BundlePiece[] {
+  return splitBundlePieces(markdown, { notices: false, interactive });
 }
 
 type ReaderState =
@@ -230,6 +241,8 @@ export function SharedReader({ artifactId, publicLink = false, webUrl, revalidat
 }) {
   const [state, setState] = useState<ReaderState>({ kind: "loading" });
   const stateKind = useLatest(state.kind);
+  const isolated = useIsolatedPreviews();
+  const orgs = useReaderOrgs();
   const [copying, setCopying] = useState(false);
   const sheet = useRef<HTMLDivElement>(null);
   const ticket = useRef(0);
@@ -294,6 +307,9 @@ export function SharedReader({ artifactId, publicLink = false, webUrl, revalidat
   const duplicate = async () => {
     setCopying(true);
     try {
+      // The copy is the reader's own page, but its blocks are still someone
+      // else's: they open paused there too until the reader runs them.
+      if (state.kind === "ready" && (orgs === null || fromOutside(state.reading.artifact, orgs))) flagOutsideBlocks(state.reading.markdown);
       const copy = await bridgeApi.duplicateArtifact(artifactId);
       onDuplicated(copy.pageId);
     } catch (error) {
@@ -322,7 +338,13 @@ export function SharedReader({ artifactId, publicLink = false, webUrl, revalidat
   const { reading } = state;
   const artifact = reading.artifact;
   const browserUrl = webUrl ?? artifact.links.webUrl;
-  const parts = readingParts(reading.markdown);
+  // A public link reaches no room, so its blocks stay static here.
+  // Asked before a shared write: whoever may make one, except the owner.
+  const asks = artifact.viewerRole === "commenter" || artifact.viewerRole === "editor" || (artifact.viewerRole === "viewer" && artifact.allowViewerSharedStorage);
+  // Until the reader's organizations are known, each block holds a
+  // placeholder: never the static frame, which would load the block's markup.
+  const blocks = isolated && !publicLink ? { pageId: artifact.pageId, asks, outside: orgs === null ? null : fromOutside(artifact, orgs) } : null;
+  const parts = readingParts(reading.markdown, blocks !== null);
   return <div ref={sheet} className="relative">
     <NoteOutline area={sheet} />
     <article aria-label={reading.title || "Shared page"} className="mx-auto w-full max-w-note flex-1 px-4 pb-24 pt-6 @min-[540px]/main:px-6 @min-[760px]/main:px-12 @min-[760px]/main:pt-12">
@@ -353,16 +375,134 @@ export function SharedReader({ artifactId, publicLink = false, webUrl, revalidat
           }
         } : undefined}
       >
-        <ReadingBody pieces={parts} reading={reading} />
+        <ReadingBody pieces={parts} reading={reading} blocks={blocks} onChanged={() => void load(true)} page={onlyHtmlBlock(parts) !== null} />
       </div>
     </article>
   </div>;
 }
 
-function ReadingBody({ pieces, reading }: { pieces: BundlePiece[]; reading: ArtifactReading }) {
+/** `outside` is null while the reader's organizations load. */
+type ReadingBlocks = { pageId: string; asks: boolean; outside: boolean | null } | null;
+
+function BlockWaiting() {
+  return <div data-block-waiting="" className="my-3"><Skeleton className="h-24 w-full" /></div>;
+}
+
+let readerOrgs: Promise<Set<string>> | null = null;
+let asking = false;
+
+function askReaderOrgs(): Promise<Set<string>> {
+  if (!readerOrgs) {
+    asking = true;
+    readerOrgs = bridgeApi.listCloudOwners().then(
+      ({ owners }) => new Set(owners.flatMap(owner => (owner.orgId ? [owner.orgId] : []))),
+      () => {
+        readerOrgs = null;
+        return new Set<string>();
+      },
+    ).finally(() => { asking = false; });
+  }
+  return readerOrgs;
+}
+
+/** The organizations the reader belongs to, from their cloud owners. Read
+ *  once and shared, and read again on every account or sync change, so a
+ *  sign-out, account switch, join or leave takes effect. Null until known.
+ *  A failed read counts as none, so a page's blocks open paused rather than
+ *  run unchecked. */
+export function useReaderOrgs(): Set<string> | null {
+  const [orgs, setOrgs] = useState<Set<string> | null>(null);
+  useEffect(() => {
+    let current = true;
+    const take = (asked: Promise<Set<string>>) => void asked.then(next => { if (current) setOrgs(next); });
+    take(askReaderOrgs());
+    // A burst of changes shares the read already on its way.
+    const again = () => {
+      if (!asking) readerOrgs = null;
+      take(askReaderOrgs());
+    };
+    const unlisten = [bridgeApi.onAccountChanged(again), bridgeApi.onSyncChanged(again)];
+    return () => {
+      current = false;
+      for (const stop of unlisten) void stop.then(fn => fn(), () => undefined);
+    };
+  }, []);
+  return orgs;
+}
+
+/** Whether an editable copy's blocks count as outside the reader's
+ *  organization: null while the organizations load, and true when the
+ *  copy's organization is unknown. */
+export function copyOutside(copy: { shared: Pick<SharedPage, "role">; orgId?: string | null }, orgs: ReadonlySet<string> | null): boolean | null {
+  if (orgs === null) return null;
+  if (copy.orgId === undefined) return copy.shared.role !== "owner";
+  return fromOutside({ orgId: copy.orgId, viewerRole: copy.shared.role }, orgs);
+}
+
+/** The copy a page says it is, from this Mac's own record: its role and
+ *  whether it is in step are only known once Bridge Cloud has been asked. */
+export function sharedCopyOf({ note, sharedCopy }: NotePage): { shared: SharedPage; title: string; orgId: string | null; unchecked: boolean } | null {
+  if (!sharedCopy) return null;
+  const { artifactId, orgId = null, pinned, revoked, lastSyncedAt } = sharedCopy;
+  return {
+    shared: { artifactId: artifactId ?? "", pageId: note.id, role: revoked ? "viewer" : "editor", mirrored: true, orgOwned: orgId !== null, pinned, state: revoked ? "revoked" : "live", lastSyncedAt },
+    title: note.title ?? "", orgId, unchecked: true,
+  };
+}
+
+/** Flags each HTML block of a page as content from outside the organization. */
+export function flagOutsideBlocks(markdown: string) {
+  const visit = (pieces: BundlePiece[]) => {
+    for (const piece of pieces) {
+      if (piece.kind === "html") blockGuard(guardKey("html", piece.html)).flagOutside();
+      else if (piece.kind === "toggle") visit(piece.pieces);
+    }
+  };
+  visit(readingParts(markdown, true));
+}
+
+/** For tests: ask for the reader's organizations again. */
+export function forgetReaderOrgs() {
+  readerOrgs = null;
+  asking = false;
+}
+
+/** Whether a shared page comes from outside the reader's organization (A15):
+ *  its HTML blocks then open paused until the reader runs them. */
+export function fromOutside(artifact: Pick<Artifact, "orgId" | "viewerRole">, orgs: ReadonlySet<string>): boolean {
+  if (artifact.viewerRole === "owner") return false;
+  return !artifact.orgId || !orgs.has(artifact.orgId);
+}
+
+/** An HTML block of a shared page, its state in the page's room. Readers who
+ *  may not write `shared` get the room's refusal, not a prompt. */
+function ReadingHtml({ html, blockId, blocks, reading, page }: { html: string; blockId: string; blocks: NonNullable<ReadingBlocks>; reading: ArtifactReading; page: boolean }) {
+  const dark = useDarkTheme();
+  if (blocks.outside === null) return <BlockWaiting />;
+  const images = async (path: string) => {
+    const image = reading.images.find(candidate => candidate.shortHash === assetHash(path));
+    if (!image) return null;
+    const { mime, data } = await bridgeApi.readArtifactImage(reading.artifact.id, image.sha256);
+    return `data:${mime};base64,${data}`;
+  };
+  const block = <InteractiveBlock html={html} blockId={blockId} images={images} frame="local" storage={bridgeStorage(blocks.pageId, blockId)} consent={blocks.asks ? sharedConsent(`bridge:${blocks.pageId}`, blockId) : null} theme={dark ? "dark" : "light"} fill={page} outside={blocks.outside} />;
+  return <div className="font-sans"><PageMode on={page}>{block}</PageMode></div>;
+}
+
+/** Someone else's app block: the published copy, run only through this reader's own approved connection. */
+function ReadingApp({ blockId, reading, blocks }: { blockId: string; reading: ArtifactReading; blocks: NonNullable<ReadingBlocks> }) {
+  const dark = useDarkTheme();
+  if (blocks.outside === null) return <BlockWaiting />;
+  return <div className="font-sans">
+    <ReaderAppBlock artifactId={reading.artifact.id} pageId={blocks.pageId} blockId={blockId} block={(reading.apps ?? []).find(app => app.blockId === blockId)} consent={blocks.asks ? sharedConsent(`bridge:${blocks.pageId}`, blockId) : null} theme={dark ? "dark" : "light"} outside={blocks.outside === true} />
+  </div>;
+}
+
+function ReadingBody({ pieces, reading, blocks, onChanged, page = false }: { pieces: BundlePiece[]; reading: ArtifactReading; blocks: ReadingBlocks; onChanged: () => void; /** The pieces are one HTML block, which fills the reading area. */ page?: boolean }) {
+  const keys = pieceKeys(pieces);
   return <>
     {pieces.map((piece, index) => {
-      const key = `${piece.kind}-${index}`;
+      const key = keys[index];
       switch (piece.kind) {
         case "markdown":
           return <Markdown key={key} text={piece.text} />;
@@ -370,6 +510,10 @@ function ReadingBody({ pieces, reading }: { pieces: BundlePiece[]; reading: Arti
           return <SharedImage key={key} artifactId={reading.artifact.id} alt={piece.alt} sha256={reading.images.find(image => image.shortHash === piece.shortHash)?.sha256} />;
         case "drawing":
           return <SharedDrawing key={key} body={piece.body} />;
+        case "theme":
+          return <Suspense key={key} fallback={<SkeletonRegion label="Opening the theme"><Skeleton className="h-56 w-full" /></SkeletonRegion>}>
+            <SharedTheme body={piece.body} artifactId={reading.artifact.id} images={reading.images} onChanged={onChanged} />
+          </Suspense>;
         case "page":
           return <div key={key} className="font-sans">
             <Button variant="outline" className="max-w-full no-underline" render={<a href={`bridge://a/${piece.artifactId}`} data-note-link="" />}>
@@ -383,19 +527,23 @@ function ReadingBody({ pieces, reading }: { pieces: BundlePiece[]; reading: Arti
               {piece.summary || "Toggle"}
             </summary>
             <div className="note-md mt-3 pl-5">
-              <ReadingBody pieces={piece.pieces} reading={reading} />
+              <ReadingBody pieces={piece.pieces} reading={reading} blocks={blocks} onChanged={onChanged} />
             </div>
           </details>;
         case "database":
           return <Markdown key={key} text={`**${piece.title || "Database"}**`} />;
         case "notice":
           return null;
+        case "html":
+          return blocks ? <ReadingHtml key={key} html={piece.html} blockId={piece.blockId} blocks={blocks} reading={reading} page={page} /> : null;
+        case "app":
+          return blocks ? <ReadingApp key={key} blockId={piece.blockId} reading={reading} blocks={blocks} /> : null;
       }
     })}
   </>;
 }
 
-function SharedDrawing({ body }: { body: string }) {
+export function SharedDrawing({ body }: { body: string }) {
   const scene = useMemo(() => parseScene(body), [body]);
   const dark = useDarkTheme();
   if (!scene) return <Markdown text={`\`\`\`\n${body}\n\`\`\``} />;
@@ -499,6 +647,7 @@ export function SharedCopyLocked({ page, ownerKind, busy, onCopy, onRemove, onBa
         const key = `${piece.kind}-${index}`;
         if (piece.kind === "markdown") return <Markdown key={key} text={piece.text} />;
         if (piece.kind === "drawing") return <SharedDrawing key={key} body={piece.body} />;
+        if (piece.kind === "theme") return <Markdown key={key} text={themeCode(piece.body)} />;
         if (piece.kind === "image") return <LocalImage key={key} path={paths.get(piece.shortHash)} alt={piece.alt} />;
         if (piece.kind === "toggle") return <Markdown key={key} text={`**${piece.summary || "Toggle"}**`} />;
         if (piece.kind === "database") return <Markdown key={key} text={`**${piece.title || "Database"}**`} />;

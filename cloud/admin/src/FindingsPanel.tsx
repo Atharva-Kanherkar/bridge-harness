@@ -8,7 +8,9 @@ import { type Api, ApiError, type Finding, type FindingList } from "./api";
 import type { OrgView } from "./Console";
 import { FindingSettingsDialog } from "./FindingSettingsDialog";
 import { agoLabel, RULE_LABELS } from "./findings";
+import { draftPlaybook } from "./playbookDraft";
 import { personHref, Section } from "./rollups";
+import { navigate } from "./router";
 import { TRACK } from "./screens/OverviewScreen";
 import { sessionHref } from "./sessions";
 import { levelName } from "./telemetry";
@@ -61,9 +63,23 @@ function Links({ org, finding, linkPerson, admin }: { org: OrgView; finding: Fin
   if (finding.rule === "limit_days" && admin) links.push({ key: "seats", label: "Seats", href: `/${org.id}/seats` });
   const status = finding.rule === "provider_down" ? STATUS_PAGES[finding.harness ?? ""] : undefined;
   if (status) links.push({ key: "status", label: "Status page", href: status, outside: true });
-  if (links.length === 0) return null;
+  const runs = org.role === "org_owner" || org.role === "org_admin" || org.teamAdmin === true;
+  if (links.length === 0 && !runs) return null;
   return (
     <span className="flex flex-wrap gap-x-4 gap-y-1">
+      {runs ? (
+        <button
+          type="button"
+          className={LINK}
+          aria-label={`Draft a playbook: ${finding.title}`}
+          onClick={() => {
+            draftPlaybook({ reason: finding.title, metric: finding.tool ? { kind: "tool_failure_rate", tool: finding.tool } : null });
+            navigate(`/${org.id}/playbooks`);
+          }}
+        >
+          Draft a playbook
+        </button>
+      ) : null}
       {links.map((link) =>
         link.outside ? (
           <a key={link.key} href={link.href} target="_blank" rel="noreferrer" className={LINK}>

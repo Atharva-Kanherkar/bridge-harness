@@ -2,9 +2,8 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { AgentDefinition, Workspace } from "../types";
+import type { Workspace } from "../types";
 import { ComposerContextStrip } from "./ComposerContextStrip";
-import { LookProvider } from "@/components/ui/look";
 
 const workspace = (overrides: Partial<Workspace> = {}): Workspace => ({
   id: "ws-1",
@@ -39,7 +38,7 @@ function mount(overrides: Partial<Parameters<typeof ComposerContextStrip>[0]> = 
   const onSelectBranch = vi.fn();
   act(() => {
     root.render(
-      <LookProvider look="chat"><ComposerContextStrip
+      <ComposerContextStrip
         workspaces={[workspace(), workspace({ id: "ws-2", title: "travel-assistance", branch: "main" })]}
         workspace={workspace()}
         worktree={false}
@@ -50,205 +49,114 @@ function mount(overrides: Partial<Parameters<typeof ComposerContextStrip>[0]> = 
         onSelectBranch={onSelectBranch}
         onToggleWorktree={onToggleWorktree}
         {...overrides}
-      /></LookProvider>,
+      />,
     );
   });
   return { onSelectWorkspace, onToggleWorktree, onRequestBranches, onSelectBranch };
 }
 
+const trigger = () => container.querySelector<HTMLButtonElement>('button[aria-haspopup="menu"]')!;
+const menu = () => document.querySelector<HTMLElement>('[role="menu"][aria-label="Project and branch"]');
+const item = (text: string) => [...menu()!.querySelectorAll<HTMLButtonElement>("button")].find(button => button.textContent === text)!;
+
 describe("ComposerContextStrip", () => {
-  it("lets the named chips shrink so a narrow column cannot push them over the dock", () => {
-    mount({ onSelectAgent: vi.fn() });
-    const strip = container.querySelector('[aria-label="Chat context"]')!;
-    expect(strip.className).toContain("min-w-0");
-    const named = [...strip.querySelectorAll("button")].filter(button => /max-w-\[(?:16|12)rem\]/.test(button.className));
-    // Project, branch and agent.
-    expect(named).toHaveLength(3);
-    for (const chip of named) {
-      expect(chip.className.split(" ")).toContain("shrink");
-      expect(chip.className.split(" ")).not.toContain("shrink-0");
-    }
-  });
-
-  it("shows repo, branch, worktree, and the agent chooser", () => {
-    mount({ onSelectAgent: vi.fn() });
-    const text = container.textContent ?? "";
-    expect(text).toContain("bridge-harness");
-    expect(text).toContain("feat/cursor-sidebar-dev");
-    expect(text).toContain("Work on branch");
-    // No agent is the default, so the chip is an icon with an accessible name.
-    expect(text).not.toContain("No agent");
-    expect(container.querySelector('[aria-label="Agent: None"]')).toBeTruthy();
-    expect(text).not.toContain("This computer");
+  it("names project and branch in one trigger, and Isolated only when it is on", () => {
+    mount();
+    expect(trigger().textContent).toBe("bridge-harness / feat/cursor-sidebar-dev");
+    expect(container.querySelectorAll("button")).toHaveLength(1);
     expect(container.querySelector('[aria-label="Chat context"]')).toBeTruthy();
+    mount({ worktree: true });
+    expect(trigger().textContent).toBe("bridge-harness / feat/cursor-sidebar-dev· Isolated");
+    expect(trigger().getAttribute("aria-label")).toBe("Project and branch: bridge-harness / feat/cursor-sidebar-dev, isolated worktree");
   });
 
-  it("uses the same type size on every context chip", () => {
-    mount({ onSelectAgent: vi.fn() });
-    const buttons = [...container.querySelector('[aria-label="Chat context"]')!.querySelectorAll("button")];
-    expect(buttons).toHaveLength(4);
-    expect(buttons.every(button => button.dataset.slot === "button" && button.className.includes("sm:text-xs"))).toBe(true);
-  });
-
-  it("lists agents and reports the pick, or None to go back to the orchestrator", () => {
-    const researcher = { id: "a1", name: "Researcher", role: "research", enabled: true } as AgentDefinition;
-    const onSelectAgent = vi.fn();
-    const onCreateAgent = vi.fn();
-    mount({ agents: [researcher], onSelectAgent, onCreateAgent });
-    act(() => container.querySelector<HTMLButtonElement>('[aria-label="Agent: None"]')!.click());
-    const menu = document.querySelector('[role="menu"][aria-label="Agent"]')!;
-    const options = [...menu.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]')];
-    expect(options.map(option => option.textContent)).toEqual(["No agent", "Researcher"]);
-    act(() => options[1].click());
-    expect(onSelectAgent).toHaveBeenCalledWith(researcher);
-    expect(document.querySelector('[role="menu"][aria-label="Agent"]')).toBeNull();
-    act(() => container.querySelector<HTMLButtonElement>('[aria-label="Agent: None"]')!.click());
-    const create = [...document.querySelectorAll<HTMLButtonElement>('[role="menu"][aria-label="Agent"] button')].find(item => item.textContent === "New agent…")!;
-    act(() => create.click());
-    expect(onCreateAgent).toHaveBeenCalledTimes(1);
-  });
-
-  it("opens locked context menus and offers new settings without retargeting the chat", () => {
-    const onNewChat = vi.fn();
-    const { onToggleWorktree, onSelectWorkspace, onSelectBranch, onRequestBranches } = mount({ locked: true, onNewChat });
-    for (const [text, label] of [["bridge-harness", "Repository"], ["feat/cursor-sidebar-dev", "Branch"], ["Work on branch", "Work mode"]]) {
-      const trigger = [...container.querySelectorAll("button")].find(button => button.textContent?.includes(text))!;
-      expect(trigger.disabled).toBe(false);
-      act(() => trigger.click());
-      const menu = document.querySelector(`[role="menu"][aria-label="${label}"]`)!;
-      expect(menu).toBeTruthy();
-      const choices = [...menu.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]')];
-      expect(choices.every(choice => choice.disabled)).toBe(true);
-      act(() => choices.forEach(choice => choice.click()));
-      const newChat = menu.querySelector<HTMLButtonElement>('[role="menuitem"]')!;
-      act(() => newChat.click());
-      expect(document.querySelector(`[role="menu"][aria-label="${label}"]`)).toBeNull();
-    }
-    expect(onNewChat).toHaveBeenCalledTimes(3);
-    expect(onToggleWorktree).not.toHaveBeenCalled();
-    expect(onSelectWorkspace).not.toHaveBeenCalled();
-    expect(onSelectBranch).not.toHaveBeenCalled();
-    expect(onRequestBranches).not.toHaveBeenCalled();
-  });
-
-  it("changes work mode only when a different option is selected", () => {
-    const { onToggleWorktree } = mount();
-    const trigger = container.querySelector<HTMLButtonElement>('[aria-label="Work mode: Work on branch"]')!;
-    act(() => trigger.click());
-    let choices = [...document.querySelectorAll<HTMLButtonElement>('[role="menu"][aria-label="Work mode"] [role="menuitemradio"]')];
-    act(() => choices[0].click());
-    expect(onToggleWorktree).not.toHaveBeenCalled();
-    act(() => trigger.click());
-    choices = [...document.querySelectorAll<HTMLButtonElement>('[role="menu"][aria-label="Work mode"] [role="menuitemradio"]')];
-    act(() => {
-      choices[1].click();
-    });
+  it("holds project, branch and the isolated switch in its menu", () => {
+    const { onSelectWorkspace, onRequestBranches, onSelectBranch, onToggleWorktree } = mount();
+    act(() => trigger().click());
+    expect(onRequestBranches).toHaveBeenCalledOnce();
+    const radios = [...menu()!.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]')].map(button => button.textContent);
+    expect(radios).toEqual(["bridge-harness", "travel-assistance", "feat/cursor-sidebar-dev", "main"]);
+    act(() => item("travel-assistance").click());
+    expect(onSelectWorkspace).toHaveBeenCalledWith("ws-2");
+    expect(menu()).toBeNull();
+    act(() => trigger().click());
+    act(() => item("main").click());
+    expect(onSelectBranch).toHaveBeenCalledWith("main");
+    act(() => trigger().click());
+    const isolated = menu()!.querySelector<HTMLButtonElement>('[role="menuitemcheckbox"]')!;
+    expect(isolated.textContent).toBe("Isolated worktree");
+    expect(isolated.getAttribute("aria-checked")).toBe("false");
+    act(() => isolated.click());
     expect(onToggleWorktree).toHaveBeenCalledOnce();
   });
 
-  it("checks Git HEAD rather than a stale stored branch name", () => {
-    const { onSelectBranch } = mount({
-      workspace: workspace({ branch: "feat/cursor-sidebar-dev" }),
-      currentBranch: "main",
-      branches: ["feat/cursor-sidebar-dev", "main"],
-    });
-    const trigger = [...container.querySelectorAll<HTMLButtonElement>("button")]
-      .find(button => button.textContent?.includes("main"))!;
-    act(() => trigger.click());
-    const menu = document.querySelector('[role="menu"][aria-label="Branch"]')!;
-    const current = [...menu.querySelectorAll<HTMLButtonElement>("button")]
-      .find(button => button.textContent === "main" || button.textContent?.includes("main"))!;
-    act(() => current.click());
+  it("does not reselect the current project or branch", () => {
+    const { onSelectWorkspace, onSelectBranch } = mount();
+    act(() => trigger().click());
+    act(() => item("bridge-harness").click());
+    act(() => trigger().click());
+    act(() => item("feat/cursor-sidebar-dev").click());
+    expect(onSelectWorkspace).not.toHaveBeenCalled();
     expect(onSelectBranch).not.toHaveBeenCalled();
-    act(() => trigger.click());
-    const menuAgain = document.querySelector('[role="menu"][aria-label="Branch"]')!;
-    const previous = [...menuAgain.querySelectorAll<HTMLButtonElement>("button")]
-      .find(button => button.textContent?.includes("feat/cursor-sidebar-dev"))!;
-    act(() => previous.click());
+  });
+
+  it("checks Git HEAD rather than a stale stored branch name", () => {
+    const { onSelectBranch } = mount({ currentBranch: "main" });
+    expect(trigger().textContent).toBe("bridge-harness / main");
+    act(() => trigger().click());
+    act(() => item("main").click());
+    expect(onSelectBranch).not.toHaveBeenCalled();
+    act(() => trigger().click());
+    act(() => item("feat/cursor-sidebar-dev").click());
     expect(onSelectBranch).toHaveBeenCalledWith("feat/cursor-sidebar-dev");
   });
 
-  it("loads local branches and switches to a selected branch", () => {
-    const { onRequestBranches, onSelectBranch } = mount();
-    const trigger = [...container.querySelectorAll<HTMLButtonElement>("button")]
-      .find(button => button.textContent?.includes("feat/cursor-sidebar-dev"))!;
-    act(() => trigger.click());
-    expect(onRequestBranches).toHaveBeenCalledOnce();
-    const menu = document.querySelector('[role="menu"][aria-label="Branch"]')!;
-    const main = [...menu.querySelectorAll<HTMLButtonElement>("button")]
-      .find(button => button.textContent?.includes("main"))!;
-    act(() => main.click());
-    expect(onSelectBranch).toHaveBeenCalledWith("main");
+  it("keeps the project checkout's branch while the chat uses an isolated worktree", () => {
+    const { onRequestBranches } = mount({ worktree: true });
+    act(() => trigger().click());
+    expect(menu()!.textContent).toContain("isolated worktree");
+    expect(item("feat/cursor-sidebar-dev").disabled).toBe(true);
+    expect(menu()!.querySelector('[role="menuitemcheckbox"]')!.getAttribute("aria-checked")).toBe("true");
+    expect(onRequestBranches).not.toHaveBeenCalled();
   });
 
   it("moves focus through menu items with the keyboard and restores the trigger", async () => {
     mount();
-    const trigger = [...container.querySelectorAll<HTMLButtonElement>("button")]
-      .find(button => button.textContent?.includes("bridge-harness"))!;
-    act(() => trigger.click());
+    act(() => trigger().click());
     await act(async () => new Promise(resolve => setTimeout(resolve, 20)));
-
-    const menu = document.querySelector<HTMLElement>('[role="menu"][aria-label="Repository"]')!;
-    const items = [...menu.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]')];
+    const items = [...menu()!.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]')];
     expect(document.activeElement).toBe(items[0]);
-
-    act(() => {
-      items[0].dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
-    });
+    act(() => { items[0].dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true })); });
     expect(document.activeElement).toBe(items[1]);
-
-    act(() => {
-      items[1].dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
-    });
+    act(() => { items[1].dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
     await act(async () => new Promise(resolve => setTimeout(resolve, 20)));
-    expect(document.querySelector('[role="menu"][aria-label="Repository"]')).toBeNull();
-    expect(document.activeElement).toBe(trigger);
+    expect(menu()).toBeNull();
+    expect(document.activeElement).toBe(trigger());
   });
 
-  it("focuses branches that arrive after the menu opens", async () => {
+  it("restores the trigger when loading branches is dismissed with Escape", async () => {
     mount({ branches: [] });
-    const trigger = [...container.querySelectorAll<HTMLButtonElement>("button")]
-      .find(button => button.textContent?.includes("feat/cursor-sidebar-dev"))!;
-    act(() => trigger.click());
+    act(() => { trigger().focus(); trigger().click(); });
     mount({ branches: [], branchBusy: true });
+    act(() => { document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
     await act(async () => new Promise(resolve => setTimeout(resolve, 20)));
+    expect(menu()).toBeNull();
+    expect(document.activeElement).toBe(trigger());
+  });
 
-    mount({ branches: ["feat/cursor-sidebar-dev", "main"], branchBusy: false });
-    const firstBranch = () => document.querySelector<HTMLButtonElement>(
-      '[role="menu"][aria-label="Branch"] [role="menuitemradio"]',
-    );
-    // Focus moves on an animation frame. Wait for it rather than for a fixed
-    // 20ms, which a loaded CI runner can outlast.
-    for (let tries = 0; tries < 50 && (!firstBranch() || document.activeElement !== firstBranch()); tries += 1) {
-      await act(async () => new Promise(resolve => setTimeout(resolve, 20)));
+  it("shows a started chat's mode and location as text, not as controls", () => {
+    for (const [mode, label] of [["direct", "Direct"], ["orchestrator", "Orchestrator"]] as const) {
+      mount({ locked: true, mode, worktree: mode === "orchestrator" });
+      expect(container.querySelector("button")).toBeNull();
+      expect(container.querySelector(`[data-chat-mode="${mode}"]`)?.textContent).toBe(label);
+      const location = container.querySelector<HTMLElement>("[data-chat-location]")!;
+      expect(location.textContent).toBe(mode === "orchestrator" ? "bridge-harness / feat/cursor-sidebar-dev· Isolated" : "bridge-harness / feat/cursor-sidebar-dev");
+      expect(location.dataset.tip).toContain("fixed after the first message");
     }
-    expect(document.activeElement).toBe(firstBranch());
   });
 
-  it("restores the branch trigger when loading is dismissed with Escape", async () => {
-    mount({ branches: [] });
-    const trigger = [...container.querySelectorAll<HTMLButtonElement>("button")]
-      .find(button => button.textContent?.includes("feat/cursor-sidebar-dev"))!;
-    act(() => {
-      trigger.focus();
-      trigger.click();
-    });
-    mount({ branches: [], branchBusy: true });
-    act(() => {
-      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
-    });
-    await act(async () => new Promise(resolve => setTimeout(resolve, 20)));
-    expect(document.querySelector('[role="menu"][aria-label="Branch"]')).toBeNull();
-    expect(document.activeElement).toBe(trigger);
-  });
-
-  it("does not switch the workspace root while using an isolated worktree", () => {
-    const { onRequestBranches } = mount({ worktree: true });
-    const branch = [...container.querySelectorAll<HTMLButtonElement>("button")]
-      .find(button => button.textContent?.includes("feat/cursor-sidebar-dev"))!;
-    expect(branch.disabled).toBe(false);
-    act(() => branch.click());
-    expect(document.querySelector('[role="menu"][aria-label="Branch"]')?.textContent).toContain("isolated worktree");
-    expect(onRequestBranches).not.toHaveBeenCalled();
+  it("says the context is loading rather than fixed while the chat's context loads", () => {
+    mount({ locked: true, mode: "direct", lockReason: "Chat context is loading." });
+    expect(container.querySelector<HTMLElement>("[data-chat-location]")!.dataset.tip).toBe("Chat context is loading.");
   });
 });

@@ -1,5 +1,7 @@
 import { env, exports } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
+import type { PagesEnv } from "../src/env";
+import { publicRoute } from "../src/public";
 import { hex, seedArtifact, seedAsset, seedVersion } from "./seed";
 
 const get = (path: string, init: RequestInit = {}) => exports.default.fetch(new Request(`https://pages.test${path}`, init));
@@ -18,14 +20,14 @@ describe("public links", () => {
     expect(h["x-content-type-options"]).toBe("nosniff");
     expect(h["content-security-policy"]).toContain("script-src 'self'");
     expect(h["content-security-policy"]).toContain("frame-ancestors 'none'");
-    expect(h.etag).toMatch(new RegExp(`^"p-${seeded.version}-[0-9a-f]{12}"$`));
+    expect(h.etag).toMatch(new RegExp(`^"p-${seeded.version}-[0-9a-f]{12}-og0"$`));
     expect(response.headers.has("set-cookie")).toBe(false);
     const html = await response.text();
     expect(html).toContain("<title>Launch plan</title>");
     expect(html).toContain('content="What ships"');
     expect(html.match(/<title>/g)).toHaveLength(1);
     const boot = JSON.parse(html.match(/<script type="application\/json" id="bridge-boot">(.*?)<\/script>/)?.[1] ?? "null");
-    expect(boot).toEqual({ mode: "public", title: "Launch plan", currentVersion: seeded.version });
+    expect(boot).toEqual({ mode: "public", title: "Launch plan", currentVersion: seeded.version, sandboxOrigin: null });
   });
 
   it("escapes a hostile title in the head and the boot data", async () => {
@@ -48,6 +50,26 @@ describe("public links", () => {
     expect(again.status).toBe(304);
     expect(again.headers.get("cache-tag")).toBe(first.headers.get("cache-tag"));
     expect(again.headers.get("cache-control")).toBe("public, max-age=0, s-maxage=30, must-revalidate, no-transform");
+  });
+
+  it("lets the edge keep a shared color theme whole, so a popular one runs nothing here", async () => {
+    // The largest theme Bridge shares.
+    const body = JSON.stringify({ version: 1, name: "Night", appearance: "dark", colors: { canvas: "#101418" } }).padEnd(64 * 1024);
+    const seeded = await seedArtifact({ title: "Night" });
+    const version = await seedVersion(seeded, { current: true, markdown: `\`\`\`bridge-theme\n${body}\n\`\`\`\n` });
+    for (const path of [`/p/${seeded.token}`, `/p/${seeded.token}/bundle/${version}.json`]) {
+      const response = await get(path);
+      expect(response.status).toBe(200);
+      // Shared caches keep it, no cookie or Vary splits it, and a tag stops it.
+      expect(response.headers.get("cache-control")).toBe("public, max-age=0, s-maxage=30, must-revalidate, no-transform");
+      expect([response.headers.has("set-cookie"), response.headers.get("vary")]).toEqual([false, null]);
+      expect(response.headers.get("cache-tag")).toContain(`a:${seeded.artifactId}`);
+      await response.text();
+    }
+    // Shared, but not in public: signed out there is no page, and nothing says so.
+    const shut = await seedArtifact({ title: "Secret theme", link: false });
+    expect((await get(`/p/${shut.token}`)).status).toBe(404);
+    expect(await (await get(`/a/${shut.artifactId}`)).text()).not.toContain("Secret theme");
   });
 
   it("sends a query string to the bare path once, so it never splits the cache", async () => {
@@ -147,7 +169,7 @@ describe("public links", () => {
     const svg = await get(`/p/${seeded.token}/assets/${listed}`);
     expect(svg.status).toBe(200);
     expect(svg.headers.get("content-type")).toBe("image/svg+xml");
-    expect(svg.headers.get("content-security-policy")).toBe("default-src 'none'; sandbox");
+    expect(svg.headers.get("content-security-policy")).toBe("default-src 'none'; sandbox; frame-ancestors 'none'");
     expect(svg.headers.get("x-content-type-options")).toBe("nosniff");
     expect(svg.headers.get("cross-origin-resource-policy")).toBe("same-origin");
     expect((await get(`/p/${seeded.token}/assets/${unlisted}`)).status).toBe(404);
@@ -190,6 +212,20 @@ describe("public links", () => {
     const ok = await get(`/p/${allowed.token}`);
     expect(ok.status).toBe(200);
     expect(ok.headers.get("cache-tag")).toContain(`org:${allowed.orgId}`);
+  });
+
+  it("reaches no Durable Object: the page, its bundle and its pointer answer without one (A15)", async () => {
+    const seeded = await seedArtifact();
+    const touched: string[] = [];
+    const refuse = (name: string) => new Proxy({}, { get: (_, key) => { touched.push(`${name}.${String(key)}`); throw new Error(`${name} was touched`); } });
+    const target = { ...(env as unknown as PagesEnv), PAGE_ROOM: refuse("PAGE_ROOM"), PURGE_QUEUE: refuse("PURGE_QUEUE"), SANDBOX_ORIGIN: "https://sb.example" } as unknown as PagesEnv;
+    for (const parts of [[seeded.token], [seeded.token, "bundle", `${seeded.version}.json`], [seeded.token, "pointer"]]) {
+      const url = new URL(`https://pages.test/p/${parts.join("/")}`);
+      const response = await publicRoute(new Request(url), target, url, parts);
+      expect(response.status, url.pathname).toBe(200);
+      await response.arrayBuffer();
+    }
+    expect(touched).toEqual([]);
   });
 
   it("refuses anything but GET and HEAD", async () => {

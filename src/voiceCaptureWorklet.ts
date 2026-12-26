@@ -18,7 +18,7 @@ class BridgeVoiceCaptureProcessor extends AudioWorkletProcessor {
   constructor(options?: { processorOptions?: ProcessorOptions }) {
     super();
     const targetRate = options?.processorOptions?.targetRate ?? 16_000;
-    const chunkSamples = options?.processorOptions?.chunkSamples ?? 1_600;
+    const chunkSamples = options?.processorOptions?.chunkSamples ?? 1_280;
     this.resampler = new ContinuousPcm16Resampler(sampleRate, targetRate, chunkSamples, samples => {
       this.port.postMessage({ type: "chunk", samples: samples.buffer }, [samples.buffer]);
     });

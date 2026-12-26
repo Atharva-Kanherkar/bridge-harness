@@ -16,8 +16,19 @@ afterEach(() => {
 
 describe("voice capture conversion", () => {
   it("downsamples, flushes the tail, and clamps mono float audio to signed PCM16", () => {
-    expect(Array.from(resampleToPcm16(new Float32Array([-2, -1, 0.5, 2]), 32_000, 16_000)))
-      .toEqual([-32768, 16384, 32767]);
+    expect(Array.from(resampleToPcm16(new Float32Array(6).fill(2), 32_000, 16_000))).toEqual([32767, 32767, 32767]);
+    expect(Array.from(resampleToPcm16(new Float32Array(6).fill(-2), 32_000, 16_000))).toEqual([-32768, -32768, -32768]);
+    expect(Array.from(resampleToPcm16(new Float32Array([-2, 0.5, 2]), 16_000, 16_000))).toEqual([-32768, 16384, 32767]);
+  });
+
+  it.each([44_100, 48_000])("keeps speech and drops sound that would fold into it from %i Hz", inputRate => {
+    const level = (frequency: number) => {
+      const tone = Float32Array.from({ length: inputRate }, (_, index) => 0.5 * Math.sin(2 * Math.PI * frequency * index / inputRate));
+      const middle = resampleToPcm16(tone, inputRate).slice(200, -200);
+      return Math.sqrt(middle.reduce((sum, sample) => sum + sample * sample, 0) / middle.length) / (0.5 * 32_767 / Math.SQRT2);
+    };
+    for (const speech of [300, 1_000, 3_000]) expect(level(speech)).toBeCloseTo(1, 1);
+    for (const hiss of [9_000, 10_000, 12_000]) expect(level(hiss)).toBeLessThan(0.01);
   });
 
   it("encodes the little-endian bytes without changing the sample payload", () => {
@@ -30,8 +41,8 @@ describe("voice capture conversion", () => {
   it("reports actual input energy, with silence at zero and a bounded level", () => {
     expect(pcm16Level(new Int16Array([0, 0]))).toBe(0);
     expect(pcm16Level(new Int16Array())).toBe(0);
-    expect(pcm16Level(new Int16Array([1024, -1024]))).toBe(0.25);
-    expect(pcm16Level(new Int16Array([32767, -32768]))).toBe(1);
+    expect(pcm16Level(new Int16Array([1024, -1024]))).toBe(0.03125);
+    expect(pcm16Level(new Int16Array([32767, -32768]))).toBeCloseTo(1, 4);
   });
 
   it("does not invent a sample for an empty input buffer", () => {
@@ -188,6 +199,52 @@ describe("voice capture lifecycle", () => {
     await expect(VoiceCapture.start(vi.fn())).rejects.toThrow("resume denied");
     expect(mocks.track.stop).toHaveBeenCalledTimes(1);
     expect(mocks.context.close).toHaveBeenCalledTimes(1);
+  });
+
+  it("reports a microphone that stays interrupted, but not one that comes back", async () => {
+    vi.useFakeTimers();
+    const mocks = captureMocks();
+    const context = mocks.context as typeof mocks.context & { onstatechange?: (() => void) | null };
+    const onError = vi.fn();
+    const capture = await VoiceCapture.start(vi.fn(), onError);
+    context.state = "interrupted";
+    context.onstatechange?.();
+    expect(context.resume).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1_000);
+    context.state = "running";
+    context.onstatechange?.();
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(onError).not.toHaveBeenCalled();
+
+    context.state = "interrupted";
+    context.onstatechange?.();
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(onError).toHaveBeenCalledWith(expect.objectContaining({ message: expect.stringContaining("interrupted") }));
+    await capture.stop();
+    expect(context.onstatechange).toBeNull();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("reports a track the system keeps muted", async () => {
+    vi.useFakeTimers();
+    const mocks = captureMocks();
+    const listeners = new Map<string, () => void>();
+    Object.assign(mocks.track, {
+      addEventListener: (name: string, listener: () => void) => { listeners.set(name, listener); },
+      removeEventListener: (name: string) => { listeners.delete(name); },
+    });
+    const onError = vi.fn();
+    const capture = await VoiceCapture.start(vi.fn(), onError);
+    listeners.get("mute")!();
+    listeners.get("unmute")!();
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(onError).not.toHaveBeenCalled();
+    listeners.get("mute")!();
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(onError).toHaveBeenCalledTimes(1);
+    await capture.stop();
+    expect(listeners.size).toBe(0);
   });
 
   it("releases tracks and audio nodes exactly once", async () => {

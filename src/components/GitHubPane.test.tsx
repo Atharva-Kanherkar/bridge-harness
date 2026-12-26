@@ -8,7 +8,6 @@ import { forgetSurfaces, rememberSurface, surfaceSnapshot } from "../githubSurfa
 import { GitHubPane } from "./GitHubPane";
 import type { GithubPullRequestResult, GithubStatusResult, PullRequestSummary } from "../protocol/generated/protocol";
 import type { GithubLinkView } from "../githubLinks";
-import { LookProvider } from "./ui/look";
 
 let root: Root | undefined;
 let host: HTMLDivElement | undefined;
@@ -62,7 +61,7 @@ async function mount(props: Partial<Parameters<typeof GitHubPane>[0]> = {}) {
   (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   host = document.createElement("div"); document.body.append(host); root = createRoot(host);
   await act(async () => {
-    root?.render(<LookProvider look={props.layout === "page" ? "app" : "chat"}><GitHubPane workspaceId="w" workspaceBranch="main" onJumpToFile={() => undefined} {...props} /></LookProvider>);
+    root?.render(<GitHubPane workspaceId="w" workspaceBranch="main" onJumpToFile={() => undefined} {...props} />);
     await flush();
   });
 }
@@ -188,7 +187,7 @@ describe("GitHubPane", () => {
       "Open bridge/harness on GitHub",
       "Refresh GitHub",
     ]);
-    expect([...toolbar.children].every(node => node.className.includes("size-7"))).toBe(true);
+    expect([...toolbar.children].map(node => node.className.match(/(?:^| )(size-7|h-control)(?: |$)/)?.[1])).toEqual(["size-7", "size-7", "size-7", "h-control", "h-control"]);
     const copy = host!.querySelector('button[aria-label="Copy bridge/harness"]')!;
     const copyClasses = copy.className.split(/\s+/);
     expect(copyClasses).toContain("min-w-0");
@@ -534,6 +533,23 @@ describe("GitHubPane", () => {
     expect(reviews.textContent).toContain("Codex");
     expect(reviews.textContent).toContain("Queued");
     expect(host!.textContent).not.toContain("RUN REVIEW WITH");
+  });
+
+  it("offers a re-review and a fresh one on a PR that was reviewed before", async () => {
+    mockReads();
+    const job = (over: object) => ({
+      id: "last", workspaceId: "w", number: 1, headSha: "abc", status: "posted" as const, trigger: "manual" as const, postMode: "draft" as const,
+      harnesses: ["codex"], findingCounts: { total: 0, critical: 0, major: 0, minor: 0, nit: 0 }, createdAt: "2026-11-24T10:00:00.000Z", finishedAt: "2026-11-24T10:05:00.000Z", ...over,
+    });
+    vi.spyOn(bridgeApi, "listReviews").mockResolvedValue({ jobs: [job({})] });
+    const start = vi.spyOn(bridgeApi, "startReview").mockResolvedValue({ job: job({ id: "again", status: "queued", finishedAt: undefined, createdAt: new Date().toISOString() }) });
+    await mount({ sessionId: "sess-1" });
+    await click(buttonByText("Safe GitHub surface"));
+    expect(host!.querySelector("[data-last-review]")!.textContent).toContain("Last reviewed at abc by Codex");
+    await click(buttonByText("Re-review"));
+    expect(start).toHaveBeenCalledWith({ workspaceId: "w", number: 1, harnesses: ["codex"], fresh: false });
+    expect(host!.querySelector("[data-last-review]"), "the running review takes its place").toBeNull();
+    expect(host!.querySelector("[data-review-status]")!.textContent).toContain("Queued");
   });
 
   it("answers a review start right under the actions, whatever tab is open", async () => {
@@ -1634,7 +1650,7 @@ describe("GitHubPane deep links", () => {
     expect(selectedDetailTab()).toContain("changes");
     expect(host!.querySelector('section[aria-label="Changed files"]')).not.toBeNull();
 
-    await act(async () => { root?.render(<LookProvider look="chat"><GitHubPane workspaceId="w" workspaceBranch="main" onJumpToFile={() => undefined} intent={{ view: { kind: "pull", number: 1, tab: "checks" }, nonce: 2 }} /></LookProvider>); await flush(); });
+    await act(async () => { root?.render(<GitHubPane workspaceId="w" workspaceBranch="main" onJumpToFile={() => undefined} intent={{ view: { kind: "pull", number: 1, tab: "checks" }, nonce: 2 }} />); await flush(); });
     expect(selectedDetailTab()).toContain("checks");
   });
 
@@ -1652,7 +1668,7 @@ describe("GitHubPane deep links", () => {
     expect(host!.textContent).toContain("Main conversation comment");
 
     const render = async (view: GithubLinkView, nonce: number) => {
-      await act(async () => { root?.render(<LookProvider look="chat"><GitHubPane workspaceId="w" workspaceBranch="main" onJumpToFile={() => undefined} intent={{ view, nonce }} /></LookProvider>); await flush(); });
+      await act(async () => { root?.render(<GitHubPane workspaceId="w" workspaceBranch="main" onJumpToFile={() => undefined} intent={{ view, nonce }} />); await flush(); });
     };
 
     await render({ kind: "issues" }, 2);
@@ -1678,7 +1694,7 @@ describe("GitHubPane deep links", () => {
     const opened = detailRead.mock.calls.length;
 
     const render = async (nonce: number) => {
-      await act(async () => { root?.render(<LookProvider look="chat"><GitHubPane workspaceId="w" workspaceBranch="main" onJumpToFile={() => undefined} intent={{ view: { kind: "pull", number: 1, tab: "conversation" }, nonce }} /></LookProvider>); await flush(); });
+      await act(async () => { root?.render(<GitHubPane workspaceId="w" workspaceBranch="main" onJumpToFile={() => undefined} intent={{ view: { kind: "pull", number: 1, tab: "conversation" }, nonce }} />); await flush(); });
     };
 
     await render(1);

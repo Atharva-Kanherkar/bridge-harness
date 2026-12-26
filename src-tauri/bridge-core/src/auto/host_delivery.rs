@@ -69,11 +69,16 @@ pub fn spawn_if_completed(core: &Arc<BridgeCore>, session_id: &str, event: &Agen
             .and_then(|v| v.as_u64())
             .unwrap_or(0),
     };
+    const PENDING_PR_DETECTION_TIMEOUT: Duration = Duration::from_secs(5);
     let core = Arc::clone(core);
     std::thread::spawn(move || {
-        // Give `session_prs::detect_pull_request_creation` a brief moment to
-        // record a PR the agent opened at the very end of the turn.
-        std::thread::sleep(Duration::from_millis(600));
+        if !session_prs::wait_for_pending_detection(&req.session_id, PENDING_PR_DETECTION_TIMEOUT) {
+            eprintln!(
+                "bridge: timed out after {}s waiting for pending PR detection for session {}",
+                PENDING_PR_DETECTION_TIMEOUT.as_secs(),
+                req.session_id
+            );
+        }
         finalize_run(&core, &req);
     });
 }
@@ -122,7 +127,7 @@ fn load_target(core: &Arc<BridgeCore>, session_id: &str) -> Option<WorktreeTarge
     })
 }
 
-fn git_stdout(cwd: &Path, args: &[&str]) -> Option<String> {
+pub(super) fn git_stdout(cwd: &Path, args: &[&str]) -> Option<String> {
     let output = git_command(cwd).args(args).output().ok()?;
     if !output.status.success() {
         return None;
@@ -130,7 +135,7 @@ fn git_stdout(cwd: &Path, args: &[&str]) -> Option<String> {
     Some(String::from_utf8_lossy(&output.stdout).trim().to_owned())
 }
 
-fn default_base_branch(cwd: &Path) -> String {
+pub(super) fn default_base_branch(cwd: &Path) -> String {
     if let Some(head_ref) = git_stdout(cwd, &["symbolic-ref", "--short", "refs/remotes/origin/HEAD"])
     {
         if let Some(stripped) = head_ref.strip_prefix("origin/") {

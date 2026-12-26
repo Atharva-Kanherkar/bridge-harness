@@ -3,6 +3,7 @@
 //! stored apart from the reviewer's model and prompt (`reviewer_settings`) so
 //! saving either never touches the other.
 
+use crate::cached_sql::CachedSql;
 use bridge_protocol::messages::{ReviewJobSettings, MAX_CONCURRENT_REVIEWS_RANGE, MAX_REVIEW_WORKTREES_RANGE};
 use rusqlite::{params, Connection, OptionalExtension};
 
@@ -16,7 +17,7 @@ pub const MAX_REVIEW_HARNESSES: usize = 2;
 
 pub fn load(db: &Connection) -> Result<ReviewJobSettings, BridgeError> {
     let payload: Option<String> = db
-        .query_row(
+        .cached_row(
             "SELECT payload FROM configuration_entries WHERE kind=?1 AND id=?2",
             params![KIND, ID],
             |row| row.get(0),
@@ -185,19 +186,19 @@ mod tests {
     }
 
     #[test]
-    fn auto_review_and_incremental_are_off_by_default_and_round_trip() {
+    fn auto_review_is_off_and_incremental_on_by_default_and_both_round_trip() {
         let (_scratch, db) = db();
         let defaults = load(&db).unwrap();
         assert_eq!(defaults.auto_review, wire::ReviewAutoMode::Off);
         assert!(defaults.skip_draft_prs, "drafts are skipped unless asked");
-        assert!(!defaults.incremental);
-        let on = ReviewJobSettings { auto_review: wire::ReviewAutoMode::Mine, skip_draft_prs: false, incremental: true, ..Default::default() };
+        assert!(defaults.incremental, "a review remembers the ones before it");
+        let on = ReviewJobSettings { auto_review: wire::ReviewAutoMode::Mine, skip_draft_prs: false, incremental: false, ..Default::default() };
         assert_eq!(save(&db, &on).unwrap(), on);
         assert_eq!(load(&db).unwrap(), on);
-        // A record from before these fields loads them off.
+        // A record from before these fields loads their defaults.
         db.execute("UPDATE configuration_entries SET payload=?1 WHERE kind=?2", params![r#"{"postMode":"auto"}"#, KIND]).unwrap();
         let old = load(&db).unwrap();
-        assert_eq!((old.auto_review, old.skip_draft_prs, old.incremental), (wire::ReviewAutoMode::Off, true, false));
+        assert_eq!((old.auto_review, old.skip_draft_prs, old.incremental), (wire::ReviewAutoMode::Off, true, true));
         assert_eq!(old.post_mode, wire::ReviewPostMode::Auto);
     }
 

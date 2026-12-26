@@ -202,7 +202,6 @@ export class MockChats {
     return (this.chat(sessionId).entries.at(-1)?.sequence ?? 0) + 1
   }
 
-  // --- one turn -------------------------------------------------------------
 
   private submit(sessionId: string, text: string, attachments: Json[]): Json {
     const { session } = this.chat(sessionId)

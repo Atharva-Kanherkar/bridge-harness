@@ -20,7 +20,7 @@ import { RowButton } from "@/components/ui/row";
 export const SHELF_TONE: Record<ShelfTone, string> = {
   danger: "text-destructive",
   success: "text-success",
-  info: "text-info",
+  merged: "text-pr-merged",
   neutral: "text-muted-foreground",
   faint: "text-faint",
 };
@@ -124,7 +124,7 @@ export function WorkShelf({ prs, tasks, notice, harness, onOpen, onFix }: {
       </>}
       <ChevronUp size={13} className="shrink-0 text-faint transition-transform group-hover/shelf:-translate-y-px" aria-hidden="true" />
     </span></RowButton>
-    {fixable && <Button variant="outline" size="2xs" className="shrink-0"
+    {fixable && <Button variant="outline" size="compact" className="shrink-0"
       data-work-shelf-fix
       onClick={() => onFix!(fixable)}
     >

@@ -314,7 +314,10 @@ describe("anonymous tool starts", () => {
     })]);
     expect(host.querySelectorAll("[data-activity-group]")).toHaveLength(1);
     act(() => buttonWith("step")!.click());
-    act(() => host.querySelector<HTMLButtonElement>('[aria-label="Expand tool output"]')!.click());
+    const output = host.querySelector<HTMLButtonElement>('[aria-label="Expand tool output"]')!;
+    expect(output.getAttribute("aria-expanded")).toBe("false");
+    act(() => output.click());
+    expect(host.querySelector('[aria-label="Collapse tool output"]')!.getAttribute("aria-expanded")).toBe("true");
     expect(host.textContent).toContain("Context loaded");
   });
 
@@ -751,10 +754,6 @@ describe("three layers", () => {
     // has to be keyed as the row already on screen, or the card the reader was
     // watching mid-thought plays its exit while the settled one enters and both
     // are drawn at once, which is the same double this branch set out to remove.
-    //
-    // The DOM node itself cannot survive the swap, and is not meant to: the
-    // streaming state is a card and the settled state a collapsed `details`, one
-    // component with two shapes. What must not happen is both at once.
     const opened = "Confirmed: while a turn is live, messages get misc";
     const whole = "Confirmed: while a turn is live, messages get miscategorized as tools.";
     const live = [
@@ -779,18 +778,155 @@ describe("three layers", () => {
     expect(cards[0].getAttribute("data-thinking")).toBe("completed");
     expect(cards[0].textContent).toContain(whole);
   });
+
+  it("collapses live streaming thinking by default with the latest line preview and preserves open state when it settles", () => {
+    const initial = [
+      event(1, "reasoning.started", {
+        itemId: "r-live",
+        status: "streaming",
+        text: "First paragraph of reasoning\nSecond paragraph of reasoning",
+      }),
+    ];
+    act(() => {
+      root.render(<AgentConversation session={session} events={initial} onResolve={() => {}} />);
+    });
+
+    const details = host.querySelector<HTMLDetailsElement>('[data-thinking="streaming"]')!;
+    expect(details).not.toBeNull();
+    expect(details.tagName).toBe("DETAILS");
+    expect(details.open).toBe(false);
+    // The live harness mark lives on the persistent tail row, not duplicated inside Reasoning.
+    expect(details.querySelector("[data-thinking-row]")).toBeNull();
+    expect(host.querySelectorAll("[data-turn-status] [data-thinking-row]")).toHaveLength(1);
+
+    const summary = details.querySelector("summary")!;
+    expect(summary.textContent).toContain("Thinking");
+    expect(summary.textContent).toContain("Second paragraph of reasoning");
+    expect(summary.textContent).not.toContain("First paragraph of reasoning");
+
+    const body = details.querySelector<HTMLElement>("[data-thinking-body]")!;
+    expect(body).not.toBeNull();
+    expect(body.className).toContain("max-h-48");
+    expect(body.className).toContain("overflow-y-auto");
+    expect(body.contains(summary)).toBe(false);
+
+    // Expanding while streaming opens the body and keeps it open through new deltas and completion.
+    act(() => { summary.click(); });
+    expect(details.open).toBe(true);
+
+    const updated = [
+      event(1, "reasoning.started", {
+        itemId: "r-live",
+        status: "streaming",
+        text: "First paragraph of reasoning\nSecond paragraph of reasoning\nThird paragraph of reasoning",
+      }),
+    ];
+    act(() => {
+      root.render(<AgentConversation session={session} events={updated} onResolve={() => {}} />);
+    });
+    expect(host.querySelector<HTMLDetailsElement>('[data-thinking="streaming"]')?.open).toBe(true);
+    expect(host.querySelector("[data-thinking-body]")?.textContent).toContain("Third paragraph of reasoning");
+
+    const settled = [
+      event(1, "reasoning.completed", {
+        itemId: "r-live",
+        status: "completed",
+        text: "First paragraph of reasoning\nSecond paragraph of reasoning\nThird paragraph of reasoning",
+        data: { durationMs: 4200 },
+      }),
+    ];
+    act(() => {
+      root.render(<AgentConversation session={session} events={settled} onResolve={() => {}} />);
+    });
+    const completed = host.querySelector<HTMLDetailsElement>('[data-thinking="completed"]')!;
+    expect(completed).toBe(details);
+    expect(completed.open).toBe(true);
+    expect(completed.querySelector("summary")?.textContent).toContain("Thought for 4s");
+  });
+
+  it("keeps a collapsed streaming thought collapsed when it settles", () => {
+    const live = [
+      event(1, "reasoning.started", { itemId: "r-closed", status: "streaming", text: "Checking build graph" }),
+    ];
+    act(() => {
+      root.render(<AgentConversation session={session} events={live} onResolve={() => {}} />);
+    });
+    const streaming = host.querySelector<HTMLDetailsElement>('[data-thinking="streaming"]')!;
+    expect(streaming.open).toBe(false);
+
+    const settled = [
+      event(1, "reasoning.completed", { itemId: "r-closed", status: "completed", text: "Checking build graph", data: { durationMs: 2100 } }),
+    ];
+    act(() => {
+      root.render(<AgentConversation session={session} events={settled} onResolve={() => {}} />);
+    });
+    const completed = host.querySelector<HTMLDetailsElement>('[data-thinking="completed"]')!;
+    expect(completed).toBe(streaming);
+    expect(completed.open).toBe(false);
+    expect(completed.querySelector("summary")?.textContent).toContain("Thought for 2s");
+  });
+
+  it("auto-scrolls an expanded streaming thought, pauses on user scroll up, and resumes at the bottom", () => {
+    const first = [
+      event(1, "reasoning.started", { itemId: "r-scroll", status: "streaming", text: "Step 1\nStep 2" }),
+    ];
+    act(() => {
+      root.render(<AgentConversation session={session} events={first} onResolve={() => {}} />);
+    });
+    const details = host.querySelector<HTMLDetailsElement>('[data-thinking="streaming"]')!;
+    const body = details.querySelector<HTMLDivElement>("[data-thinking-body]")!;
+    Object.defineProperty(body, "clientHeight", { configurable: true, value: 192 });
+    Object.defineProperty(body, "scrollHeight", { configurable: true, value: 360 });
+
+    // Opening jumps to the bottom (360 - 192 = 168).
+    act(() => { details.querySelector("summary")?.click(); });
+    expect(details.open).toBe(true);
+    expect(body.scrollTop).toBe(168);
+
+    // Streaming more text follows the tail (460 - 192 = 268).
+    Object.defineProperty(body, "scrollHeight", { configurable: true, value: 460 });
+    act(() => {
+      root.render(<AgentConversation session={session} events={[
+        event(1, "reasoning.started", { itemId: "r-scroll", status: "streaming", text: "Step 1\nStep 2\nStep 3" }),
+      ]} onResolve={() => {}} />);
+    });
+    expect(body.scrollTop).toBe(268);
+
+    // Scrolling up unpins and holds position on subsequent chunks.
+    body.scrollTop = 60;
+    act(() => { body.dispatchEvent(new Event("scroll")); });
+    Object.defineProperty(body, "scrollHeight", { configurable: true, value: 560 });
+    act(() => {
+      root.render(<AgentConversation session={session} events={[
+        event(1, "reasoning.started", { itemId: "r-scroll", status: "streaming", text: "Step 1\nStep 2\nStep 3\nStep 4" }),
+      ]} onResolve={() => {}} />);
+    });
+    expect(body.scrollTop).toBe(60);
+
+    // Scrolling back to the bottom re-pins and follows new chunks (640 - 192 = 448).
+    body.scrollTop = 368;
+    act(() => { body.dispatchEvent(new Event("scroll")); });
+    Object.defineProperty(body, "scrollHeight", { configurable: true, value: 640 });
+    act(() => {
+      root.render(<AgentConversation session={session} events={[
+        event(1, "reasoning.started", { itemId: "r-scroll", status: "streaming", text: "Step 1\nStep 2\nStep 3\nStep 4\nStep 5" }),
+      ]} onResolve={() => {}} />);
+    });
+    expect(body.scrollTop).toBe(448);
+  });
 });
 
 describe("thinking visibility", () => {
   const hideThinking = () => localStorage.setItem(SHOW_THINKING_STORAGE_KEY, "false");
 
-  it("keeps the pulsing row and drops the text for a streaming thought", () => {
+  it("keeps the persistent Thinking tail row and drops reasoning rows when hidden", () => {
     hideThinking();
     mount([event(1, "reasoning.started", { itemId: null, status: "streaming", text: "Checking the reducer" })]);
-    const row = host.querySelector("[data-thinking]")!;
-    expect(row.getAttribute("data-thinking")).toBe("streaming");
-    expect(row.querySelector("[data-thinking-row]")).not.toBeNull();
-    expect(row.textContent).toContain("Thinking");
+    expect(host.querySelector("[data-thinking]")).toBeNull();
+    const status = host.querySelector('[data-turn-status="streaming_thought"]')!;
+    expect(status).not.toBeNull();
+    expect(status.querySelector("[data-thinking-row]")).not.toBeNull();
+    expect(status.textContent).toContain("Thinking");
     expect(host.textContent).not.toContain("Checking the reducer");
   });
 
@@ -1163,5 +1299,94 @@ describe("harness subagents (issue #667)", () => {
     act(() => buttonWith("Delegated Explore auth")!.click());
     expect(host.textContent).toContain("Subagent failed");
     expect(host.textContent).not.toContain("Subagent finished");
+  });
+});
+
+describe("persistent turn live state", () => {
+  it("keeps one persistent tail DOM node and never duplicates ThinkingRow across turn phases", () => {
+    const user = event(1, "message.completed", { role: "user", text: "Fix the bug" });
+    const renderTurn = (events: AgentEvent[], working = true) => {
+      act(() => {
+        root.render(<AgentConversation session={session} working={working} events={events} onResolve={() => {}} />);
+      });
+    };
+
+    // 1. Initial thinking gap before any item arrives.
+    renderTurn([user]);
+    const tail = host.querySelector("[data-turn-status]")!;
+    expect(tail).not.toBeNull();
+    expect(tail.getAttribute("data-turn-status")).toBe("thinking_gap");
+    expect(host.querySelectorAll("[data-thinking-row]")).toHaveLength(1);
+
+    // 2. Streaming thought: same DOM node, still exactly one ThinkingRow.
+    const thoughtLive = event(2, "reasoning.started", { itemId: "r1", status: "streaming", text: "Inspecting state" });
+    renderTurn([user, thoughtLive]);
+    expect(host.querySelector("[data-turn-status]")).toBe(tail);
+    expect(tail.getAttribute("data-turn-status")).toBe("streaming_thought");
+    expect(host.querySelectorAll("[data-thinking-row]")).toHaveLength(1);
+
+    // 3. Gap after thought settles: same DOM node, no blank frame.
+    const thoughtDone = event(3, "reasoning.completed", { itemId: "r1", status: "completed", text: "Inspecting state", data: { durationMs: 1200 } });
+    renderTurn([user, thoughtDone]);
+    expect(host.querySelector("[data-turn-status]")).toBe(tail);
+    expect(tail.getAttribute("data-turn-status")).toBe("thinking_gap");
+    expect(host.querySelectorAll("[data-thinking-row]")).toHaveLength(1);
+
+    // 4. Running tool: same DOM node switches label to Working.
+    const toolLive = event(4, "tool.started", { itemId: "t1", title: "Read", status: "inProgress", data: { name: "Read", input: { file_path: "src/app.ts" } } });
+    renderTurn([user, thoughtDone, toolLive]);
+    expect(host.querySelector("[data-turn-status]")).toBe(tail);
+    expect(tail.getAttribute("data-turn-status")).toBe("running_tool");
+    expect(tail.textContent).toContain("Working");
+    expect(host.querySelectorAll("[data-thinking-row]")).toHaveLength(1);
+
+    // 5. Gap after tool completes: same DOM node returns to Thinking, open ActivityGroup stays Working.
+    const toolDone = event(5, "tool.completed", {
+      itemId: "t1", title: "Read", status: "completed",
+      createdAt: "2026-04-12T10:00:00Z",
+      data: { name: "Read", input: { file_path: "src/app.ts" }, durationMs: 1200 },
+    });
+    renderTurn([user, thoughtDone, toolDone]);
+    expect(host.querySelector("[data-turn-status]")).toBe(tail);
+    expect(tail.getAttribute("data-turn-status")).toBe("thinking_gap");
+    expect(host.querySelector("[data-activity-group]")?.textContent).toContain("Working");
+    expect(host.querySelector("[data-activity-group]")?.textContent).not.toContain("Worked for");
+
+    // 6. Streaming reply: same DOM node stays mounted in quiet mark-only mode.
+    const replyLive = event(6, "message.delta", { itemId: "m1", role: "assistant", status: "streaming", text: "Here is the fix." });
+    renderTurn([user, thoughtDone, toolDone, replyLive]);
+    expect(host.querySelector("[data-turn-status]")).toBe(tail);
+    expect(tail.getAttribute("data-turn-status")).toBe("streaming_reply");
+    expect(tail.textContent).toBe("");
+    expect(host.querySelectorAll("[data-thinking-row]")).toHaveLength(1);
+
+    // 7. Turn settles: tail unmounts and ActivityGroup settles to Worked for.
+    const replyDone = event(7, "message.completed", { itemId: "m1", role: "assistant", status: "completed", text: "Here is the fix." });
+    renderTurn([user, thoughtDone, toolDone, replyDone], false);
+    expect(host.querySelector("[data-turn-status]")).toBeNull();
+    expect(host.querySelector("[data-activity-group]")?.textContent).toContain("Worked for");
+  });
+
+  it("delays NowCard for silent sub-second tool calls and reveals it after 350ms", () => {
+    vi.useFakeTimers();
+    try {
+      const readLive = event(1, "tool.started", {
+        itemId: "r-fast",
+        title: "Read",
+        status: "inProgress",
+        data: { name: "Read", input: { file_path: "src/index.ts" } },
+      });
+      act(() => {
+        root.render(<AgentConversation session={session} working events={[readLive]} onResolve={() => {}} />);
+      });
+      // Immediately after starting, no 80px NowCard flashes for a silent read.
+      expect(host.querySelector("[data-now-card]")).toBeNull();
+      act(() => { vi.advanceTimersByTime(349); });
+      expect(host.querySelector("[data-now-card]")).toBeNull();
+      act(() => { vi.advanceTimersByTime(1); });
+      expect(host.querySelector("[data-now-card]")).not.toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

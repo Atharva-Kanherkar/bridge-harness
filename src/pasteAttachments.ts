@@ -7,6 +7,7 @@
  * helper is only the mapping.
  */
 
+import type { AttachedWindow } from "./appshots";
 import { dataUriBytes, MAX_IMAGE_BYTES, MAX_IMAGE_EDGE, shrinkToFit, type ImageEncoder } from "./imageFit";
 
 export { dataUriBytes, fittedSize, MAX_IMAGE_BYTES, MAX_IMAGE_EDGE, shrinkToFit, type ImageEncoder } from "./imageFit";
@@ -14,8 +15,10 @@ export { dataUriBytes, fittedSize, MAX_IMAGE_BYTES, MAX_IMAGE_EDGE, shrinkToFit,
 export interface ComposerAttachment {
   id: string;
   mediaType: string;
-  /** Full `data:<mime>;base64,…` URI, ready to render and to send. */
+  /** Full `data:<mime>;base64,…` URI, ready to render and to send. Empty for an appshot with no picture. */
   dataUri: string;
+  /** Set for an appshot: the window it came from and its text. */
+  window?: AttachedWindow;
 }
 
 interface PasteFile {

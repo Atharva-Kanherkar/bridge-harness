@@ -12,8 +12,20 @@ use std::{
     time::{Duration, Instant},
 };
 
-const MAX_IDLE_RUNTIMES: usize = 2;
-pub(crate) const IDLE_TTL: Duration = Duration::from_secs(120);
+/// Idle processes kept across all chats. One idle Claude tree holds about
+/// 500 MB, so this bounds the memory, and [`IDLE_TTL`] bounds how long.
+const MAX_IDLE_RUNTIMES: usize = 3;
+/// How long an idle chat keeps its process. Replaying a week of real sends:
+/// two processes for two minutes made 64% of follow-ups start the agent
+/// again; three for fifteen minutes makes it 34%, and a fourth process or
+/// more time buys little. A chat past this starts its agent again when the
+/// person opens it or types (`crate::chat_warmup`).
+pub(crate) const IDLE_TTL: Duration = Duration::from_secs(15 * 60);
+/// Agents started because a chat was opened or typed in, and not used since,
+/// that stay beside those. Opening one chat after another keeps the newest.
+const MAX_UNUSED_RUNTIMES: usize = 1;
+/// How long such an agent waits for its first message.
+const UNUSED_TTL: Duration = Duration::from_secs(5 * 60);
 /// How long an open harness subagent may stay silent and still hold its chat's
 /// process. A live Claude or Codex child streams far more often than this (a
 /// single shell call is capped at ten minutes); one the provider never closed
@@ -114,12 +126,26 @@ fn can_release(db: &rusqlite::Connection, id: &str) -> bool {
     idle_for_change(db, id, RELEASE_STATUSES)
 }
 
-#[derive(Default)]
 pub(crate) struct IdleRuntimes {
     seen: HashMap<String, (u32, Instant)>,
+    keep: usize,
+}
+impl Default for IdleRuntimes {
+    fn default() -> Self {
+        Self { seen: HashMap::new(), keep: MAX_IDLE_RUNTIMES }
+    }
 }
 impl IdleRuntimes {
-    fn candidates(&mut self, eligible: &[(String, u32)], now: Instant) -> Vec<String> {
+    /// A budget that keeps `keep` idle processes.
+    #[cfg(test)]
+    pub(crate) fn keeping(keep: usize) -> Self {
+        Self { keep, ..Self::default() }
+    }
+
+    /// The idle chats to release now. `unused` names the agents started ahead
+    /// of a send that never came, with the last sign of the person in the chat:
+    /// they have their own room and never take that of a used one.
+    fn candidates(&mut self, eligible: &[(String, u32)], unused: &HashMap<String, Instant>, now: Instant) -> Vec<String> {
         let ids: HashSet<_> = eligible.iter().map(|(id, _)| id.as_str()).collect();
         self.seen.retain(|id, _| ids.contains(id.as_str()));
         for (id, pid) in eligible {
@@ -128,19 +154,27 @@ impl IdleRuntimes {
                 *entry = (*pid, now);
             }
         }
+        let mut waiting: Vec<_> = self.seen.keys().filter_map(|id| Some((id.clone(), *unused.get(id)?))).collect();
+        waiting.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        let unused_past = waiting
+            .into_iter()
+            .enumerate()
+            .filter(|(index, (_, touched))| *index >= MAX_UNUSED_RUNTIMES || now.duration_since(*touched) >= UNUSED_TTL)
+            .map(|(_, (id, _))| id);
         let mut ordered: Vec<_> = self
             .seen
             .iter()
+            .filter(|(id, _)| !unused.contains_key(*id))
             .map(|(id, (_, since))| (id.clone(), *since))
             .collect();
         ordered.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
-        let excess = ordered.len().saturating_sub(MAX_IDLE_RUNTIMES);
-        ordered
+        let excess = ordered.len().saturating_sub(self.keep);
+        let used_past = ordered
             .into_iter()
             .enumerate()
             .filter(|(index, (_, since))| *index < excess || now.duration_since(*since) >= IDLE_TTL)
-            .map(|(_, (id, _))| id)
-            .collect()
+            .map(|(_, (id, _))| id);
+        unused_past.chain(used_past).collect()
     }
 
     pub(crate) fn maintain(&mut self, core: &Arc<BridgeCore>) {
@@ -156,11 +190,14 @@ impl IdleRuntimes {
                 return;
             };
             adapters.iter().filter_map(|(id, runtime)| {
-                let idle = can_release(&db, id);
-                (idle && runtime.current_turn().lock().unwrap().is_none()).then(|| (id.clone(), runtime.process_id()))
+                let in_turn = runtime.current_turn().lock().unwrap().is_some();
+                if in_turn {
+                    core.unused_starts.forget(id);
+                }
+                (!in_turn && can_release(&db, id)).then(|| (id.clone(), runtime.process_id()))
             }).collect::<Vec<_>>()
         };
-        for id in self.candidates(&eligible, Instant::now()) {
+        for id in self.candidates(&eligible, &core.unused_starts.snapshot(), Instant::now()) {
             let Ok(_lifecycle) = core.claim_session_lifecycle(&id, "idle resource release") else {
                 continue;
             };
@@ -206,6 +243,7 @@ impl IdleRuntimes {
                     core.events.publish(CoreEvent::Agent(event));
                 }
                 self.seen.remove(&id);
+                core.unused_starts.forget(&id);
                 core.events.publish(CoreEvent::StateChanged);
                 // One release per tick bounds housekeeping and lets new input
                 // proceed while process shutdown finishes.
@@ -306,10 +344,11 @@ mod tests {
             .enumerate()
             .map(|(i, id)| (id.to_string(), i as u32))
             .collect::<Vec<_>>();
-        assert_eq!(pool.candidates(&idle, now).len(), 2);
-        assert_eq!(pool.candidates(&idle, now + IDLE_TTL).len(), 4);
+        assert_eq!(pool.candidates(&idle, &HashMap::new(), now), ["claude"], "the oldest goes, three stay");
+        assert_eq!(pool.candidates(&idle, &HashMap::new(), now + IDLE_TTL - Duration::from_secs(1)).len(), 1, "the rest keep their process for the whole window");
+        assert_eq!(pool.candidates(&idle, &HashMap::new(), now + IDLE_TTL).len(), 4);
         // Active/approval/startup sessions are absent from the eligible set.
-        assert!(pool.candidates(&[], now + IDLE_TTL).is_empty());
+        assert!(pool.candidates(&[], &HashMap::new(), now + IDLE_TTL).is_empty());
         assert!(pool.seen.is_empty());
     }
 
@@ -568,16 +607,29 @@ mod tests {
     }
 
     #[test]
+    fn an_agent_started_ahead_of_a_send_never_pushes_out_a_used_one() {
+        let mut pool = IdleRuntimes::default();
+        let now = Instant::now();
+        let idle: Vec<_> = ["a", "b", "c", "opened", "opened next"].iter().map(|id| ((*id).to_owned(), 1)).collect();
+        let second = Duration::from_secs(1);
+        let unused = HashMap::from([("opened".to_owned(), now), ("opened next".to_owned(), now + second)]);
+        assert_eq!(pool.candidates(&idle, &unused, now + second), ["opened"], "only the newest unused one stays, beside all three used");
+        assert_eq!(pool.candidates(&idle, &unused, now + second + UNUSED_TTL), ["opened next", "opened"], "and only for its own short while");
+        // Its first message makes it a used one, with the used ones' room.
+        assert_eq!(pool.candidates(&idle[..4], &HashMap::new(), now + second).len(), 1);
+    }
+
+    #[test]
     fn a_new_process_or_resumed_activity_restarts_the_idle_deadline() {
         let mut pool = IdleRuntimes::default();
         let now = Instant::now();
-        assert!(pool.candidates(&[("a".into(), 1)], now).is_empty());
+        assert!(pool.candidates(&[("a".into(), 1)], &HashMap::new(), now).is_empty());
         assert!(pool
-            .candidates(&[("a".into(), 2)], now + IDLE_TTL)
+            .candidates(&[("a".into(), 2)], &HashMap::new(), now + IDLE_TTL)
             .is_empty());
-        pool.candidates(&[], now + IDLE_TTL);
+        pool.candidates(&[], &HashMap::new(), now + IDLE_TTL);
         assert!(pool
-            .candidates(&[("a".into(), 2)], now + IDLE_TTL * 2)
+            .candidates(&[("a".into(), 2)], &HashMap::new(), now + IDLE_TTL * 2)
             .is_empty());
     }
 }

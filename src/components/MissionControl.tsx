@@ -13,7 +13,6 @@ import { relativeTime, runStatusLabel } from "./workflows/format";
 import { SectionHeading } from "@/components/ui/app-page";
 import { Button } from "@/components/ui/button";
 import { ListRow } from "@/components/ui/list-row";
-import { LookProvider } from "@/components/ui/look";
 import { PaneState } from "@/components/ui/pane";
 import { ScreenHeading } from "@/components/ui/screen";
 import { MenuItem, MenuPanel, useMenuPanel } from "@/components/ui/menu-panel";
@@ -116,7 +115,7 @@ type TileActions = {
 };
 
 function IconButton({ title, onClick, children }: { title: string; onClick: () => void; children: ReactNode }) {
-  return <Button variant="quiet" size="icon-2xs" tooltip={title} aria-label={title} onClick={onClick}>{children}</Button>;
+  return <Button variant="ghost" size="icon-compact" tooltip={title} aria-label={title} onClick={onClick}>{children}</Button>;
 }
 
 // durable history per tile, reloaded shortly after that session's live events move.
@@ -553,9 +552,9 @@ export function MissionControl({ sessions, workspaces, projects = [], events, ac
         </div>)}
       </div>}
       {hasBoard
-        // The chats on the stage keep chat's own look, so a tile reads the same
-        // here as the chat it opens (and the same as before).
-        ? <LookProvider look="chat"><div data-look="classic" className="flex min-h-0 min-w-0 flex-1 bg-sidebar p-2">
+        // The chats on the stage share the standard `"app"` look with the chat
+        // workspace they open.
+        ? <div className="flex min-h-0 min-w-0 flex-1 bg-sidebar p-2">
           <div ref={area} data-board-area className={cn("flex min-h-0 min-w-0 flex-1 gap-2 overflow-hidden", plan.queue === "strip" ? "flex-col" : "flex-row")}>
             {plan.queue === "strip" && queue}
             {/* the column and row counts are measured at runtime, so the track template is the one inline value. */}
@@ -565,7 +564,7 @@ export function MissionControl({ sessions, workspaces, projects = [], events, ac
             </div>
             {plan.queue === "rail" && queue}
           </div>
-        </div></LookProvider>
+        </div>
         : <div className="min-h-0 flex-1 overflow-y-auto"><div className="mx-auto w-full max-w-page-wide px-4 pt-7 pb-12 @min-[540px]/main:px-6 @min-[760px]/main:px-8">
           {runsWaiting.length > 0 && <section className="mb-12">
             <ScreenHeading title="Needs you" description={`${runsWaiting.length} ${runsWaiting.length === 1 ? "workflow" : "workflows"} waiting for approval`} />

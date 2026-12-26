@@ -23,6 +23,7 @@ import { noteExtensions } from "./extensions";
 import { MathPopover, type MathEdit } from "./math";
 import { installMinimalEscaping } from "./markdownText";
 import { SlashMenu, slashCommand, type BlockHost, type SlashMenuHandle, type SlashState } from "./slash";
+import { AppPicker, appBlockFence, newAppBlockId } from "./AppPicker";
 import { SelectionToolbar } from "./toolbar";
 import { WikiMenu, wikiCommand, type WikiMenuHandle, type WikiState } from "./wiki";
 import { BlockHandle } from "./handle";
@@ -105,6 +106,8 @@ export const NoteEditor = forwardRef<NoteEditorHandle, NoteEditorProps>(function
   const [wiki, setWiki] = useState<WikiState | null>(null);
   const [math, setMath] = useState<MathEdit | null>(null);
   const [uploading, setUploading] = useState<string | null>(null);
+  // Where the App choice puts its block, while its picker is open.
+  const [appAt, setAppAt] = useState<number | null>(null);
   const editorRef = useRef<Editor | null>(null);
   const cursorTimer = useRef<ReturnType<typeof setTimeout>>();
 
@@ -180,6 +183,7 @@ export const NoteEditor = forwardRef<NoteEditorHandle, NoteEditorProps>(function
   }, []);
 
   const host = useRef<BlockHost>({
+    pickApp: at => setAppAt(at),
     pickImage: at => { imageAt.current = at; files.current?.click(); },
     editMath: (kind, at) => openMath(kind, at, "", false),
     createPage: at => {
@@ -387,6 +391,13 @@ export const NoteEditor = forwardRef<NoteEditorHandle, NoteEditorProps>(function
       }} />}
       {slash && <SlashMenu ref={slashMenu} state={slash} />}
       {wiki && <WikiMenu ref={wikiMenu} state={wiki} />}
+      <AppPicker open={appAt !== null} onClose={() => { setAppAt(null); editor?.commands.focus(); }} onPick={appId => {
+        const at = appAt;
+        setAppAt(null);
+        if (!editor || at === null) return;
+        const fence = appBlockFence(appId, newAppBlockId(appId));
+        editor.chain().focus().insertContentAt(Math.min(at, editor.state.doc.content.size), { type: "codeBlock", attrs: { language: fence.language }, content: [{ type: "text", text: fence.text }] }).run();
+      }} />
       {math && <MathPopover key={`${math.pos}-${math.existing}`} edit={math} onSave={saveMath} onRemove={removeMath} onClose={() => { setMath(null); editor?.commands.focus(); }} />}
       <input
         ref={files}

@@ -6,6 +6,7 @@ import { acceptApplicationChatDefaults } from "../activeTurnSettings";
 import { AsideChat } from "./AsideChat";
 import { asWireKind } from "../transcript/wire";
 import { bridgeApi } from "../api";
+import * as pathPicker from "../pathPicker";
 import type { ComposerAttachment } from "../pasteAttachments";
 import type { AdapterDescriptor, AgentEvent, Session } from "../types";
 
@@ -63,6 +64,19 @@ const makeEvent = (sequence: number): AgentEvent => ({
 });
 
 describe("AsideChat", () => {
+  // Contract: testing/feat-composer-attach-files.md.
+  it("adds picked files to the draft, and leaves it alone on cancel", async () => {
+    const pick = vi.spyOn(pathPicker, "pickFiles").mockResolvedValueOnce([]).mockResolvedValueOnce(["/tmp/data.json", "/tmp/my notes.md"]);
+    await mount({ working: false, initialDraft: "compare" });
+    const box = dialog().querySelector<HTMLTextAreaElement>("textarea")!;
+    const attachFiles = () => act(async () => dialog().querySelector<HTMLButtonElement>('button[aria-label="Attach files"]')!.click());
+    await attachFiles();
+    expect(box.value).toBe("compare");
+    await attachFiles();
+    expect(pick).toHaveBeenCalledTimes(2);
+    expect(box.value).toBe('compare @/tmp/data.json @"/tmp/my notes.md" ');
+  });
+
   it("inserts an embedded skill at the cursor without sending or losing the suffix", async () => {
     const onSend = vi.fn();
     await mount({ onSend, initialDraft: "Please use /rev on this change", slashCommands: [
@@ -384,6 +398,22 @@ describe("AsideChat", () => {
       box.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
     });
     expect(box.value).toBe("@src/App.tsx ");
+  });
+
+  it("says once when an @ mention begins, and again for the next one", async () => {
+    const onMentionStart = vi.fn();
+    await mount({ onMentionStart });
+    const box = document.body.querySelector<HTMLTextAreaElement>("textarea")!;
+    const setter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, "value")!.set!;
+    const type = (text: string) => act(async () => { setter.call(box, text); box.dispatchEvent(new Event("input", { bubbles: true })); });
+    await type("see ");
+    expect(onMentionStart).not.toHaveBeenCalled();
+    await type("see @");
+    await type("see @Ap");
+    expect(onMentionStart).toHaveBeenCalledTimes(1);
+    await type("see it");
+    await type("see it @");
+    expect(onMentionStart).toHaveBeenCalledTimes(2);
   });
 
   it("marks a file the side chat already changed, and Tab still inserts the row", async () => {

@@ -636,6 +636,57 @@ fn base_branch_divergence_mirrors_core() {
 }
 
 #[test]
+fn source_control_results_mirror_core() {
+    use crate::source_control::*;
+    let entry = |path: &str, area, status| SourceControlEntry {
+        path: path.into(),
+        previous_path: Some("src/old.rs".into()),
+        area,
+        status,
+        additions: Some(3),
+        deletions: None,
+        binary: false,
+    };
+    let state = WorkspaceSourceControl {
+        repository_state: crate::git::WorkspaceRepositoryState::Normal,
+        branch: Some("feature".into()),
+        head: Some("abc".into()),
+        upstream: Some("origin/feature".into()),
+        entries: vec![
+            entry("a", SourceControlArea::Staged, SourceControlStatus::Renamed),
+            entry("b", SourceControlArea::Unstaged, SourceControlStatus::Conflicted),
+            entry("c", SourceControlArea::Untracked, SourceControlStatus::Untracked),
+            entry("d", SourceControlArea::Staged, SourceControlStatus::Copied),
+            entry("e", SourceControlArea::Unstaged, SourceControlStatus::Deleted),
+            entry("f", SourceControlArea::Staged, SourceControlStatus::Added),
+        ],
+        entries_truncated: true,
+        compare: Some(SourceControlCompare {
+            base_ref: "origin/main".into(),
+            merge_base: "def".into(),
+            ahead: 2,
+            behind: 5,
+            entries: vec![entry("g", SourceControlArea::Committed, SourceControlStatus::Modified)],
+            entries_truncated: false,
+        }),
+        compare_unavailable: None,
+        ignored: vec!["target/".into()],
+        ignored_truncated: false,
+    };
+    assert_mirrors::<wire::WorkspaceSourceControlResult>(&state);
+    assert_mirrors::<wire::WorkspaceSourceControlResult>(&WorkspaceSourceControl {
+        compare: None,
+        compare_unavailable: Some("No default branch".into()),
+        ..state
+    });
+    assert_mirrors::<wire::WorkspaceFileDiffResult>(&SourceControlFileDiff {
+        patch: "@@ -1 +1 @@\n-a\n+b\n".into(),
+        truncated: false,
+        binary: false,
+    });
+}
+
+#[test]
 fn worktree_inventory_entry_mirrors_core() {
     assert_mirrors::<wire::WorktreeInventoryEntry>(
         &crate::worktree_registry::WorktreeInventoryEntry {
@@ -1356,6 +1407,31 @@ fn the_session_forest_snapshot_mirrors_core() {
         has_more: true,
         trimmed_payloads: 0,
     });
+    assert_mirrors::<wire::GetSessionHistoryResult>(&model::SessionHistoryPage {
+        session_id: "s-1".into(),
+        head: Some(model::SessionHead {
+            session_id: "s-1".into(),
+            active_entry_id: Some("e-1".into()),
+            native_provider_session_id: Some("prov-1".into()),
+            restoration_mode: model::RestorationMode::Native,
+            resume_eligibility: model::ResumeEligibility::CheckpointRestored,
+            latest_checkpoint_entry_id: Some("e-0".into()),
+            updated_at: "now".into(),
+        }),
+        revision: "h1:1:e-1:now".into(),
+        entries: vec![entry.clone()],
+        older_cursor: Some("h1.ZS0w".into()),
+        trimmed_payloads: 1,
+    });
+    // The newest page of a chat that fits on one page carries no cursor.
+    assert_mirrors::<wire::GetSessionHistoryResult>(&model::SessionHistoryPage {
+        session_id: "s-1".into(),
+        head: None,
+        revision: "h1:0::".into(),
+        entries: Vec::new(),
+        older_cursor: None,
+        trimmed_payloads: 0,
+    });
 }
 
 #[test]
@@ -1439,7 +1515,12 @@ fn result_payloads_mirror_core() {
         },
     });
     assert_mirrors::<wire::SessionForestDigestResult>(&crate::api::ForestDigest {
-        digest: "v1:42:2026-08-20T00:00:00Z".into(),
+        digest: "v2:42:2026-08-20T00:00:00Z:0:0/:0/:0/0/:0".into(),
+        history_digest: Some("v2:42:2026-08-20T00:00:00Z".into()),
+    });
+    assert_mirrors::<wire::SessionForestDigestResult>(&crate::api::ForestDigest {
+        digest: "v2:42:2026-08-20T00:00:00Z".into(),
+        history_digest: None,
     });
     assert_mirrors::<wire::GetContextWindowsParams>(&wire::GetContextWindowsParams {
         session_id: "s-1".into(),

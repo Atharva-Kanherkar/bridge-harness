@@ -1,0 +1,40 @@
+{
+  "plugins": [
+    "./node_modules/@stryker-mutator/vitest-runner/dist/src/index.js"
+  ],
+  "testRunner": "vitest",
+  "vitest": {
+    "configFile": "scripts/vitest-themes.config.mjs"
+  },
+  "mutate": [
+    "src/themes/check.ts",
+    "src/themes/open.ts",
+    "src/themes/tokens.ts",
+    "src/themes/readable.ts",
+    "src/themes/active.ts",
+    "src/themes/file.ts",
+    "src/themes/draft.ts",
+    "src/themes/editor.ts",
+    "src/themes/vscode.ts",
+    "src/themes/finder.ts",
+    "src/themes/packs.ts",
+    "src/themes/chatDraft.ts",
+    "src/themes/trying.ts",
+    "src/transcript/themeDraft.ts",
+    "src/transcript/bridgeTool.ts",
+    "src/appearance.ts",
+    "scripts/theme-fades.mjs"
+  ],
+  "ignorePatterns": [
+    "/src-tauri",
+    "/cloud",
+    "/landing",
+    "/.worktrees",
+    "/docs-site"
+  ],
+  "concurrency": 3,
+  "reporters": [
+    "clear-text"
+  ],
+  "tempDirName": ".stryker-tmp"
+}

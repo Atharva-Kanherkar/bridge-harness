@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { isBundle, splitPieces } from "./bundle";
+import { bundleApp, isBundle, sharedSnapshotOf, splitPieces, type Bundle } from "./bundle";
 
 const fence = (lang: string, body: string, marker = "```") => `${marker}${lang}\n${body}\n${marker}`;
 
@@ -26,8 +26,8 @@ describe("splitPieces", () => {
       { kind: "image", alt: "Chart", shortHash: "0123456789abcdef" },
       { kind: "database", blockId: "db-1", title: "Tasks & owners" },
       { kind: "page", artifactId: "art_ABCDEFGHIJKLMNOPQRSTUVWX", title: "Next steps" },
-      { kind: "notice", block: "html" },
-      { kind: "notice", block: "app" },
+      { kind: "notice", block: "html", blockId: "html-1" },
+      { kind: "notice", block: "app", blockId: "app-1" },
       { kind: "markdown", text: `${fence("mermaid", "graph TD; A-->B")}\n$$x^2$$` },
     ]);
   });
@@ -71,5 +71,39 @@ describe("isBundle", () => {
     expect(isBundle(bundle)).toBe(true);
     expect(isBundle({ ...bundle, schema: 2 })).toBe(false);
     expect(isBundle(null)).toBe(false);
+  });
+});
+
+describe("interactive blocks", () => {
+  it("runs html and app blocks only when asked, and keeps an app fence that names no app as code", () => {
+    const markdown = '```html id=calc\n<b></b>\n```\n\n```app\n{"app":"triage"}\n```\n\n```app\n{}\n```\n';
+    expect(splitPieces(markdown)).toEqual([
+      { kind: "notice", block: "html", blockId: "calc" },
+      { kind: "notice", block: "app", blockId: "app-1" },
+      { kind: "notice", block: "app", blockId: "app-2" },
+    ]);
+    const pieces = splitPieces(markdown, true);
+    expect(pieces.slice(0, 2)).toEqual([{ kind: "html", blockId: "calc", html: "<b></b>" }, { kind: "app", blockId: "app-1", appId: "triage", snapshot: false }]);
+    expect(pieces[2]).toMatchObject({ kind: "markdown" });
+  });
+
+  it("reads an app block only when it has the shape of one", () => {
+    const app = { blockId: "board", appId: "triage", version: 1, blockContentHash: "h", name: "Triage", intent: "Sort", server: "linear", reads: ["list"], writes: [], viewHtml: "<p></p>" };
+    const base: Bundle = { schema: 1, title: "", markdown: "", features: [], databases: [], apps: [app], images: [] };
+    expect(bundleApp(base, "board")).toEqual(app);
+    expect(bundleApp(base, "other")).toBeNull();
+    expect(bundleApp({ ...base, apps: [{ ...app, reads: "list" } as never] }, "board")).toBeNull();
+    expect(bundleApp({ ...base, apps: [{ ...app, snapshot: { at: 1, calls: [] } } as never] }, "board")?.snapshot).toBeUndefined();
+  });
+
+  it("keeps only text values of the published shared state", () => {
+    const base: Bundle = { schema: 1, title: "", markdown: "", features: [], databases: [], apps: [], images: [] };
+    expect(sharedSnapshotOf(base)).toEqual({});
+    expect(sharedSnapshotOf({ ...base, sharedSnapshot: [1] })).toEqual({});
+    const parsed = sharedSnapshotOf({ ...base, sharedSnapshot: JSON.parse('{"calc":{"count":"3","bad":4},"list":[1],"__proto__":{"k":"v"}}') });
+    expect(parsed.calc).toEqual({ count: "3" });
+    expect(Object.hasOwn(parsed, "list")).toBe(false);
+    expect(Object.hasOwn(parsed, "__proto__")).toBe(true);
+    expect(Object.getPrototypeOf(parsed)).toBe(Object.prototype);
   });
 });

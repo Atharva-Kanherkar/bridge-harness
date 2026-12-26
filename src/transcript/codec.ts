@@ -23,7 +23,9 @@ import { readWireKind } from "./wire";
 import { readToolCall, type ToolCallDisplay } from "./toolCall";
 import { harnessLabel } from "../utils";
 import type {
+  AutoRunBlocked,
   AutoRunOutcomeStatus,
+  AutoRunStage,
   MessageRole,
   ToolSurface,
   TranscriptEnvelope,
@@ -129,6 +131,7 @@ function decodeAutoPlanEvent(
       revision,
       executionMode,
       nonInteractive: data.nonInteractive !== false,
+      ...(data.runsIn === "closedSandbox" ? { sandbox: { uncommittedFiles: nonNegativeInt(objectValue(data.sandbox).uncommittedFiles) ?? 0 } } : {}),
       title: title ?? (revision ? `Plan v${revision} approved` : "Plan approved"),
       text: text || "Approved by human. Running end-to-end with no further prompts.",
     };
@@ -140,6 +143,18 @@ function decodeAutoPlanEvent(
       planId: stringValue(data.planId) ?? envelope.itemId?.replace(/^auto-plan:/, ""),
       title: title ?? "Auto run cancelled",
       text: text || "Auto run was cancelled.",
+    };
+  }
+  if (kind === "auto.run_stage") {
+    const runId = nonEmptyString(data.runId) ?? nonEmptyString(envelope.itemId?.replace(/^auto-run:/, ""));
+    if (!runId) return null;
+    const stage = stringValue(data.stage);
+    return {
+      type: "auto.run_stage",
+      envelope,
+      runId,
+      planId: nonEmptyString(data.planId),
+      stage: AUTO_RUN_STAGES.find(known => known === stage),
     };
   }
   if (kind === "auto.run_completed") {
@@ -164,9 +179,24 @@ function decodeAutoPlanEvent(
       commitsAhead: nonNegativeInt(data.commitsAhead),
       commandsPassed: nonNegativeInt(data.commandsPassed),
       commandsFailed: nonNegativeInt(data.commandsFailed),
+      deliveryError: nonEmptyString(data.deliveryError),
+      blocked: readBlocked(data.closedNetwork),
     };
   }
   return null;
+}
+
+const AUTO_RUN_STAGES: readonly AutoRunStage[] = ["waitingForMemory", "creating", "installing", "closing", "working", "saving"];
+
+function readBlocked(value: unknown): AutoRunBlocked | undefined {
+  const report = objectValue(value);
+  const failedInstalls = (Array.isArray(report.failedInstalls) ? report.failedInstalls : []).flatMap(entry => {
+    const install = objectValue(entry);
+    const command = nonEmptyString(install.command);
+    return command ? [{ command, exitCode: nonNegativeInt(install.exitCode) }] : [];
+  });
+  const sites = (Array.isArray(report.blocked) ? report.blocked : []).flatMap(entry => nonEmptyString(objectValue(entry).host) ?? []);
+  return failedInstalls.length || sites.length ? { failedInstalls, sites: [...new Set(sites)] } : undefined;
 }
 
 function nonEmptyString(value: unknown): string | undefined {
@@ -741,6 +771,7 @@ function compactionEvent(
       title: "Compaction requested",
       text: compactionReasonLabel(stringValue(payload.reason)),
       status,
+      ...(payload.background === true ? { background: true } : {}),
     };
   }
   if (kind === "compaction.failed") {

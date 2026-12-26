@@ -20,6 +20,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import type { MoreAction } from "@/components/ui/more-menu";
 import { EarlyCompactionSetting } from "./settings/EarlyCompactionSetting";
 import { AppearancePage } from "./settings/AppearancePage";
+import { ThemesPage } from "./themes/ThemesPage";
 import { UpdatesPage } from "./settings/UpdatesPage";
 import { AccountPage } from "./settings/AccountPage";
 import { NotificationsPage } from "./settings/NotificationsPage";
@@ -58,7 +59,7 @@ export { adapterSupportsAgentRole } from "./settings/agentPresets";
  *  load; every other page fetches its own data and shows its own skeleton. */
 const CONFIG_PAGES: ReadonlySet<PageId> = new Set(["chatDefaults", "permissions", "agents", "codingAgents", "models"]);
 
-export function SettingsScreen({ adapters, autoApprovals = [], initialSection = "general", onModelSetupChange, onSuggestionSettingsChange, onVoiceChanged, onOpenWorkBoard, onExit, onHealthChange = () => undefined, availableUpdate, onUpdate = () => undefined, onError, storageCopilot, onOpenTerminal, archiveRead }: { adapters: AdapterDescriptor[]; autoApprovals?: BridgeEvent[]; initialSection?: Section; onOpenWorkBoard?: () => void; /** Leave Settings; the rail's Back row. */ onExit?: () => void; onModelSetupChange: (setup: ModelSetupState) => void; onSuggestionSettingsChange: (snapshot: SuggestionSettingsSnapshot) => void; onHealthChange?: () => void; onVoiceChanged?: () => void; availableUpdate?: UpdateInfo; onUpdate?: (update: UpdateInfo | undefined) => void; onError: (message: string) => void; /** The storage page's docked chat. */ storageCopilot?: StorageCopilotHost; /** Archived chats opens a closed terminal in Agent Fleet. */ onOpenTerminal?: (workspaceId: string, terminalId: string) => void; /** An archived chat chosen from chat search: Archived chats opens on it, with a way back to the search. `onDismiss` drops it once the person leaves the page another way. */ archiveRead?: ArchiveReadRequest }) {
+export function SettingsScreen({ adapters, autoApprovals = [], initialSection = "general", onModelSetupChange, onSuggestionSettingsChange, onVoiceChanged, onOpenWorkBoard, onExit, onHealthChange = () => undefined, availableUpdate, onUpdate = () => undefined, onError, storageCopilot, onOpenTerminal, onMakeInChat, archiveRead, showRow }: { adapters: AdapterDescriptor[]; autoApprovals?: BridgeEvent[]; initialSection?: Section; onOpenWorkBoard?: () => void; /** Leave Settings; the rail's Back row. */ onExit?: () => void; onModelSetupChange: (setup: ModelSetupState) => void; onSuggestionSettingsChange: (snapshot: SuggestionSettingsSnapshot) => void; onHealthChange?: () => void; onVoiceChanged?: () => void; availableUpdate?: UpdateInfo; onUpdate?: (update: UpdateInfo | undefined) => void; onError: (message: string) => void; /** The storage page's docked chat. */ storageCopilot?: StorageCopilotHost; /** Archived chats opens a closed terminal in Agent Fleet. */ onOpenTerminal?: (workspaceId: string, terminalId: string) => void; /** Themes opens a new chat with a request in its composer. */ onMakeInChat?: (request: string) => void; /** An archived chat chosen from chat search: Archived chats opens on it, with a way back to the search. `onDismiss` drops it once the person leaves the page another way. */ archiveRead?: ArchiveReadRequest; /** A row to open on, by its search id. A new object asks again. */ showRow?: { page: PageId; row: string } }) {
   // Always a real page: a retired id from an old deep link lands on the page
   // that replaced it.
   const [section, setSection] = useState<PageId>(() => canonicalSection(initialSection));
@@ -95,35 +96,55 @@ export function SettingsScreen({ adapters, autoApprovals = [], initialSection = 
   useResetOnChange([initialSection], () => { setSection(canonicalSection(initialSection)); presets.close(); setHarnessDetailId(null); });
   // The row a search hit asked for, revealed once its page has drawn it.
   const [reveal, setReveal] = useState<string | null>(null);
+  const [shownRow, setShownRow] = useState<typeof showRow>();
+  if (showRow && showRow !== shownRow) {
+    setShownRow(showRow);
+    setSection(showRow.page);
+    presets.close();
+    setHarnessDetailId(null);
+    setReveal(showRow.row);
+  }
   const contentRef = useRef<HTMLDivElement>(null);
   const highlightTimers = useRef<number[]>([]);
   useEffect(() => () => { for (const id of highlightTimers.current) window.clearTimeout(id); }, []);
   useEffect(() => {
     if (!reveal) return;
-    let cancelled = false;
-    let attempts = 0;
-    let retry: number | undefined;
+    const root = contentRef.current;
+    if (!root) return;
+    let done = false;
+    let observer: MutationObserver | undefined;
+    let giveUp: number | undefined;
+    const stop = () => {
+      done = true;
+      observer?.disconnect();
+      if (giveUp !== undefined) window.clearTimeout(giveUp);
+    };
     // Pages load their data after they mount, so the row may not exist on the
-    // first frame. Look for it for a couple of seconds, then give up quietly.
+    // first frame. Observe DOM mutations until it appears, or give up quietly.
     const attempt = () => {
-      if (cancelled) return;
-      const row = contentRef.current?.querySelector<HTMLElement>(`[data-settings-row="${reveal}"]`);
-      if (!row) {
-        if (++attempts < 40) retry = window.setTimeout(attempt, 50); else setReveal(null);
-        return;
-      }
+      if (done) return;
+      const row = root.querySelector<HTMLElement>(`[data-settings-row="${reveal}"]`);
+      if (!row) return;
       for (let parent = row.parentElement; parent; parent = parent.parentElement) {
         if (parent instanceof HTMLDetailsElement) parent.open = true;
-        // A closed tab opens itself, then the row is looked for again.
-        if (parent.hidden) { parent.dispatchEvent(new Event(REVEAL_EVENT)); retry = window.setTimeout(attempt, 50); return; }
+        if (parent.hidden) {
+          parent.dispatchEvent(new Event(REVEAL_EVENT));
+          return;
+        }
       }
+      stop();
       row.scrollIntoView?.({ block: "center", behavior: "smooth" });
       row.setAttribute("data-search-highlight", "");
       highlightTimers.current.push(window.setTimeout(() => row.removeAttribute("data-search-highlight"), 1600));
       setReveal(null);
     };
     attempt();
-    return () => { cancelled = true; if (retry !== undefined) window.clearTimeout(retry); };
+    if (!done) {
+      observer = new MutationObserver(() => attempt());
+      observer.observe(root, { childList: true, subtree: true, attributes: true, attributeFilter: ["hidden"] });
+      giveUp = window.setTimeout(() => { stop(); setReveal(null); }, 2000);
+    }
+    return () => { stop(); };
   }, [reveal, section, config, modelSetup]);
 
   useResetOnChange([onError], () => setBusy(true));
@@ -243,9 +264,9 @@ export function SettingsScreen({ adapters, autoApprovals = [], initialSection = 
       onSearchSelect={openSearchHit}
       onExit={onExit}
     />
-    <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-background">
+    <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-background picture:bg-transparent">
     {/* Continue the draggable title strip across the page column. */}
-    <div data-tauri-drag-region="deep" aria-hidden="true" className="hidden h-11 shrink-0 md:block" />
+    <div data-tauri-drag-region="deep" aria-hidden="true" className="hidden h-11 shrink-0 md:block traffic:h-13" />
     {/* The page starts right under the title strip, so a notice brings its own space below. */}
     <div className="shrink-0 md:has-data-[slot=alert]:mb-5 md:has-data-[slot=notice]:mb-5"><NoticeSlot /></div>
     <div ref={contentRef} className="@container/settings-pane relative min-h-0 min-w-0 flex-1 overflow-y-auto">
@@ -259,6 +280,7 @@ export function SettingsScreen({ adapters, autoApprovals = [], initialSection = 
       {section === "chatDefaults" && config && <ChatDefaultsPage adapters={adapters} agents={config.agents} />}
       {section === "account" && <AccountPage />}
       {section === "general" && <AppearancePage />}
+      {section === "themes" && <ThemesPage onMakeInChat={onMakeInChat} />}
       {section === "data" && <StoragePage onError={onError} copilot={storageCopilot} />}
       {section === "updates" && <UpdatesPage availableUpdate={availableUpdate} onUpdate={onUpdate} />}
       {section === "menuBar" && <MenuBarSettingsPage />}

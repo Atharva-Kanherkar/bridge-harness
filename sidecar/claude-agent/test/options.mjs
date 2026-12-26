@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { BRIDGE_ORG_READ_TOOLS, buildOptions, chatToolSelection, permissionOptions, sdkEffort, sdkFlagSettings, withDeniedServers } from "../options.mjs";
+import { BRIDGE_ORG_READ_TOOLS, BRIDGE_ORG_REVIEWED_TOOLS, buildOptions, chatToolSelection, permissionOptions, sdkEffort, sdkFlagSettings, withDeniedServers } from "../options.mjs";
 
 const base = {
   sessionId: "11111111-1111-4111-8111-111111111111",
@@ -143,7 +143,7 @@ test("ask mode runs Bridge's read-only tools without a prompt Claude cannot show
   for (const mode of ["Shared", "Isolated"]) {
     const options = permissionOptions(mode, false, bridge);
     assert.equal(options.permissionMode, "acceptEdits");
-    assert.deepEqual(options.allowedTools, ["mcp__bridge__html_preview", "mcp__bridge__html_render", "mcp__bridge__notes_search", "mcp__bridge__notes_read", "mcp__bridge__memory_search", "mcp__bridge__settings_read", "mcp__bridge__chats_search", "mcp__bridge__chats_read", "mcp__bridge__chats_history", "mcp__bridge__artifacts_list", "mcp__bridge__artifacts_open", "mcp__bridge__notes_comments_read", "mcp__bridge__memory_propose", "mcp__bridge__outgoing_draft", "mcp__bridge__apps_draft", "mcp__bridge__apps_open", "mcp__bridge__settings_change"]);
+    assert.deepEqual(options.allowedTools, ["mcp__bridge__html_preview", "mcp__bridge__html_render", "mcp__bridge__notes_search", "mcp__bridge__notes_read", "mcp__bridge__memory_search", "mcp__bridge__settings_read", "mcp__bridge__themes_read", "mcp__bridge__chats_search", "mcp__bridge__chats_read", "mcp__bridge__chats_history", "mcp__bridge__artifacts_list", "mcp__bridge__artifacts_open", "mcp__bridge__notes_comments_read", "mcp__bridge__device_list", "mcp__bridge__device_screenshot", "mcp__bridge__device_ui", "mcp__bridge__device_logs", "mcp__bridge__memory_propose", "mcp__bridge__outgoing_draft", "mcp__bridge__apps_draft", "mcp__bridge__apps_open", "mcp__bridge__themes_draft", "mcp__bridge__settings_change"]);
     assert.ok(!options.allowedTools.some(name => /notes_(create|edit|append|set|draw|publish|share)/.test(name)));
   }
   assert.equal(permissionOptions("Shared", false, {}).allowedTools, undefined, "no bridge server, nothing to allow");
@@ -190,7 +190,7 @@ test("a subagent cannot reach Bridge's top-level-only settings tools", async () 
       }
       return { permissionDecision: "none" };
     };
-    for (const tool of ["mcp__bridge__apps_draft", "mcp__bridge__settings_read", "mcp__bridge__settings_change", "mcp__bridge__chats_search", "mcp__bridge__chats_read", "mcp__bridge__chats_history", "mcp__bridge__notes_publish", "mcp__bridge__notes_share"]) {
+    for (const tool of ["mcp__bridge__apps_draft", "mcp__bridge__themes_read", "mcp__bridge__themes_draft", "mcp__bridge__settings_read", "mcp__bridge__settings_change", "mcp__bridge__chats_search", "mcp__bridge__chats_read", "mcp__bridge__chats_history", "mcp__bridge__notes_publish", "mcp__bridge__notes_share"]) {
       const denied = await decide({ tool_name: tool, agent_id: "agent-1", agent_type: "general-purpose" });
       assert.equal(denied.permissionDecision, "deny", `${writeMode} ${tool} from a subagent`);
       assert.equal(typeof denied.permissionDecisionReason, "string", `${writeMode} ${tool} gives a reason`);
@@ -212,7 +212,7 @@ test("ask mode allows bridge-org read-only tools and subagents are denied bridge
   for (const mode of ["Shared", "Isolated"]) {
     const options = permissionOptions(mode, false, servers);
     assert.equal(options.permissionMode, "acceptEdits");
-    for (const tool of BRIDGE_ORG_READ_TOOLS) {
+    for (const tool of [...BRIDGE_ORG_READ_TOOLS, ...BRIDGE_ORG_REVIEWED_TOOLS]) {
       assert.ok(options.allowedTools.includes(tool), `${mode} allows ${tool}`);
     }
   }

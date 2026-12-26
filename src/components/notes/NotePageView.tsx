@@ -5,14 +5,19 @@
 // their pass streams. Keyed by page id, so the draft starts fresh per page.
 
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
+import { sharedConsent } from "../interactive/stores";
+import { useIsolatedPreviews } from "../interactive/useIsolation";
 import { createPortal } from "react-dom";
-import { ChevronDown, FileUp, FolderInput, FolderOpen, History, Link2, MessageSquare, SlidersHorizontal, Spline, Trash2 } from "lucide-react";
+import { ChevronDown, FileCode, FileDown, FileUp, FolderInput, FolderOpen, History, Link2, MessageSquare, Printer, SlidersHorizontal, Spline, Trash2 } from "lucide-react";
+import { exportPage, type ExportFormat } from "../../pageExport";
+import { questionForPage } from "../../themes/shareQuestion";
 import { bridgeApi } from "../../api";
 import { friendlyError } from "../../errors";
 import { relativeTime } from "../../connectorSurface";
 import { linkChoices, noteDisplayTitle, quoteText } from "../../notesDraft";
 import { noteTaskStatus } from "../../notesTask";
 import { streamingStructure, streamingTasks, type StreamingStructure } from "../../notesPass";
+import type { NoteBlockFix } from "../../blockFix";
 import type { AdapterDescriptor, Note, NoteJob, NotePage, NotePassProgressPayload, Session, StructuredView, Workspace } from "../../types";
 import { harnessLabel } from "../../utils";
 import { HarnessMark } from "../harnessMarks";
@@ -105,6 +110,16 @@ export interface NotePageViewProps {
   /** Set on a shared page's copy (A5b): drawn under the header. A copy is
    *  shared, moved and deleted by its owner, so those actions hide. */
   sharedCopy?: ReactNode;
+  /** A shared page's editable copy from outside the reader's organization:
+   *  its blocks open paused (A15). Null while that is being worked out. */
+  blocksOutside?: boolean | null;
+  /** Drawn in the dock beside a chat (A15): the page and its comments, without
+   *  properties, passes, tasks and backlinks, which stay in Notes. */
+  beside?: boolean;
+  /** False while the page is mounted out of sight (a closed dock). */
+  visible?: boolean;
+  /** Sends a broken block's error to the chat that wrote the page. */
+  blockFix?: NoteBlockFix;
 }
 
 /** Where a page can be moved: every page besides tasks, itself and its
@@ -124,13 +139,14 @@ function moveTargetsOf(notes: Note[] | undefined, self: string): Note[] {
 }
 
 export function NotePageView(props: NotePageViewProps) {
-  const { toolbar, page, jobs, adapters, workspaces, sessions, defaultHarness, chatTitle, childPages = [], ancestors = [], startingId, chatOpen, onToggleChat, pageTitle, notes, onOpenByTitle, onCreatePage, onOpenPage, onChanged, onSaved, onStart, onOpenChat, onAddToTrail, onDeleted, onError, sharedCopy } = props;
+  const { toolbar, page, jobs, adapters, workspaces, sessions, defaultHarness, chatTitle, childPages = [], ancestors = [], startingId, chatOpen, onToggleChat, pageTitle, notes, onOpenByTitle, onCreatePage, onOpenPage, onChanged, onSaved, onStart, onOpenChat, onAddToTrail, onDeleted, onError, sharedCopy, blocksOutside = false, visible = true, beside = false, blockFix } = props;
   const { note } = page;
   const propertiesId = useId();
-  const presence = useLivePage(note.id);
+  const presence = useLivePage(note.id, visible);
   const draft = useNoteDraft(page, onSaved, onError, presence.live === "live");
   const editor = useRef<NoteEditorHandle>(null);
   const comments = usePageComments(note.id);
+  const isolated = useIsolatedPreviews();
   const [commentsOpen, setCommentsOpen] = useState(false);
   const [draftAnchor, setDraftAnchor] = useState<CommentAnchor | null>(null);
   const [activeThread, setActiveThread] = useState<string | null>(null);
@@ -162,10 +178,26 @@ export function NotePageView(props: NotePageViewProps) {
   /** Everything typed, stored. Passes, chats and restores read the stored page. */
   const flush = () => { editor.current?.commit(); return draft.flush(); };
 
+  // The chat reads the stored page, so what was typed goes first.
+  const fixBlock = async (block: number, problem: string) => {
+    if (!blockFix || !(await flush())) throw new Error("The page could not be saved.");
+    return blockFix.send(note, block, problem);
+  };
+
   const startersParent = ancestors[ancestors.length - 1];
   const fail = (error: unknown, fallback: string) => onError(friendlyError(error, fallback));
   const update = async (patch: Parameters<typeof bridgeApi.updateNote>[0]) => {
     try { await bridgeApi.updateNote(patch); onChanged(); } catch (error) { fail(error, "Couldn't save the note."); }
+  };
+  // Export reads the stored page too. Cancelling the save panel is not an error.
+  const runExport = async (format: ExportFormat) => {
+    try {
+      if (!(await flush())) return;
+      const { renderExportHtml } = await import("./pageExportRender");
+      await exportPage(note.id, format, renderExportHtml);
+    } catch (error) {
+      fail(error, "Couldn't export the page.");
+    }
   };
   // Passes and chats read the stored page, so everything typed goes first.
   const run = async (kind: "structure" | "tasks", harness: string) => {
@@ -226,11 +258,11 @@ export function NotePageView(props: NotePageViewProps) {
 
   return <div ref={sheet} className="relative flex min-h-full flex-col">
     {/* The open comment rail pushes the page into the margin the outline uses. */}
-    {!commentsOpen && <NoteOutline area={sheet} />}
+    {!commentsOpen && !beside && <NoteOutline area={sheet} />}
     {/* The screen's toolbar holds the page's actions; the page keeps them,
         because publishing and moving store what was typed first. */}
     {toolbar && createPortal(<>
-      {!page.database && !sharedCopy && <PublishPanel pageId={note.id} flush={flush} onChanged={onChanged} />}
+      {!page.database && !sharedCopy && <PublishPanel pageId={note.id} flush={flush} onChanged={onChanged} publicQuestion={questionForPage(page.markdown)} />}
       {comments.comments && <Button variant="ghost" aria-pressed={commentsOpen} onClick={() => setCommentsOpen(open => !open)}>
         <MessageSquare aria-hidden="true" />Comments{openThreads > 0 && <span className="text-muted-foreground">{openThreads}</span>}
       </Button>}
@@ -243,6 +275,7 @@ export function NotePageView(props: NotePageViewProps) {
         onMove={parentId => void update({ id: note.id, ...(parentId ? { parentId } : { clearParent: true }) })}
         onHistory={() => setHistoryOpen(true)}
         onAddToTrail={onAddToTrail ? () => onAddToTrail(note) : undefined}
+        onExport={page.database ? undefined : format => void runExport(format)}
         onDelete={() => void remove()}
       />}
     </>, toolbar)}
@@ -260,7 +293,7 @@ export function NotePageView(props: NotePageViewProps) {
       </MetaLine>
       <TitleField note={note} onCommit={title => void update({ id: note.id, title })} onEnter={() => editor.current?.focus("start")} />
 
-      <div className="mt-3 flex flex-wrap items-center gap-y-1">
+      {!beside && <div className="mt-3 flex flex-wrap items-center gap-y-1">
         <Button variant="ghost" aria-expanded={propertiesOpen} aria-controls={propertiesId} onClick={toggleProperties} className="-ml-2.5"><SlidersHorizontal aria-hidden="true" />Properties<ChevronDown aria-hidden="true" className={propertiesOpen ? "rotate-180 transition-transform" : "transition-transform"} /></Button>
         <ToolbarSeparator />
         <FilterMenu<"words" | "structured"> label="View" tone="ghost" value={view} onChange={setView}
@@ -278,9 +311,9 @@ export function NotePageView(props: NotePageViewProps) {
           </PopoverAction>}
           {note.sessionIds.length > 0 && <Pill onClick={() => onOpenChat(note.sessionIds[note.sessionIds.length - 1])}>Open chat</Pill>}
         </div>
-      </div>
+      </div>}
 
-      {propertiesOpen && <dl id={propertiesId} aria-label="Properties" className="m-0 mt-2 border-y border-foreground/8 py-2">
+      {propertiesOpen && !beside && <dl id={propertiesId} aria-label="Properties" className="m-0 mt-2 border-y border-foreground/8 py-2">
         <Property label="Status">
           <PropertyMenu label="Status" value={<span className="inline-flex items-center gap-1.5"><StatusGlyph state={note.state} />{capital(note.state)}</span>}>
             {close => <OptionList label="Status">{NOTE_STATES.map(state => <Option key={state} selected={note.state === state} leading={<StatusGlyph state={state} />} onSelect={() => { close(); void update({ id: note.id, state }); }}>{capital(state)}</Option>)}</OptionList>}
@@ -339,6 +372,9 @@ export function NotePageView(props: NotePageViewProps) {
             openByTitle: onOpenByTitle,
             pages: () => linkTargets,
             renderDatabase: (id, viewId) => <DatabaseView databaseId={id} viewId={viewId} bounded hostPageId={note.id} workspaces={workspaces} chatTitle={chatTitle} onOpenChat={onOpenChat} onOpenPage={onOpenPage} onError={onError} />,
+            // The owner is never asked before a shared write; an editor of a
+            // shared page's copy is, once per block.
+            interactiveBlocks: isolated ? { pageId: note.id, consent: sharedCopy ? blockId => sharedConsent(`bridge:${note.id}`, blockId) : () => null, outside: blocksOutside, fix: blockFix?.available(note) ? { send: fixBlock } : null } : undefined,
           }}
           // A child page waits for this one's save; a [[ page stands alone and
           // is made at once, so a click on its new link finds it in flight.
@@ -366,7 +402,7 @@ export function NotePageView(props: NotePageViewProps) {
         </ul>
       </section>}
 
-      <NoteTasks
+      {!beside && <NoteTasks
         tasks={page.tasks}
         drafts={tasksText === null ? [] : streamingTasks(tasksText)}
         adapters={adapters}
@@ -379,9 +415,9 @@ export function NotePageView(props: NotePageViewProps) {
         onOpenChat={onOpenChat}
         onOpen={task => onOpenPage(task.id)}
         onSetState={(task, state) => void update({ id: task.id, state })}
-      />
+      />}
 
-      {page.backlinks.length > 0 && <section aria-label="Backlinks" className="my-12">
+      {!beside && page.backlinks.length > 0 && <section aria-label="Backlinks" className="my-12">
         <div className="flex items-baseline gap-2 border-b border-foreground/8 pb-2">
           <h3 className="m-0 text-body font-semibold text-foreground">Backlinks</h3>
           <span className="text-meta text-muted-foreground">{page.backlinks.length}</span>
@@ -501,7 +537,7 @@ function Author({ note, chatTitle, onOpenChat }: { note: Note; chatTitle: (id: s
 }
 
 /** The page's actions: History first, what moves it next, deleting last. Moving and deleting ask in a dialog. */
-function PageMenu({ note, taskCount, moveTargets, onPromote, onMove, onHistory, onAddToTrail, onDelete }: {
+function PageMenu({ note, taskCount, moveTargets, onPromote, onMove, onHistory, onAddToTrail, onExport, onDelete }: {
   note: Note;
   taskCount: number;
   moveTargets: Note[];
@@ -509,6 +545,7 @@ function PageMenu({ note, taskCount, moveTargets, onPromote, onMove, onHistory, 
   onMove: (parentId: string | null) => void;
   onHistory: () => void;
   onAddToTrail?: () => void;
+  onExport?: (format: ExportFormat) => void;
   onDelete: () => void;
 }) {
   const [asking, setAsking] = useState<"delete" | "move" | null>(null);
@@ -520,6 +557,9 @@ function PageMenu({ note, taskCount, moveTargets, onPromote, onMove, onHistory, 
       onPromote && { label: "Promote to page", icon: FileUp, onSelect: onPromote },
       { label: "Move to…", icon: FolderInput, onSelect: () => setAsking("move") },
       onAddToTrail && { label: "Add to trail…", icon: Spline, onSelect: onAddToTrail },
+      onExport && { label: "Export as Markdown", icon: FileDown, onSelect: () => onExport("markdown") },
+      onExport && { label: "Export as HTML", icon: FileCode, onSelect: () => onExport("html") },
+      onExport && { label: "Print or save as PDF", icon: Printer, onSelect: () => onExport("pdf") },
       { label: "Delete page", icon: Trash2, destructive: true, onSelect: () => setAsking("delete") },
     ]} />
     <Dialog open={asking === "delete"} onOpenChange={next => { if (!next) close(); }}>

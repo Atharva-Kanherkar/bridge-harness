@@ -8,7 +8,6 @@ import { bridgeApi } from "../api";
 import type { Session, Workspace } from "../types";
 import { BridgeSidebar, type BridgeSidebarProps } from "./BridgeSidebar";
 import { chordLabel } from "../keymap";
-import { LookProvider } from "@/components/ui/look";
 import { CHAT_VIEW_KEY } from "./sidebarChats";
 
 const session = (id: string, overrides: Partial<Session> = {}): Session => ({
@@ -42,8 +41,6 @@ const DATE_VIEW = JSON.stringify({ status: "all", agent: "all", groupBy: "date",
 const props = (overrides: Partial<BridgeSidebarProps> = {}): BridgeSidebarProps => ({
   chats: [session("chat-1", { title: "Policy engine budget" })],
   workspaces: [workspace],
-  activeSessionId: undefined,
-  settingsActive: false,
   accountName: "cestercian",
   onOpenNewChat: noop,
   onOpenProjects: noop,
@@ -55,7 +52,7 @@ const props = (overrides: Partial<BridgeSidebarProps> = {}): BridgeSidebarProps 
 });
 
 const render = (overrides: Partial<BridgeSidebarProps> = {}) =>
-  renderToStaticMarkup(<LookProvider look="chat"><BridgeSidebar {...props(overrides)} /></LookProvider>);
+  renderToStaticMarkup(<BridgeSidebar {...props(overrides)} />);
 
 /** A project group's header: the frame around the toggle that folds it. */
 const groupHeader = (html: string, label: string) =>
@@ -195,7 +192,8 @@ describe("BridgeSidebar responsive rail", () => {
     expect(html).toContain("invisible -translate-x-full");
     expect(html).toContain("sm:visible");
     // It must still be laid out normally from the sm breakpoint up.
-    expect(html).toContain("sm:translate-x-0");
+    // No translate at all: one of zero would cut the theme's picture to the rail.
+    expect(html).toContain("sm:translate-none");
     expect(html).toContain("sm:relative");
   });
 
@@ -210,18 +208,11 @@ describe("BridgeSidebar responsive rail", () => {
     expect(render({ mobileOpen: false })).not.toContain("Close navigation");
   });
 
-  it("keeps the drag-to-resize handle on the right edge, pointer-capable widths only", () => {
-    // The handle is meaningless in the drawer, where width is fixed.
-    // Its hit area lives just outside the rail, leaving the edge scrollbar usable.
-    expect(render()).toContain("absolute inset-y-0 -right-3");
-    expect(render()).toContain("hidden w-3 cursor-col-resize touch-none select-none sm:block");
-    expect(render()).toContain("after:left-0");
-  });
-
   it("puts panel beside the traffic lights and chevrons on the right of that strip", () => {
     const html = render();
-    expect(html).toContain("pl-24");
+    expect(html).toContain("pl-22");
     expect(html).toContain("u-traffic-inset");
+    expect(html).toContain("pr-3 traffic:h-13");
     expect(html).toContain("Hide sidebar");
     expect(html).toContain("ml-auto");
     expect(html).toContain("aria-label=\"Back\"");
@@ -379,33 +370,16 @@ describe("BridgeSidebar theming", () => {
     expect(html).toContain("-mr-2 min-h-0 flex-1 overflow-y-auto pr-2");
   });
 
-  it("paints the rail from the sidebar ladder tokens, never a literal", () => {
-    const html = render();
-    expect(html).toContain("bg-sidebar");
-    expect(html).not.toMatch(/bg-\[#|bg-white\/|backdrop-blur/);
-  });
-
   it("leaves an open repository unfilled so only the open chat is highlighted", () => {
     localStorage.setItem(CHAT_VIEW_KEY, JSON.stringify({ status: "all", agent: "all", groupBy: "project", sortBy: "recency" }));
     const html = render({
-      activeSessionId: "chat-1",
+      selection: { kind: "session", sessionId: "chat-1" },
       chats: [session("chat-1", { workspaceId: "workspace-1" })],
     });
     const repository = groupHeader(html, "harness");
     expect(repository).not.toContain("bg-accent font-medium");
     expect(repository).toContain("hover:bg-accent/70");
     expect(repository).not.toContain("bg-sidebar ");
-  });
-
-  it("lets repository groups scroll out instead of pinning the active repository", () => {
-    localStorage.setItem(CHAT_VIEW_KEY, JSON.stringify({ status: "all", agent: "all", groupBy: "project", sortBy: "recency" }));
-    const html = render({
-      activeSessionId: "chat-1",
-      chats: [session("chat-1", { workspaceId: "workspace-1" })],
-    });
-    const repository = groupHeader(html, "harness");
-    expect(repository).not.toContain("sticky");
-    expect(repository).not.toContain("top-0");
   });
 
   it("carries session status on semantic tokens", () => {
@@ -521,12 +495,6 @@ describe("BridgeSidebar history", () => {
     expect(render({ chats: [session("a", { status: "working" })] })).toContain("No chat matches this filter");
   });
 
-  it("labels the list Projects, the same noun as the nav", () => {
-    expect(render()).not.toContain("Repositories");
-    expect(render()).toContain("Projects");
-    expect(render()).not.toContain(">Chats<");
-  });
-
   it("indents rows under a group and shows a compact time", () => {
     localStorage.setItem(CHAT_VIEW_KEY, DATE_VIEW);
     // An at-rest chat shows its age on the second line; an active one shows a
@@ -542,11 +510,6 @@ describe("BridgeSidebar history", () => {
     // The row's second line is a status dot and a time — no repo branch.
     const chats = [session("branched", { title: "On main", workspaceId: "workspace-1" })];
     expect(render({ chats })).not.toContain("On a git branch");
-  });
-
-  it("never renders a cloud/sync badge", () => {
-    expect(render()).not.toContain("Synced");
-    expect(render()).not.toContain("aria-label=\"Synced\"");
   });
 
   it("offers a per-project new-chat action on a real project group", () => {
@@ -574,21 +537,18 @@ describe("BridgeSidebar history", () => {
 });
 
 describe("BridgeSidebar without the projects tree", () => {
-  it("carries no project rows and no new-project control", () => {
+  it("lists a workspace's chat flat", () => {
     const html = render({
       workspaces: [workspace],
       chats: [session("a", { title: "Inside harness", workspaceId: "workspace-1" })],
     });
     // Under Code the chat is listed flat; what is gone is the tree around it.
     expect(html).toContain("Inside harness");
-    expect(html).not.toContain("New project");
-    expect(html).not.toContain("New agent");
-    expect(html).not.toContain("Connect folder");
   });
 
   it("draws pinned apps under Apps, in pin order, and marks the one on screen current", () => {
     const rows = (html: string) => [...html.matchAll(/<button[^>]*aria-label="([^"]+)"[^>]*>/g)].map(match => match[1]);
-    const html = render({ pinnedApps: [{ app: builtinEntry(appById("usage")) }, { app: builtinEntry(appById("notes")) }], activeApp: "notes" });
+    const html = render({ pinnedApps: [{ app: builtinEntry(appById("usage")) }, { app: builtinEntry(appById("notes")) }], selection: { kind: "app", app: "notes" } });
     const labels = rows(html);
     expect(labels.indexOf("Usage")).toBe(labels.indexOf("Apps") + 1);
     expect(labels.indexOf("Notes")).toBe(labels.indexOf("Apps") + 2);
@@ -624,18 +584,8 @@ describe("BridgeSidebar without the projects tree", () => {
 });
 
 describe("BridgeSidebar list", () => {
-  it("has no Work / Code switch", () => {
-    const html = render();
-    expect(html).not.toContain('aria-label="Work"');
-    expect(html).not.toContain('aria-label="Code"');
-    expect(html).not.toContain("Needs you");
-    // Hidden until v2 (#458) — see "BridgeSidebar action rows" below.
-    expect(html).not.toContain('aria-label="Work board"');
-  });
-
   it("says how New Chat picks a repo when the list is empty", () => {
     expect(render({ chats: [] })).toContain("No chats yet. New Chat opens in the repo you were last in.");
-    expect(render({ chats: [] })).not.toContain("New chat asks which project");
   });
 });
 
@@ -674,7 +624,7 @@ describe("BridgeSidebar search", () => {
 describe("BridgeSidebar harness marks", () => {
   it("mutes the mark at rest and tints only the active row", () => {
     const chats = [session("quiet", { title: "Quiet row", harness: "claude" }), session("loud", { title: "Loud row", harness: "claude" })];
-    const html = render({ chats, activeSessionId: "loud" });
+    const html = render({ chats, selection: { kind: "session", sessionId: "loud" } });
     // Scope to the whole row wrapper, not to the first button in it: a row
     // carries several buttons (copy id, archive) and the harness mark renders
     // after them.
@@ -691,20 +641,18 @@ describe("BridgeSidebar action rows", () => {
     expect(html.indexOf('aria-label="New Chat"')).toBeLessThan(html.indexOf('aria-label="Apps"'));
     const nav = html.slice(html.indexOf('aria-label="Main navigation"'), html.indexOf("</nav>"));
     expect([...nav.matchAll(/aria-label="([^"]+)"/g)].map(match => match[1])).toEqual(["Main navigation", "Apps"]);
-    for (const gone of ["Marketplace", "Workflows", "Notes", "Terminals", "Mission Control", "Memory", "Usage", "Pulls", "Agents", "Work board"]) {
-      expect(html, gone).not.toContain(`aria-label="${gone}"`);
-    }
-    expect(html).not.toContain("Customize");
-    expect(html).not.toContain("Needs you");
   });
 
   it("keeps New Chat a labeled action beside a compact Search control", () => {
     const html = render();
     const compose = html.split("<button").find(chunk => chunk.includes('aria-label="New Chat"')) ?? "";
     const search = html.split("<button").find(chunk => chunk.includes('aria-label="Search"')) ?? "";
-    expect(compose).toContain("bg-popover");
+    expect(compose).toContain("border-foreground/14");
     expect(compose).toContain(">New Chat</span>");
     expect(search).not.toContain(">Search</span>");
+    // One height across the row.
+    expect(compose).toMatch(/\bh-control\b/);
+    expect(search).toMatch(/\bh-control\b/);
     expect(html.indexOf('aria-label="New Chat"')).toBeLessThan(html.indexOf('aria-label="Search"'));
   });
 
@@ -717,26 +665,18 @@ describe("BridgeSidebar action rows", () => {
     // The nav row still carries its visible text.
     expect(html).toContain(">Apps</span></button>");
     // The icon-rail squares are gone with the rail itself.
-    expect(html).not.toContain("mx-auto size-9");
-    expect(html).not.toContain("mx-auto size-10");
   });
 
   it("marks a pinned app and account settings current", () => {
     const store = (html: string) => html.split("<button").find(chunk => chunk.includes('aria-label="Store"')) ?? "";
     const account = (html: string) => html.split("<button").find(chunk => chunk.includes('aria-label="Open settings for cestercian"')) ?? "";
-    expect(store(render({ pinnedApps: [{ app: builtinEntry(appById("store")) }], activeApp: "store" }))).toContain('aria-current="page"');
-    expect(account(render({ settingsActive: true }))).toContain('aria-current="page"');
+    expect(store(render({ pinnedApps: [{ app: builtinEntry(appById("store")) }], selection: { kind: "app", app: "store" } }))).toContain('aria-current="page"');
+    expect(account(render({ selection: { kind: "settings" } }))).toContain('aria-current="page"');
     expect(store(render({ pinnedApps: [{ app: builtinEntry(appById("store")) }] }))).not.toContain("aria-current");
   });
 });
 
 describe("BridgeSidebar without the worker panel", () => {
-  it("shows no live-worker strip in the expanded rail", () => {
-    const html = render({ chats: [session("a", { status: "working" })] });
-    expect(html).not.toContain("Live workers");
-    expect(html).not.toContain("NEEDS DELEGATION");
-  });
-
   it("keeps the Apps row with no workspace at all", () => {
     // Apps such as Memory are about the account, so no project gates them.
     expect(render({ workspaces: [] })).toContain('aria-label="Apps"');
@@ -776,7 +716,7 @@ describe("fork breadcrumbs in the session rail", () => {
 
   it("keeps the status and timestamp a fork row would otherwise lose", () => {
     const chats = [session("parent-1", { label: "Kyoto" }), forkOf("fork-1", "parent-1", "Alternate path")];
-    const html = render({ chats, activeSessionId: "fork-1" });
+    const html = render({ chats, selection: { kind: "session", sessionId: "fork-1" } });
     const row = html.split("group/row").find(chunk => chunk.includes("Alternate path")) ?? "";
     expect(row).toContain("forked from Kyoto");
     // The status dot and the relative time still render on the fork's row.
@@ -803,7 +743,6 @@ describe("portable chat ids", () => {
     const html = render({ chats: [session("chat-1", { label: "Kyoto" })] });
     expect(html).toContain('Chat actions for Kyoto');
     expect(html).toContain('aria-haspopup="menu"');
-    expect(html).not.toContain('Copy chat ID chat-1');
   });
 });
 

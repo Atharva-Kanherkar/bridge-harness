@@ -36,9 +36,9 @@ export function useVoiceDictation(options: Options) {
   const [listening, setListening] = useState(false);
   const [subscriptionError, setSubscriptionError] = useState<string>();
   const [refresh, setRefresh] = useState(0);
-  // Local speech never touches the chat, so only the experimental Codex
+  // Local and cloud speech never touch the chat, so only the experimental Codex
   // transport re-probes (and cancels) as the session or its turn changes.
-  const bound = options.provider !== "local";
+  const bound = options.provider === "codex";
   const sessionScope = bound ? [options.sessionId, options.harness, options.kind, options.runtimeStatus, options.working] : [];
   const scope = JSON.stringify([options.provider, ...sessionScope, refresh]);
   const cancelScope = JSON.stringify([options.ownerKey, options.sessionId, options.provider, ...sessionScope]);
@@ -69,7 +69,11 @@ export function useVoiceDictation(options: Options) {
   }, [controller, refresh]);
 
   useEffect(() => {
-    const onHidden = () => { if (document.visibilityState === "hidden") controller.cancel(); };
+    // A window covered by another one counts as hidden. The microphone is
+    // released, and what was said so far still reaches the draft.
+    const onHidden = () => {
+      if (document.visibilityState === "hidden") void controller.stop("Dictation finished because Bridge went out of view.");
+    };
     const onPageHide = () => controller.cancel();
     document.addEventListener("visibilitychange", onHidden);
     window.addEventListener("pagehide", onPageHide);
@@ -107,8 +111,16 @@ export function useVoiceDictation(options: Options) {
   const currentCapability = shown.scope === scope;
   const available = !!options.ownerKey && currentCapability && shown.available && listening;
 
+  // Pre-warm the selected local Metal model when a composer with local voice available
+  // mounts so the first take skips the "model" loading phase.
+  useEffect(() => {
+    if (options.provider !== "local" || !available) return;
+    void bridgeApi.voiceLocalPrewarm?.().catch(() => undefined);
+  }, [options.provider, available]);
+
   return {
     ...view,
+    meter: controller.meter,
     available,
     unavailableReason: subscriptionError ?? (!currentCapability ? "Checking dictation availability" : shown.available && !listening ? "Connecting to dictation events" : shown.reason),
     recovery: subscriptionError ? "retry" as const : currentCapability ? shown.recovery : undefined,
@@ -116,6 +128,11 @@ export function useVoiceDictation(options: Options) {
     start: () => available ? controller.start(options.provider) : Promise.resolve(),
     stop: () => controller.stop(),
     cancel: () => controller.cancel(),
+    prewarm: () => {
+      if (options.provider === "local" && available) {
+        void bridgeApi.voiceLocalPrewarm?.().catch(() => undefined);
+      }
+    },
     isActive: () => controller.active,
     retry: () => { controller.cancel(); setListening(false); setRefresh(value => value + 1); },
   };

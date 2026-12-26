@@ -14,7 +14,7 @@ const selectable = (el: Element) => el.closest(".select-none, .select-text")?.cl
 describe("control primitives and text selection", () => {
   it.each([
     ["Button", <Button key="b">Retry</Button>],
-    ["Button with a tooltip", <Button key="t" size="icon-xs" tooltip="Copy">C</Button>],
+    ["Button with a tooltip", <Button key="t" size="icon" tooltip="Copy">C</Button>],
     ["RowButton", <RowButton key="r">Load earlier events</RowButton>],
     ["BlockAction", <BlockAction key="a">Copy</BlockAction>],
   ])("keeps a %s label out of a selection inside selectable content", (_name, control) => {

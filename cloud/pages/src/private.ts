@@ -1,3 +1,4 @@
+import { recordEvent } from "../../src/artifact-events";
 import { ARTIFACT_ID, CONTENT_HASH } from "../../src/artifact-ids";
 import { acceptInvite, requestAccess, type ActingWith } from "../../src/artifact-share";
 import { INVITE_TOKEN } from "../../src/artifact-tokens";
@@ -17,11 +18,13 @@ import {
   resolveThread,
   type CommentScope,
 } from "../../src/page-comments";
+import { BODY_BYTES as STORAGE_BODY_BYTES, deleteStorage, readStorage, writeStorage, type StorageAnswer, type StorageCaller } from "../../src/page-storage";
+import { RATE_LIMITS, rateLimit, type RateLimitName } from "../../src/rate-limit";
 import { readJson } from "../../src/validate";
 import { readSession, sameOrigin, signInPath } from "./auth";
 import type { PagesEnv } from "./env";
-import { renderShell, viewerTemplate } from "./html";
-import { ASSET_CSP, DATA_CSP, INVITE_CSP, PRIVATE_CACHE, SECURITY_HEADERS, VIEWER_CSP } from "./http";
+import { genericCard, renderShell, viewerTemplate } from "./html";
+import { ASSET_CSP, DATA_CSP, INVITE_CSP, PRIVATE_CACHE, SECURITY_HEADERS, sandboxOrigin, viewerCsp } from "./http";
 import { assetOf, versionImages } from "./public";
 import { TICKET_COOKIE, TICKET_TTL_S, clearCookie, readCookie, setCookie, sign, verify, type ArtifactTicket, type WebSession } from "./tickets";
 
@@ -47,6 +50,8 @@ export interface ArtifactMarker {
   orgId: string | null;
   currentVersion: string | null;
   allowViewerHistory: boolean;
+  /** Viewers may write `shared` block state (A9). Absent in a marker cached before A9: no. */
+  allowViewerSharedStorage?: boolean;
   title: string;
   summary: string;
 }
@@ -90,7 +95,7 @@ async function readMarker(env: PagesEnv, marker: Marker): Promise<ArtifactMarker
   const db = primary(env);
   if (marker.kind === "a") {
     const loaded = await loadGoverned(db, marker.artifactId);
-    if (!loaded) return { live: false, takedown: false, grantEpoch: -1, orgId: null, currentVersion: null, allowViewerHistory: false, title: "", summary: "" };
+    if (!loaded) return { live: false, takedown: false, grantEpoch: -1, orgId: null, currentVersion: null, allowViewerHistory: false, allowViewerSharedStorage: false, title: "", summary: "" };
     const { artifact } = loaded;
     return {
       live: true,
@@ -99,6 +104,7 @@ async function readMarker(env: PagesEnv, marker: Marker): Promise<ArtifactMarker
       orgId: loaded.governingOrg,
       currentVersion: artifact.current_version,
       allowViewerHistory: artifact.allow_viewer_history === 1,
+      allowViewerSharedStorage: artifact.allow_viewer_shared_storage === 1,
       title: artifact.published_title,
       summary: artifact.published_summary,
     };
@@ -190,13 +196,20 @@ export async function authorize(env: PagesEnv, request: Request, session: WebSes
 
 /** The full check on the primary, then a fresh ticket. Epochs are read before the role, so a change in between fails the next ticket check. */
 async function recheck(env: PagesEnv, session: WebSession, artifactId: string): Promise<Allowed | Refused> {
+  // Every recheck reads the primary and mints a ticket; one reader looping
+  // on new ids without a ticket is metered here, per person, not per IP.
+  await rateLimit(env.RL_TOKEN_MINT, "RL_TOKEN_MINT", `person:${session.personId}`);
   const db = primary(env);
   const person = await db.prepare("SELECT authz_epoch FROM persons WHERE id = ?1").bind(session.personId).first<{ authz_epoch: number }>();
   if (!person || (await sessionRevoked(db, session.sid))) return { ok: false, reason: "signed_out", canRequest: false };
   const loaded = await loadGoverned(db, artifactId);
   if (!loaded) return { ok: false, reason: "no_access", canRequest: false };
   const { artifact, governingOrg, policy } = loaded;
-  const role = highest(inheritedRole(await ownerAccess(db, session.personId, artifact.owner_id)), await grantRole(db, artifactId, session.personId));
+  // Grants on a taken-down page are counted here only to tell a grantee it was taken down, just below.
+  const role = highest(
+    inheritedRole(await ownerAccess(db, session.personId, artifact.owner_id)),
+    await grantRole(db, artifactId, session.personId, { includeTakenDown: true }),
+  );
   if (role === null || !atLeast(role, "viewer")) {
     const member =
       governingOrg !== null &&
@@ -237,6 +250,7 @@ async function recheck(env: PagesEnv, session: WebSession, artifactId: string): 
       orgId: governingOrg,
       currentVersion: artifact.current_version,
       allowViewerHistory: artifact.allow_viewer_history === 1,
+      allowViewerSharedStorage: artifact.allow_viewer_shared_storage === 1,
       title: artifact.published_title,
       summary: artifact.published_summary,
     },
@@ -259,6 +273,16 @@ function privateHeaders(extra: Record<string, string>): Headers {
   return new Headers({ ...SECURITY_HEADERS, "cache-control": PRIVATE_CACHE, ...extra });
 }
 
+/** Counts one call for the signed-in person; the `429` to answer past the limit, else null. */
+async function overLimit(binding: RateLimit | undefined, name: RateLimitName, personId: string): Promise<Response | null> {
+  if (!binding || (await binding.limit({ key: `person:${personId}` })).success) return null;
+  const seconds = RATE_LIMITS[name].period;
+  return new Response(JSON.stringify({ error: "rate_limited", retry_after_s: seconds }), {
+    status: 429,
+    headers: privateHeaders({ "content-type": "application/json", "content-security-policy": DATA_CSP, "retry-after": String(seconds) }),
+  });
+}
+
 /** The ticket goes to the page's path and its API path; each artifact keeps its own. */
 function ticketCookies(headers: Headers, artifactId: string, ticket: string | null, clear: boolean): void {
   if (ticket) {
@@ -273,11 +297,11 @@ function ticketCookies(headers: Headers, artifactId: string, ticket: string | nu
 const GENERIC_TITLE = "Bridge Page";
 
 /** The viewer page with boot data. A refused or signed-out reader sees the generic title only. */
-async function page(env: PagesEnv, request: Request, url: URL, status: number, title: string, boot: Record<string, unknown>, cookies: (headers: Headers) => void, csp = VIEWER_CSP): Promise<Response> {
+async function page(env: PagesEnv, request: Request, url: URL, status: number, title: string, boot: Record<string, unknown>, cookies: (headers: Headers) => void, csp = viewerCsp(sandboxOrigin(env.SANDBOX_ORIGIN))): Promise<Response> {
   const template = await viewerTemplate(env, url.origin);
   const headers = privateHeaders({ "content-type": "text/html; charset=utf-8", "content-security-policy": csp });
   cookies(headers);
-  return new Response(request.method === "HEAD" ? null : renderShell(template.html, { title, boot }), { status, headers });
+  return new Response(request.method === "HEAD" ? null : renderShell(template.html, { title, card: genericCard(env.PAGES_ORIGIN ?? url.origin), boot }), { status, headers });
 }
 
 function dataNotFound(cookies: (headers: Headers) => void = () => {}): Response {
@@ -312,6 +336,8 @@ export async function privateRoute(request: Request, env: PagesEnv, url: URL, pa
     return page(env, request, url, 404, GENERIC_TITLE, { mode: verdict.reason, canRequest: verdict.canRequest, artifactId: verdict.canRequest ? artifactId : null }, clear);
   }
   let allowed: Allowed = verdict;
+  // A fresh ticket means the full D1 check ran; the ticket path skips it.
+  if (verdict.ticket !== null) recordEvent(env, "private_ticket_mint", { org: verdict.marker.orgId, status: 200 });
   const cookies = (headers: Headers) => ticketCookies(headers, artifactId, allowed.ticket, false);
   /**
    * Whether the reader may have this. A publish moves no epoch, so for up to
@@ -333,13 +359,24 @@ export async function privateRoute(request: Request, env: PagesEnv, url: URL, pa
       return page(env, request, url, 404, GENERIC_TITLE, { mode: "no_access", canRequest: false }, cookies);
     }
     const { marker } = allowed;
+    recordEvent(env, "private_view", { org: marker.orgId, status: 200 });
     return page(
       env,
       request,
       url,
       200,
       marker.title || "Untitled",
-      { mode: "private", artifactId, role: allowed.role, title: marker.title, currentVersion: marker.currentVersion, version: wanted, history: historyAllowed(allowed) },
+      {
+        mode: "private",
+        artifactId,
+        role: allowed.role,
+        title: marker.title,
+        currentVersion: marker.currentVersion,
+        version: wanted,
+        history: historyAllowed(allowed),
+        sandboxOrigin: sandboxOrigin(env.SANDBOX_ORIGIN),
+        viewerSharedWrites: marker.allowViewerSharedStorage === true,
+      },
       cookies,
     );
   }
@@ -424,6 +461,9 @@ export async function inviteRoute(request: Request, env: PagesEnv, url: URL, tok
   const session = await readSession(env, request);
   if (!session) return new Response(null, { status: request.method === "POST" ? 303 : 302, headers: privateHeaders({ location: signInPath(url.pathname) }) });
   if (request.method === "GET") return page(env, request, url, 200, GENERIC_TITLE, { mode: "invite" }, () => {}, INVITE_CSP);
+  // Each accept asks WorkOS and the primary, so token probes are metered.
+  const limited = await overLimit(env.RL_INVITE, "RL_INVITE", session.personId);
+  if (limited) return limited;
   try {
     const accepted = await acceptInvite(acting(env, session), token);
     return new Response(null, { status: 303, headers: privateHeaders({ location: `/a/${accepted.artifact_id}` }) });
@@ -453,8 +493,11 @@ export async function apiRoute(request: Request, env: PagesEnv, url: URL, parts:
   if (!session) return apiJson(401, { error: "signed_out" });
   if (scope !== "a" || !ARTIFACT_ID.test(artifactId)) return apiJson(404, { error: "not_found" });
   if (action === "comments") return commentsRoute(request, env, session, artifactId, rest);
+  if (action === "storage") return rest.length > 0 ? apiJson(404, { error: "not_found" }) : storageRoute(request, env, session, artifactId, url);
   if (rest.length > 0) return apiJson(404, { error: "not_found" });
   if (action === "access-requests" && request.method === "POST") {
+    const limited = await overLimit(env.RL_INVITE, "RL_INVITE", session.personId);
+    if (limited) return limited;
     let body: unknown;
     try {
       body = await request.json();
@@ -529,6 +572,46 @@ async function commentsRoute(request: Request, env: PagesEnv, session: WebSessio
     return answer(404, { error: "not_found" });
   } catch (error) {
     if (error instanceof HttpError) return answer(error.status, { error: error.code });
+    throw error;
+  }
+}
+
+// ---------------------------------------------------------------- block storage (A9)
+
+/**
+ * `/api/a/:id/storage`: the signed-in reader's block storage at the role the
+ * gate gives them, through the same rules as `bridge-cloud`
+ * (`page-storage.ts`). Writes already passed the same-origin check.
+ */
+async function storageRoute(request: Request, env: PagesEnv, session: WebSession, artifactId: string, url: URL): Promise<Response> {
+  if (!env.PAGE_ROOM) return apiJson(503, { error: "storage_unavailable" });
+  const verdict = await authorize(env, request, session, artifactId);
+  if (!verdict.ok) return apiJson(verdict.reason === "signed_out" ? 401 : 404, { error: verdict.reason === "signed_out" ? "signed_out" : "not_found" });
+  const reply = (status: number, body: unknown) => {
+    const response = apiJson(status, body);
+    ticketCookies(response.headers, artifactId, verdict.ticket, false);
+    return response;
+  };
+  try {
+    const db = primary(env);
+    const row = await db.prepare("SELECT page_id FROM artifacts WHERE id = ?1 AND deleted_at IS NULL").bind(artifactId).first<{ page_id: string | null }>();
+    const cloudPage = row?.page_id ? await getCloudPage(db, row.page_id) : null;
+    if (!cloudPage) return reply(404, { error: "not_found" });
+    const caller: StorageCaller = {
+      room: env.PAGE_ROOM.get(env.PAGE_ROOM.idFromName(cloudPage.page_id)),
+      page: cloudPage,
+      personId: session.personId,
+      role: verdict.role,
+      viewerSharedWrites: verdict.marker.allowViewerSharedStorage === true,
+    };
+    let done: StorageAnswer;
+    if (request.method === "GET") done = await readStorage(caller, url);
+    else if (request.method === "PUT") done = await writeStorage(caller, await readJson(request, STORAGE_BODY_BYTES));
+    else if (request.method === "DELETE") done = await deleteStorage(caller, url);
+    else return reply(405, { error: "method_not_allowed" });
+    return reply(done.status, done.body);
+  } catch (error) {
+    if (error instanceof HttpError) return reply(error.status, { error: error.code });
     throw error;
   }
 }

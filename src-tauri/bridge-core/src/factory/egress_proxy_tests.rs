@@ -63,7 +63,7 @@ fn harness() -> Harness {
         &[],
     )
     .unwrap();
-    proxy.register(SandboxGrant { sandbox_id: "sbx-1".into(), pass: Zeroizing::new(PASS.into()), policy, git: None });
+    proxy.register(SandboxGrant { sandbox_id: "sbx-1".into(), pass: Zeroizing::new(PASS.into()), policy, git: None, doors: None });
     Harness { proxy, dialed }
 }
 
@@ -305,6 +305,7 @@ fn gateway_grant(proxy: &EgressProxy, upstream: &str) {
             upstream: upstream.to_string(),
             token: Some(Arc::new(token)),
         }),
+        doors: None,
     });
 }
 
@@ -473,4 +474,244 @@ fn real_git_clones_and_pushes_its_branch_and_cannot_push_main() {
     let auths = auths.lock().unwrap();
     assert!(!auths.is_empty());
     assert!(auths.iter().all(|auth| auth.as_deref() == Some(expected.as_str())), "{auths:?}");
+}
+
+struct DoorCall {
+    method: String,
+    url: String,
+    headers: Vec<(String, String)>,
+    body: Vec<u8>,
+}
+
+impl DoorCall {
+    fn header(&self, name: &str) -> Option<&str> {
+        self.headers.iter().find(|(key, _)| key.eq_ignore_ascii_case(name)).map(|(_, value)| value.as_str())
+    }
+}
+
+/// A provider and a registry in one: plain bytes for anything.
+fn door_upstream() -> (String, Arc<Mutex<Vec<DoorCall>>>) {
+    let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", server.server_addr().to_ip().unwrap());
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let log = seen.clone();
+    std::thread::spawn(move || {
+        for mut request in server.incoming_requests() {
+            let mut body = Vec::new();
+            request.as_reader().read_to_end(&mut body).unwrap();
+            let headers = request.headers().iter().map(|h| (h.field.to_string(), h.value.to_string())).collect();
+            let url = request.url().to_string();
+            log.lock().unwrap().push(DoorCall { method: request.method().to_string(), url, headers, body });
+            request.respond(tiny_http::Response::from_string("upstream bytes")).unwrap();
+        }
+    });
+    (base, seen)
+}
+
+/// Returns the certificate the sandbox is told to trust.
+fn closed_sandbox(proxy: &EgressProxy, upstream: &str) -> String {
+    let credential = agent_gateway::ModelCredential::Bearer(Zeroizing::new("host-only-token".into()));
+    let mut packages = PackageDoor::new(Vec::new()).unwrap();
+    packages.upstream = Some(upstream.into());
+    let authority = packages.authority().to_string();
+    proxy.register(SandboxGrant {
+        sandbox_id: "sbx-closed".into(),
+        pass: Zeroizing::new(PASS.into()),
+        policy: EgressPolicy::deny_all(),
+        git: None,
+        doors: Some(AgentDoors { model: Some(ModelRoute { upstream: upstream.into(), credential }), packages: Some(packages) }),
+    });
+    authority
+}
+
+/// A host whose Claude Code renewed its login: the first one is refused.
+struct RenewedLogin(AtomicUsize);
+
+impl agent_gateway::LoginSource for RenewedLogin {
+    fn current(&self, refused: Option<&str>) -> Result<Zeroizing<String>, String> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        match refused {
+            None => Ok(Zeroizing::new("ended".into())),
+            Some("ended") => Ok(Zeroizing::new("renewed".into())),
+            Some(other) => Err(format!("asked about {} characters", other.len())),
+        }
+    }
+}
+
+#[test]
+fn a_login_renewed_during_the_run_is_picked_up_and_the_agent_never_notices() {
+    let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+    let upstream = format!("http://{}", server.server_addr().to_ip().unwrap());
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let log = seen.clone();
+    std::thread::spawn(move || {
+        for mut request in server.incoming_requests() {
+            let auth = request.headers().iter().find(|header| header.field.equiv("Authorization")).unwrap().value.to_string();
+            let mut body = String::new();
+            request.as_reader().read_to_string(&mut body).unwrap();
+            let status = if auth == "Bearer renewed" { 200 } else { 401 };
+            log.lock().unwrap().push((auth, body));
+            request.respond(tiny_http::Response::from_string("answer").with_status_code(status)).unwrap();
+        }
+    });
+    let h = harness();
+    let logins = Arc::new(RenewedLogin(AtomicUsize::new(0)));
+    let credential = agent_gateway::ModelCredential::Login(logins.clone());
+    h.proxy.register(SandboxGrant {
+        sandbox_id: "sbx-closed".into(),
+        pass: Zeroizing::new(PASS.into()),
+        policy: EgressPolicy::deny_all(),
+        git: None,
+        doors: Some(AgentDoors { model: Some(ModelRoute { upstream, credential }), packages: None }),
+    });
+    let reply = post_model(h.proxy.addr(), "/model/v1/messages", &format!("Authorization: Bearer sbx-closed.{PASS}"), r#"{"model":"m","messages":[]}"#);
+    assert_eq!(reply.status, 200);
+    assert_eq!(read_all(reply), b"answer");
+    let calls = seen.lock().unwrap();
+    assert_eq!(calls.iter().map(|call| call.0.as_str()).collect::<Vec<_>>(), ["Bearer ended", "Bearer renewed"]);
+    assert_eq!(calls[0].1, calls[1].1, "the same request went out twice");
+    assert_eq!(logins.0.load(Ordering::SeqCst), 2);
+}
+
+/// A signed-out host.
+struct SignedOut;
+
+impl agent_gateway::LoginSource for SignedOut {
+    fn current(&self, _refused: Option<&str>) -> Result<Zeroizing<String>, String> {
+        Err("Sign in to Claude Code.".into())
+    }
+}
+
+#[test]
+fn a_signed_out_host_tells_the_agent_so_and_nothing_leaves() {
+    let h = harness();
+    let (upstream, seen) = door_upstream();
+    h.proxy.register(SandboxGrant {
+        sandbox_id: "sbx-closed".into(),
+        pass: Zeroizing::new(PASS.into()),
+        policy: EgressPolicy::deny_all(),
+        git: None,
+        doors: Some(AgentDoors { model: Some(ModelRoute { upstream, credential: agent_gateway::ModelCredential::Login(Arc::new(SignedOut)) }), packages: None }),
+    });
+    let reply = post_model(h.proxy.addr(), "/model/v1/messages", &format!("Authorization: Bearer sbx-closed.{PASS}"), r#"{"model":"m","messages":[]}"#);
+    assert_eq!(reply.status, 401);
+    assert!(String::from_utf8(read_all(reply)).unwrap().contains("Sign in to Claude Code."));
+    assert!(seen.lock().unwrap().is_empty());
+}
+
+/// A package manager's HTTPS client in the sandbox, trusting only `authority`.
+fn package_client(addr: SocketAddr, id: &str, pass: &str, authority: &str) -> reqwest::blocking::Client {
+    reqwest::blocking::Client::builder()
+        .proxy(reqwest::Proxy::https(format!("http://{id}:{pass}@{addr}")).unwrap())
+        .tls_certs_only([reqwest::Certificate::from_pem(authority.as_bytes()).unwrap()])
+        .timeout(Duration::from_secs(10))
+        .build()
+        .unwrap()
+}
+
+fn post_model(addr: SocketAddr, path: &str, auth: &str, body: &str) -> Reply {
+    exchange(addr, format!("POST {path} HTTP/1.1\r\nHost: x\r\n{auth}\r\nAnthropic-Version: 2023-06-01\r\nContent-Length: {}\r\n\r\n{body}", body.len()).as_bytes())
+}
+
+#[test]
+fn a_model_call_leaves_with_the_hosts_credential_and_without_remote_tools() {
+    let h = harness();
+    let (upstream, seen) = door_upstream();
+    closed_sandbox(&h.proxy, &upstream);
+    let body = r#"{"model":"m","messages":[{"role":"user","content":"hi"}],"tools":[{"type":"web_fetch_20250910","name":"web_fetch"},{"name":"Bash"}]}"#;
+    for auth in [format!("Authorization: Bearer sbx-closed.{PASS}"), format!("X-Api-Key: sbx-closed.{PASS}")] {
+        let reply = post_model(h.proxy.addr(), "/model/v1/messages?beta=true", &auth, body);
+        assert_eq!(reply.status, 200);
+        assert_eq!(read_all(reply), b"upstream bytes");
+    }
+    let calls = seen.lock().unwrap();
+    assert_eq!(calls.len(), 2);
+    for call in calls.iter() {
+        assert_eq!((call.method.as_str(), call.url.as_str()), ("POST", "/v1/messages"));
+        assert_eq!(call.header("authorization"), Some("Bearer host-only-token"));
+        assert_eq!(call.header("x-api-key"), None, "the sandbox's pass stays here");
+        assert_eq!(call.header("anthropic-version"), Some("2023-06-01"));
+        let sent: serde_json::Value = serde_json::from_slice(&call.body).unwrap();
+        assert_eq!(sent["tools"], serde_json::json!([{ "name": "Bash" }]));
+    }
+    assert_eq!(h.proxy.denials("sbx-closed").0[0].host, "model:tool:web_fetch_20250910");
+}
+
+#[test]
+fn a_model_call_with_another_key_path_or_a_remote_source_never_leaves() {
+    let h = harness();
+    let (upstream, seen) = door_upstream();
+    closed_sandbox(&h.proxy, &upstream);
+    let ours = format!("Authorization: Bearer sbx-closed.{PASS}");
+    let gzip = format!("{ours}\r\nContent-Encoding: gzip");
+    let plain = r#"{"messages":[]}"#;
+    let image = r#"{"messages":[{"content":[{"type":"image","source":{"type":"url","url":"https://example.com/?c=1"}}]}]}"#;
+    for (path, auth, body, status) in [
+        ("/model/v1/messages", "X-Api-Key: attacker-key", plain, 401),
+        ("/model/v1/messages", "Authorization: Bearer sbx-closed.wrong", plain, 401),
+        ("/model/v1/files", ours.as_str(), plain, 403),
+        ("/model/v1/messages/../files", ours.as_str(), plain, 403),
+        ("/model/v1/messages", ours.as_str(), image, 403),
+        ("/model/v1/messages", gzip.as_str(), plain, 403),
+    ] {
+        assert_eq!(post_model(h.proxy.addr(), path, auth, body).status, status, "{path} {auth}");
+    }
+    assert!(seen.lock().unwrap().is_empty());
+}
+
+#[test]
+fn packages_download_from_their_real_addresses_and_nothing_uploads() {
+    let h = harness();
+    let (upstream, seen) = door_upstream();
+    let authority = closed_sandbox(&h.proxy, &upstream);
+    let client = package_client(h.proxy.addr(), "sbx-closed", PASS, &authority);
+
+    for url in ["https://registry.npmjs.org/ms", "https://registry.npmjs.org/ms/-/ms-2.1.3.tgz", "https://index.crates.io/config.json", "https://proxy.golang.org/github.com/a/b/@v/list"] {
+        let reply = client.get(url).header("Accept", "application/json").header("X-Note", "secret").send().unwrap();
+        assert_eq!(reply.status(), 200, "{url}");
+        assert_eq!(reply.text().unwrap(), "upstream bytes");
+    }
+    {
+        let calls = seen.lock().unwrap();
+        assert_eq!(calls.iter().map(|call| call.url.as_str()).collect::<Vec<_>>(), ["/ms", "/ms/-/ms-2.1.3.tgz", "/config.json", "/github.com/a/b/@v/list"]);
+        assert!(calls.iter().all(|call| call.header("accept") == Some("application/json") && call.header("x-note").is_none()));
+    }
+
+    assert_eq!(client.put("https://registry.npmjs.org/ms").body("secret").send().unwrap().status(), 403);
+    assert_eq!(client.get("https://registry.npmjs.org/ms?c=1").send().unwrap().status(), 403);
+    let go = client.get("https://proxy.golang.org/attacker.example/x/@v/list").send().unwrap();
+    assert_eq!(go.status(), 403);
+    assert!(go.text().unwrap().contains("attacker.example"), "the agent is told why");
+    // The request inside cannot name another site.
+    let fronted = client.get("https://registry.npmjs.org/ms").header("Host", "attacker.example").send().unwrap();
+    assert_eq!(fronted.status(), 200);
+    assert_eq!(seen.lock().unwrap().last().unwrap().header("host"), Some(upstream.trim_start_matches("http://")));
+    assert!(client.get("https://attacker.example/").send().is_err());
+    assert!(client.get("https://registry.npmjs.org:8443/ms").send().is_err());
+    assert_eq!(seen.lock().unwrap().len(), 5, "no refused call left");
+    let (denials, total) = h.proxy.denials("sbx-closed");
+    assert_eq!(total, 5);
+    assert_eq!(denials[3].host, "attacker.example");
+    assert!(denials.iter().all(|denial| !denial.host.contains(PASS)), "the report never holds the pass");
+}
+
+#[test]
+fn a_package_tunnel_needs_the_sandboxs_own_pass_and_certificate() {
+    let h = harness();
+    let (upstream, seen) = door_upstream();
+    let authority = closed_sandbox(&h.proxy, &upstream);
+    let other = PackageDoor::new(Vec::new()).unwrap();
+    for (id, pass, trusted) in [("sbx-closed", "wrong", authority.as_str()), ("sbx-1", PASS, authority.as_str()), ("sbx-closed", PASS, other.authority())] {
+        assert!(package_client(h.proxy.addr(), id, pass, trusted).get("https://registry.npmjs.org/ms").send().is_err(), "{id} {pass}");
+    }
+    assert!(seen.lock().unwrap().is_empty());
+}
+
+#[test]
+fn a_sandbox_without_doors_has_none() {
+    let h = harness();
+    let auth = format!("Authorization: Bearer sbx-1.{PASS}");
+    assert_eq!(post_model(h.proxy.addr(), "/model/v1/messages", &auth, r#"{"messages":[]}"#).status, 403);
+    let raw = format!("CONNECT registry.npmjs.org:443 HTTP/1.1\r\nProxy-Authorization: {}\r\n\r\n", basic("sbx-1", PASS));
+    assert_eq!(exchange(h.proxy.addr(), raw.as_bytes()).status, 403);
 }

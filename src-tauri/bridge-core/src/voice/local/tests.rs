@@ -10,6 +10,11 @@ struct FakeProvider {
     fail_start: bool,
     fail_append: bool,
     fail_finish: bool,
+    /// Appends or finishes left to fail, shared by every stream it starts.
+    crashes: Arc<AtomicUsize>,
+    /// Samples each finished stream had been given.
+    heard: Arc<Mutex<Vec<usize>>>,
+    finish_delay: Option<Duration>,
     append_delay: Option<Duration>,
     block_start: Option<Arc<Gate>>,
     block_append: Option<Arc<Gate>>,
@@ -28,6 +33,16 @@ impl Gate {
     fn open(&self) {
         *self.0.lock().unwrap() = true;
         self.1.notify_all();
+    }
+}
+
+impl FakeProvider {
+    fn crash(&self) -> bool {
+        self.crashes
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
+                left.checked_sub(1)
+            })
+            .is_ok()
     }
 }
 
@@ -53,6 +68,9 @@ impl VoiceProvider for FakeProvider {
                 drops: self.drops.clone(),
                 fail_append: self.fail_append,
                 fail_finish: self.fail_finish,
+                crashes: self.crashes.clone(),
+                heard: self.heard.clone(),
+                finish_delay: self.finish_delay,
                 append_delay: self.append_delay,
                 block_append: self.block_append.clone(),
                 ..Self::default()
@@ -69,7 +87,7 @@ impl VoiceStream for FakeStream {
         if let Some(gate) = &self.provider.block_append {
             gate.wait();
         }
-        if self.provider.fail_append {
+        if self.provider.fail_append || self.provider.crash() {
             return Err(EngineFailure::Inference);
         }
         assert!(pcm.iter().all(|sample| *sample == 1 || *sample == -2));
@@ -84,9 +102,13 @@ impl VoiceStream for FakeStream {
         ))
     }
     fn finish(&mut self) -> Result<String, EngineFailure> {
-        if self.provider.fail_finish {
+        if let Some(delay) = self.provider.finish_delay {
+            std::thread::sleep(delay);
+        }
+        if self.provider.fail_finish || self.provider.crash() {
             return Err(EngineFailure::Inference);
         }
+        self.provider.heard.lock().unwrap().push(self.samples);
         Ok(if self.samples == 0 {
             ""
         } else {
@@ -106,6 +128,7 @@ fn params(owner: &str) -> wire::VoiceStartParams {
         owner_key: owner.into(),
         session_id: None,
         provider: wire::VoiceProviderId::Local,
+        language: None,
     }
 }
 fn audio(id: &str, sequence: u32) -> wire::VoiceAppendParams {
@@ -266,8 +289,162 @@ fn engine_failures_release_the_take_and_emit_sanitized_errors() {
         assert_eq!(error.kind, wire::VoiceTranscriptKind::Error);
         assert!(error.text.is_none());
         wait_idle(&service);
-        assert_eq!(fake.drops.load(Ordering::SeqCst), usize::from(phase != 0));
+        // The failed engine and its one replacement are both released.
+        assert_eq!(
+            fake.drops.load(Ordering::SeqCst),
+            if phase == 0 { 0 } else { 2 }
+        );
     }
+}
+
+/// Run one take of two chunks with a crash armed before the given step.
+fn take_with_crash(crash_at: usize) -> (Arc<FakeProvider>, Vec<wire::VoiceTranscriptEvent>) {
+    let fake = Arc::new(FakeProvider::default());
+    let service = LocalVoiceService::new(Some(fake.clone()));
+    let bus = EventBus::new();
+    let mut events = bus.subscribe();
+    let id = service
+        .start(params("draft"), bus)
+        .unwrap()
+        .voice_session_id;
+    for step in 0..3 {
+        if step == crash_at {
+            fake.crashes.store(1, Ordering::SeqCst);
+        }
+        if step < 2 {
+            service.append(audio(&id, step as u32)).unwrap();
+        } else {
+            service.stop(&id).unwrap();
+        }
+    }
+    wait_idle(&service);
+    let mut seen = vec![event(&mut events)];
+    while seen.last().unwrap().kind != wire::VoiceTranscriptKind::Closed {
+        seen.push(event(&mut events));
+    }
+    (fake, seen)
+}
+
+#[test]
+fn a_crashed_engine_is_restarted_once_and_hears_the_whole_take_again() {
+    for crash_at in 0..3 {
+        let (fake, seen) = take_with_crash(crash_at);
+        assert!(
+            seen.iter()
+                .all(|event| event.kind != wire::VoiceTranscriptKind::Error),
+            "a recovered crash at step {crash_at} is not an error"
+        );
+        let last = &seen[seen.len() - 2];
+        assert_eq!(last.kind, wire::VoiceTranscriptKind::Final);
+        assert_eq!(last.text.as_deref(), Some("write a cache"));
+        assert_eq!(fake.starts.load(Ordering::SeqCst), 2);
+        assert_eq!(fake.drops.load(Ordering::SeqCst), 2);
+        assert_eq!(
+            *fake.heard.lock().unwrap(),
+            vec![4],
+            "both chunks, once each"
+        );
+    }
+}
+
+#[test]
+fn an_engine_that_crashes_twice_reports_an_error() {
+    let fake = Arc::new(FakeProvider::default());
+    let service = LocalVoiceService::new(Some(fake.clone()));
+    let bus = EventBus::new();
+    let mut events = bus.subscribe();
+    let id = service
+        .start(params("draft"), bus)
+        .unwrap()
+        .voice_session_id;
+    assert_eq!(event(&mut events).kind, wire::VoiceTranscriptKind::Started);
+    fake.crashes.store(1, Ordering::SeqCst);
+    service.append(audio(&id, 0)).unwrap();
+    assert_eq!(event(&mut events).kind, wire::VoiceTranscriptKind::Partial);
+    fake.crashes.store(1, Ordering::SeqCst);
+    assert!(service.append(audio(&id, 1)).is_err());
+    assert_eq!(event(&mut events).kind, wire::VoiceTranscriptKind::Error);
+    wait_idle(&service);
+    assert_eq!(fake.starts.load(Ordering::SeqCst), 2, "no third engine");
+}
+
+#[test]
+fn a_take_without_audio_ends_with_a_reason() {
+    let mut service = LocalVoiceService::new(Some(Arc::new(FakeProvider::default())));
+    service.limits.idle = Duration::from_millis(30);
+    let bus = EventBus::new();
+    let mut events = bus.subscribe();
+    service.start(params("draft"), bus).unwrap();
+    assert_eq!(event(&mut events).kind, wire::VoiceTranscriptKind::Started);
+    let ended = event(&mut events);
+    assert_eq!(ended.kind, wire::VoiceTranscriptKind::Error);
+    assert!(ended.error.unwrap().contains("no more audio"));
+    wait_idle(&service);
+}
+
+#[test]
+fn model_load_does_not_use_up_the_take() {
+    let gate = Arc::new(Gate::default());
+    let mut service = LocalVoiceService::new(Some(Arc::new(FakeProvider {
+        block_start: Some(gate.clone()),
+        ..FakeProvider::default()
+    })));
+    service.limits.lifetime = Duration::from_secs(1);
+    let bus = EventBus::new();
+    let mut events = bus.subscribe();
+    let id = service
+        .start(params("draft"), bus)
+        .unwrap()
+        .voice_session_id;
+    std::thread::sleep(Duration::from_millis(1_200));
+    gate.open();
+    assert_eq!(event(&mut events).kind, wire::VoiceTranscriptKind::Started);
+    service.append(audio(&id, 0)).unwrap();
+    service.cancel(&id);
+    wait_idle(&service);
+}
+
+#[test]
+fn a_final_transcript_is_delivered_after_the_take_deadline() {
+    let mut service = LocalVoiceService::new(Some(Arc::new(FakeProvider {
+        finish_delay: Some(Duration::from_millis(400)),
+        ..FakeProvider::default()
+    })));
+    service.limits.lifetime = Duration::from_millis(300);
+    let bus = EventBus::new();
+    let mut events = bus.subscribe();
+    let id = service
+        .start(params("draft"), bus)
+        .unwrap()
+        .voice_session_id;
+    service.stop(&id).unwrap();
+    assert_eq!(event(&mut events).kind, wire::VoiceTranscriptKind::Started);
+    assert_eq!(event(&mut events).kind, wire::VoiceTranscriptKind::Final);
+    assert_eq!(event(&mut events).kind, wire::VoiceTranscriptKind::Closed);
+}
+
+#[test]
+fn a_poisoned_lock_does_not_end_dictation() {
+    let service = LocalVoiceService::new(Some(Arc::new(FakeProvider::default())));
+    for poison in [
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _held = service.active.lock().unwrap();
+            panic!("poison the active take");
+        })),
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _held = service.provider.lock().unwrap();
+            panic!("poison the provider");
+        })),
+    ] {
+        assert!(poison.is_err());
+    }
+    let id = service
+        .start(params("draft"), EventBus::new())
+        .unwrap()
+        .voice_session_id;
+    service.append(audio(&id, 0)).unwrap();
+    service.stop(&id).unwrap();
+    wait_idle(&service);
 }
 
 #[test]
@@ -475,6 +652,7 @@ fn model_removal_waits_for_take_admission_and_preserves_an_active_engine() {
             &removing,
             wire::VoiceLocalRemoveParams {
                 confirm_removal: true,
+                model_id: None,
             },
         );
         sent.send(result).unwrap();

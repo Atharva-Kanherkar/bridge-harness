@@ -51,12 +51,12 @@ fn a_chat_gets_its_repositorys_code_rules_and_every_repositorys_and_nothing_else
     let at = text.find(HEADING).expect("the code rules section");
     let rules: Vec<&str> = text[at + HEADING.len()..].lines().collect();
     assert_eq!(rules.len(), 2, "{text}");
-    assert!(rules[0].ends_with("code rule: No `unwrap()` outside tests"), "the repository's own first: {rules:?}");
-    assert!(rules[1].ends_with("code rule: Early returns over nested ifs"));
+    assert!(rules[0].ends_with("rule: No `unwrap()` outside tests"), "the repository's own first: {rules:?}");
+    assert!(rules[1].ends_with("rule: Early returns over nested ifs"));
     assert!(!text.contains("doc comment") && !text.contains("Tabs"), "no review rules, no other repository's");
 
     let audit: String = db.query_row("SELECT selected_ids FROM memory_retrieval_audits ORDER BY rowid DESC LIMIT 1", [], |row| row.get(0)).unwrap();
-    assert!(audit.contains("No `unwrap()` outside tests") && audit.contains("your code taste"), "the audit records what was sent");
+    assert!(audit.contains("No `unwrap()` outside tests") && audit.contains("your taste"), "the audit records what was sent");
 }
 
 #[test]
@@ -86,10 +86,10 @@ fn code_rules_alone_still_make_a_packet_and_the_memory_switch_turns_them_off() {
 }
 
 #[test]
-fn at_most_eight_code_rules_and_never_past_the_packet_budget() {
+fn at_most_twelve_rules_and_never_past_the_packet_budget() {
     let (_scratch, db) = open();
     chat(&db, "reviewed", "w1", "/tmp/taste-w1", true);
-    for index in 0..12 {
+    for index in 0..15 {
         rule(&db, "project:octo/repo", CODE_KIND, &format!("Rule {index}: keep functions short"));
     }
     assert_eq!(for_chat(&db, "reviewed").unwrap().len(), MAX_TASTE_RULES_IN_PACKET);
@@ -99,7 +99,7 @@ fn at_most_eight_code_rules_and_never_past_the_packet_budget() {
         rule(&db, "project:octo/repo", CODE_KIND, &format!("{index} {}", "very long rule text ".repeat(150)));
     }
     let text = packet(&db, "reviewed").unwrap();
-    let lines = text.lines().filter(|line| line.contains("code rule")).count();
+    let lines = text.lines().filter(|line| line.contains("] rule: ")).count();
     assert!(lines > 0 && lines < 8, "the budget held: {lines} lines, {} chars", text.len());
 }
 
@@ -128,6 +128,222 @@ fn a_chat_in_an_unreviewed_checkout_is_placed_by_its_origin_remote() {
 /// ```
 ///
 /// `BRIDGE_TASTE_LIVE_MODEL` picks a model (OpenCode Go: `opencode-go/glm-5.3`).
+/// Ana is signed in, in organization Acme and its team Platform, with team
+/// rules syncing.
+fn in_a_team(db: &Connection) {
+    use crate::cloud_sync::store;
+    crate::bridge_account::store_user(
+        db,
+        &bridge_protocol::messages::AccountUser { id: "ana".into(), email: "ana@example.com".into(), name: "Ana".into(), avatar_url: None, organization_id: None },
+    )
+    .unwrap();
+    let owner = |id: &str, kind: &str, name: &str, parent: Option<&str>| store::CloudOwnerRow {
+        owner_id: id.into(),
+        kind: kind.into(),
+        name: name.into(),
+        org_id: Some("org_1".into()),
+        parent_owner_id: parent.map(str::to_owned),
+        role: "member".into(),
+        workos_organization_id: None,
+    };
+    let tx = db.unchecked_transaction().unwrap();
+    store::replace_owners(&tx, "ana", &[owner("own_org", "org", "Acme", None), owner("own_team", "team", "Platform", Some("own_org"))], chrono::Utc::now()).unwrap();
+    tx.commit().unwrap();
+    store::set_enabled(db, "ana", "taste_rule", true).unwrap();
+    store::track(db, "own_org", "org", "taste_rule", "ana").unwrap();
+    store::track(db, "own_team", "team", "taste_rule", "ana").unwrap();
+}
+
+/// A rule an admin published: `minutes` ago, so the newest sorts first.
+fn team_rule(db: &Connection, owner: &str, id: &str, kind: &str, body: &str, locked: bool, globs: &[&str], minutes: i64) {
+    let owner_kind = if owner == "own_org" { "org" } else { "team" };
+    let at = (chrono::Utc::now() - chrono::Duration::minutes(minutes)).to_rfc3339();
+    crate::cloud_sync::store::put_shared(
+        db,
+        &crate::cloud_sync::store::SharedRecord {
+            owner_id: owner.into(),
+            owner_kind: owner_kind.into(),
+            collection: "taste_rule".into(),
+            record_id: id.into(),
+            scope_key: "account".into(),
+            schema_version: 1,
+            rev: 1,
+            locked,
+            payload: serde_json::json!({ "kind": kind, "body": body, "status": "active", "path_globs": globs, "provenance": "team_playbook", "created_at": at }),
+            updated_at: at,
+        },
+    )
+    .unwrap();
+}
+
+fn section<'a>(text: &'a str, heading: &str) -> Vec<&'a str> {
+    let Some(at) = text.find(heading) else { return Vec::new() };
+    text[at + heading.len()..].lines().take_while(|line| line.starts_with('[')).collect()
+}
+
+#[test]
+fn team_and_org_rules_of_every_kind_reach_the_chat_before_personal_ones() {
+    let (_scratch, db) = open();
+    chat(&db, "reviewed", "w1", "/tmp/taste-w1", true);
+    in_a_team(&db);
+    crate::memory_ledger::save(&db, "Uses bun for scripts", None, None).unwrap();
+    rule(&db, "account:local", CODE_KIND, "Early returns over nested ifs");
+    team_rule(&db, "own_team", "pbk_team_code", CODE_KIND, "Wrap errors with context", false, &[], 1);
+    team_rule(&db, "own_team", "pbk_team_avoid", "review_avoid", "Raw SQL in handlers", false, &[], 2);
+    team_rule(&db, "own_org", "pbk_org_code", CODE_KIND, "Use the shared logger", false, &[], 3);
+    let text = packet(&db, "reviewed").unwrap();
+    assert!(text.starts_with(TEAM_HEADING), "team rules come first: {text}");
+    let team = section(&text, TEAM_HEADING);
+    assert_eq!(team.len(), 3, "every kind reaches the chat: {text}");
+    assert!(team[0].ends_with("Prefer: Use the shared logger"), "the organization's first: {team:?}");
+    assert!(team[1].ends_with("Prefer: Wrap errors with context"), "then the newest team rule: {team:?}");
+    assert!(team[2].ends_with("Avoid: Raw SQL in handlers"));
+    let memories = text.find("Bridge account memory").expect("memories still follow");
+    let personal = text.find(HEADING).expect("the person's own code rules");
+    assert!(text.find(TEAM_HEADING).unwrap() < memories && memories < personal, "{text}");
+    let own = section(&text, HEADING);
+    assert_eq!(own.len(), 1, "personal rules keep their own section: {own:?}");
+    assert!(own[0].ends_with("rule: Early returns over nested ifs"), "a team rule is never said twice: {own:?}");
+
+    let audit: String = db.query_row("SELECT selected_ids FROM memory_retrieval_audits ORDER BY rowid DESC LIMIT 1", [], |row| row.get(0)).unwrap();
+    let audit: serde_json::Value = serde_json::from_str(&audit).unwrap();
+    let team_items: Vec<&serde_json::Value> = audit.as_array().unwrap().iter().filter(|item| item["reason"] == "your team's rule").collect();
+    assert_eq!(team_items.len(), 3, "{audit}");
+    assert!(team_items.iter().any(|item| item["id"] == "pbk_org_code" && item["owner_id"] == "own_org"));
+    assert!(team_items.iter().any(|item| item["id"] == "pbk_team_code" && item["owner_id"] == "own_team"));
+    assert!(audit.as_array().unwrap().iter().filter(|item| item["reason"] != "your team's rule").all(|item| item.get("owner_id").is_none()));
+
+    // A newer packet compacts the older audit to bare ids; who set each rule stays.
+    packet(&db, "reviewed").unwrap();
+    let kept: Vec<String> = db
+        .prepare("SELECT team_rules FROM memory_retrieval_audits ORDER BY created_at, rowid")
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    assert_eq!(kept.len(), 2);
+    for rules in kept {
+        let rules: serde_json::Value = serde_json::from_str(&rules).unwrap();
+        assert_eq!(rules[0], serde_json::json!({ "owner_id": "own_org", "record_id": "pbk_org_code" }), "{rules}");
+        assert_eq!(rules.as_array().unwrap().len(), 3);
+    }
+}
+
+#[test]
+fn required_rules_are_marked_and_avoid_rules_say_avoid() {
+    let (_scratch, db) = open();
+    chat(&db, "reviewed", "w1", "/tmp/taste-w1", true);
+    in_a_team(&db);
+    team_rule(&db, "own_team", "pbk_optional", CODE_KIND, "Prefer small PRs", false, &[], 1);
+    team_rule(&db, "own_team", "pbk_required", "review_avoid", "Secrets in logs", true, &["src/**", "lib/**"], 5);
+    let text = packet(&db, "reviewed").unwrap();
+    let team = section(&text, TEAM_HEADING);
+    assert_eq!(team.len(), 2, "{text}");
+    assert_eq!(team[0], "[pbk_requ] required team rule (Platform) (paths: src/**, lib/**): Avoid: Secrets in logs", "a Required rule sorts first even when older");
+    assert_eq!(team[1], "[pbk_opti] team rule (Platform): Prefer: Prefer small PRs");
+}
+
+#[test]
+fn the_eight_rule_cap_never_drops_a_team_rule() {
+    let (_scratch, db) = open();
+    chat(&db, "reviewed", "w1", "/tmp/taste-w1", true);
+    in_a_team(&db);
+    for n in 0..12 {
+        rule(&db, "account:local", CODE_KIND, &format!("Personal rule {n}"));
+        team_rule(&db, "own_team", &format!("pbk_{n:02}"), CODE_KIND, &format!("Team rule {n}"), false, &[], n);
+    }
+    let text = packet(&db, "reviewed").unwrap();
+    assert_eq!(section(&text, TEAM_HEADING).len(), 12, "{text}");
+    assert_eq!(section(&text, HEADING).len(), MAX_TASTE_RULES_IN_PACKET, "the cap still holds for personal rules");
+    assert!(!text.contains("left out for space"));
+}
+
+#[test]
+fn team_rules_left_out_for_space_are_counted_in_the_packet() {
+    let (_scratch, db) = open();
+    chat(&db, "reviewed", "w1", "/tmp/taste-w1", true);
+    in_a_team(&db);
+    crate::memory_ledger::save(&db, "Uses bun for scripts", None, None).unwrap();
+    let total = 40;
+    for n in 0..total {
+        team_rule(&db, "own_team", &format!("pbk_{n:02}"), CODE_KIND, &format!("Team rule {n}: {}", "keep handlers thin and testable ".repeat(4)), false, &[], n);
+    }
+    let text = packet(&db, "reviewed").unwrap();
+    let sent = section(&text, TEAM_HEADING).len();
+    assert!(sent > 0 && sent < total as usize, "some fit, some do not: {sent}");
+    assert!(text.contains(&format!("{} more team rules were left out for space.", total as usize - sent)), "{text}");
+    assert!(text.contains("Uses bun for scripts"), "memories keep the other half of the budget");
+    assert!(text.chars().count() <= crate::memory_packet::MAX_PACKET_CHARS, "{}", text.chars().count());
+}
+
+#[test]
+fn a_team_rule_too_long_for_the_budget_is_still_counted_in_the_packet() {
+    // Review of #1589: one 2,000-character Required rule and nothing else
+    // left no packet at all, so the agent never heard a rule was left out.
+    let (_scratch, db) = open();
+    chat(&db, "reviewed", "w1", "/tmp/taste-w1", true);
+    in_a_team(&db);
+    team_rule(
+        &db,
+        "own_org",
+        "pbk_long",
+        CODE_KIND,
+        &"x".repeat(2_000),
+        true,
+        &[],
+        1,
+    );
+    let text = packet(&db, "reviewed").expect("a packet that says a rule was left out");
+    assert!(text.starts_with(TEAM_HEADING), "{text}");
+    assert!(section(&text, TEAM_HEADING).is_empty());
+    assert!(
+        text.contains("1 more team rule was left out for space."),
+        "{text}"
+    );
+
+    // Multibyte text is counted in bytes, like the rest of the packet: 800
+    // characters of 2 bytes fit; 1,000 of 2 bytes do not, and are counted.
+    let (_scratch, db) = open();
+    chat(&db, "reviewed", "w1", "/tmp/taste-w1", true);
+    in_a_team(&db);
+    team_rule(
+        &db,
+        "own_org",
+        "pbk_fits",
+        CODE_KIND,
+        &"é".repeat(800),
+        true,
+        &[],
+        2,
+    );
+    team_rule(
+        &db,
+        "own_team",
+        "pbk_over",
+        CODE_KIND,
+        &"é".repeat(1_000),
+        false,
+        &[],
+        1,
+    );
+    let text = packet(&db, "reviewed").unwrap();
+    let team = section(&text, TEAM_HEADING);
+    assert_eq!(team.len(), 1, "{text}");
+    assert!(team[0].contains(&"é".repeat(800)));
+    assert!(
+        text.contains("1 more team rule was left out for space."),
+        "{text}"
+    );
+    let rules_part =
+        &text[..text.find("left out for space.").unwrap() + "left out for space.".len() + 1];
+    assert!(
+        rules_part.len() <= crate::memory_packet::MAX_PACKET_CHARS / 2,
+        "{} bytes",
+        rules_part.len()
+    );
+}
+
 #[test]
 #[ignore = "live: runs a real harness; set BRIDGE_TASTE_LIVE_HARNESS"]
 fn live_chat_follows_code_rules() {

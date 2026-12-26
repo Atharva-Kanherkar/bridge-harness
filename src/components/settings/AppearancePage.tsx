@@ -3,27 +3,30 @@
 // The mode is three small windows rather than a select, because it is the one
 // setting here whose value is a look. Everything else is a row.
 
-import { useRef } from "react";
+import { useContext, useRef } from "react";
 import { CircleCheck, Minus, Plus } from "lucide-react";
 import { useThemePreference, type ThemePreference, type ThemeSkin } from "../../theme";
 import { useShowWorkerChatsInMissionControl } from "../../missionControlSettings";
 import { TOOL_CALLS_IN_CHAT, useAutoExpandEditActivity, useShowThinking, useToolCallsInChat } from "../../transcriptSettings";
-import type { ToolCallsInChat } from "../../protocol/generated/protocol";
-import { Select, SettingsFold, SettingsGroup, SettingsPage, SettingsRow, Switch, TextButton } from "./kit";
-import { cn } from "@/lib/utils";
+import type { CaretBlinking, CaretColor, CaretMotion, CaretStyle, ToolCallsInChat } from "../../protocol/generated/protocol";
+import { CARET_BLINKING, CARET_MAX_WIDTH, CARET_MIN_WIDTH, CARET_MOTION, CARET_STYLES, DEFAULT_CARET, sameCaret, useCaretSettings } from "../../caretSettings";
+import { ComposerCaretPreview } from "@/components/ui/composer";
+import { Select, SettingsFold, SettingsGroup, SettingsNavContext, SettingsPage, SettingsRow, Switch, TextButton } from "./kit";
 import { canZoom, stepZoom, useZoomLevel } from "../../zoom";
 import { useOmarchyTheme } from "../../omarchy";
 import { chordLabel } from "../../keymap";
 import { PAGES } from "./sections";
+import { radioKeys, WindowPreview, type Ground } from "./WindowPreview";
+import { useThemesState, wornTheme } from "../../themes/active";
+import { themes } from "../../themes/store";
 import { Button } from "@/components/ui/button";
 import { RowButton } from "@/components/ui/row";
 import { SegmentedRadio } from "@/components/ui/segmented";
 
-type Ground = "paper" | "graphite";
 const MODES: { id: ThemePreference; label: string; hint: string; sidebar: Ground; canvas: Ground }[] = [
   { id: "system", label: "Match macOS", hint: "Follows your system appearance", sidebar: "paper", canvas: "graphite" },
-  { id: "light", label: "Paper", hint: "Light mode", sidebar: "paper", canvas: "paper" },
-  { id: "dark", label: "Graphite", hint: "Dark mode", sidebar: "graphite", canvas: "graphite" },
+  { id: "light", label: "Light", hint: "Light mode", sidebar: "paper", canvas: "paper" },
+  { id: "dark", label: "Dark", hint: "Dark mode", sidebar: "graphite", canvas: "graphite" },
 ];
 
 const SKINS: { value: ThemeSkin; label: string; hint: string }[] = [
@@ -41,26 +44,56 @@ const TOOL_CALLS_LABEL: Record<ToolCallsInChat, string> = {
 };
 const TOOL_CALLS_OPTIONS = TOOL_CALLS_IN_CHAT.map(value => ({ value, label: TOOL_CALLS_LABEL[value] }));
 
-const GROUND = {
-  paper: { sidebar: "bg-[var(--preview-paper-sidebar)]", canvas: "bg-[var(--preview-paper-canvas)]", line: "bg-[var(--preview-paper-line)]", head: "bg-[var(--preview-paper-head)]", field: "bg-[var(--preview-paper-field)]" },
-  graphite: { sidebar: "bg-[var(--preview-graphite-sidebar)]", canvas: "bg-[var(--preview-graphite-canvas)]", line: "bg-[var(--preview-graphite-line)]", head: "bg-[var(--preview-graphite-head)]", field: "bg-[var(--preview-graphite-field)]" },
-} as const;
+const CARET_STYLE_LABEL: Record<CaretStyle, string> = {
+  line: "Line",
+  thinLine: "Thin line",
+  block: "Block",
+  blockOutline: "Block outline",
+  underline: "Underline",
+  thinUnderline: "Thin underline",
+};
+const CARET_BLINKING_LABEL: Record<CaretBlinking, string> = {
+  blink: "Blink",
+  smooth: "Smooth",
+  phase: "Phase",
+  expand: "Expand",
+  solid: "Solid",
+};
+const CARET_MOTION_LABEL: Record<CaretMotion, { label: string; description?: string }> = {
+  off: { label: "Off" },
+  explicit: { label: "Explicit", description: "Only when a key or a click moves it" },
+  on: { label: "On" },
+};
+const CARET_COLOR_OPTIONS: { value: CaretColor; label: string }[] = [
+  { value: "text", label: "Text" },
+  { value: "accent", label: "Accent" },
+];
+const CARET_STYLE_OPTIONS = CARET_STYLES.map(value => ({ value, label: CARET_STYLE_LABEL[value] }));
+const CARET_BLINKING_OPTIONS = CARET_BLINKING.map(value => ({ value, label: CARET_BLINKING_LABEL[value] }));
+const CARET_MOTION_OPTIONS = CARET_MOTION.map(value => ({ value, ...CARET_MOTION_LABEL[value] }));
+const CARET_WIDTH_OPTIONS = Array.from({ length: CARET_MAX_WIDTH - CARET_MIN_WIDTH + 1 }, (_, index) => {
+  const width = String(CARET_MIN_WIDTH + index);
+  return { value: width, label: `${width} px` };
+});
 
-/** A small Bridge window in the mode's own grounds. */
-function WindowPreview({ sidebar, canvas }: { sidebar: Ground; canvas: Ground }) {
-  const side = GROUND[sidebar], main = GROUND[canvas];
-  return <span aria-hidden="true" className="flex h-[73px] w-[122px] overflow-hidden rounded-control border border-foreground/15 shadow-md">
-    <span className={cn("flex w-9 flex-col gap-2 p-1.5", side.sidebar)}>
-      <span className="flex gap-1">{[0, 1, 2].map(dot => <span key={dot} className={cn("size-1 rounded-full", side.head)} />)}</span>
-      {[0, 1, 2].map(line => <span key={line} className={cn("h-[3px] rounded-full", side.line)} />)}
-    </span>
-    <span className={cn("flex flex-1 flex-col px-3 pt-4", main.canvas)}>
-      <span className={cn("h-1 w-8 rounded-full", main.head)} />
-      <span className={cn("mt-2 h-[3px] rounded-full", main.line)} />
-      <span className={cn("mt-1 h-[3px] w-10 rounded-full", main.line)} />
-      <span className={cn("mt-3 h-3 rounded-xs", main.field)} />
-    </span>
-  </span>;
+function CaretGroup() {
+  const [caret, setCaret] = useCaretSettings();
+  const isDefault = sameCaret(caret, DEFAULT_CARET);
+  return <SettingsGroup anchor="caret" label="Caret" note={<ComposerCaretPreview caret={caret} />}>
+    <SettingsRow anchor="caret-type" label="Type"
+      control={<Select label="Caret type" value={caret.style} options={CARET_STYLE_OPTIONS} onChange={next => setCaret({ ...caret, style: next as CaretStyle })} />} />
+    {caret.style === "line" && <SettingsRow anchor="caret-width" label="Width" indent
+      control={<SegmentedRadio label="Caret width" value={String(caret.width)} options={CARET_WIDTH_OPTIONS} onChange={next => setCaret({ ...caret, width: Number(next) })} />} />}
+    <SettingsRow anchor="caret-blinking" label="Blinking"
+      control={<Select label="Caret blinking" value={caret.blinking} options={CARET_BLINKING_OPTIONS} onChange={next => setCaret({ ...caret, blinking: next as CaretBlinking })} />} />
+    <SettingsRow anchor="caret-motion" label="Smooth motion" description="Glide the caret to its new place. Off when your Mac reduces motion."
+      control={<Select label="Caret smooth motion" value={caret.motion} options={CARET_MOTION_OPTIONS} onChange={next => setCaret({ ...caret, motion: next as CaretMotion })} />} />
+    <SettingsRow anchor="caret-color" label="Color"
+      control={<>
+        {!isDefault && <TextButton onClick={() => setCaret(DEFAULT_CARET)} ariaLabel="Reset caret">Reset</TextButton>}
+        <SegmentedRadio label="Caret color" value={caret.color} options={CARET_COLOR_OPTIONS} onChange={next => setCaret({ ...caret, color: next })} />
+      </>} />
+  </SettingsGroup>;
 }
 
 function ModePicker({ value, onChange }: { value: ThemePreference; onChange: (next: ThemePreference) => void }) {
@@ -68,14 +101,7 @@ function ModePicker({ value, onChange }: { value: ThemePreference; onChange: (ne
     {MODES.map((mode, index) => {
       const selected = mode.id === value;
       return <RowButton key={mode.id} size="bare" tone="tile" shape="app" role="radio" aria-checked={selected} aria-describedby={`mode-${mode.id}`} tabIndex={selected ? 0 : -1}
-        onKeyDown={event => {
-          const step = event.key === "ArrowRight" || event.key === "ArrowDown" ? 1 : event.key === "ArrowLeft" || event.key === "ArrowUp" ? -1 : 0;
-          if (!step && event.key !== "Home" && event.key !== "End") return;
-          event.preventDefault();
-          const next = event.key === "Home" ? 0 : event.key === "End" ? MODES.length - 1 : (index + step + MODES.length) % MODES.length;
-          onChange(MODES[next].id);
-          event.currentTarget.parentElement?.querySelectorAll<HTMLButtonElement>('[role="radio"]')[next]?.focus();
-        }}
+        onKeyDown={event => radioKeys(event, index, MODES.length, next => onChange(MODES[next].id))}
         onClick={() => onChange(mode.id)}>
         <span className="flex w-full flex-col items-center gap-4 px-3 py-5">
           <WindowPreview sidebar={mode.sidebar} canvas={mode.canvas} />
@@ -109,22 +135,28 @@ export function AppearancePage() {
     // Reset leaves with the choice it undid; the keyboard stays on the row.
     toolCallsControl.current?.querySelector("button")?.focus();
   };
+  const open = useContext(SettingsNavContext);
   const [zoom, setZoom] = useZoomLevel();
   const omarchy = useOmarchyTheme();
   const skins: { value: ThemeSkin; label: string; hint: string }[] = omarchy ? [OMARCHY_SKIN, ...SKINS] : SKINS;
   // A stored `omarchy` without a payload renders as Graphite, so say so.
   const shownSkin: ThemeSkin = skin === "omarchy" && !omarchy ? "graphite" : skin;
   const onOmarchy = shownSkin === "omarchy" && omarchy;
+  const { library, choice } = useThemesState(themes);
+  const theme = wornTheme(library, choice, resolved);
   return <SettingsPage
     title={PAGES.general.label}
   >
     <div>
       <SettingsGroup anchor="mode" label="Appearance" note={onOmarchy
         ? `Following your Omarchy theme${omarchy.themeName ? ` (${omarchy.themeName})` : ""}, which decides light or dark`
-        : `Showing ${resolved === "dark" ? "Graphite" : "Paper"}`}>
+        : `Showing ${theme?.name ?? "Paper"}`}>
         <ModePicker value={preference} onChange={setPreference} />
       </SettingsGroup>
       <SettingsGroup className="mt-4">
+        {/* Omarchy's skin paints its own colors, so a choice here would do nothing. */}
+        {!onOmarchy && open && <SettingsRow label="Theme" description="Colors, and a picture behind your chats if you like"
+          control={<Button variant="secondary" onClick={() => open("themes")}>Open Themes</Button>} />}
         <SettingsRow anchor="window-background" label="Window background"
           control={<SegmentedRadio label="Shell" value={shownSkin} options={skins} onChange={setSkin} />} />
         <SettingsRow anchor="zoom" label="Window zoom" description={`Also on ${chordLabel("zoom-in")} and ${chordLabel("zoom-out")}. Kept between launches.`}
@@ -145,6 +177,7 @@ export function AppearancePage() {
         control={<Switch label="Open edit activity automatically" checked={autoExpandEditActivity} onChange={setAutoExpandEditActivity} />}
       />
     </SettingsGroup>
+    <CaretGroup />
     <SettingsGroup label="Activity">
       <SettingsRow
         anchor="tool-calls"

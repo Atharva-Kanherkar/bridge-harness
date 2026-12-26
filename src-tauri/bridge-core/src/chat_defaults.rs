@@ -433,7 +433,9 @@ pub fn resolve(
     // the run would never use.
     model.account = crate::provider_accounts::normalize_choice(&model.harness, model.account.as_deref())
         .filter(|_| preset.is_none());
-    let descriptors = registry.descriptors();
+    // Only the chosen harness: this runs under the database lock, up to four
+    // times for a first message.
+    let descriptors: Vec<_> = registry.launch_descriptor(&model.harness).into_iter().collect();
     validate_model(&model, effort.as_deref(), &descriptors, db)?;
     if let (Some(_), Some(value)) = (&preset, effort.as_deref()) {
         // A specialist runs as a worker. Its delegation contract and cost model
@@ -444,7 +446,9 @@ pub fn resolve(
             )));
         }
     }
-    let access = combined.access.unwrap_or(ChatAccess::Ask);
+    let access = combined
+        .access
+        .unwrap_or_else(|| default_access(&model.harness, &descriptors));
     validate_access(&model.harness, access, &descriptors)?;
     let create_worktree = combined.create_worktree.unwrap_or(false);
     if create_worktree && project_id.is_none() {
@@ -483,6 +487,20 @@ pub fn resolve(
         active_turn_input: combined.active_turn_input.unwrap_or(ActiveTurnInput::Steer),
         sources,
     })
+}
+/// The access a new chat gets when no layer chose one: Full access wherever the
+/// harness can enforce it, so a fresh install does not stop on an approval card
+/// for every action. A saved or per-chat Ask still wins.
+fn default_access(harness: &str, descriptors: &[AdapterDescriptor]) -> ChatAccess {
+    let enforces_full = descriptors
+        .iter()
+        .find(|d| d.id == harness)
+        .is_some_and(|d| d.sandbox_modes.contains(&SandboxMode::DangerFullAccess));
+    if enforces_full {
+        ChatAccess::Full
+    } else {
+        ChatAccess::Ask
+    }
 }
 pub(crate) fn validate_access(
     harness: &str,
@@ -632,7 +650,7 @@ pub fn root_write_mode(
     db: &Connection,
     session_id: &str,
 ) -> Result<Option<WriteMode>, BridgeError> {
-    if crate::auto_run::is_planning_phase(db, session_id) {
+    if crate::auto_run::is_planning_phase(db, session_id) || crate::auto_run::works_in_sandbox(db, session_id) {
         return Ok(Some(WriteMode::ReadOnly));
     }
     if crate::auto_run::launch_with_full_access(db, session_id)? {
@@ -989,7 +1007,7 @@ pub fn update_options(
     };
     let _claims = family
         .iter()
-        .map(|id| core.claim_session_lifecycle(id, "chat options change"))
+        .map(|id| core.claim_session_lifecycle_after_warmup(id, "chat options change"))
         .collect::<Result<Vec<_>, _>>()?;
     let access_changed = current.settings.access != params.access || current.revision == 0;
     if access_changed {
@@ -1223,6 +1241,58 @@ mod tests {
             other => panic!("expected an invalid-request error, got {other:?}"),
         }
     }
+    /// A harness that counts how often its sign-in is read.
+    struct SignInCounter(Arc<std::sync::atomic::AtomicUsize>);
+    impl adapters::HarnessAdapter for SignInCounter {
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+        fn descriptor(&self) -> AdapterDescriptor {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            descriptor()
+        }
+        fn launch_descriptor(&self) -> AdapterDescriptor {
+            descriptor()
+        }
+        fn start(
+            &self,
+            _: adapters::StartRequest<'_>,
+        ) -> Result<adapters::StartedAdapter, BridgeError> {
+            panic!("settings never start an agent")
+        }
+        fn resume(
+            &self,
+            _: adapters::ResumeRequest<'_>,
+        ) -> Result<adapters::StartedAdapter, BridgeError> {
+            panic!("settings never resume an agent")
+        }
+        fn supports_native_resume(&self) -> bool {
+            false
+        }
+        fn normalize(&self, _: &Value) -> Vec<crate::agent::NormalizedEvent> {
+            vec![]
+        }
+    }
+    #[test]
+    fn resolving_settings_and_creating_a_chat_never_read_a_sign_in() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut core = BridgeCore::for_tests(dir.path());
+        let reads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let mut registry = adapters::AdapterRegistry::empty();
+        registry.register(Box::new(SignInCounter(reads.clone()))).unwrap();
+        core.adapter_registry = Arc::new(registry);
+        {
+            let db = core.db.lock().unwrap();
+            db.execute("INSERT INTO projects(id,name,path,created_at) VALUES('a','a',?1,'now')", params![dir.path().to_string_lossy()]).unwrap();
+            db.execute("INSERT INTO workspaces(id,project_id,city,title,branch,path,status,created_at) VALUES('a','a','Kyoto','a','main',?1,'idle','now')", params![dir.path().to_string_lossy()]).unwrap();
+        }
+        let core = Arc::new(core);
+        let registered = reads.load(std::sync::atomic::Ordering::SeqCst);
+        create_value(&core, "a", json!({}));
+        let chat = create_value(&core, "a", json!({"model":{"harness":"codex","model":"standard"}}));
+        validate_model_switch(&core.db.lock().unwrap(), &core.adapter_registry, &chat.session_id, "codex").unwrap();
+        assert_eq!(reads.load(std::sync::atomic::Ordering::SeqCst), registered);
+    }
     #[test]
     fn a_saved_default_on_an_unavailable_agent_gives_the_adapter_sentence() {
         let (_dir, core) = fixture();
@@ -1244,7 +1314,7 @@ mod tests {
         let db = core.db.lock().unwrap();
         let result = validate_launch(
             &db,
-            &old_codex_registry(),
+            &old_codex_registry().descriptors(),
             &chat.session_id,
             "codex",
             Some("standard"),
@@ -1325,8 +1395,67 @@ mod tests {
         );
         let reset = save_value(&core, Some("a"), 1, json!({}));
         assert_eq!(reset.project.unwrap().revision, 2);
+        // A reset project inherits the Bridge default again, which is Full.
         assert_eq!(
             resolve_value(&core, Some("a"), json!({})).access,
+            ChatAccess::Full
+        );
+    }
+    #[test]
+    fn unset_access_defaults_to_full_when_the_harness_can_enforce_it() {
+        let (_dir, core) = fixture();
+        for workspace in [None, Some("a")] {
+            let resolved = resolve_value(&core, workspace, json!({}));
+            assert_eq!(resolved.access, ChatAccess::Full, "{workspace:?}");
+            assert_eq!(resolved.sources["access"], "default");
+        }
+        let created = create_value(&core, "a", json!({}));
+        let db = core.db.lock().unwrap();
+        assert_eq!(
+            effective_access(&db, &created.session_id).unwrap(),
+            ChatAccess::Full
+        );
+        assert_eq!(
+            root_write_mode(&db, &created.session_id).unwrap(),
+            Some(WriteMode::Full)
+        );
+    }
+    #[test]
+    fn unset_access_falls_back_to_ask_on_a_harness_without_full_access() {
+        let mut descriptor = descriptor();
+        descriptor.sandbox_modes = vec![SandboxMode::WorkspaceWrite];
+        assert_eq!(default_access("codex", &[descriptor.clone()]), ChatAccess::Ask);
+        assert!(validate_access("codex", default_access("codex", &[descriptor.clone()]), &[descriptor]).is_ok());
+        // An unknown harness never gets Full by default.
+        assert_eq!(default_access("missing", &[]), ChatAccess::Ask);
+        // A Full-only harness (Pi) now starts without a validation error.
+        let mut pi = self::descriptor();
+        pi.id = "pi".into();
+        pi.sandbox_modes = vec![SandboxMode::DangerFullAccess];
+        assert_eq!(default_access("pi", &[pi.clone()]), ChatAccess::Full);
+        assert!(validate_access("pi", default_access("pi", &[pi.clone()]), &[pi]).is_ok());
+    }
+    #[test]
+    fn explicit_ask_still_wins_at_every_layer() {
+        let (_dir, core) = fixture();
+        assert_eq!(
+            resolve_value(&core, Some("a"), json!({"access":"ask"})).access,
+            ChatAccess::Ask
+        );
+        save_value(&core, Some("a"), 0, json!({"access":"ask"}));
+        let project = resolve_value(&core, Some("a"), json!({}));
+        assert_eq!((project.access, project.sources["access"].as_str()), (ChatAccess::Ask, "project"));
+        assert_eq!(resolve_value(&core, Some("b"), json!({})).access, ChatAccess::Full);
+        save_value(&core, None, 0, json!({"access":"ask"}));
+        for workspace in [None, Some("b")] {
+            let resolved = resolve_value(&core, workspace, json!({}));
+            assert_eq!(resolved.access, ChatAccess::Ask, "{workspace:?}");
+            assert_eq!(resolved.sources["access"], "application");
+        }
+        let created = create_value(&core, "b", json!({}));
+        let db = core.db.lock().unwrap();
+        assert_eq!(
+            effective_access(&db, &created.session_id).unwrap(),
             ChatAccess::Ask
         );
     }
@@ -1618,6 +1747,9 @@ mod tests {
             },
         )
         .unwrap();
+        // The legacy switch never overrides what new chats resolve to: a saved
+        // Ask default still starts the chat with Ask.
+        save_value(&core, None, 0, json!({"access":"ask"}));
         let chat = create_value(&core, "a", json!({}));
         let db = core.db.lock().unwrap();
         assert_eq!(
@@ -1878,7 +2010,7 @@ mod tests {
         let db = core.db.lock().unwrap();
         assert!(validate_launch(
             &db,
-            &core.adapter_registry,
+            &core.adapter_registry.descriptors(),
             &chat.session_id,
             "codex",
             Some("removed"),
@@ -2209,12 +2341,13 @@ mod tests {
                 rejected += 1
             }
             if let Ok(settings) = result {
+                // Unset access takes the Bridge default, Full on this harness.
                 assert_eq!(
                     settings.access,
-                    if access == Some("full") {
-                        ChatAccess::Full
-                    } else {
+                    if access == Some("ask") {
                         ChatAccess::Ask
+                    } else {
+                        ChatAccess::Full
                     },
                     "seed {seed}"
                 );
@@ -2424,9 +2557,13 @@ mod tests {
 
 /// Provider flags are checked on every launch/resume, including after a model
 /// change. An explicit provider default must not become an unrelated tier pin.
+///
+/// `descriptors` holds the launching harness's own descriptor, which the caller
+/// builds before it takes the database: building one can walk a runtime tree or
+/// start a process.
 pub fn validate_launch(
     db: &Connection,
-    registry: &adapters::AdapterRegistry,
+    descriptors: &[AdapterDescriptor],
     session_id: &str,
     harness: &str,
     model: Option<&str>,
@@ -2435,20 +2572,19 @@ pub fn validate_launch(
     let Some(settings) = snapshot(db, session_id)? else {
         return Ok(false);
     };
-    validate_scoped_launch(db, registry, harness, model, effort, settings.settings.access)
+    validate_scoped_launch(db, descriptors, harness, model, effort, settings.settings.access)
 }
 
 /// [`validate_launch`] for a chat whose access snapshot is in hand: a draft's,
 /// before the create writes it. Always scoped.
 pub fn validate_scoped_launch(
     db: &Connection,
-    registry: &adapters::AdapterRegistry,
+    descriptors: &[AdapterDescriptor],
     harness: &str,
     model: Option<&str>,
     effort: Option<&str>,
     access: ChatAccess,
 ) -> Result<bool, BridgeError> {
-    let descriptors = registry.descriptors();
     validate_model(
         // The account is resolved by the launch itself, which names a removed
         // one in its error; this check is about the model.
@@ -2458,10 +2594,10 @@ pub fn validate_scoped_launch(
             account: None,
         },
         effort,
-        &descriptors,
+        descriptors,
         db,
     )?;
-    validate_access(harness, access, &descriptors)?;
+    validate_access(harness, access, descriptors)?;
     Ok(true)
 }
 /// Forks/asides are independent roots, so authority must travel explicitly in
@@ -2508,7 +2644,8 @@ pub fn validate_model_switch(
     harness: &str,
 ) -> Result<(), BridgeError> {
     if let Some(settings) = snapshot(db, session_id)? {
-        validate_access(harness, settings.settings.access, &registry.descriptors())?;
+        let descriptor: Vec<_> = registry.launch_descriptor(harness).into_iter().collect();
+        validate_access(harness, settings.settings.access, &descriptor)?;
     }
     Ok(())
 }

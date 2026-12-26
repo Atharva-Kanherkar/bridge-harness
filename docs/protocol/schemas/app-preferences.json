@@ -7,6 +7,13 @@
       "additionalProperties": false,
       "description": "Absent means never set: the app keeps its built-in default.",
       "properties": {
+        "allowDeviceTools": {
+          "description": "Let chats see and control Android devices. Off unless the person turns it on, on this Mac only. Never changeable by a chat's `settings_change`: an agent must not give itself a phone.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
         "allowOpencodeAppCourier": {
           "description": "Let personal apps call servers connected only in OpenCode, through its gated courier. Off unless the person turns it on: OpenCode's code mode can make network requests Bridge cannot approve. Never changeable by a chat's `settings_change`.",
           "type": [
@@ -17,6 +24,26 @@
         "autoExpandEdits": {
           "type": [
             "boolean",
+            "null"
+          ]
+        },
+        "caret": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/CaretPreference"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "folderTrust": {
+          "additionalProperties": {
+            "type": "boolean"
+          },
+          "description": "The project folders the person answered for, by path: true to let Claude load the folder's own `CLAUDE.md`, settings and hooks, false not to. Covers the folders inside it and its linked worktrees. A save merges its folders into the record. Stays on this Mac, and never changeable by a chat's `settings_change`: an agent must not trust a folder for the person.",
+          "type": [
+            "object",
             "null"
           ]
         },
@@ -56,9 +83,95 @@
             }
           ],
           "description": "Not changeable by a chat's `settings_change`: an agent must not be able to hide its own tool calls."
+        },
+        "warmStart": {
+          "additionalProperties": {
+            "type": "boolean"
+          },
+          "description": "The agents the person chose to start while a new chat's first message is typed, by harness id: true to start, false not to. An id that is missing has not been asked. Only for agents whose start leaves a trace (an ACP agent writes a conversation on `session/new`). A save merges its ids into the record. Stays on this Mac, and never changeable by a chat's `settings_change`.",
+          "type": [
+            "object",
+            "null"
+          ]
         }
       },
       "type": "object"
+    },
+    "CaretBlinking": {
+      "description": "How the composer caret blinks, after VS Code's `editor.cursorBlinking`.",
+      "enum": [
+        "blink",
+        "smooth",
+        "phase",
+        "expand",
+        "solid"
+      ],
+      "type": "string"
+    },
+    "CaretColor": {
+      "description": "The composer caret's color: the text's, or the theme's accent.",
+      "enum": [
+        "text",
+        "accent"
+      ],
+      "type": "string"
+    },
+    "CaretMotion": {
+      "description": "When the composer caret glides to its new place, after VS Code's `editor.cursorSmoothCaretAnimation`. `Explicit` glides only when a key or a click moved it, never while typing.",
+      "enum": [
+        "off",
+        "explicit",
+        "on"
+      ],
+      "type": "string"
+    },
+    "CaretPreference": {
+      "additionalProperties": false,
+      "description": "How the composer draws its caret. Saved as a whole: a window always sends every part of it.",
+      "properties": {
+        "blinking": {
+          "$ref": "#/definitions/CaretBlinking"
+        },
+        "color": {
+          "$ref": "#/definitions/CaretColor"
+        },
+        "motion": {
+          "$ref": "#/definitions/CaretMotion"
+        },
+        "style": {
+          "$ref": "#/definitions/CaretStyle"
+        },
+        "width": {
+          "$ref": "#/definitions/CaretWidth"
+        }
+      },
+      "required": [
+        "blinking",
+        "color",
+        "motion",
+        "style",
+        "width"
+      ],
+      "type": "object"
+    },
+    "CaretStyle": {
+      "description": "The shape of the composer caret, after VS Code's `editor.cursorStyle`.",
+      "enum": [
+        "line",
+        "thinLine",
+        "block",
+        "blockOutline",
+        "underline",
+        "thinUnderline"
+      ],
+      "type": "string"
+    },
+    "CaretWidth": {
+      "description": "The width of a `Line` caret in CSS pixels, from 1 to 4.",
+      "format": "uint8",
+      "maximum": 4.0,
+      "minimum": 1.0,
+      "type": "integer"
     },
     "ThemePreference": {
       "enum": [

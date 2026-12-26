@@ -67,7 +67,7 @@ async function memberStore(ctx: Context): Promise<{ access: OrgAccess; orgId: st
 }
 
 async function audit(ctx: Context, orgOwnerId: string, action: DecisionAction, detail: Record<string, unknown>) {
-  await auditStatement(ctx.env.DB, { action, targetId: orgOwnerId, detail }, { personId: ctx.caller.personId, deviceId: ctx.deviceId }, nowIso(ctx), "1 = 1").run();
+  await auditStatement(ctx.env.DB, { action, targetId: orgOwnerId, detail }, { personId: ctx.caller.personId, deviceId: ctx.deviceId, agent: ctx.agent ?? null }, nowIso(ctx), "1 = 1").run();
 }
 
 function refused(refusal: DecisionRefusal): never {

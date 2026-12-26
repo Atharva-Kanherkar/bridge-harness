@@ -11,6 +11,21 @@ import Image from "@tiptap/extension-image";
 import { Placeholder } from "@tiptap/extensions";
 import { Callout, DatabaseEmbed, NoteBlockMath, NoteInlineMath, PageLink, RawBlock, Toggle, ToggleContent, ToggleSummary, WikiLink } from "./blocks";
 
+/**
+ * The code block, written with a fence longer than the longest backtick run
+ * in its body, so an HTML or Markdown block holding three backticks stays one
+ * block. TipTap's own always writes three.
+ */
+export const FencedCodeBlock = CodeBlock.extend({
+  renderMarkdown: (node, helpers) => {
+    const language = String(node.attrs?.language ?? "");
+    const body = node.content ? helpers.renderChildren(node.content) : "";
+    const longest = Math.max(0, ...(body.match(/`+/g) ?? []).map(run => run.length));
+    const fence = "`".repeat(Math.max(3, longest + 1));
+    return `${fence}${language}\n${body}\n${fence}`;
+  },
+});
+
 export interface NoteSchemaOptions {
   placeholder?: string;
   /** Click on a math formula: edit it. */
@@ -26,7 +41,7 @@ export interface NoteSchemaOptions {
   codeBlock?: typeof CodeBlock;
 }
 
-export function noteExtensions({ placeholder, onMathClick, extra = [], image = Image, pageLink = PageLink, databaseEmbed = DatabaseEmbed, wikiLink = WikiLink, callout = Callout, codeBlock = CodeBlock }: NoteSchemaOptions = {}): AnyExtension[] {
+export function noteExtensions({ placeholder, onMathClick, extra = [], image = Image, pageLink = PageLink, databaseEmbed = DatabaseEmbed, wikiLink = WikiLink, callout = Callout, codeBlock = FencedCodeBlock }: NoteSchemaOptions = {}): AnyExtension[] {
   return [
     StarterKit.configure({
       heading: { levels: [1, 2, 3] },

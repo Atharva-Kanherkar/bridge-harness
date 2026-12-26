@@ -42,7 +42,7 @@ describe("sidebarPrChip", () => {
 
   it("names each state in a word or two", () => {
     const word = (p: SessionPullRequest) => { const chip = sidebarPrChip([p])!; return [chip.text, chip.tone]; };
-    expect(word(merged)).toEqual(["merged", "info"]);
+    expect(word(merged)).toEqual(["merged", "merged"]);
     expect(word(closed)).toEqual(["closed", "faint"]);
     expect(word(failing)).toEqual(["1 failing", "danger"]);
     expect(word(running)).toEqual(["CI running", "neutral"]);
@@ -93,7 +93,7 @@ describe("shelfPhrase", () => {
 
   it("words the settled states", () => {
     expect(shelfPhrase(passing)).toEqual({ text: "Checks passed", tone: "success" });
-    expect(shelfPhrase(merged)).toEqual({ text: "Merged", tone: "info" });
+    expect(shelfPhrase(merged)).toEqual({ text: "Merged", tone: "merged" });
     expect(shelfPhrase(closed)).toEqual({ text: "Closed", tone: "faint" });
     expect(shelfPhrase(unchecked)).toEqual({ text: "No checks", tone: "faint" });
     expect(shelfPhrase(pr(1, [check("a", "skipped")])).text).toBe("Checks skipped");
@@ -111,7 +111,7 @@ describe("prCounts", () => {
       { count: 1, label: "failing", tone: "danger" },
       { count: 1, label: "running", tone: "neutral" },
       { count: 1, label: "passed", tone: "success" },
-      { count: 1, label: "merged", tone: "info" },
+      { count: 1, label: "merged", tone: "merged" },
       { count: 1, label: "closed", tone: "faint" },
     ]);
     expect(prCounts([running, running])).toEqual([{ count: 2, label: "running", tone: "neutral" }]);

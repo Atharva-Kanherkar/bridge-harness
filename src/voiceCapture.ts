@@ -4,7 +4,7 @@ import { ContinuousPcm16Resampler } from "./voiceResampler";
 export type VoiceChunk = {
   data: string;
   samplesPerChannel: number;
-  /** Normalized input activity, calculated from the same captured PCM. */
+  /** Loudness (RMS, 0 to 1), calculated from the same captured PCM. */
   level?: number;
 };
 
@@ -61,7 +61,7 @@ export function pcm16Level(samples: Int16Array): number {
   if (!samples.length) return 0;
   let energy = 0;
   for (const sample of samples) energy += (sample / 32768) ** 2;
-  return Math.min(1, Math.sqrt(energy / samples.length) * 8);
+  return Math.sqrt(energy / samples.length);
 }
 
 function microphoneError(error: unknown): Error {
@@ -70,6 +70,42 @@ function microphoneError(error: unknown): Error {
   if (name === "NotFoundError" || name === "OverconstrainedError") return new Error("No microphone was found. Connect or select a microphone in System Settings → Sound → Input, then try again.");
   if (name === "NotReadableError" || name === "AbortError") return new Error("Could not open the microphone. Check your input device or close other apps using it, then try again.");
   return error instanceof Error ? error : new Error("Could not access the microphone. Please retry."); // raw-error: passes the Error on; voiceDictation shows it through friendlyError
+}
+
+/** How long a silent interruption may last before the take ends with what it has. */
+const INTERRUPTION_MS = 2_000;
+const FLUSH_TIMEOUT_MS = 2_000;
+
+/**
+ * macOS can pause capture without ending it: sleep, a call taking the input,
+ * or the system's own mute. No frames or only silence arrive then, while the
+ * composer still says "Listening". Try to resume, and report it if that fails.
+ */
+function watchInterruptions(context: AudioContext, tracks: MediaStreamTrack[], onError: (error: Error) => void): () => void {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let muted = false;
+  const update = () => {
+    if (context.state === "closed") return;
+    const running = context.state === "running";
+    if (running && !muted) { clearTimeout(timer); timer = undefined; return; }
+    if (!running) void context.resume().catch(() => undefined);
+    timer ??= setTimeout(() => onError(new Error("The microphone was interrupted. Check your input device and try again.")), INTERRUPTION_MS);
+  };
+  const onMute = () => { muted = true; update(); };
+  const onUnmute = () => { muted = false; update(); };
+  context.onstatechange = update;
+  for (const track of tracks) {
+    track.addEventListener?.("mute", onMute);
+    track.addEventListener?.("unmute", onUnmute);
+  }
+  return () => {
+    clearTimeout(timer);
+    context.onstatechange = null;
+    for (const track of tracks) {
+      track.removeEventListener?.("mute", onMute);
+      track.removeEventListener?.("unmute", onUnmute);
+    }
+  };
 }
 
 export class VoiceCapture {
@@ -113,7 +149,7 @@ export class VoiceCapture {
           numberOfInputs: 1,
           numberOfOutputs: 1,
           outputChannelCount: [1],
-          processorOptions: { targetRate: 16_000, chunkSamples: 1_600 },
+          processorOptions: { targetRate: 16_000, chunkSamples: 1_280 },
         });
         node = worklet;
         let pendingFlush: { resolve: () => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout> } | undefined;
@@ -140,7 +176,7 @@ export class VoiceCapture {
           const timer = setTimeout(() => {
             pendingFlush = undefined;
             reject(new Error("The microphone audio processor did not flush in time."));
-          }, 1_000);
+          }, FLUSH_TIMEOUT_MS);
           pendingFlush = { resolve, reject, timer };
           worklet.port.postMessage({ type: "flush" });
         });
@@ -168,7 +204,9 @@ export class VoiceCapture {
       node.connect(mute);
       mute.connect(context.destination);
       if (context.state === "suspended") await context.resume();
-      return new VoiceCapture(stream, context, node, source, mute, onEnded, flush, detach);
+      const unwatch = watchInterruptions(context, stream.getTracks(), onError);
+      const detachNode = detach;
+      return new VoiceCapture(stream, context, node, source, mute, onEnded, flush, () => { unwatch(); detachNode(); });
     } catch (error) {
       try { source?.disconnect(); } catch { /* best-effort partial setup cleanup */ }
       try { node?.disconnect(); } catch { /* best-effort partial setup cleanup */ }

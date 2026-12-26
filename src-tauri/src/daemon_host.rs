@@ -25,7 +25,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::RecvTimeoutError;
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 /// Parallel daemon connections for invokes. The daemon serves each connection
@@ -42,11 +42,17 @@ use std::time::{Duration, Instant};
 /// steer must not wait behind a state snapshot or a Git scan. Stop has its own
 /// lane on top of that, since a submission can legitimately take a while to
 /// start a turn and the person pressing Stop is trying to end exactly that.
+///
+/// Dictation sends a piece of audio about twelve times a second and each one
+/// waits for its answer, so on shared lanes a usage refresh or Git scan of a
+/// few seconds held the microphone's audio back. It has two lanes: a cancel
+/// must get through while an append or the final decode is still running.
 const GENERAL_LANES: usize = 4;
 const GITHUB_LANES: usize = 2;
 const INPUT_LANES: usize = 2;
 const STOP_LANES: usize = 1;
-const POOL_SIZE: usize = GENERAL_LANES + GITHUB_LANES + INPUT_LANES + STOP_LANES;
+const VOICE_LANES: usize = 2;
+const POOL_SIZE: usize = GENERAL_LANES + GITHUB_LANES + INPUT_LANES + STOP_LANES + VOICE_LANES;
 
 // A Claude marketplace action may spend 300 seconds in login, up to 50
 // discovering the auth target, and up to 40 finishing a pre-action probe
@@ -62,7 +68,7 @@ const ORG_INSIGHT_CALL_TIMEOUT: Duration = Duration::from_secs(420);
 /// as a single line, so a live stream sharing an invoke lane waited behind
 /// every multi-megabyte state or forest response on it. Its 1024-frame sink
 /// overflowed behind those writes and dropped the very replies being drawn.
-const CONNECTIONS: usize = POOL_SIZE + 1;
+pub(crate) const CONNECTIONS: usize = POOL_SIZE + 1;
 
 /// Bound the blocking-runtime work retained by an invoke burst. A short queue
 /// absorbs normal UI fan-out; requests beyond it fail promptly instead of
@@ -72,6 +78,7 @@ const CONNECTIONS: usize = POOL_SIZE + 1;
 const MAX_INVOKE_JOBS: usize = (GENERAL_LANES + GITHUB_LANES) * 4;
 const MAX_INPUT_JOBS: usize = INPUT_LANES * 4;
 const MAX_STOP_JOBS: usize = STOP_LANES * 4;
+const MAX_VOICE_JOBS: usize = VOICE_LANES * 4;
 
 /// How long an invoke waits for a live connection before failing. Covers the
 /// small window while the supervisor is reconnecting after a daemon restart.
@@ -80,6 +87,12 @@ const CALL_LINK_WAIT: Duration = Duration::from_secs(10);
 /// How long a freshly spawned daemon may take to accept its first handshake.
 /// Boot includes adapter discovery and store recovery, so this is generous.
 const START_DEADLINE: Duration = Duration::from_secs(30);
+/// The pause between attach attempts. A daemon that was just started is
+/// usually ready within a second or two, so the first attempts come close
+/// together; until its socket exists each one is a single failed connect.
+const ATTACH_PAUSE: Duration = Duration::from_millis(200);
+const QUICK_ATTACH_PAUSE: Duration = Duration::from_millis(10);
+const QUICK_ATTACH_WINDOW: Duration = Duration::from_secs(3);
 /// When a start that recovers a damaged database is reported as slow. A
 /// restore copies and checks a whole store, so the recovery itself is not
 /// stopped at a deadline: past this the launcher says it is taking long and
@@ -314,6 +327,7 @@ enum LaneClass {
     Github,
     Input,
     Stop,
+    Voice,
 }
 
 impl LaneClass {
@@ -329,6 +343,10 @@ impl LaneClass {
             | MethodName::SendTurn
             | MethodName::ResolveApproval
             | MethodName::ResolveQuestion => Self::Input,
+            MethodName::VoiceStart
+            | MethodName::VoiceAppend
+            | MethodName::VoiceStop
+            | MethodName::VoiceCancel => Self::Voice,
             _ if method.domain() == "github" => Self::Github,
             _ => Self::General,
         }
@@ -338,11 +356,13 @@ impl LaneClass {
         const GITHUB: usize = GENERAL_LANES;
         const INPUT: usize = GITHUB + GITHUB_LANES;
         const STOP: usize = INPUT + INPUT_LANES;
+        const VOICE: usize = STOP + STOP_LANES;
         match self {
             Self::General => 0..GENERAL_LANES,
             Self::Github => GITHUB..INPUT,
             Self::Input => INPUT..STOP,
-            Self::Stop => STOP..POOL_SIZE,
+            Self::Stop => STOP..VOICE,
+            Self::Voice => VOICE..POOL_SIZE,
         }
     }
 
@@ -351,6 +371,7 @@ impl LaneClass {
             Self::General | Self::Github => MAX_INVOKE_JOBS,
             Self::Input => MAX_INPUT_JOBS,
             Self::Stop => MAX_STOP_JOBS,
+            Self::Voice => MAX_VOICE_JOBS,
         }
     }
 }
@@ -385,11 +406,13 @@ fn pick_lane(
 /// dead connection clear it too, so the supervisor reconnects promptly.
 #[derive(Default)]
 pub struct DaemonProxy {
-    link: RwLock<Option<Arc<Link>>>,
+    link: Mutex<Option<Arc<Link>>>,
+    link_ready: Condvar,
     next: AtomicUsize,
     active_invokes: AtomicUsize,
     active_inputs: AtomicUsize,
     active_stops: AtomicUsize,
+    active_voice: AtomicUsize,
 }
 
 struct InvokePermit {
@@ -411,6 +434,7 @@ impl DaemonProxy {
             LaneClass::General | LaneClass::Github => &self.active_invokes,
             LaneClass::Input => &self.active_inputs,
             LaneClass::Stop => &self.active_stops,
+            LaneClass::Voice => &self.active_voice,
         }
     }
 
@@ -455,7 +479,7 @@ impl DaemonProxy {
                 == Some("claude")
         {
             client.call_with_timeout(method, params, CLAUDE_MARKETPLACE_CALL_TIMEOUT)
-        } else if method == MethodName::UsageRunOrgInsight {
+        } else if matches!(method, MethodName::UsageRunOrgInsight | MethodName::UsageDraftOrgPlaybook) {
             client.call_with_timeout(method, params, ORG_INSIGHT_CALL_TIMEOUT)
         } else {
             client.call(method, params)
@@ -477,7 +501,7 @@ impl DaemonProxy {
     }
 
     pub fn attached(&self) -> bool {
-        self.link.read().unwrap().is_some()
+        self.link.lock().unwrap().is_some()
     }
 
     pub fn disconnect(&self) {
@@ -485,26 +509,26 @@ impl DaemonProxy {
     }
 
     fn wait_for_link(&self, timeout: Duration) -> Option<Arc<Link>> {
-        let deadline = Instant::now() + timeout;
-        loop {
-            if let Some(link) = self.link.read().unwrap().as_ref() {
-                return Some(link.clone());
-            }
-            if Instant::now() >= deadline {
-                return None;
-            }
-            std::thread::sleep(Duration::from_millis(50));
-        }
+        let guard = self
+            .link
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (guard, _) = self
+            .link_ready
+            .wait_timeout_while(guard, timeout, |link| link.is_none())
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.as_ref().cloned()
     }
 
     fn install(&self, clients: Vec<Arc<DaemonClient>>) {
-        *self.link.write().unwrap() = Some(Arc::new(Link { clients }));
+        *self.link.lock().unwrap() = Some(Arc::new(Link { clients }));
+        self.link_ready.notify_all();
     }
 
     /// Clear the link a failed call went through — unless a reconnect already
     /// replaced it, in which case the newer link stays.
     fn invalidate(&self, seen: &Arc<Link>) {
-        let mut link = self.link.write().unwrap();
+        let mut link = self.link.lock().unwrap();
         if link
             .as_ref()
             .is_some_and(|current| Arc::ptr_eq(current, seen))
@@ -514,7 +538,7 @@ impl DaemonProxy {
     }
 
     fn invalidate_all(&self) {
-        *self.link.write().unwrap() = None;
+        *self.link.lock().unwrap() = None;
     }
 }
 
@@ -561,7 +585,18 @@ impl From<String> for LaunchError {
     }
 }
 
-/// Attach-or-start: how the supervisor obtains connections.
+/// How the supervisor obtains connections, at the start and after a loss.
+pub trait Connector {
+    fn connect(&mut self, stop: &AtomicBool) -> Result<Vec<Arc<DaemonClient>>, LaunchError>;
+}
+
+impl Connector for Launcher {
+    fn connect(&mut self, stop: &AtomicBool) -> Result<Vec<Arc<DaemonClient>>, LaunchError> {
+        self.ensure_with_stop(START_DEADLINE, Some(stop))
+    }
+}
+
+/// Attach-or-start for this computer's daemon.
 pub struct Launcher {
     data_dir: PathBuf,
     browser_extension: PathBuf,
@@ -625,6 +660,12 @@ impl Launcher {
     /// us or exited during startup.
     pub fn ensure(&mut self) -> Result<Vec<Arc<DaemonClient>>, LaunchError> {
         self.ensure_with_deadline(START_DEADLINE)
+    }
+
+    /// [`Launcher::ensure`], given up when `cancelled` is set: a daemon it
+    /// started is stopped again.
+    pub fn ensure_unless(&mut self, cancelled: &AtomicBool) -> Result<Vec<Arc<DaemonClient>>, LaunchError> {
+        self.ensure_with_stop(START_DEADLINE, Some(cancelled))
     }
 
     fn ensure_with_deadline(
@@ -691,13 +732,15 @@ impl Launcher {
         if !already_running && !retrying_live_daemon {
             self.spawn(binary.as_deref().expect("binary checked above"))?;
         }
-        let mut deadline = Instant::now() + start_deadline;
+        let started = Instant::now();
+        let mut deadline = started + start_deadline;
         loop {
             if stop.is_some_and(|stop| stop.load(Ordering::SeqCst)) {
                 self.terminate_child();
                 return Err(LaunchError::Other("daemon startup cancelled".into()));
             }
-            std::thread::sleep(Duration::from_millis(200));
+            let quick = !recovering && !retrying_live_daemon && started.elapsed() < QUICK_ATTACH_WINDOW;
+            std::thread::sleep(if quick { QUICK_ATTACH_PAUSE } else { ATTACH_PAUSE });
             if recovering && self.recovery_finished() {
                 recovering = false;
                 start_deadline = normal_deadline;
@@ -1052,7 +1095,7 @@ fn staged_binary(directory: &Path) -> Option<PathBuf> {
 /// `stop` exists for tests; in the app the loop runs until process exit.
 pub fn supervise<E: Fn(&str, Value)>(
     proxy: &Arc<DaemonProxy>,
-    mut launcher: Launcher,
+    mut connector: impl Connector,
     initial: Option<Vec<Arc<DaemonClient>>>,
     stop: &AtomicBool,
     emit: E,
@@ -1062,7 +1105,7 @@ pub fn supervise<E: Fn(&str, Value)>(
     while !stop.load(Ordering::SeqCst) {
         let clients = match pending.take() {
             Some(clients) => clients,
-            None => match launcher.ensure_with_stop(START_DEADLINE, Some(stop)) {
+            None => match connector.connect(stop) {
                 Ok(clients) => clients,
                 Err(error) => {
                     if stop.load(Ordering::SeqCst) {
@@ -1152,6 +1195,8 @@ fn emit_reconciliation<E: Fn(&str, Value)>(emit: &E) {
     emit(NotificationName::ProjectLayoutChanged.as_str(), Value::Null);
     // App preferences are one small record; a gap costs one reread.
     emit(NotificationName::AppPreferencesChanged.as_str(), Value::Null);
+    // So are the themes.
+    emit(NotificationName::ThemesChanged.as_str(), Value::Null);
     // Who is signed in is one small read; a gap costs one reread.
     emit(NotificationName::AccountChanged.as_str(), Value::Null);
     // Sync's status is one small read too.
@@ -1416,10 +1461,10 @@ mod tests {
             seen.iter()
                 .map(|(kind, _)| kind.as_str())
                 .collect::<Vec<_>>(),
-            vec!["state-changed", "adapters-changed", "attention/changed", "apps/changed", "sessions/chat_layout_changed", "workspaces/project_layout_changed", "config/app_preferences_changed", "account/changed", "sync/changed", "stream-lagged", "session-output"],
+            vec!["state-changed", "adapters-changed", "attention/changed", "apps/changed", "sessions/chat_layout_changed", "workspaces/project_layout_changed", "config/app_preferences_changed", "config/themes_changed", "account/changed", "sync/changed", "stream-lagged", "session-output"],
         );
         assert_eq!(seen[0].1, Value::Null);
-        assert_eq!(seen[10].1["data"], "x");
+        assert_eq!(seen[11].1["data"], "x");
     }
 
     #[test]
@@ -1581,8 +1626,40 @@ mod tests {
             let lanes = lane_range(method, POOL_SIZE);
             assert!(lanes.clone().all(|lane| !stop.contains(&lane) && !input.contains(&lane)));
         }
-        assert_eq!(stop.end, POOL_SIZE);
         assert_eq!(pick_lane(&input, 0, |lane| lane < input.start), input.start);
+    }
+
+    #[test]
+    fn dictation_never_shares_a_connection_or_a_budget_with_other_calls() {
+        let voice = lane_range(MethodName::VoiceAppend, POOL_SIZE);
+        assert_eq!(voice.len(), VOICE_LANES);
+        assert_eq!(voice.end, POOL_SIZE);
+        for method in [MethodName::VoiceStart, MethodName::VoiceStop, MethodName::VoiceCancel] {
+            assert_eq!(lane_range(method, POOL_SIZE), voice);
+        }
+        // Voice settings read the Keychain and the disk, so they stay with the
+        // slow calls instead of standing in front of the audio.
+        for method in [
+            MethodName::GetState,
+            MethodName::GithubPullRequests,
+            MethodName::SubmitInput,
+            MethodName::InterruptTurn,
+            MethodName::VoiceConfigGet,
+            MethodName::VoiceLocalPrewarm,
+        ] {
+            let lanes = lane_range(method, POOL_SIZE);
+            assert!(lanes.clone().all(|lane| !voice.contains(&lane)), "{method:?} shares a voice lane");
+        }
+        // A cancel finds a free lane while an append is still running.
+        assert_eq!(pick_lane(&voice, 0, |lane| lane == voice.start), voice.start + 1);
+
+        let proxy = Arc::new(DaemonProxy::default());
+        let background = (0..MAX_INVOKE_JOBS)
+            .map(|_| proxy.reserve_invoke(MethodName::GetState).expect("slot available"))
+            .collect::<Vec<_>>();
+        assert!(proxy.reserve_invoke(MethodName::GetState).is_none());
+        assert!(proxy.reserve_invoke(MethodName::VoiceAppend).is_some());
+        drop(background);
     }
 
     /// The decision table. `ours` is the launcher's binary identity, `theirs`
@@ -2077,6 +2154,26 @@ mod tests {
             "replacement binary was never started: {error}"
         );
         assert!(launcher.child.is_none());
+    }
+
+    #[test]
+    fn wait_for_link_wakes_on_install_and_times_out_when_empty() {
+        let proxy = Arc::new(DaemonProxy::default());
+        let started = Instant::now();
+        assert!(proxy.wait_for_link(Duration::from_millis(40)).is_none());
+        assert!(started.elapsed() >= Duration::from_millis(30));
+
+        let waiter_proxy = Arc::clone(&proxy);
+        let waiter = std::thread::spawn(move || {
+            let started = Instant::now();
+            let link = waiter_proxy.wait_for_link(Duration::from_secs(2));
+            (link.is_some(), started.elapsed())
+        });
+        std::thread::sleep(Duration::from_millis(20));
+        proxy.install(Vec::new());
+        let (attached, elapsed) = waiter.join().unwrap();
+        assert!(attached);
+        assert!(elapsed < Duration::from_millis(500), "wait_for_link took {elapsed:?}");
     }
 }
 

@@ -32,6 +32,13 @@ const VIEW_COMMANDS: &[Command] = &[
     Command("zoom-out", "Zoom Out", "CmdOrCtrl+-"),
     Command("zoom-reset", "Actual Size", "CmdOrCtrl+0"),
 ];
+/// "Use Default Theme" has no chord and is a menu pick alone: a theme cannot
+/// color this menu, so it is always readable.
+const THEME_COMMANDS: &[Command] = &[
+    Command("open-themes", "Choose a Theme…", "Alt+CmdOrCtrl+A"),
+    Command("cycle-mode", "Switch Light, Dark or System", "Alt+Shift+CmdOrCtrl+A"),
+    Command("default-theme", "Use Default Theme", ""),
+];
 const DOCK_COMMANDS: &[Command] = &[
     Command("toggle-dock", "Toggle Dock", "Alt+CmdOrCtrl+0"),
     Command("expand-dock", "Expand Dock", "Alt+CmdOrCtrl+Enter"),
@@ -52,11 +59,12 @@ const HELP_COMMANDS: &[Command] = &[Command("show-shortcuts", "Keyboard Shortcut
 #[derive(Clone, Copy)]
 struct Command(&'static str, &'static str, &'static str);
 
-fn groups() -> [&'static [Command]; 7] {
+fn groups() -> [&'static [Command]; 8] {
     [
         APP_COMMANDS,
         FILE_COMMANDS,
         VIEW_COMMANDS,
+        THEME_COMMANDS,
         DOCK_COMMANDS,
         GO_COMMANDS,
         CHAT_COMMANDS,
@@ -80,10 +88,12 @@ fn items<R: Runtime>(
     commands
         .iter()
         .map(|command| {
-            MenuItemBuilder::new(command.1)
-                .id(command.0)
-                .accelerator(command.2)
-                .build(handle)
+            let item = MenuItemBuilder::new(command.1).id(command.0);
+            if command.2.is_empty() {
+                item.build(handle)
+            } else {
+                item.accelerator(command.2).build(handle)
+            }
         })
         .collect()
 }
@@ -99,6 +109,7 @@ pub fn build<R: Runtime>(handle: &AppHandle<R>) -> tauri::Result<Menu<R>> {
     let app_items = items(handle, APP_COMMANDS)?;
     let file_items = items(handle, FILE_COMMANDS)?;
     let view_items = items(handle, VIEW_COMMANDS)?;
+    let theme_items = items(handle, THEME_COMMANDS)?;
     let dock_items = items(handle, DOCK_COMMANDS)?;
     let go_items = items(handle, GO_COMMANDS)?;
     let chat_items = items(handle, CHAT_COMMANDS)?;
@@ -135,6 +146,8 @@ pub fn build<R: Runtime>(handle: &AppHandle<R>) -> tauri::Result<Menu<R>> {
         .build()?;
     let view = SubmenuBuilder::new(handle, "View")
         .items(&refs(&view_items))
+        .separator()
+        .items(&refs(&theme_items))
         .separator()
         .items(&refs(&dock_items))
         .build()?;
@@ -174,6 +187,7 @@ mod tests {
     fn every_menu_command_is_forwarded_and_nothing_else_is() {
         assert!(is_command("new-chat"));
         assert!(is_command("show-shortcuts"));
+        assert!(is_command("default-theme"));
         // Predefined ids belong to the platform, not to the webview.
         assert!(!is_command("quit"));
         assert!(!is_command("copy"));
@@ -196,7 +210,7 @@ mod tests {
         for group in groups() {
             for command in group {
                 assert!(
-                    command.2.contains("CmdOrCtrl"),
+                    command.0 == "default-theme" || command.2.contains("CmdOrCtrl"),
                     "{} has no command modifier",
                     command.0
                 );

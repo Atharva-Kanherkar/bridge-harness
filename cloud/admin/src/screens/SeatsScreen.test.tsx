@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
 import { act, useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { DetectedSeat, PersonRow, SeatImportPreview, SeatRow } from "../api";
+import type { DetectedSeat, PersonRow, SeatImportPreview, SeatRoi, SeatRoiRow, SeatRow } from "../api";
 import { SEAT_CSV_TEMPLATE } from "../seatPlans";
 import { apiFor, byText, choose, cleanup, click, FakeCloud, inDialog, noReload, ORG, refusal, render, settle, type Sent, type } from "../test/harness";
+import { formatImpact, formatMultiple } from "./SeatRoi";
 import { SeatsScreen } from "./SeatsScreen";
 
 const SEATS = "/v1/organizations/org_1/seats";
@@ -395,5 +396,75 @@ describe("seats", () => {
     await settle();
     expect(rowOf("Open seats", "Zoe")).toBeTruthy();
     expect(rowOf("Open seats", "Hana")).toBeUndefined();
+  });
+});
+
+describe("the ROI tab", () => {
+  const roiRow = (id: string, name: string, extra: Partial<SeatRoiRow> = {}): SeatRoiRow => ({
+    seat_id: id,
+    person_id: `p_${name.toLowerCase()}`,
+    name,
+    email: `${name.toLowerCase()}@acme.test`,
+    harness: "claude",
+    plan: "pro",
+    plan_label: null,
+    monthly_microusd: 20_000_000,
+    started_on: "2026-06-01",
+    verdict: "right_sized",
+    reason: "Used Claude on 18 days of the last 30, within the plan's limits.",
+    best_guess: "right_sized",
+    suggested_plan: null,
+    monthly_impact_microusd: null,
+    api_equivalent_microusd: 128_000_000,
+    seat_cost_microusd: 20_000_000,
+    value_multiple: 6.4,
+    ...extra,
+  });
+  const ROI: SeatRoi = {
+    today: "2026-12-17",
+    window_days: 30,
+    seats: [
+      roiRow("seat_ada", "Ada", { verdict: "needs_more", best_guess: "needs_more", suggested_plan: "max5x", monthly_impact_microusd: 80_000_000, reason: "Hit the 5-hour limit 8 times in the last 30 days, on 20 days of the last 30. Max 5x is the next plan up." }),
+      roiRow("seat_cy", "Cy", { verdict: "barely_used", best_guess: "barely_used", monthly_impact_microusd: -20_000_000, value_multiple: null, api_equivalent_microusd: null, reason: "Used Claude on 1 day in the last 30 and 1 day in the 30 before." }),
+      roiRow("seat_bo", "Bo", { verdict: "thin_data", best_guess: "needs_more", reason: "Only 7 days of Claude data on this seat; verdicts need 30." }),
+      roiRow("seat_dee", "Dee", { plan: "max5x", monthly_microusd: 100_000_000 }),
+    ],
+    totals: { seats: 4, monthly_microusd: 160_000_000, monthly_impact_microusd: 60_000_000 },
+  };
+  const cells = (name: string) => [...(rowOf("Seat ROI", name)?.querySelectorAll("td") ?? [])].map((cell) => cell.textContent);
+
+  it("shows each seat's verdict, reason, monthly impact and value multiple, read only when opened", async () => {
+    const { fake } = cloud();
+    fake.on(`GET ${SEATS}/roi`, ROI);
+    await screen(fake);
+    expect(fake.count(`GET ${SEATS}/roi`)).toBe(0);
+    await click(tab("ROI"));
+    await settle();
+    expect(fake.count(`GET ${SEATS}/roi`)).toBe(1);
+    expect(cells("Ada")).toEqual(["Ada", "Claude Pro$20.00 a month", "Needs more", ROI.seats[0]?.reason, "+$80.00", "6.4x"]);
+    expect(cells("Cy")).toEqual(["Cy", "Claude Pro$20.00 a month", "Barely used", ROI.seats[1]?.reason, "\u2212$20.00", "None"]);
+    expect(cells("Dee").slice(2)).toEqual(["Right sized", "Used Claude on 18 days of the last 30, within the plan's limits.", "None", "6.4x"]);
+    expect(table("Seat ROI")?.querySelector("thead")?.textContent).toContain("list API prices");
+    expect(document.body.textContent).toContain("Value multiple is at list API prices, not a saving");
+  });
+
+  it("says a thin-data seat has not enough data and shows its best guess", async () => {
+    const { fake } = cloud();
+    fake.on(`GET ${SEATS}/roi`, ROI);
+    await screen(fake);
+    await click(tab("ROI"));
+    await settle();
+    expect(cells("Bo").slice(2, 4)).toEqual(["Not enough dataBest guess: Needs more", "Only 7 days of Claude data on this seat; verdicts need 30."]);
+  });
+
+  it("writes impact with its sign and the multiple to one decimal", () => {
+    expect(formatImpact(null)).toBe("None");
+    expect(formatImpact(80_000_000)).toBe("+$80.00");
+    expect(formatImpact(-20_000_000)).toBe("\u2212$20.00");
+    expect(formatImpact(0)).toBe("$0.00");
+    expect(formatMultiple(6.4)).toBe("6.4x");
+    expect(formatMultiple(null)).toBe("None");
+    expect(formatMultiple(0, 500_000)).toBe("<0.1x");
+    expect(formatMultiple(0, 0)).toBe("0x");
   });
 });

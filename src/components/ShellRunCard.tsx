@@ -43,7 +43,7 @@ export const ShellRunCard = memo(function ShellRunCard({ item, onStop }: {
       <code className="min-w-0 flex-1 truncate font-mono text-ui text-foreground"><span aria-hidden className="text-muted-foreground">$ </span>{run.command}</code>
       {running ? <>
         <SkeletonDot label="Command running"/>
-        {onStop && run.itemId && <Button variant="outline" size="xs" onClick={() => void stop()} disabled={stopping} aria-label="Stop command">
+        {onStop && run.itemId && <Button variant="outline" onClick={() => void stop()} disabled={stopping} aria-label="Stop command">
           <Square aria-hidden className="size-3"/>Stop
         </Button>}
       </> : <span className="flex shrink-0 items-center gap-1.5">

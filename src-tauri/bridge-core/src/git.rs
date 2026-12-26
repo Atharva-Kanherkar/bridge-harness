@@ -656,7 +656,7 @@ pub struct WorkerChangeSet {
 pub const MAX_WORKSPACE_CHANGE_FILES: usize = 100;
 pub const MAX_WORKSPACE_PATCH_BYTES: usize = 64 * 1024;
 pub const MAX_WORKSPACE_TOTAL_PATCH_BYTES: usize = 512 * 1024;
-const MAX_WORKSPACE_METADATA_BYTES: usize = 2 * 1024 * 1024;
+pub(crate) const MAX_WORKSPACE_METADATA_BYTES: usize = 2 * 1024 * 1024;
 const MAX_GIT_ERROR_BYTES: usize = 64 * 1024;
 /// SHA-1 empty-tree OID, used only as a last-resort fallback: an
 /// `--object-format=sha256` repository has no object with this name, so an
@@ -1694,13 +1694,13 @@ pub(crate) fn tree_changeset(
 }
 
 #[derive(Debug)]
-struct ChangeDescriptor {
-    path: String,
-    previous_path: Option<String>,
-    change_kind: WorkspaceChangeKind,
-    additions: i64,
-    deletions: i64,
-    binary: bool,
+pub(crate) struct ChangeDescriptor {
+    pub(crate) path: String,
+    pub(crate) previous_path: Option<String>,
+    pub(crate) change_kind: WorkspaceChangeKind,
+    pub(crate) additions: i64,
+    pub(crate) deletions: i64,
+    pub(crate) binary: bool,
 }
 
 fn workspace_file_change(
@@ -1758,7 +1758,7 @@ fn strip_diff_header(patch: &str) -> String {
 /// A new, untracked file has nothing in `HEAD` to diff against; synthesize an
 /// "entirely added" patch via `git diff --no-index` instead of touching the
 /// index (`--intent-to-add` would mutate state this read-only view must not).
-fn untracked_file_patch(worktree: &Path, relative_path: &str, budget: usize) -> (String, bool) {
+pub(crate) fn untracked_file_patch(worktree: &Path, relative_path: &str, budget: usize) -> (String, bool) {
     if budget == 0 {
         return (String::new(), true);
     }
@@ -1795,7 +1795,7 @@ fn tracked_file_patch(
 
 /// One file's patch between `revisions`: a single base (against the working
 /// tree) or a `from`/`to` pair of trees.
-fn file_patch(
+pub(crate) fn file_patch(
     worktree: &Path,
     revisions: &[&str],
     relative_path: &str,
@@ -1845,7 +1845,7 @@ fn truncate_utf8(mut value: String, limit: usize) -> String {
     value
 }
 
-fn inspect_untracked_file(worktree: &Path, relative_path: &str) -> (i64, bool) {
+pub(crate) fn inspect_untracked_file(worktree: &Path, relative_path: &str) -> (i64, bool) {
     let full = worktree.join(relative_path);
     // Git diffs a symlink as its target path (one added line), never as the
     // file it points at. Following it counted the target's lines instead, and
@@ -1890,7 +1890,7 @@ fn inspect_untracked_file(worktree: &Path, relative_path: &str) -> (i64, bool) {
     (additions, false)
 }
 
-fn parse_raw_changes(bytes: &[u8]) -> Vec<ChangeDescriptor> {
+pub(crate) fn parse_raw_changes(bytes: &[u8]) -> Vec<ChangeDescriptor> {
     let fields: Vec<&[u8]> = bytes.split(|byte| *byte == 0).collect();
     let mut changes = Vec::new();
     let mut index = 0;
@@ -1934,7 +1934,7 @@ fn parse_raw_changes(bytes: &[u8]) -> Vec<ChangeDescriptor> {
     changes
 }
 
-fn parse_numstat(bytes: &[u8]) -> HashMap<String, (i64, i64, bool)> {
+pub(crate) fn parse_numstat(bytes: &[u8]) -> HashMap<String, (i64, i64, bool)> {
     let fields: Vec<&[u8]> = bytes.split(|byte| *byte == 0).collect();
     let mut stats = HashMap::new();
     let mut index = 0;
@@ -1989,7 +1989,7 @@ const GIT_BINARY_SNIFF_BYTES: usize = 8000;
 /// other checkouts, agent worktrees parked inside the repo, vendored clones.
 /// They are not this repository's changes, have no diff, and cannot be opened;
 /// counted, a folder of worktrees turned the header into "241 files".
-fn is_nested_repository_entry(path: &[u8]) -> bool {
+pub(crate) fn is_nested_repository_entry(path: &[u8]) -> bool {
     path.last() == Some(&b'/')
 }
 
@@ -2023,7 +2023,7 @@ fn count_porcelain_entries(bytes: &[u8]) -> i64 {
     count
 }
 
-fn path_string(bytes: &[u8]) -> String {
+pub(crate) fn path_string(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).into_owned()
 }
 
@@ -2152,12 +2152,12 @@ pub(crate) fn git_command(cwd: &Path) -> Command {
     command
 }
 
-struct BoundedOutput {
-    stdout: Vec<u8>,
-    truncated: bool,
+pub(crate) struct BoundedOutput {
+    pub(crate) stdout: Vec<u8>,
+    pub(crate) truncated: bool,
 }
 
-fn complete_nul_records(output: &BoundedOutput) -> &[u8] {
+pub(crate) fn complete_nul_records(output: &BoundedOutput) -> &[u8] {
     if !output.truncated {
         return &output.stdout;
     }
@@ -2171,7 +2171,7 @@ fn complete_nul_records(output: &BoundedOutput) -> &[u8] {
 
 /// Read stdout only through the configured byte budget. stderr is drained on
 /// a sibling thread so Git cannot deadlock when a command fails verbosely.
-fn run_bounded_bytes<'a, I>(
+pub(crate) fn run_bounded_bytes<'a, I>(
     cwd: &Path,
     args: I,
     limit: usize,

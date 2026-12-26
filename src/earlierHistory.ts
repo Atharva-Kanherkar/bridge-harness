@@ -1,7 +1,9 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useMemo, useRef, useState } from "react";
 import { bridgeApi } from "./api";
 import { earlierAnchor, mergeEntries } from "./earlierEntries";
+import { OLDER_HISTORY_PAGE, retained, type HistoryCursors } from "./sessionHistory";
 import type { SessionEntry } from "./types";
+import { useLatest } from "./useLatest";
 
 export { earlierAnchor, mergeEntries };
 
@@ -11,6 +13,14 @@ export { earlierAnchor, mergeEntries };
  * to arrive in one short read, large enough to be several screens of rows.
  */
 export const EARLIER_PAGE_ENTRIES = 400;
+
+/** Does a window join the entries held? Its oldest entry is held, follows one
+ * held, or is the root of the branch. */
+function joinsHeldEntries(window: readonly SessionEntry[], held: readonly SessionEntry[]): boolean {
+  const oldest = window[0];
+  if (!oldest?.parentEntryId) return true;
+  return held.some(entry => entry.id === oldest.id || entry.id === oldest.parentEntryId);
+}
 
 export interface EarlierHistory {
   /** What the transcript projects: the snapshot's window and every earlier page held. */
@@ -49,14 +59,14 @@ function ownEntries(entries: readonly SessionEntry[] | undefined, sessionId: str
  *
  * Nothing is fetched until `load` runs, which the transcript calls as the
  * reader nears the top of what it holds. Once a page is held, every later
- * snapshot is folded into it: the snapshot is always the newest 1,500 entries,
- * so as a live chat grows its window slides forward, and an entry that leaves
- * it must stay held or the branch would break above the window.
+ * window is folded into it: as a live chat grows its window slides forward,
+ * and an entry that leaves it stays held while the reader may still be on it,
+ * then drops with the oldest turns (see `retained`).
  *
  * `ready` says the snapshot is the full window, not a chat's first page, which
  * is still on its way and covers the gap by itself.
  */
-export function useEarlierHistory(sessionId: string | undefined, windowEntries: SessionEntry[] | undefined, activeLeafId: string | null | undefined, ready: boolean): EarlierHistory {
+export function useEarlierHistory(sessionId: string | undefined, windowEntries: SessionEntry[] | undefined, activeLeafId: string | null | undefined, ready: boolean, cursors?: HistoryCursors): EarlierHistory {
   const [held, setHeld] = useState<Held | null>(null);
   const [rawStatus, setStatus] = useState<Status>(() => idle(sessionId));
   const status = rawStatus.sessionId === sessionId ? rawStatus : idle(sessionId);
@@ -66,23 +76,43 @@ export function useEarlierHistory(sessionId: string | undefined, windowEntries: 
   // past the pages held above it.
   const own = sessionId ? ownEntries(windowEntries, sessionId) : [];
   if (current && own.length && current.window !== own) {
-    current = { ...current, entries: mergeEntries(current.entries, own), window: own };
+    // A window that does not join the pages held (the chat ran far ahead, or
+    // a refresh replaced what it showed) starts the held history over: a gap
+    // between the two would read as turns that never happened.
+    current = joinsHeldEntries(own, current.entries)
+      ? { ...current, entries: retained(current.sessionId, mergeEntries(current.entries, own)), window: own }
+      : { sessionId: current.sessionId, entries: [...own], window: own };
     setHeld(current);
   }
   const entries = current && windowEntries ? current.entries : windowEntries;
   const anchor = useMemo(() => earlierAnchor(entries, activeLeafId), [entries, activeLeafId]);
   const available = ready && !!sessionId && anchor !== null && !status.exhausted.has(anchor);
 
-  const latest = useRef({ sessionId, anchor, own, available });
-  useEffect(() => { latest.current = { sessionId, anchor, own, available }; });
+  // Current before any passive effect runs: the transcript, a child, asks for
+  // the page from its own effect on the very commit that makes one available,
+  // and in a chat too short to scroll nothing asks a second time.
+  const latest = useLatest({ sessionId, anchor, own, available, cursors });
   const inFlight = useRef<string | null>(null);
 
   const load = useCallback(() => {
-    const { sessionId: target, anchor: before, own: window, available: open } = latest.current;
+    const { sessionId: target, anchor: before, own: window, available: open, cursors: known } = latest.current;
     if (!target || !before || !open || inFlight.current === target) return;
     inFlight.current = target;
     setStatus(previous => ({ ...(previous.sessionId === target ? previous : idle(target)), loading: true, failed: false }));
-    void bridgeApi.earlierEntries(target, before, EARLIER_PAGE_ENTRIES).then(page => {
+    // A history page brought a cursor for this entry: page back on whole
+    // turns. Otherwise read the entries before it by id.
+    const cursor = known?.get(target, before);
+    const read: Promise<{ entries: SessionEntry[]; hasMore: boolean }> = cursor
+      ? bridgeApi.sessionHistory(target, { cursor, ...OLDER_HISTORY_PAGE }).then(page => {
+        known?.remember(target, page);
+        return { entries: page.entries, hasMore: !!page.olderCursor };
+      }, error => {
+        // A refused cursor is not retried: the next try reads by entry id.
+        known?.drop(target, before);
+        throw error;
+      })
+      : bridgeApi.earlierEntries(target, before, EARLIER_PAGE_ENTRIES);
+    void read.then(page => {
       if (inFlight.current === target) inFlight.current = null;
       if (latest.current.sessionId !== target) return;
       const own = page.entries.filter(entry => entry.sessionId === target);
@@ -102,7 +132,7 @@ export function useEarlierHistory(sessionId: string | undefined, windowEntries: 
       if (latest.current.sessionId !== target) return;
       setStatus(previous => ({ ...(previous.sessionId === target ? previous : idle(target)), loading: false, failed: true }));
     });
-  }, []);
+  }, [latest]);
 
   return useMemo(() => ({ entries, available, loading: status.loading, failed: status.failed, load }), [entries, available, status.loading, status.failed, load]);
 }

@@ -33,6 +33,7 @@ export const PERSON_TABLES = [
   "rollup_hourly_presence",
   "rollup_account_daily",
   "rollup_tool_daily",
+  "rollup_outcome_daily",
   "rollup_quota_daily",
   "rollup_team_person_daily",
   "quota_latest",

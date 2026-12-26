@@ -49,6 +49,9 @@ export const rowVariants = cva(
         nav: "text-muted-foreground hover:bg-accent hover:text-foreground data-[active=true]:bg-selection data-[active=true]:font-medium data-[active=true]:text-selection-foreground data-[active=true]:hover:bg-selection",
         // The settings rail: the current page is a pale fill, not a selection.
         rail: "text-foreground/75 hover:bg-foreground/5 hover:text-foreground data-[active=true]:bg-foreground/9 data-[active=true]:font-medium data-[active=true]:text-foreground aria-selected:bg-foreground/9 aria-selected:text-foreground",
+        // A section rail: the highlight slides behind the rows, so the current
+        // one only takes full ink.
+        section: "text-foreground/75 hover:bg-foreground/5 hover:text-foreground data-[active=true]:text-foreground data-[active=true]:hover:bg-transparent",
         // A vertical tab list: the selected tab is raised like a segmented item.
         tab: "text-foreground hover:bg-accent aria-selected:bg-card aria-selected:shadow-control aria-selected:hover:bg-card",
         // A horizontal tab strip's tab: text only; the strip draws the lift and the underline.
@@ -56,7 +59,7 @@ export const rowVariants = cva(
         // A choice card: bordered, and marked when checked or pressed.
         choice: "border border-border text-foreground hover:border-foreground/25 hover:bg-accent aria-checked:border-info/60 aria-checked:bg-info/10 aria-checked:hover:bg-info/10 aria-pressed:border-info/60 aria-pressed:bg-info/10",
         // A picture to choose by: the window previews in Settings.
-        tile: "border border-foreground/12 text-foreground hover:border-foreground/30 aria-checked:border-foreground/70 aria-checked:bg-foreground/6 aria-checked:ring-1 aria-checked:ring-foreground/70",
+        tile: "border border-foreground/12 text-foreground hover:border-foreground/30 aria-checked:border-foreground/70 aria-checked:bg-foreground/6 aria-checked:ring-1 aria-checked:ring-foreground/70 aria-pressed:border-foreground/70 aria-pressed:ring-1 aria-pressed:ring-foreground/70",
         // A raised card that fills on hover.
         surface: "u-surface text-foreground hover:bg-accent",
         // A menu's destructive entry.

@@ -137,6 +137,13 @@ describe("people list", () => {
     expect(host.querySelector('tr[data-person="p_ada"] a')?.getAttribute("href")).toBe("/org_1/people/p_ada");
   });
 
+  it("tags an ingest key's service row as a service", async () => {
+    const service = row("svc:ik_web", "ci:acme/web", { email: null, managed: false, service: true });
+    const host = await render(<PeopleUsageScreen api={apiFor(cloud([[...PEOPLE, service]]))} org={ORG} selfId="p_self" reload={noReload} />);
+    expect(cells(host, "svc:ik_web")[0]).toBe("ci:acme/webService");
+    expect(cells(host, "p_ada")[0]).toBe("Adaada@acme.test");
+  });
+
   it("sorts on the server by the column clicked, and reverses on a second click", async () => {
     const fake = cloud();
     await render(<PeopleUsageScreen api={apiFor(fake)} org={ORG} selfId="p_self" reload={noReload} />);

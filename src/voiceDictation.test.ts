@@ -2,8 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { VoiceTranscriptPayload } from "./api";
 import type { VoiceStartResult } from "./protocol/generated/protocol";
 import type { VoiceChunk } from "./voiceCapture";
-import { insertDictation, VoiceDictationController, VOICE_PREROLL_BYTES, VOICE_QUEUE_BYTES, VOICE_RPC_TIMEOUT_MS,
-  VOICE_START_TIMEOUT_MS, type VoiceDraft, type VoiceView } from "./voiceDictation";
+import { insertDictation, VoiceDictationController, voiceProviderLabel, VOICE_APPEND_BYTES, VOICE_FINALIZE_TIMEOUT_MS,
+  VOICE_MAX_AUDIO_BYTES, VOICE_PERMISSION_TIMEOUT_MS, VOICE_RELEASE_TIMEOUT_MS, VOICE_RPC_TIMEOUT_MS, VOICE_START_TIMEOUT_MS, type VoiceDraft, type VoiceView } from "./voiceDictation";
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -101,20 +101,23 @@ describe("dictation ownership", () => {
     expect(s.view().notice).toBeUndefined();
   });
 
-  it("limits input-meter updates and ignores callbacks after capture releases", async () => {
+  it("meters every frame without publishing a view, and ignores callbacks after capture releases", async () => {
     const s = setup();
     await s.ready();
-    s.deliver({ ...pcm(), level: 0.3 });
-    expect(s.view().audioLevel).toBe(0.4);
-    s.deliver({ ...pcm(), level: 0.8 });
-    expect(s.view().audioLevel).toBe(0.4);
-    await vi.advanceTimersByTimeAsync(200);
-    s.deliver({ ...pcm(), level: 0.8 });
-    expect(s.view().audioLevel).toBe(0.8);
+    const published = s.changes.mock.calls.length;
+    s.deliver({ ...pcm(), level: 0.04 });
+    s.deliver({ ...pcm(), level: 0.75 });
+    expect(s.controller.meter.at(0)).toBeCloseTo(0.5, 5);
+    expect(s.controller.meter.at(1)).toBe(1);
+    expect(s.changes).toHaveBeenCalledTimes(published);
     await s.controller.stop();
     const delivered = s.transport.append.mock.calls.length;
-    s.deliver();
+    s.deliver({ ...pcm(), level: 0.5 });
     expect(s.transport.append).toHaveBeenCalledTimes(delivered);
+    expect(s.controller.meter.count).toBe(2);
+    s.controller.cancel();
+    await s.controller.start("codex");
+    expect(s.controller.meter.count).toBe(0);
     s.controller.cancel();
   });
 
@@ -233,13 +236,44 @@ describe("dictation ownership", () => {
     expect(s.capture.stop).toHaveBeenCalledTimes(1);
   });
 
-  it("does not commit incomplete partials", async () => {
+  it("keeps recognized words when the provider closes without finalizing, and says so", async () => {
     const s = setup();
     await s.ready();
     s.event("delta", { text: "unfinished" });
     s.event("closed");
-    expect(s.view().error).toMatch(/finalized/);
+    expect(s.view().error).toMatch(/finalized\. The words recognized so far are in your draft\./);
+    expect(s.commit).toHaveBeenCalledWith("before unfinished after\n", 17);
+  });
+
+  it.each(["provider error", "append failure", "finalize timeout"] as const)("keeps finalized and provisional words after a %s", async mode => {
+    const s = setup();
+    await s.ready();
+    s.event("final", { text: "first part" });
+    s.event("partial", { text: "second part" });
+    if (mode === "provider error") s.event("error", { error: "Local dictation inference failed" });
+    if (mode === "append failure") {
+      s.transport.append.mockRejectedValueOnce(new Error("Local dictation inference failed"));
+      s.deliver();
+      await vi.advanceTimersByTimeAsync(0);
+    }
+    if (mode === "finalize timeout") {
+      await s.controller.stop();
+      await vi.advanceTimersByTimeAsync(VOICE_FINALIZE_TIMEOUT_MS);
+    }
+    expect(s.view().state).toBe("error");
+    expect(s.view().error).toMatch(/in your draft/);
+    expect(s.commit).toHaveBeenCalledTimes(1);
+    expect(s.commit).toHaveBeenCalledWith("before first part second part after\n", 29);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("inserts nothing when the person cancels, however much was recognized", async () => {
+    const s = setup();
+    await s.ready();
+    s.event("partial", { text: "never mind" });
+    s.controller.cancel();
     expect(s.commit).not.toHaveBeenCalled();
+    expect(s.view()).toEqual({ state: "idle", preview: "" });
   });
 
   it("stops on device loss", async () => {
@@ -249,17 +283,59 @@ describe("dictation ownership", () => {
     expect(s.view().error).toBe("Device disconnected.");
     expect(s.capture.stop).toHaveBeenCalledTimes(1);
   });
+
+  it("finishes with the audio it already has when the microphone is lost mid-take", async () => {
+    const s = setup();
+    await s.ready();
+    s.deliver();
+    s.captureError(new Error("The microphone disconnected. Reconnect it and retry dictation."));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(s.view().state).toBe("stopping");
+    expect(s.transport.cancel).not.toHaveBeenCalled();
+    expect(s.transport.stop).toHaveBeenCalledTimes(1);
+    s.event("final", { text: "said before" }); s.event("closed");
+    expect(s.commit).toHaveBeenCalledWith("before said before after\n", 18);
+    expect(s.view()).toMatchObject({ state: "idle", notice: expect.stringMatching(/disconnected.*was kept/) });
+  });
 });
 
 describe("dictation resource bounds", () => {
-  it("keeps speech spoken while the model loads, past the live queue bound", async () => {
+  it("holds everything said while the engine is stalled, then sends it in order in 1 second pieces", async () => {
+    const s = setup();
+    const stalled = deferred<void>();
+    s.transport.append.mockReturnValueOnce(stalled.promise);
+    await s.ready();
+    // 10 seconds of 100 ms frames, each filled with its own number.
+    const frames = Array.from({ length: 100 }, (_, index) => Buffer.alloc(3200, index));
+    for (const frame of frames) s.deliver({ data: frame.toString("base64"), samplesPerChannel: 1600 });
+    expect(s.view()).toMatchObject({ state: "recording" });
+    expect(s.view().error).toBeUndefined();
+    stalled.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    const calls = s.transport.append.mock.calls as [string, number, string, number][];
+    expect(calls.map(call => call[1])).toEqual(calls.map((_, index) => index));
+    expect(calls).toHaveLength(11);
+    expect(Math.max(...calls.map(call => call[3] * 2))).toBe(VOICE_APPEND_BYTES);
+    const sent = calls.map(call => Buffer.from(call[2], "base64"));
+    expect(sent.map(part => part.length)).toEqual(calls.map(call => call[3] * 2));
+    expect(Buffer.concat(sent).equals(Buffer.concat(frames))).toBe(true);
+    s.controller.cancel();
+  });
+
+  it("keeps speech spoken during a slow model load, however slowly it drains afterwards", async () => {
     const s = setup();
     await s.controller.start("codex");
-    s.deliver(pcm(VOICE_QUEUE_BYTES)); s.deliver();
-    expect(s.view().error).toBeUndefined();
+    for (let sent = 0; sent < 30; sent += 1) s.deliver(pcm(32_000));
+    s.transport.append.mockImplementation(() => new Promise<void>(resolve => setTimeout(resolve, 900)));
     s.event("started");
-    await vi.advanceTimersByTimeAsync(0);
-    expect(s.transport.append).toHaveBeenCalled();
+    // Speech goes on in real time while the 30 seconds before it drain.
+    for (let second = 0; second < 40; second += 1) {
+      await vi.advanceTimersByTimeAsync(1000);
+      s.deliver(pcm(32_000));
+    }
+    expect(s.view()).toMatchObject({ state: "recording" });
+    expect(s.view().error).toBeUndefined();
+    s.controller.cancel();
   });
 
   it("finishes rather than cancels when released before the provider is ready", async () => {
@@ -294,23 +370,69 @@ describe("dictation resource bounds", () => {
     expect(s.transport.stop).toHaveBeenCalledTimes(1);
   });
 
-  it("keeps admitted preroll while it drains without weakening the live backlog bound", async () => {
+  it("finishes at 2 minutes of audio with a notice instead of failing", async () => {
     const s = setup();
-    const append = deferred<void>();
-    s.transport.append.mockReturnValueOnce(append.promise);
-    await s.controller.start("codex");
-    s.deliver(pcm(VOICE_QUEUE_BYTES)); s.deliver();
-    s.event("started");
-    s.deliver();
-    expect(s.view().error).toBeUndefined();
-    append.resolve();
+    await s.ready();
+    for (let sent = 0; sent < VOICE_MAX_AUDIO_BYTES; sent += 32_000) s.deliver(pcm(32_000));
+    expect(s.view().state).toBe("recording");
+    s.deliver(); s.deliver();
     await vi.advanceTimersByTimeAsync(0);
-    expect(s.transport.append).toHaveBeenCalledTimes(3);
-    const slow = deferred<void>();
-    s.transport.append.mockReturnValueOnce(slow.promise);
-    s.deliver(pcm(VOICE_QUEUE_BYTES)); s.deliver();
-    expect(s.view().error).toMatch(/keep up/);
-    slow.resolve();
+    expect(s.view().state).toBe("stopping");
+    const samples = s.transport.append.mock.calls.reduce((total, call) => total + (call as unknown[] as number[])[3], 0);
+    expect(samples * 2).toBe(VOICE_MAX_AUDIO_BYTES);
+    expect(VOICE_MAX_AUDIO_BYTES).toBeLessThan(contract.maxSessionBytes);
+    s.event("final", { text: "two minutes" }); s.event("closed");
+    expect(s.commit).toHaveBeenCalledWith("before two minutes after\n", 18);
+    expect(s.view()).toMatchObject({ state: "idle", notice: expect.stringMatching(/2 minutes/) });
+  });
+
+  it("does not lose a take when the microphone fails to flush or never releases", async () => {
+    for (const stop of [() => Promise.reject(new Error("did not flush in time")), () => new Promise<void>(() => undefined)]) {
+      const s = setup();
+      await s.ready(); s.deliver();
+      s.capture.stop.mockImplementationOnce(stop as never);
+      void s.controller.stop();
+      await vi.advanceTimersByTimeAsync(VOICE_RELEASE_TIMEOUT_MS);
+      expect(s.transport.stop).toHaveBeenCalledTimes(1);
+      s.event("final", { text: "kept" }); s.event("closed");
+      expect(s.commit).toHaveBeenCalledWith("before kept after\n", 11);
+    }
+  });
+
+  it("gives the model its full load time after a slow permission prompt", async () => {
+    const s = setup();
+    const permission = deferred<typeof s.capture>();
+    s.startCapture.mockReturnValueOnce(permission.promise);
+    const starting = s.controller.start("codex");
+    await vi.advanceTimersByTimeAsync(VOICE_PERMISSION_TIMEOUT_MS - 1);
+    permission.resolve(s.capture);
+    await starting;
+    await vi.advanceTimersByTimeAsync(VOICE_START_TIMEOUT_MS - 1);
+    expect(s.view().state).toBe("starting");
+    s.event("started");
+    expect(s.view().state).toBe("recording");
+    s.controller.cancel();
+  });
+
+  it("explains a release that came before the microphone opened", async () => {
+    const s = setup();
+    const permission = deferred<typeof s.capture>();
+    s.startCapture.mockReturnValueOnce(permission.promise);
+    const starting = s.controller.start("codex");
+    await s.controller.stop();
+    expect(s.view()).toMatchObject({ state: "idle", notice: expect.stringMatching(/not open yet/) });
+    permission.resolve(s.capture);
+    await starting;
+    expect(s.capture.stop).toHaveBeenCalledTimes(1);
+    expect(s.transport.start).not.toHaveBeenCalled();
+  });
+
+  it("explains a microphone that sent nothing at all", async () => {
+    const s = setup();
+    await s.ready();
+    await s.controller.stop();
+    s.event("final", { text: "" }); s.event("closed");
+    expect(s.view().notice).toMatch(/sent no sound/);
   });
 
   it("gives finalization its own deadline after a healthy audio queue drains", async () => {
@@ -333,28 +455,6 @@ describe("dictation resource bounds", () => {
     await s.controller.start("codex");
     await s.controller.stop();
     expect(s.view().state).toBe("idle");
-  });
-
-  it("bounds queued audio while readiness is pending", async () => {
-    const s = setup();
-    await s.controller.start("codex");
-    for (let sent = 0; sent < VOICE_PREROLL_BYTES; sent += 32_000) s.deliver(pcm(32_000));
-    s.deliver();
-    expect(s.view().error).toMatch(/keep up/);
-    expect(s.capture.stop).toHaveBeenCalledTimes(1);
-    expect(s.transport.append).not.toHaveBeenCalled();
-  });
-
-  it("includes in-flight audio in its slow-consumer bound", async () => {
-    const s = setup();
-    const append = deferred<void>();
-    s.transport.append.mockReturnValueOnce(append.promise);
-    await s.ready();
-    s.deliver(pcm(VOICE_QUEUE_BYTES)); s.deliver();
-    expect(s.view().error).toMatch(/keep up/);
-    append.resolve();
-    await vi.advanceTimersByTimeAsync(0);
-    expect(s.transport.append).toHaveBeenCalledTimes(1);
   });
 
   it("drains capture's final frame before asking the provider to stop", async () => {
@@ -395,10 +495,66 @@ describe("dictation resource bounds", () => {
   it("times out missing terminal events and cleans once", async () => {
     const s = setup();
     await s.ready(); await s.controller.stop();
-    await vi.advanceTimersByTimeAsync(VOICE_RPC_TIMEOUT_MS);
+    await vi.advanceTimersByTimeAsync(VOICE_FINALIZE_TIMEOUT_MS);
     expect(s.view().error).toMatch(/finish in time/);
     expect(s.capture.stop).toHaveBeenCalledTimes(1);
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("commits final text when stop takes 15 seconds for batch/REST providers", async () => {
+    const s = setup();
+    const stopDeferred = deferred<void>();
+    s.transport.stop.mockReturnValueOnce(stopDeferred.promise);
+    await s.ready();
+    s.deliver();
+    const stopPromise = s.controller.stop();
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(s.view().state).toBe("stopping");
+    expect(s.view().error).toBeUndefined();
+    stopDeferred.resolve();
+    await stopPromise;
+    s.event("final", { text: "long batch transcript" });
+    s.event("closed");
+    expect(s.commit).toHaveBeenCalledWith("before long batch transcript after\n", 28);
+    expect(s.view().state).toBe("idle");
+  });
+
+  it("derives provider privacy label from loaded voice config without claiming local before load or in cloud mode", () => {
+    expect(voiceProviderLabel(undefined)).toBeUndefined();
+    const cloudLabel = voiceProviderLabel({
+      provider: "cloud",
+      cloudProvider: "deepgram",
+      cloudProviders: [{
+        id: "deepgram", name: "Deepgram", description: "", hasApiKey: true, streaming: true, models: [],
+      }],
+    });
+    expect(cloudLabel).toBe("Cloud dictation · Deepgram");
+    expect(cloudLabel).not.toContain("stays on this Mac");
+    expect(voiceProviderLabel({
+      provider: "local",
+      cloudProvider: "deepgram",
+      cloudProviders: [],
+    })).toBe("Local dictation · audio stays on this Mac");
+  });
+
+  it("exposes finalized and provisional draft segments around the caret", async () => {
+    const s = setup();
+    s.edit({ text: "Please fix the bug.", selectionStart: 10, selectionEnd: 15 });
+    s.transport.start.mockResolvedValueOnce({ ...contract, provider: "cloud" });
+    await s.controller.start("cloud");
+    s.event("started", { provider: "cloud" });
+    s.event("final", { provider: "cloud", text: "refactor" });
+    s.event("delta", { provider: "cloud", text: "all parsers" });
+    expect(s.view().segments).toEqual({
+      before: "Please fix",
+      lead: " ",
+      finalized: "refactor",
+      separator: " ",
+      provisional: "all parsers",
+      trail: " ",
+      after: "bug.",
+    });
+    expect(s.view().draftPreview).toBe("Please fix refactor all parsers bug.");
   });
 
   it("rejects an incompatible negotiated format", async () => {

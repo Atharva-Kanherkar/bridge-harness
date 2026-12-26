@@ -76,7 +76,7 @@ export function formatMetric(value: number, metric: BoardMetric | HeatMetric): s
 
 const count = (value: number) => value.toLocaleString("en-US");
 
-function Card({ label, value, note, tip }: { label: string; value: string; note?: string; tip?: string }) {
+export function Card({ label, value, note, tip }: { label: string; value: string; note?: string; tip?: string }) {
   const body = (
     <div className="rounded-card border border-border px-4 py-3">
       <dt className="text-meta text-muted-foreground">{label}</dt>
@@ -331,6 +331,7 @@ function Coverage({ board, nameOf }: { board: Board; nameOf: PersonLabel }) {
         <Card label="Signed in to Bridge" value={count(coverage.signed_in)} />
         <Card label="Reporting, last 14 days" value={count(coverage.reporting)} />
         <Card label="Never reported" value={count(coverage.never_reported)} />
+        {coverage.unmatched_events ? <Card label="Unmatched ingest events" value={count(coverage.unmatched_events)} /> : null}
       </dl>
       {quiet.length > 0 ? (
         <ul aria-label="Not reporting" className="flex flex-col gap-1 text-ui">

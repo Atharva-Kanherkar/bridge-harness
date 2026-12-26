@@ -756,6 +756,15 @@ pub struct CodexStreamState {
     pub serving_model: Option<String>,
 }
 
+/// A Codex JSON-RPC error answering a `turn/start` or `turn/steer` Bridge
+/// sent: what that send carried never reached the model.
+pub(crate) fn is_codex_input_rejection(event: &NormalizedEvent) -> bool {
+    event.kind == "error"
+        && event.data.get("method").is_none()
+        && event.data.get("error").is_some()
+        && event.data.get("id").and_then(Value::as_i64).is_some_and(|id| id >= crate::codex_adapter::TURN_START_REQUEST_ID_BASE)
+}
+
 /// Codex answers a refused `turn/start` with a bare JSON-RPC error response, no
 /// `method`, and then emits nothing for that turn. Dropping it left the chat on
 /// "thinking" forever, so surface it as the turn's failure.
@@ -1097,17 +1106,6 @@ fn normalize_codex_message_inner(message: &Value, state: &mut CodexStreamState) 
             event.status = Some("completed".into());
             vec![event]
         }
-        "thread/realtime/error" => {
-            let mut event = with_data("error", &params, params.clone());
-            event.title = Some("Realtime connection error".into());
-            event.text = params
-                .get("message")
-                .and_then(Value::as_str)
-                .map(str::to_owned)
-                .or_else(|| Some("Codex realtime encountered an error.".into()));
-            event.status = Some("failed".into());
-            vec![event]
-        }
         "item/started" | "item/completed" => {
             let item_type = params
                 .pointer("/item/type")
@@ -1231,16 +1229,6 @@ fn is_codex_internal_notification(method: &str) -> bool {
             | "model/safetyBuffering/updated"
             | "fuzzyFileSearch/sessionUpdated"
             | "fuzzyFileSearch/sessionCompleted"
-            | "thread/realtime/started"
-            | "thread/realtime/itemAdded"
-            | "thread/realtime/item/started"
-            | "thread/realtime/item/transcript/delta"
-            | "thread/realtime/item/completed"
-            | "thread/realtime/transcript/delta"
-            | "thread/realtime/transcript/done"
-            | "thread/realtime/outputAudio/delta"
-            | "thread/realtime/sdp"
-            | "thread/realtime/closed"
     )
 }
 
@@ -2748,6 +2736,12 @@ fn claude_result_data(message: &Value, subtype: &str) -> Value {
     data
 }
 
+/// Whether a Claude `result` frame reports an error.
+pub(crate) fn claude_result_failed(result: &Value) -> bool {
+    result.get("is_error").and_then(Value::as_bool) == Some(true)
+        || result.get("subtype").and_then(Value::as_str).is_some_and(|subtype| subtype.contains("error"))
+}
+
 fn normalize_claude_result(
     message: &Value,
     state: &mut ClaudeStreamState,
@@ -2814,12 +2808,7 @@ fn normalize_claude_result(
             events.push(event);
         }
     }
-    if message
-        .get("is_error")
-        .and_then(Value::as_bool)
-        .unwrap_or(false)
-        || subtype.contains("error")
-    {
+    if claude_result_failed(message) {
         let mut redacted = message.clone();
         if let Some(denials) = redacted
             .get_mut("permission_denials")
@@ -3834,17 +3823,6 @@ mod tests {
             .as_deref()
             .unwrap()
             .contains("gpt-5.6-terra"));
-
-        let realtime_error = normalize_codex_message(&json!({
-            "method":"thread/realtime/error",
-            "params":{"threadId":"thread-1","message":"voice transport disconnected"}
-        }));
-        assert_eq!(realtime_error[0].kind, "error");
-        assert_eq!(realtime_error[0].status.as_deref(), Some("failed"));
-        assert_eq!(
-            realtime_error[0].text.as_deref(),
-            Some("voice transport disconnected")
-        );
     }
 
     #[test]

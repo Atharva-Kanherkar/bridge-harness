@@ -135,6 +135,26 @@ fn links_to_published_pages_stay_links() {
 }
 
 #[test]
+fn code_and_html_blocks_keep_every_byte_but_bare_page_addresses() {
+    let code = "```js\nconst m = new Map([[\"a\", 1]]);\nlet x = a[[b]];\n<page url=\"bridge://p/p1\">P</page> <chat id=\"c\">t</chat>\n```";
+    let html = "```html\n<script>const rows = [[1, 2], [3, 4]];</script>\n<p>[x](bridge://p/zz)</p>\n```";
+    let shell = "    if [[ -f file ]]; then echo ok; fi";
+    let markdown = format!("Prose [[Wiki|alias]] and `[[inline]]`.\n\n{code}\n\n{html}\n\n{shell}\n\nAfter [[Plain]] bridge://p/abc.\n");
+    let (text, _) = scrub(&markdown, &|_| None);
+    assert!(text.starts_with("Prose alias and `[[inline]]`."), "{text}");
+    assert!(text.contains("new Map([[\"a\", 1]]);\nlet x = a[[b]];\n<page url=\"\">P</page> <chat id=\"c\">t</chat>"), "{text}");
+    assert!(text.contains("<script>const rows = [[1, 2], [3, 4]];</script>\n<p>[x]()</p>"), "{text}");
+    assert!(text.contains(shell), "{text}");
+    assert!(text.ends_with("After Plain .\n"), "{text}");
+}
+
+#[test]
+fn a_chat_embed_holding_code_is_still_reduced_to_its_text() {
+    let (text, _) = scrub("<chat session=\"s\">run\n```sh\nls\n```\n</chat>", &|_| None);
+    assert_eq!(text, "run\n```sh\nls\n```\n");
+}
+
+#[test]
 fn summary_and_title_are_plain_and_short() {
     assert_eq!(summary("# Title\n\n```js\ncode\n```\n\n> **Bold** [link](https://x.dev) and `code`\n"), "Bold link and code");
     assert_eq!(summary(&"word ".repeat(100)).chars().count(), MAX_SUMMARY_CHARS);
@@ -168,4 +188,158 @@ fn a_bundle_too_large_is_refused_in_plain_words() {
     assert!(fits(MAX_BUNDLE_BYTES).is_ok());
     let error = fits(MAX_BUNDLE_BYTES + 1).unwrap_err().to_string();
     assert!(error.contains("too large to publish (11 MB; the limit is 10 MB)"), "{error}");
+}
+
+// ---------------------------------------------------------------- HTML blocks (A9)
+
+#[test]
+fn html_block_ids_match_the_shared_vectors() {
+    let vectors: Value = serde_json::from_str(include_str!("../../../../../testing/fixtures/html-block-ids.json")).unwrap();
+    let cases = vectors["cases"].as_array().unwrap();
+    assert!(cases.len() >= 10);
+    for case in cases {
+        let expected: Vec<String> = serde_json::from_value(case["ids"].clone()).unwrap();
+        assert_eq!(html_block_ids(case["markdown"].as_str().unwrap()), expected, "{}", case["name"]);
+        if let Some(apps) = case.get("apps") {
+            let expected: Vec<String> = serde_json::from_value(apps.clone()).unwrap();
+            let found: Vec<String> = page_blocks(case["markdown"].as_str().unwrap()).into_iter().filter(|block| block.kind == BlockKind::App).map(|block| block.id).collect();
+            assert_eq!(found, expected, "{}", case["name"]);
+        }
+    }
+}
+
+#[test]
+fn an_app_fence_reads_only_an_exact_body() {
+    let md = "```app id=board\n{\"app\":\"triage\",\"snapshot\":true}\n```\n\n```app\n{\"app\":\"triage\"}\n```\n\n```app\n{\"app\":\"triage\",\"cwd\":\"/x\"}\n```\n\n```app\nnot json\n```\n\n```app\n{\"app\":\"Not Kebab\"}\n```\n";
+    let fences = app_fences(md);
+    assert_eq!(
+        fences,
+        vec![
+            AppFence { block_id: "board".into(), app_id: "triage".into(), snapshot: true },
+            AppFence { block_id: "app-2".into(), app_id: "triage".into(), snapshot: false },
+        ]
+    );
+}
+
+#[test]
+fn app_blocks_publish_through_the_given_projection_in_page_order() {
+    let (_dir, notes) = service();
+    let body = "Board\n\n```app id=board\n{\"app\":\"triage\"}\n```\n\n```app\n{\"app\":\"gone\"}\n```\n";
+    let page = notes.create(CreatePage { title: Some("Apps".into()), content: Some(body.into()), ..Default::default() }, PERSON).unwrap().id;
+    assert_eq!(bundle_json(&build(&notes, &page, &none).unwrap())["apps"], json!([]), "without a projection no app is published");
+    let publish = |fence: &AppFence| (fence.app_id == "triage").then(|| json!({"blockId": fence.block_id, "appId": fence.app_id}));
+    let bundle = bundle_json(&build_with_shared(&notes, &page, &none, None, Some(&publish)).unwrap());
+    assert_eq!(bundle["apps"], json!([{"blockId": "board", "appId": "triage"}]), "an app the author no longer has is left out");
+    assert!(bundle["features"].as_array().unwrap().contains(&json!("app")));
+    let again = build_with_shared(&notes, &page, &none, None, Some(&publish)).unwrap();
+    assert_eq!(again.sha256, build_with_shared(&notes, &page, &none, None, Some(&publish)).unwrap().sha256);
+}
+
+fn state(blocks: &[(&str, &[(&str, &str)])]) -> SharedState {
+    blocks.iter().map(|(block, rows)| (block.to_string(), rows.iter().map(|(key, value)| (key.to_string(), value.to_string())).collect())).collect()
+}
+
+#[test]
+fn the_shared_snapshot_keeps_the_page_blocks_only_and_is_left_out_when_empty() {
+    let (_dir, notes) = service();
+    let body = "Counter\n\n```html id=calc\n<button>+1</button>\n```\n\n```html\n<i></i>\n```\n";
+    let page = notes.create(CreatePage { title: Some("Tools".into()), content: Some(body.into()), ..Default::default() }, PERSON).unwrap().id;
+    let plain = build(&notes, &page, &none).unwrap();
+    assert!(bundle_json(&plain).get("sharedSnapshot").is_none());
+    let empty = build_with_shared(&notes, &page, &none, Some(&state(&[("calc", &[]), ("gone", &[("k", "v")])])), None).unwrap();
+    assert_eq!(empty.sha256, plain.sha256, "no shared state for the page's blocks leaves the bundle as it was");
+    let shared = state(&[("html-2", &[("b", "2"), ("a", "1")]), ("calc", &[("count", "3")]), ("removed", &[("k", "v")])]);
+    let first = build_with_shared(&notes, &page, &none, Some(&shared), None).unwrap();
+    let value = bundle_json(&first);
+    assert_eq!(value["sharedSnapshot"], json!({"calc": {"count": "3"}, "html-2": {"a": "1", "b": "2"}}));
+    assert!(String::from_utf8(first.bytes.clone()).unwrap().contains(r#""sharedSnapshot":{"calc":{"count":"3"},"html-2":{"a":"1","b":"2"}}"#), "sorted");
+    let again = build_with_shared(&notes, &page, &none, Some(&shared), None).unwrap();
+    assert_eq!(again.sha256, first.sha256, "the same state hashes the same");
+    let changed = build_with_shared(&notes, &page, &none, Some(&state(&[("calc", &[("count", "4")])])), None).unwrap();
+    assert_ne!(changed.sha256, first.sha256, "a new value is a new version");
+}
+
+#[test]
+fn a_shared_snapshot_over_two_mib_is_left_out() {
+    let (_dir, notes) = service();
+    let page = notes.create(CreatePage { title: Some("Big".into()), content: Some("```html id=log\n<i></i>\n```\n".into()), ..Default::default() }, PERSON).unwrap().id;
+    let chunk = "x".repeat(256 * 1024);
+    let rows: Vec<(String, String)> = (0..9).map(|index| (format!("k{index}"), chunk.clone())).collect();
+    let big: SharedState = [("log".to_owned(), rows.into_iter().collect())].into_iter().collect();
+    let bundle = build_with_shared(&notes, &page, &none, Some(&big), None).unwrap();
+    assert!(bundle_json(&bundle).get("sharedSnapshot").is_none());
+    let fits: SharedState = [("log".to_owned(), [("k".to_owned(), chunk)].into_iter().collect())].into_iter().collect();
+    assert!(bundle_json(&build_with_shared(&notes, &page, &none, Some(&fits), None).unwrap()).get("sharedSnapshot").is_some());
+}
+
+#[test]
+fn an_export_shows_the_page_as_a_publish_would_with_its_images() {
+    let (_dir, notes) = service();
+    let bytes = png(40, 30);
+    let part = notes.put_asset_part(None, &B64.encode(&bytes)).unwrap();
+    let image = notes.finish_asset(&part.upload_id, "image/png").unwrap();
+    let (db, view, _) = database(&notes);
+    let shared = notes.create(CreatePage { title: Some("Shared plan".into()), ..Default::default() }, PERSON).unwrap().id;
+    let private = notes.create(CreatePage { title: Some("Private plan".into()), ..Default::default() }, PERSON).unwrap().id;
+    let body = format!(
+        "Intro.\n\n![chart]({path})\n\n<page url=\"bridge://p/{shared}\">Shared plan</page>\n\n<page url=\"bridge://p/{private}\">Private plan</page>\n\n<database url=\"bridge://p/{db}\" view=\"{view}\">Roadmap</database>\n",
+        path = image.path
+    );
+    let page = notes.create(CreatePage { title: Some("Launch".into()), content: Some(body), ..Default::default() }, PERSON).unwrap().id;
+    let published = |id: &str| (id == shared).then(|| "art_0123456789abcdefABCDEFgh".to_owned());
+    let export = export(&notes, &page, &published).unwrap();
+    assert_eq!(export.title, "Launch");
+    assert!(export.markdown.contains("<page url=\"bridge://a/art_0123456789abcdefABCDEFgh\">Shared plan</page>"), "{}", export.markdown);
+    assert!(!export.markdown.contains(&private), "an unpublished page's id never leaves");
+    assert!(export.markdown.contains("Private plan"), "its words stay");
+    assert!(export.markdown.contains("| Stage |") || export.markdown.contains("| Title |"), "the database is a table: {}", export.markdown);
+    assert!(export.markdown.contains("Launch") && !export.markdown.contains("Moonshot") && !export.markdown.contains("secret-"), "the view's rows only");
+    assert!(!export.markdown.contains("<database"));
+    assert_eq!(export.images.len(), 1);
+    assert_eq!(export.images[0].mime, "image/png");
+    assert!(image.path.contains(&export.images[0].short_hash));
+    assert_eq!(B64.decode(&export.images[0].data).unwrap(), bytes);
+}
+
+#[test]
+fn no_private_page_id_leaves_through_a_table_or_a_title() {
+    let (_dir, notes) = service();
+    let private = notes.create(CreatePage { title: Some("Draft".into()), ..Default::default() }, PERSON).unwrap().id;
+    let link = format!("[draft](bridge://p/{private})");
+    let db = notes.create(CreatePage { title: Some(format!("Plans {link}")), kind: Some("database".into()), ..Default::default() }, PERSON).unwrap().id;
+    let added = notes
+        .update_schema(&db, &[SchemaOp::Add(NewProperty { name: "See".into(), kind: "text".into(), options: vec![], relation: None, date_format: None })], PERSON)
+        .unwrap();
+    let column = added.added[0].0.clone();
+    let row = notes.create(CreatePage { title: Some(format!("Row {link}")), parent_id: Some(db.clone()), ..Default::default() }, PERSON).unwrap().id;
+    notes.set_values(&row, &[(column, Some(json!(format!("Read {link} first"))))], PERSON).unwrap();
+    let page = notes
+        .create(CreatePage { title: Some(format!("Launch bridge://p/{private}")), content: Some(format!("<database url=\"bridge://p/{db}\">Plans {link}</database>\n")), ..Default::default() }, PERSON)
+        .unwrap()
+        .id;
+    let export = export(&notes, &page, &none).unwrap();
+    assert!(!export.markdown.contains(&private), "{}", export.markdown);
+    assert!(!export.title.contains(&private), "{}", export.title);
+    assert!(export.markdown.contains("Read draft first"), "the cell keeps its words: {}", export.markdown);
+    let bundle = build(&notes, &page, &none).unwrap();
+    assert!(!String::from_utf8(bundle.bytes).unwrap().contains(&private), "a publish carries none either");
+}
+
+#[test]
+fn an_export_too_large_says_export_not_publish() {
+    let (_dir, notes) = service();
+    let page = notes.create(CreatePage { title: Some("Huge".into()), content: Some("x".repeat(MAX_BUNDLE_BYTES + 10)), ..Default::default() }, PERSON).unwrap().id;
+    let error = export(&notes, &page, &none).unwrap_err().to_string();
+    assert!(error.contains("too large to export"), "{error}");
+}
+
+#[test]
+fn an_export_whose_images_are_too_large_is_refused() {
+    let (_dir, notes) = service();
+    let part = notes.put_asset_part(None, &B64.encode(png(40, 30))).unwrap();
+    let image = notes.finish_asset(&part.upload_id, "image/png").unwrap();
+    let page = notes.create(CreatePage { title: Some("Pictures".into()), content: Some(format!("![a]({})", image.path)), ..Default::default() }, PERSON).unwrap().id;
+    let error = export_within(&notes, &page, &none, 10).unwrap_err().to_string();
+    assert!(error.contains("images are too large to export"), "{error}");
+    assert_eq!(export_within(&notes, &page, &none, 1024).unwrap().images.len(), 1);
 }

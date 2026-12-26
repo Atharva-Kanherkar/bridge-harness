@@ -23,6 +23,11 @@ pub fn register_data_dir(path: impl Into<PathBuf>) {
     }
 }
 
+/// The data directory core registered at boot, if it did.
+pub(crate) fn registered_data_dir() -> Option<PathBuf> {
+    REGISTERED_DATA_DIR.read().ok().and_then(|guard| guard.clone())
+}
+
 /// Record the daemon's Unix socket path so read-only workers cannot connect to
 /// it even when `--socket` places the socket outside `<data_dir>`.
 pub fn register_daemon_socket(path: impl Into<PathBuf>) {
@@ -430,8 +435,7 @@ pub fn command(program: &Path, sandbox: Option<&ReadOnlySandbox>) -> Result<Comm
 }
 
 /// [`command`] for a process Bridge waits for itself, with its own deadline:
-/// the same boundary without the watchdog, which only notices an exit every
-/// two seconds.
+/// the same boundary without the watchdog.
 pub fn brief_command(program: &Path, sandbox: &ReadOnlySandbox) -> Result<Command, BridgeError> {
     crate::runtime::assert_not_holding_db_for_process("sandboxed command");
     sandboxed_command(program, sandbox, |program, arguments| {

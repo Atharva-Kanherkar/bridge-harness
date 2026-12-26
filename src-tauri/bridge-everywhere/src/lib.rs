@@ -18,6 +18,11 @@ use std::sync::{Mutex, PoisonError};
 pub trait Backend: Send + Sync + 'static {
     /// One protocol method and its params; the method's result as JSON.
     fn call(&self, method: &str, params: Value) -> Result<Value, String>;
+
+    /// Both Option keys were pressed: hand the window to a chat.
+    fn appshot(&self, _shot: Appshot) -> Result<(), String> {
+        Err("Appshots run in the Mac app.".into())
+    }
 }
 
 /// The protocol methods the native layer may ask for. Anything else is
@@ -35,6 +40,39 @@ pub const COMPLETE: &str = "everywhere/everywhere_complete";
 /// The edge handle's pause and resume. Not a protocol method: it reads the
 /// settings, changes the pause and saves them, and replies with the snapshot.
 pub const PAUSE: &str = "everywhere/pause";
+
+/// Both Option keys. Not a protocol method: the shell captures the window and
+/// gives it to the webview, which attaches it to a chat.
+pub const APPSHOT: &str = "everywhere/appshot";
+
+/// The most window text an appshot carries, in characters.
+pub const APPSHOT_TEXT_LIMIT: usize = 20_000;
+
+/// The front app's window as the native layer read it. `refused` says why
+/// nothing may be captured; the shell then only tells the person.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Appshot {
+    pub bundle_id: String,
+    pub app_name: String,
+    pub window_title: String,
+    #[serde(default)]
+    pub window_id: Option<u32>,
+    #[serde(default)]
+    pub text: Option<String>,
+    #[serde(default)]
+    pub refused: Option<String>,
+}
+
+fn appshot(backend: &dyn Backend, params: Value) -> Result<Value, String> {
+    let mut shot: Appshot = serde_json::from_value(params).map_err(|error| format!("An appshot could not be read: {error}"))?;
+    if let Some(text) = shot.text.as_mut() {
+        if let Some((cut, _)) = text.char_indices().nth(APPSHOT_TEXT_LIMIT) {
+            text.truncate(cut);
+        }
+    }
+    backend.appshot(shot).map(|()| Value::Null)
+}
 
 /// How long the edge handle pauses for.
 pub const PAUSE_MINUTES: i64 = 60;
@@ -72,6 +110,8 @@ pub fn answer(backend: &dyn Backend, raw: &[u8], now: DateTime<Utc>) -> Option<A
     let pausing = request.method == PAUSE;
     let result = if pausing {
         pause(backend, &request.params, now)
+    } else if request.method == APPSHOT {
+        appshot(backend, request.params)
     } else if METHODS.contains(&request.method.as_str()) {
         backend.call(&request.method, request.params)
     } else {
@@ -124,6 +164,10 @@ impl<B: Backend> Newest<B> {
 }
 
 impl<B: Backend> Backend for Newest<B> {
+    fn appshot(&self, shot: Appshot) -> Result<(), String> {
+        self.inner.appshot(shot)
+    }
+
     fn call(&self, method: &str, params: Value) -> Result<Value, String> {
         if method != COMPLETE {
             return self.inner.call(method, params);
@@ -178,6 +222,8 @@ pub struct NativeStatus {
     pub supported: bool,
     /// Accessibility is granted to Bridge.
     pub accessibility: bool,
+    /// Screen Recording is granted: an appshot carries a picture of the window.
+    pub screen_recording: bool,
     /// The key watcher is running in other apps.
     pub running: bool,
     /// The native layer's last try to help, since Bridge started.
@@ -200,7 +246,7 @@ pub struct LastTry {
     pub at_ms: i64,
 }
 
-pub const UNSUPPORTED: NativeStatus = NativeStatus { supported: false, accessibility: false, running: false, last_try: None };
+pub const UNSUPPORTED: NativeStatus = NativeStatus { supported: false, accessibility: false, screen_recording: false, running: false, last_try: None };
 
 /// The native layer writes its last try as JSON; anything else reads as none.
 pub fn parse_last_try(bytes: &[u8]) -> Option<LastTry> {
@@ -220,6 +266,8 @@ mod native {
         fn bridge_everywhere_accessibility() -> bool;
         fn bridge_everywhere_request_access() -> bool;
         fn bridge_everywhere_running() -> bool;
+        fn bridge_everywhere_screen_recording() -> bool;
+        fn bridge_everywhere_request_screen_recording() -> bool;
         fn bridge_everywhere_last_try(buffer: *mut u8, capacity: usize) -> usize;
         fn bridge_everywhere_open_practice() -> bool;
         fn bridge_everywhere_stop();
@@ -291,6 +339,7 @@ mod native {
         NativeStatus {
             supported: true,
             accessibility: unsafe { bridge_everywhere_accessibility() },
+            screen_recording: unsafe { bridge_everywhere_screen_recording() },
             running: unsafe { bridge_everywhere_running() },
             last_try: last_try(),
         }
@@ -306,6 +355,11 @@ mod native {
     pub fn request_access() -> NativeStatus {
         let accessibility = unsafe { bridge_everywhere_request_access() };
         NativeStatus { accessibility, ..status() }
+    }
+
+    pub fn request_screen_recording() -> NativeStatus {
+        let screen_recording = unsafe { bridge_everywhere_request_screen_recording() };
+        NativeStatus { screen_recording, ..status() }
     }
 
     /// # Safety
@@ -336,7 +390,7 @@ mod native {
 }
 
 #[cfg(target_os = "macos")]
-pub use native::{configure, install, open_practice, request_access, run_on_main_thread, status, stop};
+pub use native::{configure, install, open_practice, request_access, request_screen_recording, run_on_main_thread, status, stop};
 
 /// No native layer off macOS: Settings shows Everywhere as managed only.
 #[cfg(not(target_os = "macos"))]
@@ -349,6 +403,11 @@ pub fn request_access() -> NativeStatus {
     UNSUPPORTED
 }
 
+#[cfg(not(target_os = "macos"))]
+pub fn request_screen_recording() -> NativeStatus {
+    UNSUPPORTED
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -358,9 +417,15 @@ mod tests {
     struct Recorded {
         calls: Mutex<Vec<(String, Value)>>,
         settings: Mutex<Value>,
+        shots: Mutex<Vec<Appshot>>,
     }
 
     impl Backend for Recorded {
+        fn appshot(&self, shot: Appshot) -> Result<(), String> {
+            self.shots.lock().unwrap().push(shot);
+            Ok(())
+        }
+
         fn call(&self, method: &str, params: Value) -> Result<Value, String> {
             self.calls.lock().unwrap().push((method.to_owned(), params.clone()));
             match method {
@@ -393,6 +458,38 @@ mod tests {
             assert!(refused.reply.error.unwrap().contains("not something the native layer may ask for"));
         }
         assert_eq!(backend.calls.lock().unwrap().len(), 1, "only the allowed call reached the backend");
+    }
+
+    #[test]
+    fn an_appshot_reaches_the_shell_with_its_text_bounded() {
+        let backend = Newest::new(Recorded::default());
+        let long = "é".repeat(APPSHOT_TEXT_LIMIT + 50);
+        let raw = json!({ "id": 4, "method": APPSHOT, "params": { "bundleId": "com.apple.Safari", "appName": "Safari", "windowTitle": "PAY-19", "windowId": 812, "text": long } });
+        let answered = answer(&backend, raw.to_string().as_bytes(), noon()).unwrap();
+        assert_eq!(answered.reply, Reply { id: 4, ok: true, result: Some(Value::Null), error: None });
+        assert!(!answered.settings_changed);
+        let shots = backend.inner.shots.lock().unwrap();
+        assert_eq!(shots.len(), 1);
+        assert_eq!(shots[0].window_id, Some(812));
+        assert_eq!(shots[0].text.as_deref().map(|text| text.chars().count()), Some(APPSHOT_TEXT_LIMIT), "cut on a character, never mid-byte");
+        assert!(backend.inner.calls.lock().unwrap().is_empty(), "an appshot is no protocol call");
+    }
+
+    #[test]
+    fn an_appshot_with_unknown_fields_or_no_shell_is_refused() {
+        let backend = Recorded::default();
+        let extra = answer(&backend, br#"{"id":5,"method":"everywhere/appshot","params":{"bundleId":"a","appName":"A","windowTitle":"","sessionId":"s1"}}"#, noon()).unwrap();
+        assert!(!extra.reply.ok && extra.reply.error.unwrap().contains("could not be read"));
+        assert!(backend.shots.lock().unwrap().is_empty());
+
+        struct NoShell;
+        impl Backend for NoShell {
+            fn call(&self, _: &str, _: Value) -> Result<Value, String> {
+                Ok(Value::Null)
+            }
+        }
+        let refused = answer(&NoShell, br#"{"id":6,"method":"everywhere/appshot","params":{"bundleId":"a","appName":"A","windowTitle":"","refused":"Bridge never captures a private window."}}"#, noon()).unwrap();
+        assert_eq!(refused.reply.error.as_deref(), Some("Appshots run in the Mac app."));
     }
 
     #[test]
@@ -544,10 +641,11 @@ mod tests {
                 "everywhere/record_everywhere_activity" => serde_json::from_value::<RecordEverywhereActivityParams>(params).map(|_| ()),
                 "everywhere/record_everywhere_assist" => serde_json::from_value::<RecordEverywhereAssistParams>(params).map(|_| ()),
                 PAUSE => Ok(()),
+                APPSHOT => serde_json::from_value::<Appshot>(params).map(|_| ()),
                 other => panic!("{name}: {other} is not a native method"),
             };
             assert!(parsed.is_ok(), "{name}: {parsed:?}");
-            assert!(METHODS.contains(&request["method"].as_str().unwrap()) || request["method"] == PAUSE);
+            assert!(METHODS.contains(&request["method"].as_str().unwrap()) || [PAUSE, APPSHOT].contains(&request["method"].as_str().unwrap()));
         }
         let complete: EverywhereCompleteResult = serde_json::from_value(fixture["replies"]["complete"].clone()).unwrap();
         assert_eq!(serde_json::to_value(&complete).unwrap(), fixture["replies"]["complete"], "the reply Swift decodes is what core sends");
@@ -559,17 +657,17 @@ mod tests {
     fn off_macos_there_is_no_native_layer() {
         let status = status();
         assert_eq!(status.supported, cfg!(target_os = "macos"));
-        assert_eq!(serde_json::to_value(UNSUPPORTED).unwrap(), json!({ "supported": false, "accessibility": false, "running": false, "lastTry": null }));
+        assert_eq!(serde_json::to_value(UNSUPPORTED).unwrap(), json!({ "supported": false, "accessibility": false, "screenRecording": false, "running": false, "lastTry": null }));
     }
 
     #[test]
     fn the_last_try_reaches_settings_with_no_text_in_it() {
         let tried = parse_last_try(br#"{"app":"Mail","outcome":"no_caret","atMs":1796472000000}"#).unwrap();
         assert_eq!(tried, LastTry { app: "Mail".into(), outcome: "no_caret".into(), detail: None, at_ms: 1_796_472_000_000 });
-        let status = NativeStatus { supported: true, accessibility: true, running: true, last_try: Some(tried) };
+        let status = NativeStatus { supported: true, accessibility: true, screen_recording: true, running: true, last_try: Some(tried) };
         assert_eq!(
             serde_json::to_value(&status).unwrap(),
-            json!({ "supported": true, "accessibility": true, "running": true, "lastTry": { "app": "Mail", "outcome": "no_caret", "detail": null, "atMs": 1_796_472_000_000_i64 } })
+            json!({ "supported": true, "accessibility": true, "screenRecording": true, "running": true, "lastTry": { "app": "Mail", "outcome": "no_caret", "detail": null, "atMs": 1_796_472_000_000_i64 } })
         );
         let failed = parse_last_try(br#"{"app":"Slack","outcome":"error","detail":"rate_limit","atMs":1}"#).unwrap();
         assert_eq!(failed.detail.as_deref(), Some("rate_limit"));

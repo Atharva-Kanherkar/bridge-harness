@@ -57,7 +57,7 @@ describe("console shell", () => {
     const host = await render(<Console api={apiFor(cloud)} email="ada@acme.test" onSignOut={() => {}} />);
     expect(window.location.pathname).toBe("/org_1/me");
     expect(host.querySelector("h1")?.textContent).toBe("My usage");
-    expect(navLabels(host)).toEqual(["Sessions", "My usage"]);
+    expect(navLabels(host)).toEqual(["Sessions", "Playbooks", "My usage"]);
   });
 
   it("sends a team admin from an admin screen to Overview", async () => {
@@ -67,7 +67,7 @@ describe("console shell", () => {
     );
     const host = await render(<Console api={apiFor(cloud)} email="ada@acme.test" onSignOut={() => {}} />);
     expect(window.location.pathname).toBe("/org_1/overview");
-    expect(navLabels(host)).toEqual(["Overview", "People", "Sessions", "Team usage", "Repositories", "Budgets", "Insights", "My usage"]);
+    expect(navLabels(host)).toEqual(["Overview", "People", "Sessions", "Team usage", "Repositories", "Outcomes", "Budgets", "Insights", "Playbooks", "My usage"]);
     expect(cloud.count("GET /v1/organizations/org_1/policy")).toBe(0);
   });
 
@@ -151,13 +151,13 @@ describe("console shell", () => {
     window.history.replaceState(null, "", "/org_1/overview");
     let host = await render(<Console api={apiFor(member("org_totals"))} email="ada@acme.test" onSignOut={() => {}} />);
     expect(window.location.pathname).toBe("/org_1/overview");
-    expect(navLabels(host)).toEqual(["Overview", "Sessions", "My usage"]);
+    expect(navLabels(host)).toEqual(["Overview", "Sessions", "Playbooks", "My usage"]);
     await cleanup();
 
     window.history.replaceState(null, "", "/org_1/overview");
     host = await render(<Console api={apiFor(member("own"))} email="ada@acme.test" onSignOut={() => {}} />);
     expect(window.location.pathname).toBe("/org_1/me");
-    expect(navLabels(host)).toEqual(["Sessions", "My usage"]);
+    expect(navLabels(host)).toEqual(["Sessions", "Playbooks", "My usage"]);
   });
 
   it("creates an organization with the trimmed name and opens it", async () => {
@@ -234,16 +234,21 @@ describe("console shell", () => {
       "Sessions",
       "Team usage",
       "Repositories",
+      "Outcomes",
       "Budgets",
       "Insights",
+      "Playbooks",
       "My usage",
       "Teams",
       "Members",
       "Seats",
+      "Ingest keys",
       "Plan decisions",
       "Sign-in and directory",
+      "Artifacts",
       "Policy",
       "Rules",
+      "Skills",
       "Audit log",
       "Settings",
     ]);

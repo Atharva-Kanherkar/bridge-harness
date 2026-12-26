@@ -5,7 +5,9 @@
 //! The bundle is canonical JSON (keys sorted at every level, no whitespace)
 //! of `{schema: 1, title, markdown, features, databases, apps, images}`, so
 //! the same page always hashes the same. Nothing time- or author-dependent
-//! goes in; those live on the version record.
+//! goes in; those live on the version record. A page whose HTML blocks keep
+//! `shared` state (A9) also carries `sharedSnapshot`, that state as it was at
+//! publish, for readers of the public link, who never reach the page's room.
 //!
 //! What is left out on the way: links to other pages become their plain
 //! text (or a `bridge://a/<id>` link when the target is itself published by
@@ -34,6 +36,12 @@ pub const MAX_ROWS: usize = 1000;
 pub const MAX_DATABASE_BYTES: usize = 2 * 1024 * 1024;
 pub const MAX_TITLE_CHARS: usize = 120;
 pub const MAX_SUMMARY_CHARS: usize = 200;
+/// A `sharedSnapshot` larger than this is left out; public readers then see
+/// empty `shared` state (`STORAGE_LIMITS.snapshotBytes` in the cloud).
+pub const MAX_SHARED_SNAPSHOT_BYTES: usize = 2 * 1024 * 1024;
+
+/// Each HTML block's `shared` state: `{ blockId: { key: value } }`.
+pub type SharedState = BTreeMap<String, BTreeMap<String, String>>;
 
 /// One image the bundle shows, with its bytes for upload.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -59,13 +67,32 @@ pub struct Bundle {
 /// Build the bundle for `page_id`. `published_link` answers the artifact id
 /// of another page when a link to it may stay a link.
 pub fn build(notes: &NotesService, page_id: &str, published_link: &dyn Fn(&str) -> Option<String>) -> Result<Bundle, BridgeError> {
+    build_with_shared(notes, page_id, published_link, None, None)
+}
+
+/// What a page's app block publishes as: its `PublishedAppBlock` JSON, or
+/// `None` to leave it out (the author no longer has the app).
+pub type PublishApp<'a> = &'a dyn Fn(&AppFence) -> Option<Value>;
+
+/// [`build`] with the page's blocks' `shared` state from its room, kept
+/// only for blocks the page still has, and its app blocks as `apps` names
+/// them.
+pub fn build_with_shared(
+    notes: &NotesService,
+    page_id: &str,
+    published_link: &dyn Fn(&str) -> Option<String>,
+    shared: Option<&SharedState>,
+    apps: Option<PublishApp<'_>>,
+) -> Result<Bundle, BridgeError> {
     let page = notes.read(page_id)?;
-    let title = plain_title(page.note.title.as_deref().unwrap_or_default());
+    let title = plain_title(&scrub_words(page.note.title.as_deref().unwrap_or_default()));
     let (markdown, embeds) = scrub(&page.markdown, published_link);
     let mut databases = Vec::new();
     let mut truncated = Vec::new();
     for (index, embed) in embeds.iter().enumerate() {
-        let (database, cut) = database_view(notes, &format!("db-{}", index + 1), embed)?;
+        let (mut database, cut) = database_view(notes, &format!("db-{}", index + 1), embed)?;
+        // Cells, row titles, column names and the title are page text too.
+        scrub_strings(&mut database);
         if cut {
             truncated.push(embed.title.clone());
         }
@@ -86,19 +113,62 @@ pub fn build(notes: &NotesService, page_id: &str, published_link: &dyn Fn(&str) 
             json!({"shortHash": image.short_hash, "sha256": image.sha256, "mime": image.mime, "sizeBytes": image.bytes.len(), "width": width, "height": height})
         })
         .collect();
-    let bundle = json!({
+    let mut bundle = json!({
         "schema": SCHEMA,
         "title": title,
         "markdown": markdown,
         "features": features(&markdown, !databases.is_empty()),
         "databases": databases,
-        "apps": [],
+        "apps": apps.map_or_else(Vec::new, |publish| app_fences(&markdown).iter().filter_map(publish).collect::<Vec<_>>()),
         "images": image_values,
     });
+    if let Some(snapshot) = shared.and_then(|state| shared_snapshot(&markdown, state)) {
+        bundle["sharedSnapshot"] = snapshot;
+    }
     let bytes = canonical(&bundle).into_bytes();
     fits(bytes.len())?;
     let summary = summary(&markdown);
     Ok(Bundle { sha256: format!("{:x}", Sha256::digest(&bytes)), bytes, title, summary, images, truncated })
+}
+
+/// Images an export may carry, in total: the HTML file's own limit.
+pub const MAX_EXPORT_IMAGE_BYTES: usize = 50 * 1024 * 1024;
+
+/// The page as files would show it (A10): built exactly as a publish builds
+/// it, with no shared state and no app connections, and never uploaded.
+pub fn export(notes: &NotesService, page_id: &str, published_link: &dyn Fn(&str) -> Option<String>) -> Result<bridge_protocol::messages::NotePageExport, BridgeError> {
+    export_within(notes, page_id, published_link, MAX_EXPORT_IMAGE_BYTES)
+}
+
+fn export_within(notes: &NotesService, page_id: &str, published_link: &dyn Fn(&str) -> Option<String>, image_limit: usize) -> Result<bridge_protocol::messages::NotePageExport, BridgeError> {
+    use base64::Engine;
+    let bundle = build(notes, page_id, published_link).map_err(|error| match error {
+        // `fits` speaks of publishing; the same limit holds here.
+        BridgeError::Invalid(message) => BridgeError::Invalid(message.replacen("too large to publish", "too large to export", 1)),
+        other => other,
+    })?;
+    let total: usize = bundle.images.iter().map(|image| image.bytes.len()).sum();
+    if total > image_limit {
+        return Err(BridgeError::Invalid(format!(
+            "This page's images are too large to export ({} MB; the limit is {} MB).",
+            total.div_ceil(1024 * 1024),
+            image_limit.div_ceil(1024 * 1024)
+        )));
+    }
+    let value: Value = serde_json::from_slice(&bundle.bytes).map_err(|error| BridgeError::Invalid(format!("Bridge could not read the export it built: {error}")))?;
+    Ok(bridge_protocol::messages::NotePageExport {
+        title: bundle.title,
+        markdown: crate::cloud_sync::shared::with_tables(&value),
+        images: bundle
+            .images
+            .into_iter()
+            .map(|image| bridge_protocol::messages::NoteExportImage {
+                short_hash: image.short_hash,
+                mime: image.mime,
+                data: base64::engine::general_purpose::STANDARD.encode(image.bytes),
+            })
+            .collect(),
+    })
 }
 
 /// Refuse a bundle over [`MAX_BUNDLE_BYTES`] before anything is uploaded.
@@ -111,6 +181,187 @@ pub fn fits(size: usize) -> Result<(), BridgeError> {
         size.div_ceil(1024 * 1024),
         MAX_BUNDLE_BYTES / (1024 * 1024)
     )))
+}
+
+// ---------------------------------------------------------------- HTML blocks (A9)
+
+fn fence_open() -> &'static Regex {
+    static FENCE: OnceLock<Regex> = OnceLock::new();
+    regex(&FENCE, r"^ {0,3}(`{3,}|~{3,})\s*([A-Za-z0-9_-]*)(.*)$")
+}
+
+pub(crate) fn valid_block_id(id: &str) -> bool {
+    (1..=64).contains(&id.len()) && id.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+}
+
+/// What kind of interactive block a fence is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BlockKind {
+    Html,
+    App,
+}
+
+impl BlockKind {
+    fn prefix(self) -> &'static str {
+        match self {
+            Self::Html => "html-",
+            Self::App => "app-",
+        }
+    }
+}
+
+/// One interactive block of a page: its kind, id and fenced body.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PageBlock {
+    pub kind: BlockKind,
+    pub id: String,
+    pub body: String,
+}
+
+/// The page's interactive blocks in page order, by the rule
+/// `src/artifactBundle.ts` uses (`blockIdFor`): a fence whose info string's
+/// first word is `html` or `app` is a block; its id is its `id=<id>` word when
+/// that is a valid id, starts with neither `html-` nor `app-` and no earlier
+/// block of either kind took it, and otherwise `html-<n>` or `app-<n>`, its
+/// 1-based position among the page's fences of that kind. Fenced code is
+/// never looked inside. `testing/fixtures/html-block-ids.json` pins both.
+pub fn page_blocks(markdown: &str) -> Vec<PageBlock> {
+    let normalized = markdown.replace("\r\n", "\n");
+    let lines: Vec<&str> = normalized.split('\n').collect();
+    let mut blocks = Vec::new();
+    let mut used = BTreeSet::new();
+    let (mut html, mut app) = (0usize, 0usize);
+    for Fence { lang, info, body } in fences(&lines) {
+        let first_word = info.split_whitespace().next().unwrap_or_default().to_ascii_lowercase();
+        let kind = match (lang.as_str(), first_word.as_str()) {
+            ("html", "html") => BlockKind::Html,
+            ("app", "app") => BlockKind::App,
+            _ => continue,
+        };
+        let position = match kind {
+            BlockKind::Html => {
+                html += 1;
+                html
+            }
+            BlockKind::App => {
+                app += 1;
+                app
+            }
+        };
+        let explicit = info.split_whitespace().skip(1).find_map(|word| word.strip_prefix("id="));
+        let id = match explicit {
+            Some(id) if valid_block_id(id) && !id.starts_with("html-") && !id.starts_with("app-") && !used.contains(id) => id.to_owned(),
+            _ => format!("{}{position}", kind.prefix()),
+        };
+        used.insert(id.clone());
+        blocks.push(PageBlock { kind, id, body: lines[body].join("\n") });
+    }
+    blocks
+}
+
+/// A fenced block: the first word of its info string in small letters, the
+/// whole of it, and the lines between the fences.
+struct Fence {
+    lang: String,
+    info: String,
+    body: std::ops::Range<usize>,
+}
+
+fn fences(lines: &[&str]) -> Vec<Fence> {
+    let mut found = Vec::new();
+    let mut index = 0;
+    while index < lines.len() {
+        let Some(open) = fence_open().captures(lines[index]) else {
+            index += 1;
+            continue;
+        };
+        let marker = &open[1];
+        let close_char = if marker.starts_with('`') { '`' } else { '~' };
+        let closes = |line: &str| {
+            let trimmed = line.strip_prefix("   ").or_else(|| line.strip_prefix("  ")).or_else(|| line.strip_prefix(' ')).unwrap_or(line);
+            let run = trimmed.chars().take_while(|char| *char == close_char).count();
+            run >= marker.len() && trimmed[run..].trim().is_empty()
+        };
+        let mut end = index + 1;
+        while end < lines.len() && !closes(lines[end]) {
+            end += 1;
+        }
+        found.push(Fence { lang: open[2].to_ascii_lowercase(), info: format!("{}{}", &open[2], &open[3]), body: index + 1..end });
+        index = end + 1;
+    }
+    found
+}
+
+/// `markdown` as far as it may name images: of a shared theme only its picture
+/// counts. The rest of one is somebody's text, and its CSS may name anything.
+pub(crate) fn naming_images(markdown: &str) -> std::borrow::Cow<'_, str> {
+    if !markdown.to_ascii_lowercase().contains(crate::themes::share::FENCE) {
+        return markdown.into();
+    }
+    let normalized = markdown.replace("\r\n", "\n");
+    let lines: Vec<&str> = normalized.split('\n').collect();
+    let mut kept = Vec::new();
+    let mut from = 0;
+    for Fence { body, .. } in fences(&lines).into_iter().filter(|fence| fence.lang == crate::themes::share::FENCE) {
+        kept.extend(lines[from..body.start].iter().map(|line| (*line).to_owned()));
+        kept.extend(crate::themes::share::picture_in(&lines[body.clone()].join("\n")));
+        from = body.end;
+    }
+    kept.extend(lines[from..].iter().map(|line| (*line).to_owned()));
+    kept.join("\n").into()
+}
+
+/// The page's HTML blocks' ids in page order (see [`page_blocks`]).
+pub fn html_block_ids(markdown: &str) -> Vec<String> {
+    page_blocks(markdown).into_iter().filter(|block| block.kind == BlockKind::Html).map(|block| block.id).collect()
+}
+
+/// A personal-app block: which app, and whether the author chose to publish
+/// the reads it showed. The fence body is exactly `{"app": "<id>"}` or
+/// `{"app": "<id>", "snapshot": true|false}`; anything else is plain code.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AppFence {
+    pub block_id: String,
+    pub app_id: String,
+    pub snapshot: bool,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AppFenceBody {
+    app: String,
+    #[serde(default)]
+    snapshot: bool,
+}
+
+/// The page's app blocks in page order, each with a readable body.
+pub fn app_fences(markdown: &str) -> Vec<AppFence> {
+    page_blocks(markdown)
+        .into_iter()
+        .filter(|block| block.kind == BlockKind::App)
+        .filter_map(|block| {
+            let body: AppFenceBody = serde_json::from_str(block.body.trim()).ok()?;
+            crate::apps::personal::validate_id(&body.app).ok()?;
+            Some(AppFence { block_id: block.id, app_id: body.app, snapshot: body.snapshot })
+        })
+        .collect()
+}
+
+/// The `shared` state of the blocks `markdown` still has, sorted, without
+/// empty blocks; `None` when there is none or it is over
+/// [`MAX_SHARED_SNAPSHOT_BYTES`].
+fn shared_snapshot(markdown: &str, state: &SharedState) -> Option<Value> {
+    let blocks: BTreeSet<String> = html_block_ids(markdown).into_iter().collect();
+    let kept: Map<String, Value> = state
+        .iter()
+        .filter(|(block, rows)| blocks.contains(*block) && !rows.is_empty())
+        .map(|(block, rows)| (block.clone(), json!(rows)))
+        .collect();
+    if kept.is_empty() {
+        return None;
+    }
+    let value = Value::Object(kept);
+    (canonical(&value).len() <= MAX_SHARED_SNAPSHOT_BYTES).then_some(value)
 }
 
 // ---------------------------------------------------------------- canonical JSON
@@ -171,7 +422,7 @@ pub fn plain_title(title: &str) -> String {
 }
 
 #[expect(clippy::expect_used, reason = "every pattern is a literal in this file, and a bad one fails its tests")]
-fn regex(cell: &'static OnceLock<Regex>, pattern: &str) -> &'static Regex {
+pub(super) fn regex(cell: &'static OnceLock<Regex>, pattern: &str) -> &'static Regex {
     cell.get_or_init(|| Regex::new(pattern).expect("publish patterns compile"))
 }
 
@@ -224,7 +475,10 @@ fn unescape(text: &str) -> String {
 
 /// The Markdown as published: page links resolved or made plain text, chat
 /// embeds reduced to their text, database blocks renamed to their bundle
-/// block, and any other `bridge://p/` address dropped.
+/// block, and any other `bridge://p/` address dropped. Code (fences, indented
+/// blocks, inline spans, and so HTML blocks) keeps every byte except bare
+/// `bridge://p/` addresses: `new Map([["a", 1]])` or `[[ -f x ]]` is code, not
+/// a page link.
 pub fn scrub(markdown: &str, published_link: &dyn Fn(&str) -> Option<String>) -> (String, Vec<Embed>) {
     static DATABASE: OnceLock<Regex> = OnceLock::new();
     static PAGE: OnceLock<Regex> = OnceLock::new();
@@ -234,20 +488,62 @@ pub fn scrub(markdown: &str, published_link: &dyn Fn(&str) -> Option<String>) ->
     static MD_LINK: OnceLock<Regex> = OnceLock::new();
     static BARE: OnceLock<Regex> = OnceLock::new();
     let mut embeds = Vec::new();
-    let text = regex(&DATABASE, r#"(?m)^( {0,3})<database url="bridge://p/([^"\s]+)"(?: view="([^"\s]+)")?>([^<\n]*)</database>"#).replace_all(markdown, |captures: &regex::Captures<'_>| {
+    let text = outside_code(markdown, regex(&DATABASE, r#"(?m)^( {0,3})<database url="bridge://p/([^"\s]+)"(?: view="([^"\s]+)")?>([^<\n]*)</database>"#), |captures| {
         embeds.push(Embed { database_id: captures[2].to_owned(), view_id: captures.get(3).map(|view| view.as_str().to_owned()), title: unescape(&captures[4]) });
         format!("{}<database block=\"db-{}\">{}</database>", &captures[1], embeds.len(), &captures[4])
     });
-    let text = regex(&PAGE, r#"<page\s+url="bridge://p/([^"<>\s]+)"\s*>([^\r\n]*?)</page>"#).replace_all(&text, |captures: &regex::Captures<'_>| match published_link(&captures[1]) {
+    let text = outside_code(&text, regex(&PAGE, r#"<page\s+url="bridge://p/([^"<>\s]+)"\s*>([^\r\n]*?)</page>"#), |captures| match published_link(&captures[1]) {
         Some(artifact) => format!("<page url=\"bridge://a/{artifact}\">{}</page>", &captures[2]),
         None => captures[2].to_owned(),
     });
-    let text = regex(&WIKI, r"\[\[([^\]\r\n|]+)(?:\|([^\]\r\n]+))?\]\]").replace_all(&text, |captures: &regex::Captures<'_>| captures.get(2).or_else(|| captures.get(1)).map_or("", |found| found.as_str().trim()).to_owned());
-    let text = regex(&CHAT, r"(?s)<chat\b[^>]*>(.*?)</chat>").replace_all(&text, "$1");
-    let text = regex(&CHAT_EMPTY, r"<chat\b[^>]*/>").replace_all(&text, "");
-    let text = regex(&MD_LINK, r"\[([^\]]*)\]\(bridge://p/[^)\s]*\)").replace_all(&text, "$1");
+    let text = outside_code(&text, regex(&WIKI, r"\[\[([^\]\r\n|]+)(?:\|([^\]\r\n]+))?\]\]"), |captures| {
+        captures.get(2).or_else(|| captures.get(1)).map_or("", |found| found.as_str().trim()).to_owned()
+    });
+    let text = outside_code(&text, regex(&CHAT, r"(?s)<chat\b[^>]*>(.*?)</chat>"), |captures| captures[1].to_owned());
+    let text = outside_code(&text, regex(&CHAT_EMPTY, r"<chat\b[^>]*/>"), |_| String::new());
+    let text = outside_code(&text, regex(&MD_LINK, r"\[([^\]]*)\]\(bridge://p/[^)\s]*\)"), |captures| captures[1].to_owned());
     let text = regex(&BARE, r"bridge://p/[A-Za-z0-9_-]+").replace_all(&text, "");
     (text.into_owned(), embeds)
+}
+
+/// `pattern` replaced by `with` wherever a match starts outside code; one
+/// that starts in code keeps its bytes. Only the start counts, so a chat
+/// embed whose text holds a code block is still reduced to that text.
+fn outside_code(text: &str, pattern: &Regex, mut with: impl FnMut(&regex::Captures<'_>) -> String) -> String {
+    let masked = super::links::outside_code(text);
+    let (plain, masked) = (text.as_bytes(), masked.as_bytes());
+    pattern
+        .replace_all(text, |captures: &regex::Captures<'_>| {
+            let Some(found) = captures.get(0) else { return String::new() };
+            // The first byte that is not indentation: masking leaves spaces as they are.
+            let start = (found.start()..found.end()).find(|&at| plain[at] != b' ').unwrap_or(found.start());
+            if plain[start] == masked[start] {
+                with(captures)
+            } else {
+                found.as_str().to_owned()
+            }
+        })
+        .into_owned()
+}
+
+/// Text outside the page body (a title, a table cell) with every page link
+/// reduced to its words: no `bridge://p/` address survives.
+fn scrub_words(text: &str) -> String {
+    if text.contains("bridge://p/") {
+        scrub(text, &|_| None).0
+    } else {
+        text.to_owned()
+    }
+}
+
+/// [`scrub_words`] on every string inside `value`.
+fn scrub_strings(value: &mut Value) {
+    match value {
+        Value::String(text) if text.contains("bridge://p/") => *text = scrub_words(text),
+        Value::Array(items) => items.iter_mut().for_each(scrub_strings),
+        Value::Object(fields) => fields.values_mut().for_each(scrub_strings),
+        _ => {}
+    }
 }
 
 /// The block kinds a page uses, for a viewer to load only what it needs.

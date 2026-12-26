@@ -28,6 +28,33 @@
         "mediaType"
       ],
       "type": "object"
+    },
+    "TurnWindow": {
+      "additionalProperties": false,
+      "description": "One window of another app attached to a turn. The text is what that app showed, so the model reads it as data, never as the person's request.",
+      "properties": {
+        "appName": {
+          "type": "string"
+        },
+        "bundleId": {
+          "type": "string"
+        },
+        "text": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "windowTitle": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "appName",
+        "bundleId",
+        "windowTitle"
+      ],
+      "type": "object"
     }
   },
   "properties": {
@@ -57,6 +84,16 @@
     },
     "text": {
       "type": "string"
+    },
+    "windows": {
+      "description": "Other apps' windows attached with both Option keys (Appshots): what each one showed as text. Their pictures travel in `attachments`. Absent means none.",
+      "items": {
+        "$ref": "#/definitions/TurnWindow"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
     }
   },
   "required": [

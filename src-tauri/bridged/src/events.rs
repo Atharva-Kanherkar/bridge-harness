@@ -5,9 +5,8 @@
 //! waited on indefinitely (`blocking_recv` has no timeout and no external
 //! wake), so a per-connection forwarder parked on a quiet bus could never be
 //! joined — and with it, the connection's slot could never be released. The
-//! hub is the daemon's single indefinitely-parked reader; connections drain
-//! plain `mpsc` queues with a timeout and exit promptly when their socket
-//! closes.
+//! hub is the daemon's single reader of the bus; connections block on plain
+//! `mpsc` queues, which [`EventHub::unregister`] ends when their socket closes.
 //!
 //! Lag is per connection and never silent. A connection whose queue is full
 //! stops receiving events; the moment its queue has room again it receives a
@@ -19,8 +18,9 @@
 use bridge_core::events::{CoreEvent, EventReceiver, ReceiveError};
 use bridge_core::BridgeCore;
 use bridge_protocol::{NotificationName, Params, RpcNotification};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, TrySendError};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 /// Bounded per-connection queue. Generous — a queue this deep only fills when
 /// a client stops reading its socket for a while.
@@ -55,6 +55,7 @@ impl std::ops::Deref for Delivery {
 }
 
 struct Sink {
+    id: u64,
     sender: SyncSender<Arc<Delivery>>,
     /// Events were dropped for this connection; owe it a lag marker and the
     /// refetch hints as soon as the queue has room.
@@ -65,13 +66,14 @@ struct Sink {
 #[derive(Clone)]
 pub struct EventHub {
     sinks: Arc<Mutex<Vec<Sink>>>,
+    next_id: Arc<AtomicU64>,
 }
 
 impl EventHub {
     /// Subscribe to the core bus and start the distributor thread. Runs for
     /// the daemon's lifetime.
     pub fn start(core: &Arc<BridgeCore>) -> EventHub {
-        let hub = EventHub { sinks: Arc::new(Mutex::new(Vec::new())) };
+        let hub = EventHub { sinks: Arc::new(Mutex::new(Vec::new())), next_id: Arc::default() };
         let receiver = core.events.subscribe();
         let sinks = hub.sinks.clone();
         std::thread::Builder::new()
@@ -83,10 +85,17 @@ impl EventHub {
 
     /// Register a connection. The connection owns the receiving end; dropping
     /// it unregisters the sink on the hub's next delivery attempt.
-    pub fn register(&self) -> Receiver<Arc<Delivery>> {
+    pub fn register(&self) -> (u64, Receiver<Arc<Delivery>>) {
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let (sender, receiver) = std::sync::mpsc::sync_channel(SINK_CAPACITY);
-        self.sinks.lock().unwrap().push(Sink { sender, lagged: false, missed: 0 });
-        receiver
+        self.sinks.lock().unwrap().push(Sink { id, sender, lagged: false, missed: 0 });
+        (id, receiver)
+    }
+
+    /// Remove a connection now. Its receiver yields what is queued, then
+    /// reports the disconnect, so a forwarder blocked on it ends.
+    pub fn unregister(&self, id: u64) {
+        self.sinks.lock().unwrap_or_else(PoisonError::into_inner).retain(|sink| sink.id != id);
     }
 }
 
@@ -191,7 +200,7 @@ mod tests {
     fn hub_over(bus: &EventBus) -> EventHub {
         // EventHub::start needs a BridgeCore; the distributor itself only
         // needs a receiver and the sink list, so tests wire it directly.
-        let hub = EventHub { sinks: Arc::new(Mutex::new(Vec::new())) };
+        let hub = EventHub { sinks: Arc::new(Mutex::new(Vec::new())), next_id: Arc::default() };
         let receiver = bus.subscribe();
         let sinks = hub.sinks.clone();
         std::thread::spawn(move || distribute(receiver, sinks));
@@ -202,8 +211,8 @@ mod tests {
     fn events_fan_out_to_every_registered_connection() {
         let bus = EventBus::new();
         let hub = hub_over(&bus);
-        let first = hub.register();
-        let second = hub.register();
+        let (_, first) = hub.register();
+        let (_, second) = hub.register();
         bus.publish(CoreEvent::StateChanged);
         for receiver in [&first, &second] {
             let frame = receiver.recv_timeout(Duration::from_secs(10)).unwrap();
@@ -215,8 +224,8 @@ mod tests {
     fn connections_share_one_payload_encoded_once() {
         let bus = EventBus::new();
         let hub = hub_over(&bus);
-        let first = hub.register();
-        let second = hub.register();
+        let (_, first) = hub.register();
+        let (_, second) = hub.register();
         bus.publish(CoreEvent::SessionOutput { session_id: "s".into(), terminal_id: "t1".into(), data: "hello".into() });
         let one = first.recv_timeout(Duration::from_secs(10)).unwrap();
         let two = second.recv_timeout(Duration::from_secs(10)).unwrap();
@@ -232,7 +241,7 @@ mod tests {
     fn a_lagged_connection_gets_the_marker_and_hints_when_it_drains() {
         let bus = EventBus::new();
         let hub = hub_over(&bus);
-        let receiver = hub.register();
+        let (_, receiver) = hub.register();
         // A hint the recovery pass must resend.
         bus.publish(CoreEvent::StateChanged);
         // Overflow the sink while the connection reads nothing. More events
@@ -276,10 +285,24 @@ mod tests {
     }
 
     #[test]
+    fn unregistering_ends_a_receiver_blocked_on_a_quiet_hub() {
+        let bus = EventBus::new();
+        let hub = hub_over(&bus);
+        let (id, receiver) = hub.register();
+        let (_, kept) = hub.register();
+        let blocked = std::thread::spawn(move || receiver.recv().is_err());
+        std::thread::sleep(Duration::from_millis(50));
+        hub.unregister(id);
+        assert!(blocked.join().unwrap(), "the receiver reports the disconnect");
+        bus.publish(CoreEvent::StateChanged);
+        assert_eq!(kept.recv_timeout(Duration::from_secs(10)).unwrap().method, "state-changed");
+    }
+
+    #[test]
     fn a_dropped_connection_unregisters_without_blocking_the_hub() {
         let bus = EventBus::new();
         let hub = hub_over(&bus);
-        let kept = hub.register();
+        let (_, kept) = hub.register();
         drop(hub.register());
         bus.publish(CoreEvent::StateChanged);
         bus.publish(CoreEvent::AdaptersChanged);

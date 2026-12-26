@@ -9,7 +9,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use bridge_protocol::messages::{Note, NoteAppend, NoteEditResult, NoteHistory, NotePage, NotePageChanged, NotePassProgress, NoteTextEdit, NoteVersion, NoteVersionPage, NotesSettings, StructuredView};
+use bridge_protocol::messages::{Note, NoteAppend, NoteEditResult, NoteHistory, NotePage, NotePageChanged, NotePassProgress, NoteSharedCopy, NoteTextEdit, NoteVersion, NoteVersionPage, NotesSettings, StructuredView};
 use chrono::{TimeZone, Utc};
 use rusqlite::{params, Connection, OptionalExtension, Row};
 use serde_json::Value;
@@ -1664,7 +1664,7 @@ impl NotesService {
             };
             // Only a row can hold notices, so no other page pays for the read.
             let notices = if database_id.is_some() { notices::read(db, &note.space_id, id)? } else { Vec::new() };
-            Ok(NotePage { seq: note.seq, note, markdown: body, structured, tasks, backlinks, database, database_id, values, notices })
+            Ok(NotePage { seq: note.seq, note, markdown: body, structured, tasks, backlinks, database, database_id, values, notices, shared_copy: read_shared_copy(db, id)? })
         })
     }
 
@@ -2023,7 +2023,8 @@ impl NotesService {
 }
 
 pub(crate) const NOTE_COLUMNS: &str = "id, space_id, parent_id, source_id, title, kind, tags, workspace_id, state, session_ids, source_excerpt, \
-     substr(body, 1, 280), path, seq, created_by, last_actor, created_at, updated_at, deleted_at";
+     CASE WHEN instr(substr(body, 1, 280), 'html') > 0 THEN substr(body, 1, 8192) ELSE substr(body, 1, 280) END, \
+     path, seq, created_by, last_actor, created_at, updated_at, deleted_at";
 
 /// The frontmatter a page's file carries beyond the keys every page has.
 #[derive(Debug, Clone, Default)]
@@ -2059,7 +2060,8 @@ pub(crate) fn note_from_row(row: &Row<'_>) -> rusqlite::Result<Note> {
         state: row.get(8)?,
         session_ids: list(9)?,
         source_excerpt: row.get(10)?,
-        preview: preview.chars().take(PREVIEW_CHARS).collect(),
+        // A page that opens with an HTML block previews as its words.
+        preview: super::markdown::visible_text(&preview).chars().take(PREVIEW_CHARS).collect(),
         path: row.get(12)?,
         seq: row.get(13)?,
         created_by: row.get(14)?,
@@ -2176,6 +2178,19 @@ fn validate_parent(db: &Connection, space: &str, id: &str, parent: &str) -> Resu
         next = ancestor;
     }
     if next.is_none() { Ok(()) } else { Err(invalid("parent ancestry exceeds 64 pages")) }
+}
+
+/// The sync record of a page in the `shared` space; none for any other page.
+fn read_shared_copy(db: &Connection, id: &str) -> Result<Option<NoteSharedCopy>, BridgeError> {
+    Ok(db
+        .query_row(
+            "SELECT ps.artifact_id, ps.org_id, coalesce(ps.pinned_offline, 0), ps.access_revoked_at IS NOT NULL, ps.last_synced_at
+             FROM pages p JOIN spaces s ON s.id=p.space_id LEFT JOIN page_sync ps ON ps.page_id=p.id
+             WHERE p.id=?1 AND s.kind='shared'",
+            params![id],
+            |row| Ok(NoteSharedCopy { artifact_id: row.get(0)?, org_id: row.get(1)?, pinned: row.get(2)?, revoked: row.get(3)?, last_synced_at: row.get(4)? }),
+        )
+        .optional()?)
 }
 
 fn read_structured(db: &Connection, page_id: &str, current_hash: &str) -> Result<Option<StructuredView>, BridgeError> {
@@ -2484,6 +2499,19 @@ pub(crate) mod tests {
         let page = page(&notes, decomposed, "");
         assert_eq!(search(&notes, decomposed)[0].id, page.id);
         assert_eq!(search(&notes, "école")[0].id, page.id);
+    }
+
+    #[test]
+    fn a_page_opening_with_an_html_block_previews_and_searches_as_its_words() {
+        let (_dir, notes) = service();
+        let style = "body { font-family: Inter; color: rebeccapurple } ".repeat(10);
+        let body = format!("```html\n<style>{style}</style>\n<script>const palette = [[1, 2]];</script>\n<h1>Quarterly revenue</h1>\n```\n\nNotes below.\n");
+        let note = page(&notes, "Report", &body);
+        let listed = search(&notes, "Quarterly").into_iter().find(|found| found.id == note.id).expect("found by its shown words");
+        assert!(listed.preview.starts_with("Quarterly revenue"), "{}", listed.preview);
+        assert!(!listed.preview.contains("rebeccapurple"), "{}", listed.preview);
+        assert!(search(&notes, "rebeccapurple").is_empty());
+        assert!(search(&notes, "palette").is_empty());
     }
 
     #[test]

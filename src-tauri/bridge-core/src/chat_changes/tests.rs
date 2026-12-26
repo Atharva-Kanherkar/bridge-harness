@@ -213,3 +213,29 @@ fn turns_unsafe_session_ids_into_valid_ref_names() {
     assert_eq!(ref_name("a/b..c d"), "refs/bridge/chats/a-b--c-d");
     assert_eq!(ref_name(""), "refs/bridge/chats/unnamed");
 }
+
+#[test]
+fn touched_paths_lists_only_this_chats_finished_turns() {
+    let repo = repository();
+    turn(repo.path(), "chat", || write(repo.path(), "src/a.rs", "a\n"));
+    turn(repo.path(), "chat", || {
+        write(repo.path(), "src/a.rs", "a again\n");
+        write(repo.path(), "docs/b.md", "b\n");
+    });
+    turn(repo.path(), "other", || write(repo.path(), "lib/c.rs", "c\n"));
+    write(repo.path(), "loose.txt", "the person's edit\n");
+    record(repo.path(), "chat", Phase::Start, Some("running")).unwrap();
+    write(repo.path(), "src/running.rs", "mid-turn\n");
+
+    assert_eq!(touched_paths(repo.path(), "chat").unwrap(), ["docs/b.md", "src/a.rs"]);
+    assert!(touched_paths(repo.path(), "never-ran").unwrap().is_empty());
+    let plain = tempfile::tempdir().unwrap();
+    assert!(touched_paths(plain.path(), "chat").unwrap().is_empty(), "not a repository");
+
+    // Kept in memory from here: no Git on a read, and a later turn joins it.
+    let runs = crate::git::git_processes_started_on_this_thread();
+    assert_eq!(touched_paths(repo.path(), "chat").unwrap(), ["docs/b.md", "src/a.rs"]);
+    assert_eq!(crate::git::git_processes_started_on_this_thread(), runs, "a second read started Git");
+    turn(repo.path(), "chat", || write(repo.path(), "src/late.rs", "late\n"));
+    assert_eq!(touched_paths(repo.path(), "chat").unwrap(), ["docs/b.md", "src/a.rs", "src/late.rs"]);
+}

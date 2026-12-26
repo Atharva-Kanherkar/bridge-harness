@@ -684,6 +684,8 @@ fn a_tool_with_no_entry_gets_the_write_limit() {
 fn every_bridge_tool_has_a_size_class() {
     let mut names: Vec<String> = crate::mcp_apps::notes_tools::all_definitions().iter().map(|definition| definition["name"].as_str().unwrap().to_owned()).collect();
     names.extend(crate::org_tools::definitions().iter().map(|definition| definition["name"].as_str().unwrap().to_owned()));
+    names.push(crate::playbooks::PROPOSE_TOOL.to_owned());
+    names.extend(crate::org_changes::definitions().iter().map(|definition| definition["name"].as_str().unwrap().to_owned()));
     names.push(crate::html_render::RENDER_TOOL.to_owned());
     names.push(crate::html_render::PREVIEW_TOOL.to_owned());
     for name in &names {

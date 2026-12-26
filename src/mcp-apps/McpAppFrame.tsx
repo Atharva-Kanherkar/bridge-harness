@@ -28,31 +28,15 @@ import { cn } from "@/lib/utils";
 import { personalViewDocument } from "./viewDocument";
 import { useRetainedView } from "./retention";
 import { useLatest } from "../useLatest";
+import { useAppearance } from "../appearance";
+import { styleVariables } from "./styleVariables";
 export { VIEW_CSP, viewDocument } from "./viewDocument";
 
 export type DisplayMode = "inline" | "fullscreen";
 
 export type { FrameActions } from "./frameActions";
 
-/** Bridge's tokens under the MCP Apps standard variable names, read where the
- *  frame sits: a scope such as Mission Control's classic look re-declares
- *  them below <html>. */
-export function styleVariables(anchor?: Element | null): Record<string, string> {
-  if (typeof document === "undefined") return {};
-  const css = getComputedStyle(anchor ?? document.documentElement);
-  const read = (name: string) => css.getPropertyValue(name).trim();
-  const entries: [string, string][] = [
-    ["--color-background-primary", read("--card")],
-    ["--color-background-secondary", read("--muted")],
-    ["--color-text-primary", read("--foreground")],
-    ["--color-text-secondary", read("--muted-foreground")],
-    ["--color-border-primary", read("--border")],
-    ["--color-ring-primary", read("--ring")],
-    ["--font-sans", read("--font-sans")],
-    ["--font-mono", read("--font-mono")],
-  ];
-  return Object.fromEntries(entries.filter(([, value]) => value));
-}
+export { styleVariables };
 
 function hostContext(theme: "light" | "dark", displayMode: DisplayMode, anchor?: Element | null): McpUiHostContext {
   return {
@@ -135,6 +119,7 @@ export function McpAppFrame({ input, theme, displayMode = "inline", className, i
   // Chromium keeps a module that failed to load failed until the page
   // reloads, so a second load failure offers that too. WebKit fetches again.
   const [loadFailures, setLoadFailures] = useState(0);
+  const colors = useAppearance();
   const latest = useLatest({ input, theme, displayMode, onHeight, onToolCall, onState, requireHandshake });
   // The frame is rebuilt only when the view itself changes, so the effect
   // reads it as plain values rather than as an object made each render.
@@ -242,7 +227,7 @@ export function McpAppFrame({ input, theme, displayMode = "inline", className, i
 
   useEffect(() => {
     bridge.current?.setHostContext(hostContext(theme, displayMode, frame.current));
-  }, [theme, displayMode]);
+  }, [theme, displayMode, colors]);
 
   if (failure !== null) {
     const reload = failure.load && loadFailures > 1;
@@ -252,10 +237,10 @@ export function McpAppFrame({ input, theme, displayMode = "inline", className, i
           <AlertTitle>{title} didn't start.</AlertTitle>
           <AlertDescription>{reload ? `${failure.text} Reloading Bridge usually fixes this.` : failure.text}</AlertDescription>
           <AlertAction>
-            <Button size="sm" variant="outline" onClick={() => { setFailure(null); setAttempt(count => count + 1); }}>
+            <Button variant="outline" onClick={() => { setFailure(null); setAttempt(count => count + 1); }}>
               <RotateCcw aria-hidden="true" />{retryLabel}
             </Button>
-            {reload && <Button size="sm" variant="ghost" onClick={() => frameRuntime.reload()}>Reload Bridge</Button>}
+            {reload && <Button variant="ghost" onClick={() => frameRuntime.reload()}>Reload Bridge</Button>}
           </AlertAction>
         </Alert>
       </div>

@@ -47,8 +47,14 @@ is in whole USD. Missing limits never become a fabricated remaining percentage.
 
 ## Authentication and availability
 
-New providers are disabled by default when migrating existing preferences.
-Enable them individually in General → Menu Bar. Cursor uses its desktop session;
+A fresh install reads Codex and Claude, the two agents whose limits come
+through their own CLI and sign-in. Cursor, OpenCode and Antigravity stay off
+until the person turns them on, in General → Menu Bar or with **Turn on** on
+that provider's row in the usage card. Schema migration 147 turned Claude on
+once in menus saved while it was off by default; turning it off afterwards
+sticks. Reading limits does not depend on **Show in menu bar**: the in-app
+usage card shows the same cache, so the scheduled refresh keeps running with
+the icon hidden. Cursor uses its desktop session;
 Bridge does not scrape browser cookies. Claude's default profile uses an isolated
 Agent SDK control request, with no user prompt, hooks, tools, plugins, MCP servers,
 or persisted session. `skipBehaviors: true` also skips transcript scanning.

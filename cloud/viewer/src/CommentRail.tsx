@@ -239,7 +239,13 @@ export function CommentRail({ comments, placed, draft, active, actions, onChange
     <Thread key={thread.thread_id} thread={thread} comments={comments} detached={detached(thread)} active={thread.thread_id === active} run={run} actions={actions} onActivate={() => onActivate(thread.thread_id)} />
   );
   return (
-    <aside aria-label="Comments" data-comment-skip="" className="flex w-full flex-col gap-3 lg:sticky lg:top-6 lg:max-h-[calc(100dvh-3rem)] lg:w-80 lg:shrink-0 lg:overflow-y-auto">
+    // Always in the window, wherever the reader has scrolled: a sheet from the
+    // bottom on a phone, a panel under the bar on anything wider.
+    <aside
+      aria-label="Comments"
+      data-comment-skip=""
+      className="fixed inset-x-0 bottom-0 z-30 flex max-h-[75dvh] flex-col gap-3 overflow-y-auto rounded-t-panel border-t border-border bg-background p-4 shadow-lg sm:top-12 sm:left-auto sm:max-h-none sm:w-80 sm:rounded-none sm:border-t-0 sm:border-l md:shadow-none print:hidden"
+    >
       <header className="flex items-center gap-2">
         <h2 className="m-0 text-body font-semibold text-foreground">Comments</h2>
         {open > 0 && <span className="text-meta text-muted-foreground">{open}</span>}

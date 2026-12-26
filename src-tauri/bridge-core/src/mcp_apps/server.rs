@@ -39,6 +39,8 @@ pub fn forwards_to_core(name: &str) -> bool {
         || name.starts_with("memory_")
         || name.starts_with("outgoing_")
         || name.starts_with("settings_")
+        || name.starts_with(crate::themes::draft::PREFIX)
+        || name.starts_with(crate::device_tools::PREFIX)
         || name.starts_with(crate::history_tools::PREFIX)
         || name == crate::notes::tool::NOTIFY_USER
         || name == "apps_draft"
@@ -54,7 +56,11 @@ impl BridgeServer {
     /// paragraph for each group of chat tools the core lists for this chat.
     fn instructions(&self) -> String {
         let visuals = "Use html_render to show a chart, diagram, table or other visual as a self-contained HTML page inline in the chat when it carries the answer better than prose; check the page with html_preview first. Most turns need no visual.";
-        match self.notes.as_ref().map(NotesLink::instructions).filter(|text| !text.is_empty()) {
+        let chat_tools = self.notes.as_ref().map(NotesLink::instructions).filter(|text| !text.is_empty()).map(|text| {
+            if text.contains("notes_*") { format!("{} {text}", super::notes_tools::NOTES_LEAD) } else { text }
+        });
+        match chat_tools {
+            Some(chat_tools) if chat_tools.contains("device_*") => format!("{} {visuals} {chat_tools}", super::notes_tools::DEVICE_LEAD),
             Some(chat_tools) => format!("{visuals} {chat_tools}"),
             None => visuals.to_owned(),
         }
@@ -338,6 +344,25 @@ mod tests {
         assert_eq!(schema["required"], json!(["body", "kind", "rationale"]));
     }
 
+    /// Codex passes on 250 characters of these instructions and Claude about
+    /// 2000. A chat that may use devices has to learn it inside both.
+    #[test]
+    fn a_chat_with_devices_reads_about_them_before_any_harness_cuts_the_text() {
+        struct Devices;
+        impl notes_tools::NotesTransport for Devices {
+            fn get(&self, _: &str) -> Result<Value, (u16, String)> {
+                Ok(json!({"access": "write", "tools": ["apps_draft", "notes_search", "device_list", "device_open"]}))
+            }
+            fn post(&self, _: &str, _: &Value) -> Result<Value, (u16, String)> {
+                unreachable!("only listed")
+            }
+        }
+        let text = BridgeServer::with_notes(Some(NotesLink::new(Box::new(Devices)))).instructions();
+        assert!(text[..247].contains("device_* tools, not adb") && text[..247].contains("html_render"), "{text}");
+        assert!(text[..2000].contains("device_list, then device_open"), "{text}");
+        assert!(!BridgeServer::default().instructions().contains("device_"));
+    }
+
     #[test]
     fn notes_tools_listed_only_with_url_and_token() {
         assert_eq!(tool_names(&mut BridgeServer::default()), HTML_TOOLS);
@@ -348,13 +373,37 @@ mod tests {
         assert_eq!(created["result"]["structuredContent"]["created"]["id"], "p1");
         assert_eq!(calls.lock().unwrap()[0].0, "notes_create");
         let init = server.handle(&request(3, "initialize", json!({}))).unwrap();
-        assert!(init["result"]["instructions"].as_str().unwrap().contains("notes_*"));
+        let instructions = init["result"]["instructions"].as_str().unwrap();
+        assert!(instructions.contains("notes_*"));
+        assert!(instructions.find(crate::mcp_apps::notes_tools::NOTES_LEAD).is_some_and(|at| at < 500), "{instructions}");
+        assert!(!BridgeServer::default().instructions().contains(crate::mcp_apps::notes_tools::NOTES_LEAD));
         // A core that cannot be asked lists no notes tools rather than tools that only fail.
         let (mut unreachable, _) = with_core(None);
         assert_eq!(tool_names(&mut unreachable), HTML_TOOLS);
         // Env-driven construction needs both variables.
         std::env::remove_var(crate::notes::tool::ENV_URL);
         assert!(NotesLink::from_env().is_none());
+    }
+
+    /// Claude cuts a server's instructions without a word, so a paragraph past
+    /// the cut is a rule no chat has.
+    #[test]
+    fn a_chat_with_every_tool_but_the_opt_in_ones_gets_whole_instructions() {
+        struct Everything;
+        impl notes_tools::NotesTransport for Everything {
+            fn get(&self, _path: &str) -> Result<Value, (u16, String)> {
+                let tools: Vec<_> = crate::notes::tool::Access::Write.tools().into_iter().filter(|name| !name.starts_with("device_")).collect();
+                Ok(json!({"access": "write", "tools": tools}))
+            }
+            fn post(&self, _path: &str, _body: &Value) -> Result<Value, (u16, String)> {
+                unreachable!()
+            }
+        }
+        let text = BridgeServer::with_notes(Some(NotesLink::new(Box::new(Everything)))).instructions();
+        assert!(text.len() <= notes_tools::CLAUDE_SHOWS, "{} characters: {text}", text.len());
+        for rule in ["apps_open", "Never write new Mermaid", "artifacts_open", "memory_propose", "outgoing_draft", "notify_user", "settings_change", "chats_history"] {
+            assert!(text.contains(rule), "{rule}");
+        }
     }
 
     #[test]

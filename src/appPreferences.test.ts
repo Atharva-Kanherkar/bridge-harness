@@ -4,6 +4,7 @@ import type { AppPreferences, AppPreferenceValues } from "./protocol/generated/p
 import { applyLocalPreferences, changedKeys, readLocalPreferences, startAppPreferenceSync, type AppPreferencesApi } from "./appPreferences";
 import { THEME_EVENT } from "./theme";
 import { SHOW_THINKING_EVENT } from "./transcriptSettings";
+import { CARET_EVENT, CARET_STORAGE_KEY } from "./caretSettings";
 
 class MemoryStorage {
   items = new Map<string, string>();
@@ -48,6 +49,37 @@ describe("app preferences", () => {
     expect(readLocalPreferences(storage)).toEqual({ theme: "dark", showThinking: false });
     storage.setItem("bridge.transcript.toolCalls", "zen");
     expect(readLocalPreferences(storage)).toEqual({ theme: "dark", showThinking: false, toolCallsInChat: "zen" });
+  });
+
+  it("syncs the caret as one value, compared by its parts", async () => {
+    const storage = new MemoryStorage();
+    const caret = { style: "block", blinking: "phase", motion: "explicit", width: 3, color: "accent" } as const;
+    storage.setItem(CARET_STORAGE_KEY, JSON.stringify({ ...caret, width: 9 }));
+    expect(readLocalPreferences(storage)).toEqual({});
+    storage.setItem(CARET_STORAGE_KEY, JSON.stringify(caret));
+    expect(readLocalPreferences(storage)).toEqual({ caret });
+    expect(changedKeys({ caret: { ...caret } }, { caret })).toEqual({});
+    expect(changedKeys({ caret: { ...caret, width: 1 } }, { caret })).toEqual({ caret: { ...caret, width: 1 } });
+
+    const target = new EventTarget();
+    const heard: string[] = [];
+    target.addEventListener(CARET_EVENT, () => heard.push("caret"));
+    const fresh = new MemoryStorage();
+    applyLocalPreferences({ caret }, fresh, target as unknown as Window);
+    expect(JSON.parse(fresh.getItem(CARET_STORAGE_KEY) ?? "null")).toEqual(caret);
+    expect(heard).toEqual(["caret"]);
+
+    const core = fakeCore();
+    const stop = startAppPreferenceSync(core.api, fresh, target as unknown as Window);
+    await settle();
+    expect(core.values().caret).toEqual(caret);
+    const saves = core.saves.length;
+    fresh.setItem(CARET_STORAGE_KEY, JSON.stringify({ ...caret, style: "underline" }));
+    target.dispatchEvent(new Event(CARET_EVENT));
+    await settle();
+    expect(core.values().caret).toEqual({ ...caret, style: "underline" });
+    expect(core.saves.length).toBe(saves + 1);
+    stop();
   });
 
   it("reports only keys that differ", () => {

@@ -463,6 +463,12 @@ pub struct AccountLaunch {
 }
 
 impl AccountLaunch {
+    #[cfg(test)]
+    pub(crate) fn for_tests(harness: &'static str, set: &[(&'static str, &str)]) -> Self {
+        let set = set.iter().map(|(name, value)| (Cow::Borrowed(*name), Zeroizing::new((*value).to_owned()))).collect();
+        Self { harness: Cow::Borrowed(harness), set, removed: Vec::new() }
+    }
+
     pub fn harness(&self) -> &str {
         self.harness.as_ref()
     }

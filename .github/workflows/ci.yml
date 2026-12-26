@@ -1,29 +1,37 @@
 name: CI
 
-# Strict gate: typecheck + build + all three test suites on every branch
-# push and every pull request. deploy-docs.yml stays manual-dispatch only,
-# deliberately — see the comment at the top of that file.
+# Strict gate: typecheck + build + all three test suites on every pull
+# request and every push to main. A push to a PR branch is covered by the
+# pull_request run; a push trigger on every branch ran the same SHA twice,
+# because the two runs sit in different concurrency groups and never cancel
+# each other. deploy-docs.yml stays manual-dispatch only, deliberately — see
+# the comment at the top of that file.
 
 on:
   push:
-    branches: ["**"]
+    branches: [main]
   pull_request:
 
 # Nothing in this workflow writes back to the repository.
 permissions:
   contents: read
 
-# A new push to the same branch or PR cancels its superseded run.
+# A new push to the same branch or PR cancels its superseded run. A run on main
+# finishes: a cancelled one saves no cache, and only main's caches reach PRs.
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
   frontend:
     name: Frontend
-    runs-on: ubuntu-latest
+    # Playwright 1.59 ships a Chromium headless shell for Ubuntu 24.04.
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          filter: blob:none
 
       - uses: oven-sh/setup-bun@v2
 
@@ -41,8 +49,37 @@ jobs:
       - name: Typecheck + build (tsc -b && vite build)
         run: bun run build
 
-      - name: Lint ratchet (oxlint, design system and correctness)
-        run: bun run lint
+      - name: Lint ratchet (oxlint, design system, correctness and comment audit)
+        env:
+          EVENT: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          BASE_BRANCH: ${{ github.base_ref }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          REF_NAME: ${{ github.ref_name }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          zero=0000000000000000000000000000000000000000
+          base_ref=""
+          if [ "$EVENT" = "pull_request" ]; then
+            if [ -n "$PR_BASE" ] && (git cat-file -e "$PR_BASE^{commit}" 2>/dev/null || git fetch --no-tags --depth=1 --filter=blob:none origin "$PR_BASE" 2>/dev/null); then
+              base_ref="$PR_BASE"
+            elif [ -n "$BASE_BRANCH" ]; then
+              base_ref="$(git merge-base "origin/$BASE_BRANCH" HEAD 2>/dev/null || true)"
+            fi
+          elif [ "$REF_NAME" = "$DEFAULT_BRANCH" ] && [ -n "$PUSH_BEFORE" ] && [ "$PUSH_BEFORE" != "$zero" ]; then
+            if git cat-file -e "$PUSH_BEFORE^{commit}" 2>/dev/null || git fetch --no-tags --depth=1 --filter=blob:none origin "$PUSH_BEFORE" 2>/dev/null; then
+              base_ref="$PUSH_BEFORE"
+            fi
+          elif [ -n "$DEFAULT_BRANCH" ]; then
+            base_ref="$(git merge-base "origin/$DEFAULT_BRANCH" HEAD 2>/dev/null || true)"
+          fi
+          COMMENT_AUDIT_BASE_REF="$base_ref" bun run lint
+
+      - name: Design gallery (coverage, geometry, themes and interactions)
+        timeout-minutes: 10
+        run: |
+          bunx playwright install --with-deps chromium --only-shell
+          bun run test:design
 
       - name: Web tests (vitest)
         run: bunx vitest run
@@ -59,6 +96,9 @@ jobs:
 
       - name: Release scripts and crash report tests
         run: npm run test:release
+
+      - name: GitHub Action tests
+        run: npm run test:actions
 
       - name: Release version consistency
         run: node scripts/release-version.mjs
@@ -101,8 +141,49 @@ jobs:
           CI: '1'
           EXPO_NO_TELEMETRY: '1'
 
+  # The Rust jobs below take the most runner time, and most of it on macOS.
+  # A change to docs or Markdown that no Rust code reads skips them;
+  # scripts/rust-changes.mjs holds the rule and its exceptions.
+  # --no-renames lists both ends of a move, so a file moved into docs/ still
+  # counts as gone from where Rust read it.
+  rust-changes:
+    name: Rust changes
+    runs-on: ubuntu-latest
+    outputs:
+      rust: ${{ steps.diff.outputs.rust }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          filter: blob:none
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /scripts/rust-changes.mjs
+
+      - id: diff
+        env:
+          EVENT: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+        run: |
+          zero=0000000000000000000000000000000000000000
+          if [ "$EVENT" = "pull_request" ]; then
+            base="$PR_BASE"
+          elif [ -n "$PUSH_BEFORE" ] && [ "$PUSH_BEFORE" != "$zero" ] && git cat-file -e "$PUSH_BEFORE^{commit}" 2>/dev/null; then
+            base="$PUSH_BEFORE"
+          else
+            base="$(git merge-base origin/main HEAD 2>/dev/null || true)"
+          fi
+          if [ -z "$base" ] || ! changed="$(git diff --name-only --no-renames "$base" HEAD)"; then
+            echo "rust=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "rust=$(printf '%s\n' "$changed" | node scripts/rust-changes.mjs)" >> "$GITHUB_OUTPUT"
+          fi
+
   rust:
     name: Rust
+    needs: rust-changes
+    if: needs.rust-changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -141,10 +222,14 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
+          cache-on-failure: true
+          # PR caches cannot be read by other PRs, and saving them filled the
+          # 10 GB limit and evicted main's. PRs restore main's cache instead.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
-      - name: cargo check (workspace)
-        run: cargo check --manifest-path src-tauri/Cargo.toml --workspace --locked
-
+      # `cargo clippy --workspace --all-targets --locked` type-checks every
+      # target that `cargo check --workspace` did, and prints compile errors
+      # before it fails, so a separate check step only repeated that pass.
       # Deny-tier lints fail here; warn-tier counts may not rise above
       # src-tauri/lint-baseline.json.
       - name: clippy ratchet
@@ -160,6 +245,8 @@ jobs:
   # workspace suite on macOS as well.
   rust-macos:
     name: Rust (macOS)
+    needs: rust-changes
+    if: needs.rust-changes.outputs.rust == 'true'
     runs-on: macos-15
     timeout-minutes: 90
     permissions:
@@ -178,6 +265,10 @@ jobs:
           bun-version: 1.3.13
       - run: bun install --frozen-lockfile
 
+      # The real-helper test would otherwise pick up Tauri's executable stub.
+      - name: Build the voice helper for macOS tests
+        run: bun run prepare:voice-helper
+
       # tauri::generate_context! reads frontendDist ("../dist") at compile
       # time; only tests run here, so an empty directory is enough.
       - name: Stub frontend dist for tauri codegen
@@ -189,6 +280,7 @@ jobs:
           workspaces: src-tauri
           key: rust-macos
           cache-on-failure: true
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       # --no-fail-fast: a failing crate must not hide the crates after it.
       - name: cargo test (workspace)
@@ -199,6 +291,8 @@ jobs:
   # guard is compiled only on macOS, so the target runs there.
   fuzz-clone-guard:
     name: Fuzz (clone guard scrubber)
+    needs: rust-changes
+    if: needs.rust-changes.outputs.rust == 'true'
     runs-on: macos-15
     timeout-minutes: 45
     permissions:
@@ -217,6 +311,7 @@ jobs:
           workspaces: src-tauri/bridge-core/fuzz
           key: fuzz-clone-guard
           cache-on-failure: true
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       # The scrubber is safe Rust and the properties are logical, so the run
       # skips AddressSanitizer and the optimized build: a release ASan build of
@@ -229,6 +324,8 @@ jobs:
 
   macos-package-smoke:
     name: macOS packaged app smoke
+    needs: rust-changes
+    if: needs.rust-changes.outputs.rust == 'true'
     runs-on: macos-15
     timeout-minutes: 75
     permissions:
@@ -252,6 +349,7 @@ jobs:
           workspaces: src-tauri
           key: macos-package-smoke
           cache-on-failure: true
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Install dependencies (frozen lockfile)
         run: bun install --frozen-lockfile
@@ -267,7 +365,7 @@ jobs:
         run: npm run smoke:macos-app
 
   # The Cloud API (cloud/) is its own npm package and Worker; nothing in the
-  # app imports it. Its job runs only when a change touches cloud/ or the org
+  # app imports it. Its job runs only when a change touches cloud/, the shared relay or the org
   # insight fixtures its tests read. A blobless,
   # sparse clone is enough to diff trees without fetching the repo's history
   # of binaries.
@@ -281,10 +379,18 @@ jobs:
         with:
           fetch-depth: 0
           filter: blob:none
-          # The cloud tests read the org insight fixtures it shares with bridge-core.
+          # The cloud tests read the org insight and playbook fixtures they share with bridge-core,
+          # and OpenTelemetry ingest prices turns from bridge-core's rate table.
+          # Lists of themes check a theme with the app's own checker.
+          sparse-checkout-cone-mode: false
           sparse-checkout: |
-            cloud
-            testing/fixtures/org-insights
+            /cloud/
+            /shared/interactive/
+            /testing/fixtures/org-insights/
+            /testing/fixtures/org-playbooks/
+            /src-tauri/bridge-core/src/usage_rates.json
+            /src/themes/
+            /src/protocol/generated/protocol.ts
 
       - id: diff
         env:
@@ -301,7 +407,7 @@ jobs:
             # A new branch: everything since it left main.
             base="$(git merge-base origin/main HEAD 2>/dev/null || true)"
           fi
-          if [ -z "$base" ] || [ -n "$(git diff --name-only "$base" HEAD -- cloud testing/fixtures/org-insights)" ]; then
+          if [ -z "$base" ] || [ -n "$(git diff --name-only "$base" HEAD -- cloud shared/interactive testing/fixtures/org-insights testing/fixtures/org-playbooks src-tauri/bridge-core/src/usage_rates.json src/themes src/protocol/generated/protocol.ts)" ]; then
             echo "cloud=true" >> "$GITHUB_OUTPUT"
           else
             echo "cloud=false" >> "$GITHUB_OUTPUT"
@@ -318,9 +424,15 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          sparse-checkout-cone-mode: false
           sparse-checkout: |
-            cloud
-            testing/fixtures/org-insights
+            /cloud/
+            /shared/interactive/
+            /testing/fixtures/org-insights/
+            /testing/fixtures/org-playbooks/
+            /src-tauri/bridge-core/src/usage_rates.json
+            /src/themes/
+            /src/protocol/generated/protocol.ts
 
       - uses: actions/setup-node@v4
         with:

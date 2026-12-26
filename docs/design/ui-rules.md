@@ -33,7 +33,7 @@ button, field, row or tooltip looks like.
    not. (`shadcn/no-restyle`)
 2. **No raw `<button>`, `<input>`, `<select>` or `<textarea>` in feature
    code.** Use the primitive. (`bridge/no-raw-controls`)
-3. **Every button outside chat is on the button standard**: the looks and sizes
+3. **Every button is on the button standard**: the looks and sizes
    in [`design-system.md`](design-system.md), no height of its own, a name on
    every icon-only one, one filled button per toolbar.
    (`bridge/button-standard`)
@@ -143,11 +143,14 @@ the primitive you were missing.
 ## Exceptions
 
 A raw element is right when no control look is involved: a hidden or file
-`<input>`, the composer's editing surface, an editor or terminal host. Say why
-on the line:
+`<input>`, or an editor or terminal host. (The chat composer uses
+`ComposerFrame` and `ComposerField` from `src/components/ui/composer.tsx`.)
+Say why on the line:
 
 ```tsx
 {/* oxlint-disable-next-line bridge/no-raw-controls -- CodeMirror owns this textarea */}
 ```
 
-A disable comment without a reason does not pass review.
+A disable comment without a reason does not pass review. The design system
+test tracks UI lint exceptions by rule and file. Remove the matching entry
+when you retire an exception. Bring new needs to the shared kit first.

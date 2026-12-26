@@ -267,7 +267,13 @@ pub fn effective_taste_rules(
         .into_iter()
         .map(|owner| (owner.owner_id.clone(), owner))
         .collect();
-    if !store::collection_enabled(db, &user.id, super::taste_rules::NAME)? {
+    // A collection the managing company holds off the person's own owner is
+    // switched off on purpose, yet what the company shares in it still
+    // arrives and still applies.
+    let held = store::held_collections(db, &user.id, [super::taste_rules::NAME])?.0;
+    if !store::collection_enabled(db, &user.id, super::taste_rules::NAME)?
+        && !held.contains(super::taste_rules::NAME)
+    {
         return Ok(personal);
     }
     let shared_rows = store::shared_records(db, &user.id, super::taste_rules::NAME)?;

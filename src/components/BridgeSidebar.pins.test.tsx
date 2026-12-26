@@ -53,7 +53,6 @@ function mount(overrides: Partial<BridgeSidebarProps> = {}) {
     root.render(<BridgeSidebar
       chats={chats}
       workspaces={workspaces}
-      settingsActive={false}
       accountName="ada"
       onOpenNewChat={noop}
       onOpenProjects={noop}

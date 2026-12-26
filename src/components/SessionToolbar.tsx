@@ -86,7 +86,7 @@ const MENU_HEIGHT_ESTIMATE = 316;
 // Panes that live behind the overflow menu. Anything left off this list keeps
 // a button on the strip — GitHub does, because a review is a place a session
 // returns to rather than a panel it peeks at.
-const OVERFLOW_PANE_IDS: readonly DockPaneId[] = ["changes", "code", "terminal", "browser", "transcript", "tasks"];
+const OVERFLOW_PANE_IDS: readonly DockPaneId[] = ["changes", "code", "terminal", "browser", "device", "transcript", "tasks"];
 
 export function SessionToolbar({
   title,
@@ -127,12 +127,13 @@ export function SessionToolbar({
 
   return (
     <div
+      data-chat-header=""
       className={cn(
         // A container, because the strip's room is the window minus the
         // sidebar: viewport breakpoints kept the trail chip on screen while
         // the title beside it had already collapsed to a single letter.
-        "@container/toolbar relative flex h-11 shrink-0 select-none items-center gap-2 border-b border-border pr-4 sm:pr-6",
-        sidebarHidden ? "u-traffic-inset pl-24" : "pl-4 sm:pl-6",
+        "@container/toolbar relative flex h-11 shrink-0 select-none items-center gap-2 u-picture-strip border-b border-border pr-4 picture:border-transparent sm:pr-6 traffic:h-13",
+        sidebarHidden ? "u-traffic-inset pl-22" : "pl-4 sm:pl-6",
       )}
       // The window has no native titlebar, so this strip is the grab handle:
       // "deep" makes the whole row draggable while buttons keep their clicks.
@@ -142,8 +143,8 @@ export function SessionToolbar({
 
       {onOpenNav && (
         <Button
-          variant="quiet"
-          size="icon-sm"
+          variant="ghost"
+          size="icon"
           onClick={onOpenNav}
           className="sm:hidden"
           aria-label="Open navigation"
@@ -173,7 +174,7 @@ export function SessionToolbar({
           align="end"
           trigger={<Button
             variant="secondary"
-            size="2xs"
+            size="compact"
             onClick={() => onOpenTrail(trail.id)}
             aria-label={`Open trail ${trail.title}`}
             data-testid="trail-chip"
@@ -210,8 +211,8 @@ export function SessionToolbar({
             the dock and back. A pane that needs you marks it while neither
             the card nor the dock is showing. */}
         <Tip label="Dock" shortcut={formatShortcut({ meta: true, alt: true }, "0")} side="bottom"><Button
-          variant="quiet"
-          size="icon-xs"
+          variant="ghost"
+          size="icon"
           onClick={onToggleDock}
           aria-pressed={dockOpen}
           aria-label="Toggle dock"
@@ -224,8 +225,8 @@ export function SessionToolbar({
 
         {onToggleRecall && (
           <Button
-            variant="quiet"
-            size="icon-xs"
+            variant="ghost"
+            size="icon"
             onClick={onToggleRecall}
             aria-pressed={recallOpen}
             aria-label="Search this chat"
@@ -238,8 +239,8 @@ export function SessionToolbar({
 
         <Button
           ref={menu.triggerRef}
-          variant="quiet"
-          size="icon-xs"
+          variant="ghost"
+          size="icon"
           onClick={menu.toggle}
           aria-expanded={menu.open}
           aria-haspopup="menu"

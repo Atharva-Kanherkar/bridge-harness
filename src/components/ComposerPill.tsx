@@ -1,28 +1,55 @@
 import type { ClipboardEvent, KeyboardEvent, MutableRefObject, ReactNode } from "react";
-import { startTransition, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { startTransition, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { ArrowUp, Paperclip, Square, X } from "lucide-react";
 import { APP_GLYPHS } from "../apps/registry";
+import { useLatest } from "../useLatest";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
+import { ComposerField, ComposerFrame, type ComposerLayout } from "@/components/ui/composer";
+import { ImagePreview } from "@/components/ui/image-preview";
 import { Tip } from "@/components/ui/tooltip";
 import type { ComposerAttachment } from "@/pasteAttachments";
+import { hasPicture, distinctTitle, windowLabel } from "@/appshots";
 import type { BrowserSelectionContext } from "../browserSelection";
 import { chipDetail, chipSummary, type ReferenceChipModel } from "../referenceChip";
 import { VoiceControls, VoiceStatus, voiceIsBusy } from "./VoiceControls";
+import { DictatedWords } from "./DictatedWords";
+import { useSmoothDictation } from "./smoothText";
 import { ComposerReplyBanner } from "./ReplyContext";
 import { harnessLabel } from "../utils";
 import type { ReplyTarget } from "@/replyTo";
-import type { VoiceView, VoiceState } from "@/voiceDictation";
+import type { VoiceDraftSegments, VoiceView, VoiceState } from "@/voiceDictation";
+import type { VoiceMeter } from "@/voiceMeter";
 import type { VoiceRecoveryAction } from "@/protocol/generated/protocol";
 import { shellCommand } from "@/transcript/shellRun";
+import { chordLabel } from "../keymap";
 
 /// The model slot of a chat drawn without the model picker (an imported chat):
 /// the harness's name as plain text. It truncates like the picker's chip, so a
 /// narrow composer shortens the name instead of drawing it over the next control.
 export function ComposerHarnessLabel({ harness }: { harness: string }) {
   const label = harnessLabel(harness);
-  return <span data-composer-harness-label="" className="inline-flex h-8 min-w-0 items-center rounded-full px-2.5 text-ui text-foreground/75"><span className="truncate">{label}</span></span>;
+  return <span data-composer-harness-label="" className="inline-flex h-control min-w-0 max-w-full items-center overflow-hidden rounded-control px-1.5 text-ui text-foreground/75"><span className="truncate">{label}</span></span>;
+}
+
+export type ComposerCaretRequest = { text: string; caret: number; nonce: number };
+
+export function useCaretRequest(): readonly [
+  ComposerCaretRequest | undefined,
+  (text: string, caret: number) => void,
+  () => void,
+] {
+  const [request, setRequest] = useState<ComposerCaretRequest | undefined>(undefined);
+  const nonceRef = useRef(0);
+  const requestCaret = useCallback((text: string, caret: number) => {
+    nonceRef.current += 1;
+    setRequest({ text, caret, nonce: nonceRef.current });
+  }, []);
+  const clearCaret = useCallback(() => {
+    setRequest(undefined);
+  }, []);
+  return [request, requestCaret, clearCaret] as const;
 }
 
 export type ComposerPillProps = {
@@ -41,7 +68,12 @@ export type ComposerPillProps = {
   browserSelections?: readonly BrowserSelectionContext[];
   onRemoveBrowserSelection?: (id: string) => void;
   onAttachFiles?: (files: File[]) => void;
+  /// Opens the owner's dialog for any file. Without it, as in a browser tab
+  /// that cannot see the agent's disk, the paperclip takes images only.
+  onPickFiles?: () => void;
   onRemoveAttachment?: (id: string) => void;
+  /// Which composer this is, for an appshot taken in another app: see `appshotTargetKey`.
+  appshotTarget?: string;
   /// The earlier agent reply the next message answers, drawn as a banner
   /// above the input. ✕ calls `onCancelReply`; the preview calls `onRevealReply`.
   replyTo?: ReplyTarget;
@@ -61,7 +93,8 @@ export type ComposerPillProps = {
   voiceState?: VoiceState;
   voicePreview?: string;
   voiceDraftPreview?: string;
-  voiceAudioLevel?: number;
+  voiceSegments?: VoiceDraftSegments;
+  voiceMeter?: VoiceMeter;
   voiceStartingPhase?: VoiceView["startingPhase"];
   voiceNotice?: string;
   voiceError?: string;
@@ -74,6 +107,7 @@ export type ComposerPillProps = {
   onVoiceCancel?: () => void;
   onVoiceRetry?: () => void;
   onVoiceSetup?: () => void;
+  onVoicePrewarm?: () => void;
   /// Agents this chat started are still running while its own turn is idle.
   /// Stop stays offered, but Send is a plain send: words go to the
   /// orchestrator, never into an agent.
@@ -84,17 +118,19 @@ export type ComposerPillProps = {
   /// own — opening the file picker is useless if the user then has to click
   /// into the box to filter it.
   inputRef?: MutableRefObject<HTMLTextAreaElement | null>;
-  /// Optional control immediately after the attachment button.
+  /// Programmatic caret placement to apply once the composer commits `text`.
+  caretRequest?: ComposerCaretRequest;
+  /// Called once `caretRequest` has been applied so the owner clears it and
+  /// remounts do not replay a stale focus/selection command.
+  onCaretRequestApplied?: () => void;
+  /// Opens the right side of the controls row: the chat's context ring.
   leading?: ReactNode;
   trailing?: ReactNode;
-  /// The model chip (ChatModelControl) that leads the controls row, below the
-  /// input. Restyle target 2a: the chip sits at the composer's leading edge with
-  /// the access control beside it, rather than riding the far-right `trailing`
-  /// slot. Optional so surfaces that keep the model picker on the right still work.
+  /// The model chip (ChatModelControl), on the right ahead of the microphone.
+  /// Its name is the part of the row that gives way in a narrow composer.
   modelControl?: ReactNode;
-  /// The chat's controls after `modelControl`, behind a hairline divider:
-  /// tools and chat options. The access mode lives in the model picker's
-  /// footer and only joins this row for a chat drawn without the picker.
+  /// The chat's controls after the attach button, on the left: Options, and the
+  /// access mode for a chat drawn without the model picker.
   accessControl?: ReactNode;
   /// The context strip, a row just below the composer frame. The hero leaves
   /// more room above it, since the new-chat row carries the boxed mode toggle.
@@ -102,10 +138,15 @@ export type ComposerPillProps = {
   /// A line attached to the top of the frame, above the input, behind a
   /// hairline: the work shelf. Absent by default; it never reserves height.
   header?: ReactNode;
-  className?: string;
+  /// Floating menu anchored to the composer frame's exact width (slash, mention, agent, harness).
+  popover?: ReactNode;
+  /// Status or error line below the composer, aligned with the inner column.
+  status?: ReactNode;
+  /// Drop the outer page gutter when the host already supplies its own padding.
+  flush?: boolean;
   /// `inline` puts Stop and Send on the textarea's row, for surfaces that hold
   /// several composers at once (Mission Control tiles).
-  layout?: "hero" | "dock" | "inline";
+  layout?: ComposerLayout;
   autocomplete?: { controls: string; activeDescendant?: string };
   /// The inline typeahead's continuation of `value`, rendered as ghost text
   /// right after it. Only ever shown while the caret sits at the end of the
@@ -137,9 +178,11 @@ export function ComposerPill(props: ComposerPillProps) {
   onSelectionChange,
   onPaste,
   attachments,
+  appshotTarget,
   browserSelections = [],
   onRemoveBrowserSelection,
   onAttachFiles,
+  onPickFiles,
   onRemoveAttachment,
   replyTo,
   onCancelReply,
@@ -154,7 +197,8 @@ export function ComposerPill(props: ComposerPillProps) {
   voiceState = "idle",
   voicePreview,
   voiceDraftPreview,
-  voiceAudioLevel,
+  voiceSegments,
+  voiceMeter,
   voiceStartingPhase,
   voiceNotice,
   voiceError,
@@ -166,16 +210,21 @@ export function ComposerPill(props: ComposerPillProps) {
   onVoiceCancel,
   onVoiceRetry,
   onVoiceSetup,
+  onVoicePrewarm,
   agentsWorking = false,
   stopping = false,
   inputRef,
+  caretRequest,
+  onCaretRequestApplied,
   leading,
   trailing,
   modelControl,
   accessControl,
   footer,
   header,
-  className,
+  popover,
+  status,
+  flush = false,
   layout = "dock",
   autocomplete,
   suggestion,
@@ -215,7 +264,18 @@ export function ComposerPill(props: ComposerPillProps) {
   };
   const reportedSelection = useRef<[number, number]>();
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
-  const overlayRef = useRef<HTMLDivElement | null>(null);
+  const onCaretRequestAppliedLatest = useLatest(onCaretRequestApplied);
+  const appliedCaretNonceRef = useRef(0);
+  useLayoutEffect(() => {
+    if (!caretRequest || caretRequest.nonce === appliedCaretNonceRef.current) return;
+    if (draft !== caretRequest.text) return;
+    const node = textareaRef.current;
+    if (!node || node.value !== caretRequest.text) return;
+    appliedCaretNonceRef.current = caretRequest.nonce;
+    node.focus();
+    node.setSelectionRange(caretRequest.caret, caretRequest.caret);
+    onCaretRequestAppliedLatest.current?.();
+  }, [caretRequest, draft, onCaretRequestAppliedLatest]);
   // Ghost text only makes sense continuing from where typing left off. Selection
   // changes do not re-render on their own, so a click into the middle of the
   // draft would leave the overlay painted; `caretEpoch` exists only to force a
@@ -228,6 +288,13 @@ export function ComposerPill(props: ComposerPillProps) {
   const [, setCaretEpoch] = useState(0);
   const voiceBusy = voiceIsBusy(voiceState);
   const displayValue = voiceBusy ? voiceDraftPreview ?? (voicePreview || draft) : draft;
+  const dictatedTarget = voiceBusy
+    ? voiceSegments
+      ? voiceSegments.finalized + voiceSegments.separator + voiceSegments.provisional
+      : (voicePreview ?? "")
+    : "";
+  const smoothDictation = useSmoothDictation(dictatedTarget, voiceBusy);
+  const showVoiceOverlay = voiceBusy && dictatedTarget.length > 0;
   // The live caret, read in render on purpose: `caretEpoch` re-renders when it moves.
   // A suggestion continues the owner's text, so it waits until the owner has the box's.
   // oxlint-disable-next-line react/refs -- the caret position lives in the DOM, not in state
@@ -243,23 +310,11 @@ export function ComposerPill(props: ComposerPillProps) {
     reportedSelection.current = [start, end];
     startTransition(() => onSelectionChange(start, end));
   };
-  const syncOverlayScroll = () => {
-    const overlay = overlayRef.current;
-    const textarea = textareaRef.current;
-    if (overlay && textarea) overlay.scrollTop = textarea.scrollTop;
-  };
   const attachmentInput = useRef<HTMLInputElement>(null);
-  const isHero = layout === "hero";
   const isInline = layout === "inline";
   // Shell mode: the draft is a command line, not a message.
   const shellDraft = shell ? shellCommand(draft) : null;
   const shellActive = shellDraft !== null;
-  const fieldMetrics = cn(
-    "w-full whitespace-pre-wrap wrap-break-word leading-relaxed tracking-tight",
-    shellActive && "font-mono",
-    isInline ? "text-sm" : "text-message",
-    isHero ? "min-h-16 max-h-44 px-1 py-1" : "min-h-7 max-h-35 px-1 py-0.5",
-  );
   // A working agent is exactly when supervision is worth the most, so a turn in
   // flight no longer locks the composer. Where an active turn cannot take input
   // at all (`activeAction` omitted) the old behaviour stands.
@@ -291,257 +346,259 @@ export function ComposerPill(props: ComposerPillProps) {
     textareaRef.current?.focus({ preventScroll: true });
   }, [voiceBusy]);
   const submitLabel = shellActive ? "Run" : steerable ? ACTIVE_ACTION_LABEL[activeAction] : "Send";
+  const submitTip = shellActive ? "Run (↵)"
+    : steerable ? `${submitLabel} (↵). ${activeActionNote ?? (activeAction === "queue" ? "Held until the current step finishes" : "Send guidance into the live turn")}`
+    : "Send (↵). New line (⇧↵)";
+
+  const fieldOverlay = showVoiceOverlay ? (
+    <DictatedWords segments={voiceSegments} spoken={smoothDictation.text} />
+  ) : showSuggestion ? (
+    <>
+      <span className="invisible">{draft}</span>
+      <span className="text-muted-foreground/50">{suggestion}</span>
+    </>
+  ) : undefined;
+
+  const frameHeader = (header || replyTo) ? (
+    <>
+      {header}
+      {replyTo && <ComposerReplyBanner target={replyTo} onCancel={onCancelReply} onReveal={onRevealReply} />}
+    </>
+  ) : undefined;
 
   return (
-    <div className={cn("w-full", isHero ? "mx-auto max-w-3xl" : isInline ? "px-2 pb-2 pt-1.5" : "mx-auto max-w-conversation-frame px-4 pb-3 pt-2 sm:px-8 sm:pb-4", className)}>
-      {/* The pill's box also anchors any floating composer controls. */}
-      <div data-composer-frame className="relative">
-        <form
-          ref={formRef}
-          className={cn(
-            "@container/composer relative flex flex-col rounded-composer",
-            // Resting surface: its own fill a step above the canvas, no blur,
-            // with the input tone as its hairline.
-            "border border-composer-border bg-composer shadow-control",
-            "transition-colors duration-200",
-          )}
-          onSubmit={event => {
-            event.preventDefault();
-            if (!canSendNow()) return;
-            catchUp();
-            propsRef.current.onSubmit();
+    <ComposerFrame
+      layout={layout}
+      flush={flush}
+      formRef={formRef}
+      header={frameHeader}
+      popover={popover}
+      footer={footer}
+      status={status}
+      onSubmit={event => {
+        event.preventDefault();
+        if (!canSendNow()) return;
+        catchUp();
+        propsRef.current.onSubmit();
+      }}
+      onKeyDownCapture={event => {
+        if (!voiceBusy || event.nativeEvent.isComposing) return;
+        if (event.key === "Escape" || (event.key === "Enter" && !(event.target instanceof Element && event.target.closest("button")))) {
+          event.preventDefault();
+          event.stopPropagation();
+          if (event.key === "Escape") onVoiceCancel?.();
+          else if (voiceState !== "stopping") onVoiceStop?.();
+        }
+      }}
+    >
+      {shellActive && <div data-shell-mode className="flex min-w-0 items-center gap-1.5 px-1 pt-0.5 text-meta text-muted-foreground">
+        <APP_GLYPHS.terminals aria-hidden="true" className="size-3.5 shrink-0" />
+        <span className="shrink-0 font-medium text-foreground">Shell</span>
+        <span className="min-w-0 truncate">Runs in {shell?.folder ?? "this chat's folder"}. The agent sees the output with your next message.</span>
+      </div>}
+      {references.length > 0 && (
+        <div className="flex flex-wrap items-center gap-1.5 px-1 pt-0.5">
+          {references.map(chip => {
+            const unknown = chip.resolved.kind === "unknown";
+            return (
+              <Tip key={chip.token} label={chip.token}><span
+                className={cn(
+                  "inline-flex max-w-full items-center gap-1.5 rounded-chip border px-2 py-1 text-caption leading-4",
+                  unknown ? "border-warning/40 bg-warning/10 text-warning" : "border-border bg-accent/60 text-foreground",
+                )}
+              >
+                <span className="truncate font-medium">{chipSummary(chip.resolved)}</span>
+                <span className="truncate text-muted-foreground">{chipDetail(chip.resolved)}</span>
+                {onRemoveReference && (
+                  <Button
+                    variant="ghost"
+                    size="icon-compact"
+                    aria-label={`Remove ${chipSummary(chip.resolved)} from this message`}
+                    onClick={() => onRemoveReference(chip)}
+                  ><X aria-hidden="true" /></Button>
+                )}
+              </span></Tip>
+            );
+          })}
+        </div>
+      )}
+      {browserSelections.length > 0 && <div className="flex flex-wrap gap-2 px-1 pt-0.5" aria-label="Attached browser selections">
+        {browserSelections.map(selection => <Tip key={selection.id} label={`${selection.url}\n${selection.selector}`}><div className="flex min-w-0 max-w-full items-center gap-2 rounded-lg border border-border bg-muted px-2 py-1.5 text-caption">
+          <span className="min-w-0"><span className="block truncate font-medium">{selection.title || "Selected element"}</span><span className="block truncate text-muted-foreground">Page element · {selection.selector}</span></span>
+          {onRemoveBrowserSelection && <Button variant="ghost" size="icon-compact" aria-label="Remove browser selection" onClick={() => onRemoveBrowserSelection(selection.id)}><X aria-hidden="true" /></Button>}
+        </div></Tip>)}
+      </div>}
+      {hasAttachments && (
+        <div className="flex flex-wrap items-center gap-2 px-1 pt-0.5">
+          {attachments!.map(attachment => attachment.window ? (
+            <div
+              key={attachment.id}
+              data-appshot=""
+              className={cn("flex h-14 min-w-0 max-w-full items-center gap-2 overflow-hidden rounded-lg border border-border bg-muted pr-1 text-caption", !hasPicture(attachment) && "pl-2.5")}
+            >
+              {hasPicture(attachment) && <ImagePreview src={attachment.dataUri} alt={`Window of ${windowLabel(attachment.window)}`} className="h-full w-14 shrink-0" />}
+              <span className="min-w-0">
+                <span className="block truncate font-medium">{attachment.window.appName}</span>
+                <span className="block truncate text-muted-foreground">{distinctTitle(attachment.window) || (attachment.window.text ? "Window text" : "Window")}</span>
+              </span>
+              {onRemoveAttachment && (
+                <Button
+                  variant="ghost"
+                  size="icon-compact"
+                  onClick={() => onRemoveAttachment(attachment.id)}
+                  aria-label={`Remove ${windowLabel(attachment.window)}`}
+                  disabled={locked || voiceBusy}
+                >
+                  <X aria-hidden="true" />
+                </Button>
+              )}
+            </div>
+          ) : (
+            <div
+              key={attachment.id}
+              className="group relative h-14 w-14 shrink-0 overflow-hidden rounded-lg border border-border bg-accent"
+            >
+              <ImagePreview src={attachment.dataUri} alt={`Attached image, ${attachment.mediaType}`} className="size-full" />
+              {onRemoveAttachment && (
+                <Button
+                  variant="secondary"
+                  size="icon-compact"
+                  onClick={() => onRemoveAttachment(attachment.id)}
+                  className="absolute right-0.5 top-0.5"
+                  aria-label="Remove attached image"
+                  disabled={locked || voiceBusy}
+                >
+                  <X strokeWidth={2} aria-hidden="true" />
+                </Button>
+              )}
+            </div>
+          ))}
+        </div>
+      )}
+      <div className={isInline ? "flex items-end gap-1.5" : "contents"}>
+        <ComposerField
+          ref={node => {
+            textareaRef.current = node;
+            if (inputRef) inputRef.current = node;
           }}
-          onKeyDownCapture={event => {
-            if (!voiceBusy || event.nativeEvent.isComposing) return;
-            if (event.key === "Escape" || (event.key === "Enter" && !(event.target instanceof Element && event.target.closest("button")))) {
+          layout={layout}
+          monospace={shellActive}
+          hideInputText={showVoiceOverlay}
+          overlay={fieldOverlay}
+          overlayProps={showVoiceOverlay ? { "data-voice-overlay": "" } : undefined}
+          value={displayValue}
+          data-appshot-target={appshotTarget}
+          aria-label="Message Bridge"
+          aria-description={voiceBusy ? "Provisional dictation. Finish to edit before sending." : undefined}
+          placeholder={placeholder}
+          disabled={locked}
+          readOnly={voiceBusy}
+          role={autocomplete ? "combobox" : undefined}
+          aria-autocomplete={autocomplete ? "list" : undefined}
+          aria-expanded={autocomplete ? true : undefined}
+          aria-controls={autocomplete?.controls}
+          aria-activedescendant={autocomplete?.activeDescendant}
+          onChange={event => {
+            if (voiceBusy) return;
+            const text = event.target.value;
+            draftRef.current = text;
+            setDraft(text);
+            handedRef.current.push(text);
+            startTransition(() => onChange(text));
+            noteCaret();
+          }}
+          onSelect={noteCaret}
+          onClick={noteCaret}
+          onKeyUp={noteCaret}
+          onPaste={event => {
+            if (voiceBusy) { event.preventDefault(); return; }
+            // The owner owns the policy: intercept-and-become-attachments
+            // (preventDefault) or fall through to normal text insertion.
+            onPaste?.(event);
+          }}
+          onKeyDown={event => {
+            if (voiceBusy) return;
+            if (OWNER_KEYS.has(event.key) && !event.nativeEvent.isComposing) catchUp();
+            // The owner's handlers as of the catch-up, not this render's.
+            const owner = propsRef.current;
+            owner.onKeyDown?.(event);
+            if (event.defaultPrevented) return;
+            // Read the caret live: `showSuggestion` can lag a click that has
+            // not yet flushed through `onSelect`.
+            if (event.key === "Tab" && !event.shiftKey && !event.nativeEvent.isComposing && owner.suggestion && caretAtEnd() && owner.onAcceptSuggestion) {
               event.preventDefault();
-              event.stopPropagation();
-              if (event.key === "Escape") onVoiceCancel?.();
-              else if (voiceState !== "stopping") onVoiceStop?.();
+              owner.onAcceptSuggestion();
+              return;
+            }
+            if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+              event.preventDefault();
+              if (canSendNow()) owner.onSubmit();
             }
           }}
-        >
-          {header}
-          {replyTo && <ComposerReplyBanner target={replyTo} onCancel={onCancelReply} onReveal={onRevealReply} />}
-          {/* Keep workspace metadata outside the writing surface. */}
-          <div className={cn("flex flex-col gap-1", isHero ? "px-4 py-3.5 sm:px-5 sm:py-4" : isInline ? "py-1 pl-2.5 pr-1" : "px-3 py-2")}>
-          {shellActive && <div data-shell-mode className="flex min-w-0 items-center gap-1.5 px-1 pt-0.5 text-meta text-muted-foreground">
-            <APP_GLYPHS.terminals aria-hidden="true" className="size-3.5 shrink-0" />
-            <span className="shrink-0 font-medium text-foreground">Shell</span>
-            <span className="min-w-0 truncate">Runs in {shell?.folder ?? "this chat's folder"}. The agent sees the output with your next message.</span>
+        />
+
+        <VoiceStatus state={voiceState} startingPhase={voiceStartingPhase} meter={voiceMeter} error={voiceError} notice={voiceNotice} />
+
+        <div className={cn("flex min-h-8 items-center gap-2", isInline ? "shrink-0" : "justify-between")}>
+          {/* Attach and Options on the left; the context, the model, the
+              microphone, Stop and Send on the right. The model name is the
+              part that gives way in a narrow composer, so the actions never
+              wrap to a row of their own, and the row's labels collapse by the
+              composer's width (42rem, 32rem, 28rem, 24rem;
+              testing/fix-composer-zoom-overlap-1565.md) so the controls never
+              paint over each other (#1565). scripts/check-composer-row.mjs
+              measures it in a browser. */}
+          {(!isInline || onAttachFiles || accessControl) && <div className="flex min-w-0 shrink items-center gap-1">
+            {onAttachFiles && <>
+              <input ref={attachmentInput} type="file" accept="image/png,image/jpeg,image/webp,image/gif" multiple className="hidden" aria-label="Choose images" onChange={event => {
+                const files = Array.from(event.currentTarget.files ?? []);
+                event.currentTarget.value = "";
+                if (files.length && !voiceBusy) onAttachFiles(files);
+              }} />
+              <Button variant="ghost" size="icon" disabled={locked || voiceBusy} aria-label={onPickFiles ? "Attach files" : "Attach images"} tooltip={onPickFiles ? "Attach files" : "Attach images"} onClick={onPickFiles ?? (() => attachmentInput.current?.click())}><Paperclip aria-hidden="true" /></Button>
+            </>}
+            {accessControl && <div className="flex min-w-0 items-center gap-1">{accessControl}</div>}
           </div>}
-          {references.length > 0 && (
-            <div className="flex flex-wrap items-center gap-1.5 px-1 pt-0.5">
-              {references.map(chip => {
-                const unknown = chip.resolved.kind === "unknown";
-                return (
-                  <Tip key={chip.token} label={chip.token}><span
-                    className={cn(
-                      "inline-flex max-w-full items-center gap-1.5 rounded-full border px-2 py-1 text-caption leading-4",
-                      unknown ? "border-warning/40 bg-warning/10 text-warning" : "border-border bg-accent/60 text-foreground",
-                    )}
-                  >
-                    <span className="truncate font-medium">{chipSummary(chip.resolved)}</span>
-                    <span className="truncate text-muted-foreground">{chipDetail(chip.resolved)}</span>
-                    {onRemoveReference && (
-                      <Button
-                        variant="quiet"
-                        size="icon-2xs"
-                        shape="round"
-                        aria-label={`Remove ${chipSummary(chip.resolved)} from this message`}
-                        onClick={() => onRemoveReference(chip)}
-                      ><X aria-hidden="true" /></Button>
-                    )}
-                  </span></Tip>
-                );
-              })}
-            </div>
-          )}
-          {browserSelections.length > 0 && <div className="flex flex-wrap gap-2 px-3 pt-3" aria-label="Attached browser selections">
-            {browserSelections.map(selection => <Tip key={selection.id} label={`${selection.url}\n${selection.selector}`}><div className="flex min-w-0 max-w-full items-center gap-2 rounded-lg border border-border bg-muted px-2 py-1.5 text-caption">
-              <span className="min-w-0"><span className="block truncate font-medium">{selection.title || "Selected element"}</span><span className="block truncate text-muted-foreground">Page element · {selection.selector}</span></span>
-              {onRemoveBrowserSelection && <Button variant="quiet" size="icon-2xs" aria-label="Remove browser selection" onClick={() => onRemoveBrowserSelection(selection.id)}><X aria-hidden="true" /></Button>}
-            </div></Tip>)}
-          </div>}
-          {hasAttachments && (
-            <div className="flex flex-wrap items-center gap-2 px-1 pt-0.5">
-              {attachments!.map(attachment => (
-                <div
-                  key={attachment.id}
-                  className="group relative h-14 w-14 shrink-0 overflow-hidden rounded-lg border border-border bg-accent"
-                >
-                  <img
-                    src={attachment.dataUri}
-                    alt={`Attached image, ${attachment.mediaType}`}
-                    className="h-full w-full object-cover"
-                  />
-                  {onRemoveAttachment && (
-                    <Button
-                      variant="secondary"
-                      size="icon-2xs"
-                      shape="round"
-                      onClick={() => onRemoveAttachment(attachment.id)}
-                      className="absolute right-0.5 top-0.5"
-                      aria-label="Remove attached image"
-                      disabled={locked || voiceBusy}
-                    >
-                      <X strokeWidth={2} aria-hidden="true" />
-                    </Button>
-                  )}
-                </div>
-              ))}
-            </div>
-          )}
-          <div className={isInline ? "flex items-end gap-1.5" : "contents"}>
-          <div className={cn("relative", isInline && "min-w-0 flex-1 self-center")}>
-            <div aria-hidden="true" className={cn(fieldMetrics, "invisible select-none overflow-hidden")}>
-              {/* A zero-width space keeps a final newline in the measured height.
-                  It holds the placeholder as real text, so it never joins a selection. */}
-              {displayValue || placeholder}{"\u200b"}
-            </div>
-            {showSuggestion && (
-              <div
-                ref={overlayRef}
-                aria-hidden="true"
-                className={cn(fieldMetrics, "pointer-events-none absolute inset-0 select-none overflow-hidden")}
+
+          <div className="ml-auto flex min-w-0 items-center justify-end gap-1">
+            {trailing}
+            {leading}
+            {modelControl && <div className="flex min-w-0">{modelControl}</div>}
+            {onVoiceStart && onVoiceStop && <VoiceControls state={voiceState} available={voiceAvailable} disabled={locked}
+              unavailableReason={voiceUnavailableReason} providerLabel={voiceProviderLabel} error={voiceError} recovery={voiceRecovery}
+              onStart={onVoiceStart} onStop={onVoiceStop} onCancel={onVoiceCancel} onRetry={onVoiceRetry} onSetup={onVoiceSetup} onPrewarm={onVoicePrewarm} />}
+            {/* Stop and submit are separate actions, and while a turn is running
+                both are present: sending guidance must never read as cancelling
+                the work. */}
+            {(working || stopping || agentsWorking) && onStop && (
+              <Button
+                variant="outline"
+                size="icon"
+                onClick={onStop}
+                disabled={stopping}
+                tooltip={!working && agentsWorking ? "Stop the agents this chat started" : `Stop (${chordLabel("interrupt-turn")})`}
+                loading={stopping}
+                aria-label={stopping ? "Stopping" : "Stop"}
               >
-                <span className="invisible">{draft}</span>
-                <span className="text-muted-foreground/50">{suggestion}</span>
-              </div>
+                <Square className="size-3.5 fill-current" aria-hidden="true" />
+              </Button>
             )}
-            {/* oxlint-disable-next-line bridge/no-raw-controls -- the composer's own editing surface, measured against its mirror */}
-            <textarea
-              ref={node => {
-                textareaRef.current = node;
-                if (inputRef) inputRef.current = node;
-              }}
-              value={displayValue}
-              aria-label="Message Bridge"
-              aria-description={voiceBusy ? "Provisional dictation. Finish to edit before sending." : undefined}
-              rows={1}
-              placeholder={placeholder}
-              disabled={locked}
-              readOnly={voiceBusy}
-              role={autocomplete ? "combobox" : undefined}
-              aria-autocomplete={autocomplete ? "list" : undefined}
-              aria-expanded={autocomplete ? true : undefined}
-              aria-controls={autocomplete?.controls}
-              aria-activedescendant={autocomplete?.activeDescendant}
-              onChange={event => {
-                if (voiceBusy) return;
-                const text = event.target.value;
-                draftRef.current = text;
-                setDraft(text);
-                handedRef.current.push(text);
-                startTransition(() => onChange(text));
-                noteCaret();
-              }}
-              onSelect={noteCaret}
-              onClick={noteCaret}
-              onKeyUp={noteCaret}
-              onScroll={syncOverlayScroll}
-              onPaste={event => {
-                if (voiceBusy) { event.preventDefault(); return; }
-                // The owner owns the policy: intercept-and-become-attachments
-                // (preventDefault) or fall through to normal text insertion.
-                onPaste?.(event);
-              }}
-              onKeyDown={event => {
-                if (voiceBusy) return;
-                if (OWNER_KEYS.has(event.key) && !event.nativeEvent.isComposing) catchUp();
-                // The owner's handlers as of the catch-up, not this render's.
-                const owner = propsRef.current;
-                owner.onKeyDown?.(event);
-                if (event.defaultPrevented) return;
-                // Read the caret live: `showSuggestion` can lag a click that has
-                // not yet flushed through `onSelect`.
-                if (event.key === "Tab" && !event.shiftKey && !event.nativeEvent.isComposing && owner.suggestion && caretAtEnd() && owner.onAcceptSuggestion) {
-                  event.preventDefault();
-                  owner.onAcceptSuggestion();
-                  return;
-                }
-                if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
-                  event.preventDefault();
-                  if (canSendNow()) owner.onSubmit();
-                }
-              }}
-              className={cn(
-                fieldMetrics,
-                "absolute inset-0 z-10 h-full resize-none select-text overflow-x-hidden overflow-y-auto scrollbar-none! bg-transparent text-foreground outline-none placeholder:text-muted-foreground",
-              )}
-            />
+            {(!working || steerable) && (
+              <Button
+                type="submit"
+                variant={canSend ? "default" : "secondary"}
+                size={steerable || shellActive ? "default" : "icon"}
+                disabled={!canSend}
+                aria-label={submitLabel}
+                tooltip={submitTip}
+              >
+                {(steerable || shellActive) && <span>{submitLabel}</span>}
+                <ArrowUp strokeWidth={2.5} aria-hidden="true" />
+              </Button>
+            )}
           </div>
-
-          <VoiceStatus state={voiceState} startingPhase={voiceStartingPhase} audioLevel={voiceAudioLevel} error={voiceError} notice={voiceNotice} />
-
-          <div className={cn("flex min-h-8 items-center gap-2", isInline ? "shrink-0" : "justify-between")}>
-            {/* Leading edge of the controls row: the model chip, then the chat's
-                controls behind a hairline divider. Pulled in by the field's own
-                inset so the chip's icon starts on the text column. It is the
-                side that gives way in a narrow composer: the model name
-                truncates so attach, mic and Send never wrap to a row of their
-                own. Truncating alone cannot make room once the name is gone,
-                so the row's labels also collapse by the composer's width
-                (42rem, 32rem, 28rem, 24rem; testing/fix-composer-zoom-overlap-1565.md)
-                and the controls never paint over each other (#1565).
-                scripts/check-composer-row.mjs measures it in a browser. */}
-            {(!isInline || modelControl || accessControl) && <div className={cn("flex min-w-0 items-center gap-1.5", !isInline && "-ml-1 flex-1")}>
-              {modelControl && <div className="flex min-w-0">{modelControl}</div>}
-              {modelControl && accessControl ? <span aria-hidden="true" className="h-4 w-px shrink-0 bg-border" /> : null}
-              {accessControl && <div className="flex shrink-0 items-center gap-1.5">{accessControl}</div>}
-            </div>}
-
-            <div className="ml-auto flex shrink-0 items-center justify-end gap-1">
-              {trailing}
-              {onAttachFiles && <>
-                <input ref={attachmentInput} type="file" accept="image/png,image/jpeg,image/webp,image/gif" multiple className="hidden" aria-label="Choose images" onChange={event => {
-                  const files = Array.from(event.currentTarget.files ?? []);
-                  event.currentTarget.value = "";
-                  if (files.length && !voiceBusy) onAttachFiles(files);
-                }} />
-                <Button variant="quiet" size="icon-sm" disabled={locked || voiceBusy} aria-label="Attach images" tooltip="Attach images" onClick={() => attachmentInput.current?.click()}><Paperclip aria-hidden="true" /></Button>
-              </>}
-              {leading}
-              {onVoiceStart && onVoiceStop && <VoiceControls state={voiceState} available={voiceAvailable} disabled={locked}
-                unavailableReason={voiceUnavailableReason} providerLabel={voiceProviderLabel} error={voiceError} recovery={voiceRecovery}
-                onStart={onVoiceStart} onStop={onVoiceStop} onCancel={onVoiceCancel} onRetry={onVoiceRetry} onSetup={onVoiceSetup} />}
-              {/* Stop and submit are separate actions, and while a turn is running
-                  both are present: sending guidance must never read as cancelling
-                  the work. */}
-              {(working || stopping || agentsWorking) && onStop && (
-                <Button
-                  variant="outline"
-                  size="icon-sm"
-                  onClick={onStop}
-                  disabled={stopping}
-                  tooltip={!working && agentsWorking ? "Stop the agents this chat started" : undefined}
-                  loading={stopping}
-                  aria-label={stopping ? "Stopping" : "Stop"}
-                >
-                  <Square className="size-3.5 fill-current" aria-hidden="true" />
-                </Button>
-              )}
-              {(!working || steerable) && (
-                <Button
-                  type="submit"
-                  variant={canSend ? "default" : "secondary"}
-                  size={steerable || shellActive ? "sm" : "icon-sm"}
-                  shape="round"
-                  disabled={!canSend}
-                  aria-label={submitLabel}
-                  tooltip={shellActive ? undefined : working ? activeActionNote ?? (activeAction === "queue" ? "Held until the current step finishes" : "Send guidance into the live turn") : undefined}
-                >
-                  {(steerable || shellActive) && <span>{submitLabel}</span>}
-                  <ArrowUp strokeWidth={2.5} aria-hidden="true" />
-                </Button>
-              )}
-            </div>
-          </div>
-          </div>
-          </div>
-        </form>
+        </div>
       </div>
-      {footer && <div className={isHero ? "pt-3" : "pt-1.5"}>{footer}</div>}
-    </div>
+    </ComposerFrame>
   );
 }

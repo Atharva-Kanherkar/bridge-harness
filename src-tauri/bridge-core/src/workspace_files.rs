@@ -147,10 +147,18 @@ fn walk(root: &Path, dir: &Path, out: &mut Vec<String>) {
     }
 }
 
+/// What a turn carries for a file with no text in it, so the agent opens the
+/// path with its own tools instead of reading replacement characters.
+const BINARY_NOTICE: &str =
+    "[Binary file: contents not included. Open it at the path above if you need them.]";
+
 fn read_bounded_from<R: Read>(file: &mut R) -> Result<String, BridgeError> {
     let mut bytes = Vec::with_capacity(MAX_FILE_BYTES + 1);
     file.take((MAX_FILE_BYTES + 1) as u64)
         .read_to_end(&mut bytes)?;
+    if bytes.iter().take(8000).any(|byte| *byte == 0) || bytes.starts_with(b"%PDF-") {
+        return Ok(BINARY_NOTICE.into());
+    }
     let truncated = bytes.len() > MAX_FILE_BYTES;
     bytes.truncate(MAX_FILE_BYTES);
     let mut text = String::from_utf8_lossy(&bytes).into_owned();
@@ -306,6 +314,41 @@ fn read_mention(dir: Option<&Dir>, mention: &str) -> Option<String> {
     }
 }
 
+/// The largest image a composer attachment is read from. Its base64 has to fit
+/// the daemon's 32 MB frame; the composer scales it down before it is sent.
+const MAX_IMAGE_BYTES: u64 = 20 * 1024 * 1024;
+
+/// A picked file's media type and base64, if its first bytes say it is an
+/// image every provider takes. `None` leaves it to travel as a file mention.
+pub fn read_image(path: &Path) -> Result<Option<(String, String)>, BridgeError> {
+    use base64::Engine;
+    if !path.is_absolute() {
+        return Err(BridgeError::Io(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "an attached file needs its full path",
+        )));
+    }
+    // Checked before opening: opening a FIFO would block.
+    if !std::fs::metadata(path)?.is_file() {
+        return Ok(None);
+    }
+    let mut file = std::fs::File::open(path)?;
+    let mut bytes = Vec::new();
+    Read::by_ref(&mut file).take(12).read_to_end(&mut bytes)?;
+    let Some(media_type) = crate::outgoing::attachments::sniff(&bytes) else {
+        return Ok(None);
+    };
+    file.take(MAX_IMAGE_BYTES + 1 - bytes.len() as u64)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX_IMAGE_BYTES {
+        return Ok(None);
+    }
+    Ok(Some((
+        media_type.to_owned(),
+        base64::engine::general_purpose::STANDARD.encode(bytes),
+    )))
+}
+
 /// The absolute filesystem path a mention names, if it names one.
 ///
 /// `~` is expanded because a user typing a path writes `~/notes.md`, and a
@@ -359,7 +402,7 @@ pub fn hash_bytes(bytes: &[u8]) -> String {
 /// `cap_std` directory capability already blocks escapes at open time; this
 /// turns them into a clear error instead of a bare I/O failure, and keeps
 /// absolute paths from being silently reinterpreted.
-fn check_relative(path: &str) -> Result<(), BridgeError> {
+pub(crate) fn check_relative(path: &str) -> Result<(), BridgeError> {
     if path.is_empty() {
         return Err(BridgeError::Invalid("Empty file path".into()));
     }
@@ -918,6 +961,65 @@ mod tests {
         std::fs::write(&large, "x".repeat(MAX_FILE_BYTES + 4096)).unwrap();
         let context = mention_context(None, &format!("@{}", large.display())).unwrap();
         assert!(context.contains("[truncated]"));
+    }
+
+    #[test]
+    fn a_binary_mention_carries_a_notice_instead_of_its_bytes() {
+        let elsewhere = tempfile::tempdir().unwrap();
+        // A PDF can open with no NUL near the start, so its header decides.
+        for (name, bytes) in [
+            ("report.pdf", b"%PDF-1.7\nstream of drawing operators".as_slice()),
+            ("sheet.xlsx", b"PK\x03\x04\x14\0\x06\0payload".as_slice()),
+        ] {
+            let path = elsewhere.path().join(name);
+            std::fs::write(&path, bytes).unwrap();
+            let context = mention_context(None, &format!("@{}", path.display())).unwrap();
+            assert!(context.contains(BINARY_NOTICE), "{context}");
+            assert!(context.contains(name));
+            assert!(!context.contains("payload") && !context.contains("drawing operators"));
+        }
+    }
+
+    #[test]
+    fn a_picked_file_is_an_image_by_its_bytes_and_never_by_its_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let png = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 13, 7];
+        let write = |name: &str, bytes: &[u8]| {
+            let path = dir.path().join(name);
+            std::fs::write(&path, bytes).unwrap();
+            path
+        };
+        assert_eq!(
+            read_image(&write("shot.txt", &png)).unwrap(),
+            Some(("image/png".into(), "iVBORw0KGgoAAAANBw==".into()))
+        );
+        assert_eq!(read_image(&write("key.png", b"-----BEGIN KEY-----")).unwrap(), None);
+        assert_eq!(read_image(&write("data.json", b"{}")).unwrap(), None);
+        assert_eq!(read_image(dir.path()).unwrap(), None);
+        assert!(read_image(&dir.path().join("gone.png")).is_err());
+        assert!(read_image(Path::new("shot.png")).is_err());
+    }
+
+    #[test]
+    fn a_picked_image_is_read_up_to_the_limit_and_not_past_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("big.jpg");
+        std::fs::write(&path, [0xFF, 0xD8, 0xFF, 0xE0]).unwrap();
+        let file = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+        file.set_len(MAX_IMAGE_BYTES).unwrap();
+        assert!(read_image(&path).unwrap().is_some());
+        file.set_len(MAX_IMAGE_BYTES + 1).unwrap();
+        assert_eq!(read_image(&path).unwrap(), None);
+    }
+
+    #[test]
+    fn a_json_mention_is_inlined_whole() {
+        let elsewhere = tempfile::tempdir().unwrap();
+        let path = elsewhere.path().join("my theme.json");
+        std::fs::write(&path, r##"{"name":"Forest","accent":"#2f6f4f"}"##).unwrap();
+        let mention = format!("@{}", serde_json::to_string(&path).unwrap());
+        let context = mention_context(None, &mention).unwrap();
+        assert!(context.contains(r##"{"name":"Forest","accent":"#2f6f4f"}"##), "{context}");
     }
 
     #[test]

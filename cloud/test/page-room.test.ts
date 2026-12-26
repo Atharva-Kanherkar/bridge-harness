@@ -46,6 +46,29 @@ async function drainAlarms(pageId: string, max = 200): Promise<number> {
   return runs;
 }
 
+/**
+ * Run alarms until the tail is compacted and no alarm is left. The room's own
+ * alarm also fires in real time; on a slow runner it can be mid-step when
+ * `runDurableObjectAlarm` finds nothing scheduled, so wait for it instead of
+ * stopping there.
+ */
+async function compactFully(pageId: string, deadlineMs = 60_000): Promise<void> {
+  const until = Date.now() + deadlineMs;
+  while (Date.now() < until) {
+    if (await runDurableObjectAlarm(roomFor(pageId))) continue;
+    const room = await runInDurableObject(roomFor(pageId), async (_room, state) => ({
+      rows: state.storage.sql.exec<{ n: number }>("SELECT count(*) AS n FROM updates").one().n,
+      superseded: state.storage.sql.exec<{ n: number }>("SELECT count(*) AS n FROM snapshots WHERE superseded_at IS NOT NULL").one().n,
+      alarm: await state.storage.getAlarm(),
+    }));
+    // A step's D1 writes land after its rows go, so wait for the cleanup queue too.
+    const queued = await count("r2_gc_queue", "kind = 'snapshot' AND r2_key LIKE ?", `pages/${pageId}/%`);
+    if (room.rows < ROOM_LIMITS.compactRows && room.alarm === null && queued === room.superseded) return;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  throw new Error("compaction did not settle");
+}
+
 describe("push and pull", () => {
   it("round-trips updates, answers a retried push as duplicate, and converges", async () => {
     const alice = await fixture.person("alice");
@@ -246,7 +269,7 @@ describe("compaction", () => {
       const pushed = await pushPage(alice, pageId, alice.ownerId, updates);
       expect(pushed.status).toBe(200);
     }
-    await drainAlarms(pageId);
+    await compactFully(pageId);
     const state = await runInDurableObject(roomFor(pageId), async (_room, storage) => ({
       rows: storage.storage.sql.exec<{ n: number }>("SELECT count(*) AS n FROM updates").one().n,
       active: storage.storage.sql

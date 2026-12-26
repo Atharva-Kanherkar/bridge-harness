@@ -29,7 +29,7 @@ use super::{
     router::{self, Caller, Connection},
 };
 use crate::{runtime::BridgeCore, BridgeError};
-use bridge_protocol::messages::{CallPersonalAppToolParams, GetPersonalAppOpenParams, PersonalAppCallResult, PersonalAppOpen, PersonalAppSurfaceOpen};
+use bridge_protocol::messages::{CallPersonalAppToolParams, GetPersonalAppOpenParams, OpenPageAppBlockParams, PersonalAppCallResult, PersonalAppOpen, PersonalAppSurfaceOpen};
 use chrono::{DateTime, Duration, Utc};
 use rusqlite::{params, Connection as Db, OptionalExtension, Transaction};
 use serde::Deserialize;
@@ -228,7 +228,7 @@ pub fn open_surface(core: &Arc<BridgeCore>, app_id: &str) -> Result<PersonalAppS
     if !registry::is_enabled(&tx, app_id)? {
         return Err(invalid(TURNED_OFF));
     }
-    remove_surfaces(&tx, Some(app_id))?;
+    remove_store_surface(&tx, app_id)?;
     tx.execute(
         "INSERT INTO personal_app_opens(open_id,owner,session_id,app_id,generation,version,content_hash,prefill,created_at)
          VALUES(?1,'surface',NULL,?2,?3,?4,?5,NULL,?6)",
@@ -238,20 +238,88 @@ pub fn open_surface(core: &Arc<BridgeCore>, app_id: &str) -> Result<PersonalAppS
     Ok(PersonalAppSurfaceOpen { open_id, app_id: version.app_id, version: version.version, content_hash: version.content_hash })
 }
 
+/// `apps/open_page_app_block`: the person's own app in one block of their
+/// page (A9). A Surface open in every rule but two: there is one per block,
+/// replacing that block's earlier one, and it never replaces the Store's.
+/// Without `snapshot`, any reads kept for the block are deleted.
+pub fn open_page_block(core: &Arc<BridgeCore>, p: &OpenPageAppBlockParams) -> Result<PersonalAppSurfaceOpen, BridgeError> {
+    personal::validate_id(&p.app_id).map_err(invalid)?;
+    let id_like = |text: &str| (1..=64).contains(&text.len()) && text.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_');
+    if !id_like(&p.page_id) || !id_like(&p.block_id) {
+        return Err(invalid("That page block does not exist"));
+    }
+    let (version, generation) = openable(core, &p.app_id, Caller::Surface)?;
+    let open_id = uuid::Uuid::new_v4().to_string();
+    let db = core.try_db()?;
+    let tx = db.unchecked_transaction()?;
+    if personal::generation(&tx, &p.app_id)?.as_deref() != Some(generation.as_str()) {
+        return Err(invalid(DELETED));
+    }
+    if !registry::is_enabled(&tx, &p.app_id)? {
+        return Err(invalid(TURNED_OFF));
+    }
+    let earlier: Option<String> = tx
+        .query_row("SELECT open_id FROM personal_app_page_opens WHERE page_id=?1 AND block_id=?2", params![p.page_id, p.block_id], |row| row.get(0))
+        .optional()?;
+    if let Some(earlier) = earlier {
+        drop_open(&tx, &earlier)?;
+    }
+    tx.execute(
+        "INSERT INTO personal_app_opens(open_id,owner,session_id,app_id,generation,version,content_hash,prefill,created_at)
+         VALUES(?1,'surface',NULL,?2,?3,?4,?5,NULL,?6)",
+        params![open_id, version.app_id, generation, version.version, version.content_hash, Utc::now().to_rfc3339()],
+    )?;
+    tx.execute(
+        "INSERT INTO personal_app_page_opens(open_id,page_id,block_id,snapshot) VALUES(?1,?2,?3,?4)",
+        params![open_id, p.page_id, p.block_id, i64::from(p.snapshot)],
+    )?;
+    if !p.snapshot {
+        super::published::forget(&tx, &p.page_id, &p.block_id)?;
+    }
+    tx.commit()?;
+    Ok(PersonalAppSurfaceOpen { open_id, app_id: version.app_id, version: version.version, content_hash: version.content_hash })
+}
+
+/// One open, its page-block row and any write waiting on it.
+fn drop_open(db: &Db, open_id: &str) -> Result<(), BridgeError> {
+    db.execute("DELETE FROM personal_app_write_approvals WHERE open_id=?1", [open_id])?;
+    db.execute("DELETE FROM personal_app_page_opens WHERE open_id=?1", [open_id])?;
+    db.execute("DELETE FROM personal_app_opens WHERE open_id=?1", [open_id])?;
+    Ok(())
+}
+
+/// The Store's Surface open of an app, leaving its page-block opens.
+fn remove_store_surface(db: &Db, app_id: &str) -> Result<(), BridgeError> {
+    let pages = "SELECT open_id FROM personal_app_page_opens";
+    db.execute(
+        &format!("DELETE FROM personal_app_write_approvals WHERE open_id IN (SELECT open_id FROM personal_app_opens WHERE owner='surface' AND app_id=?1 AND open_id NOT IN ({pages}))"),
+        [app_id],
+    )?;
+    db.execute(&format!("DELETE FROM personal_app_opens WHERE owner='surface' AND app_id=?1 AND open_id NOT IN ({pages})"), [app_id])?;
+    Ok(())
+}
+
 /// `apps/close_personal_app_surface`: the pane closed. `true` when it was open.
+/// It also closes a reader's open of someone else's app block
+/// ([`super::artifact_open`]): open ids are random and never shared, and the
+/// reader's block closes the same way a page block does.
 pub fn close_surface(db: &Db, open_id: &str) -> Result<bool, BridgeError> {
+    if super::artifact_open::close(db, open_id)? {
+        return Ok(true);
+    }
     let tx = db.unchecked_transaction()?;
     tx.execute(
         "DELETE FROM personal_app_write_approvals WHERE open_id IN (SELECT open_id FROM personal_app_opens WHERE open_id=?1 AND owner='surface')",
         [open_id],
     )?;
     let removed = tx.execute("DELETE FROM personal_app_opens WHERE open_id=?1 AND owner='surface'", [open_id])? > 0;
+    tx.execute("DELETE FROM personal_app_page_opens WHERE open_id=?1", [open_id])?;
     tx.commit()?;
     Ok(removed)
 }
 
-/// Surface opens and their pending writes, for one app or (at daemon start)
-/// all of them.
+/// Surface opens (page blocks' included) and their pending writes, for one
+/// app or (at daemon start) all of them.
 pub fn remove_surfaces(db: &Db, app_id: Option<&str>) -> Result<(), BridgeError> {
     db.execute(
         "DELETE FROM personal_app_write_approvals WHERE open_id IN
@@ -259,6 +327,7 @@ pub fn remove_surfaces(db: &Db, app_id: Option<&str>) -> Result<(), BridgeError>
         [app_id],
     )?;
     db.execute("DELETE FROM personal_app_opens WHERE owner='surface' AND (?1 IS NULL OR app_id=?1)", [app_id])?;
+    db.execute("DELETE FROM personal_app_page_opens WHERE open_id NOT IN (SELECT open_id FROM personal_app_opens)", [])?;
     Ok(())
 }
 
@@ -342,7 +411,7 @@ pub fn get(db: &Db, p: &GetPersonalAppOpenParams) -> Result<PersonalAppOpen, Bri
     })
 }
 
-fn digest(text: &str) -> String {
+pub(super) fn digest(text: &str) -> String {
     format!("sha256:{:x}", Sha256::digest(text.as_bytes()))
 }
 
@@ -359,6 +428,12 @@ pub fn call(core: &Arc<BridgeCore>, p: &CallPersonalAppToolParams) -> Result<Per
         let result = router::read(core, owner, &connection, &p.tool, &p.arguments);
         // A read changes nothing, so a read that errored simply failed.
         ledger("read", Outcome::of(&result, false));
+        if let (Ok(value), Caller::Surface) = (&result, owner) {
+            let kept = core.try_db().and_then(|db| super::published::record_read(&db, &p.open_id, &opened.version.app_id, &opened.version.content_hash, &p.tool, &p.arguments, value));
+            if let Err(error) = kept {
+                crate::diagnostics::record(&format!("personal app snapshot: a read was not kept: {error}"));
+            }
+        }
         return result.map(|result| PersonalAppCallResult::Result { result });
     }
     if !manifest.writes.contains(&p.tool) {
@@ -398,7 +473,7 @@ fn now() -> DateTime<Utc> {
     Utc::now()
 }
 
-fn check_arguments(arguments: &Value) -> Result<(), BridgeError> {
+pub(super) fn check_arguments(arguments: &Value) -> Result<(), BridgeError> {
     if !arguments.is_object() || arguments.to_string().len() > MAX_ARGUMENT_BYTES {
         return Err(invalid("Tool arguments must be an object within 64 KiB"));
     }
@@ -482,7 +557,7 @@ impl Outcome {
         }
     }
 
-    fn as_str(self) -> &'static str {
+    pub(super) fn as_str(self) -> &'static str {
         match self {
             Self::Confirmed => "confirmed",
             Self::Failed => "failed",

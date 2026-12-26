@@ -4,7 +4,10 @@ import { mockDefaultsView, mockSaveDefaults, mockResolveSettings, mockSessionSet
 import { mockChatTools, mockSaveFirstToolChoice, mockUpdateChatTools } from "./chatToolsMock";
 import type { GetChatToolsParams, GetChatToolsResult, UpdateChatToolsParams, UpdateChatToolsResult } from "./protocol/generated/protocol";
 import type { ArrangeChatsParams, ChatLayout } from "./protocol/generated/protocol";
-import type { RunShellCommandResult, StopBackgroundTaskResult, StopShellCommandResult } from "./protocol/generated/protocol";
+import type { DeviceList, DeviceShutDown, DeviceStream, RunShellCommandResult, StopBackgroundTaskResult, StopShellCommandResult } from "./protocol/generated/protocol";
+import type { ArtifactStorageDeleted, ArtifactStorageList, ArtifactStorageValue, ArtifactStorageWritten, DeleteArtifactStorageParams, GetArtifactStorageParams, ListArtifactStorageParams, SetArtifactStorageParams } from "./protocol/generated/protocol";
+import type { ApproveArtifactAppConnectionParams, ApproveArtifactAppConnectionResult, ArtifactAppConnection, CallArtifactAppToolParams, GetArtifactAppConnectionParams, OpenPageAppBlockParams } from "./protocol/generated/protocol";
+import { mockDeleteArtifactStorage, mockGetArtifactStorage, mockListArtifactStorage, mockSetArtifactStorage } from "./artifactStorageMock";
 import type { ActivePage, AddPageCommentParams, CommentDispatchDecision, NoteCommentsChanged, NotePresenceChanged, PageComments, SetActivePageParams } from "./protocol/generated/protocol";
 import { mockAddPageComment, mockDecideCommentDispatch, mockDispatchCommentToAgent, mockListPageComments, mockResolvePageComment, onMockNotesCommentsChanged } from "./commentsMock";
 import { mockArrangeChats, mockChatLayout, onMockChatLayoutChanged } from "./chatLayoutMock";
@@ -15,9 +18,13 @@ import { mockArrangeProjects, mockCreateProjectGroup, mockDeleteProjectGroup, mo
 import { projectWorld } from "./projectLayoutRules";
 import type { CancelChatPrewarmResult, CreateConfiguredChatSessionParams, PrewarmChatParams, PrewarmChatResult } from "./protocol/generated/protocol";
 import type { ChatDefaultsView, SaveChatDefaultsParams, ResolveChatSettingsParams, ResolvedChatSettings, CreateConfiguredChatParams, ConfiguredChatResult, ConfiguredChatSessionResult, ChatSessionSettings, StartChatSessionResult, UpdateChatOptionsParams } from "./protocol/generated/protocol";
-import type { AppPreferences, AppPreferenceValues } from "./protocol/generated/protocol";
+import type { ActOnListedThemeParams, AppPreferences, AppPreferenceValues, BrowseThemeListParams, FolderTrust, GetThemeDraftParams, OpenVsxPack, OpenVsxSearchResult, PublishThemeParams, ReadListedPictureParams, RemoveThemeParams, SaveThemePackParams, SaveThemeParams, SearchOpenVsxParams, SelectThemesParams, SharedThemePage, ShareThemeParams, TakeLinkedThemeParams, TakeListedThemeParams, ThemeDraft, ThemeFile, ThemeLibrary, ThemeListing, ThemeListings, ThemeListPage, ThemeWriteResult, WaitingThemes } from "./protocol/generated/protocol";
+import { SCENE_THEMES } from "./themes/active";
+import { listsOf } from "./themes/lists";
+import { createMockLists } from "./themes/mockLists";
+import { createMockThemes, mockOpenVsx, mockThemeDrafts } from "./themes/mockThemes";
 import type { UnavailableKind } from "./protocol/generated/protocol";
-import type { AccountStatus, BeginAccountSignIn, TeamTelemetryStatus, CloudOwners, ShareTasteRuleResult, SyncDevices, SyncStatus } from "./protocol/generated/protocol";
+import type { AccountStatus, BeginAccountSignIn, TeamTelemetryStatus, CloudOwners, MyPlaybooks, Playbook, PlaybookDrafts, ProposePlaybookParams, ResolvePlaybookDraftParams, ResolvePlaybookDraftResult, ShareTasteRuleResult, SyncDevices, SyncStatus, DraftOrgPlaybookParams, UsageDraftOrgPlaybookResult } from "./protocol/generated/protocol";
 import type { SharedCapabilities, SharedCapabilityKind } from "./protocol/generated/protocol";
 import type { CompanionList, CompanionPairing, CompanionSettings, CompanionTestResult } from "./protocol/generated/protocol";
 import { mockBeginCompanionPairing, mockListCompanions, mockRemoveCompanion, mockSaveCompanionSettings, mockSendCompanionTest } from "./companionMock";
@@ -26,10 +33,13 @@ import { mockCancelPhoneOffer, mockCreatePhoneOffer, mockPhoneLinkStatus, mockRe
 import type { DeleteEverywhereHistoryResult, EverywhereHistoryScope, EverywhereOverview, EverywhereSettings, EverywhereSettingsSnapshot, ListEverywhereConnectorsResult, ListEverywhereSessionsResult } from "./protocol/generated/protocol";
 import { mockDeleteEverywhereHistory, mockEverywhereConnectors, mockEverywhereNativeStatus, mockEverywhereOverview, mockEverywhereSessions, mockEverywhereSettings, mockSaveEverywhereSettings } from "./everywhereMock";
 import { NATIVE_UNSUPPORTED, type EverywhereNativeStatus } from "./everywhere";
-import { mockAcknowledgeManagedNotice, mockAcknowledgeTelemetryNotice, mockDeleteCloudData, mockLeaveCloudOwner, mockListCloudOwners, mockListSyncDevices, mockRevokeSyncDevice, mockSetSyncCollection, mockShareTasteRule, mockSyncStatus, onMockSyncChanged } from "./syncMock";
+import { APPSHOT_EVENT, hasPicture, turnWindows, type AppshotEvent } from "./appshots";
+import { mockAcknowledgeManagedNotice, mockAcknowledgeTelemetryNotice, mockDeleteCloudData, mockLeaveCloudOwner, mockDraftOrgPlaybook, mockListCloudOwners, mockListMyPlaybooks, mockListPlaybookDrafts, mockListSyncDevices, mockProposePlaybook, mockResolvePlaybookDraft, mockRevokeSyncDevice, mockSetSyncCollection, mockShareTasteRule, mockSyncStatus, onMockSyncChanged } from "./syncMock";
+import { mockExecuteSharedSkillChange, mockListSharedSkills, mockPreviewSharedSkillChange, mockPreviewSharedSkillPublish, mockPublishSharedSkill, mockRemoveSharedSkill } from "./sharedSkillsMock";
+import type { SharedSkill, SharedSkillList, SharedSkillPublishPreview } from "./protocol/generated/protocol";
 import { mockAccountStatus, mockBeginAccountSignIn, mockCancelAccountSignIn, mockSignOutAccount, mockTelemetryStatus, onMockAccountChanged } from "./accountMock";
 import type { ReviewFindingDecisionInput, ReviewFindingList, ReviewJob, ReviewJobDetail, ReviewJobList, ReviewJobResult, ReviewJobSettings, ReviewOverview, ReviewTrigger, ReviewActivityEntry, ReviewActivityList } from "./protocol/generated/protocol";
-import type { AddTasteRuleParams, PermissionSuggestionList, ExportTasteRulesParams, ExportTasteRulesResult, ImportTasteRulesParams, ImportTasteRulesResult, ListTasteRulesResult, TasteEvidence } from "./protocol/generated/protocol";
+import type { AddTasteRuleParams, ChatLearning, PermissionSuggestionList, ExportTasteRulesParams, ExportTasteRulesResult, ImportTasteRulesParams, ImportTasteRulesResult, ListTasteRulesResult, TasteEvidence } from "./protocol/generated/protocol";
 import type { LimitRecoverySettings, LimitRecoveryStatus } from "./protocol/generated/protocol";
 import type { AlwaysAllowToolResult, RunWorkflowResult, ShareWorkflowResult, WorkflowDraftResult, WorkflowImportResult, SaveWorkflowResult, Workflow, WorkflowDefinition, WorkflowEventSample, WorkflowList, WorkflowOptions, WorkflowRun, WorkflowRunList, WorkflowRunSnapshot, WorkflowSettings, WorkflowSettingsSnapshot, WorkflowSnapshot, WorkflowSummary, WorkflowTemplate, WorkflowTemplateList, WorkflowTrigger, WorkflowTriggerPreview } from "./protocol/generated/protocol";
 import type { DeliverQueuedInputResult, ListAttentionParams, ListAttentionResult, MarkAttentionSeenResult, MarkAttentionUnreadResult, ReportPresenceResult, UnreadSummary } from "./protocol/generated/protocol";
@@ -44,15 +54,15 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { MENU_COMMAND_EVENT, type CommandId } from "./keymap";
 import { LAUNCH_EVENT, LAUNCH_REQUEST_EVENT, parseLaunch, type LaunchRequest } from "./launch";
 import { normalizeAgentToken } from "./agentMention";
-import { createInvokeQueue } from "./invokeQueue";
+import { createInvokeQueue, goesFirst, invokeLine } from "./invokeQueue";
 import { activeWebDaemon } from "./webDaemon";
 import { daemonCallStamp, getDaemonConnection, reportDaemonCallFailure, reportDaemonCallSuccess, reportDaemonReattached, reportWebDaemonStatus } from "./daemonConnection";
 import { asWireKind, readWireKind } from "./transcript/wire";
-import type { AdapterDescriptor, AgentDefinition, ArchiveChatResult, AgentEvent, ApprovalDecision, AutomationAction, AutomationActionResult, AutomationCatalog, AutomationProvider, BaseBranchDivergence, BridgeState, BrowserActionRequest, BrowserBridgeSnapshot, BrowserCloneSnapshot, BrowserFrame, BrowserRouteDecision, BrowserRouteRequest, BrowserSkill, CapabilitySuggestion, CompletionCheckRun, CompletionSummary, ConfigState, EarlierEntries, CompiledPromptPreviewResult, ExternalLearningTriggerKind, PermissionPolicy, Harness, HarnessConfig, Health, LearningRun, LearningSchedule, LearningState, ListMemoryRecordsResult, LocalLearningTriggerKind, ReviewMemoryRecordsResult, MemoryRetentionSettings, MarketplaceAction, MarketplaceActionResult, MarketplaceAppAuthState, MarketplaceCatalog, MarketplaceProvider, MemoryCapabilities, MemoryChangedPayload, MemoryCleanUpResult, MemoryCleanupSuggestion, MemoryCleanupSuggestions, MemoryConsolidationSettings, MemoryDreamReport, MemoryDreamStarted, MemoryDreamUndoResult, MemoryExtractionSettings, MemoryInjectionSettings, MemoryModelChoice, MemoryModelSettings, MemoryModelSource, SkippedMemoryModel, MemoryPacketAudit, MemoryRecord, ModelProfileDraft, ModelSetupState, OpenCodeCatalog, PromptProviderLayerStatus, PromptRevisionView, PromptSectionMutationResult, PromptSectionStatePayload, PromptStackView, PromptTargetChoice, RemoteBrowserConfig, RouterPreferences, SanitizedTurn, ExportSessionTranscriptResult, TranscriptExportScope, SearchSessionEntriesResult, SessionEntry, SessionStartupPayload, TerminalExit, SessionForestSnapshot, SkillAction, SkillActionResult, SkillCatalog, SkillPreview, SkillProvider, SlashCommand, SlashCommandResolve, TerminalChunk, VerifierCandidate, VerifierManifest, WorkerRepositoryBinding, WorktreeInventoryEntry, WorktreeReclaimResult, WorktreeSweepResult, WorktreeUsage, Workspace, WorkspaceSessionKind } from "./types";
+import type { AdapterDescriptor, AgentDefinition, ArchiveChatResult, AgentEvent, ApprovalDecision, AutomationAction, AutomationActionResult, AutomationCatalog, AutomationProvider, BaseBranchDivergence, BridgeState, BrowserActionRequest, BrowserBridgeSnapshot, BrowserCloneSnapshot, BrowserFrame, BrowserRouteDecision, BrowserRouteRequest, BrowserSkill, CapabilitySuggestion, CompletionCheckRun, CompletionSummary, ConfigState, EarlierEntries, SessionHistoryPage, CompiledPromptPreviewResult, ExternalLearningTriggerKind, PermissionPolicy, Harness, HarnessConfig, Health, LearningRun, LearningSchedule, LearningState, ListMemoryProjectsResult, ListMemoryRecordsResult, LocalLearningTriggerKind, ReviewMemoryRecordsResult, MemoryRetentionSettings, MarketplaceAction, MarketplaceActionResult, MarketplaceAppAuthState, MarketplaceCatalog, MarketplaceProvider, MemoryCapabilities, MemoryChangedPayload, MemoryCleanUpResult, MemoryCleanupSuggestion, MemoryCleanupSuggestions, MemoryConsolidationSettings, MemoryDreamReport, MemoryDreamStarted, MemoryDreamUndoResult, MemoryExtractionSettings, MemoryInjectionSettings, MemoryModelChoice, MemoryModelSettings, MemoryModelSource, SkippedMemoryModel, MemoryPacketAudit, MemoryRecord, MemorySources, MemoryStory, MemoryTopics, NewChatMemories, ModelProfileDraft, ModelSetupState, OpenCodeCatalog, PromptProviderLayerStatus, PromptRevisionView, PromptSectionMutationResult, PromptSectionStatePayload, PromptStackView, PromptTargetChoice, RemoteBrowserConfig, RouterPreferences, SanitizedTurn, ExportSessionTranscriptResult, TranscriptExportScope, SearchSessionEntriesResult, SessionEntry, SessionStartupPayload, TerminalExit, SessionForestSnapshot, SkillAction, SkillActionResult, SkillCatalog, SkillPreview, SkillProvider, SlashCommand, SlashCommandResolve, TerminalChunk, VerifierCandidate, VerifierManifest, WorkerRepositoryBinding, WorktreeInventoryEntry, WorktreeReclaimResult, WorktreeSweepResult, WorktreeUsage, Workspace, WorkspaceSessionKind } from "./types";
 import type { AutomationSaveResult, SaveAutomationParams } from "./types";
-import type { AutoPlanProposal, AutoRunActionResult } from "./types";
-import type { AgentArtifactChange, Artifact, ArtifactImage, ArtifactList, ArtifactReading, ArtifactVersion, ArtifactVersionList, ArtifactsChangedPayload, CopySharedPageResult, DecideArtifactAccessRequestParams, DuplicateArtifactResult, OpenArtifactLinkResult, PublishArtifactResult, RemoveSharedPageResult, ShareArtifactParams, SharedPage } from "./types";
-import { mockCopySharedPage, mockDecideAgentArtifactChange, mockGetAgentArtifactChange, mockPinSharedPage, mockRemoveSharedPage, mockSyncSharedPage, mockListArtifacts, mockOpenArtifactLink, mockReadArtifact, mockReadArtifactImage, mockDecideArtifactAccessRequest, mockDeleteArtifactVersion, mockListArtifactVersions, mockListPageArtifacts, mockNameArtifactVersion, mockPublishArtifact, mockResetArtifactLink, mockRestoreArtifactVersion, mockRevokeArtifactInvite, mockShareArtifact, mockUnpublishArtifact } from "./artifactsMock";
+import type { AutoPlanProposal, AutoRunActionResult, AutoSandboxOffer, AutoSandboxSetup } from "./types";
+import type { AgentArtifactChange, OrgChange, Artifact, ArtifactImage, ArtifactList, ArtifactReading, ArtifactVersion, ArtifactVersionList, ArtifactsChangedPayload, CopySharedPageResult, DecideArtifactAccessRequestParams, DuplicateArtifactResult, OpenArtifactLinkResult, PublishArtifactResult, RemoveSharedPageResult, ShareArtifactParams, SharedPage } from "./types";
+import { mockCopySharedPage, mockDecideAgentArtifactChange, mockDecideOrgChange, mockGetAgentArtifactChange, mockGetOrgChange, mockPinSharedPage, mockRemoveSharedPage, mockSyncSharedPage, mockListArtifacts, mockOpenArtifactLink, mockReadArtifact, mockReadArtifactImage, mockDecideArtifactAccessRequest, mockDeleteArtifactVersion, mockListArtifactVersions, mockListPageArtifacts, mockNameArtifactVersion, mockPublishArtifact, mockResetArtifactLink, mockPutArtifactOgImage, mockRestoreArtifactVersion, mockRevokeArtifactInvite, mockShareArtifact, mockShareTheme, mockUnpublishArtifact } from "./artifactsMock";
 import type { EarlyCompactionSettings } from "./types";
 import type { CloneSettings, CloneSettingsSnapshot, CloneSignInPath, BrowserCloneStatus } from "./types";
 import type { ApiKeysSnapshot, ChatApiKey, SaveApiKeyParams, SavedApiKey } from "./types";
@@ -62,12 +72,12 @@ import type { MeterRegistry, InsightsParams, UsageInsightsResult } from "./types
 import type { RecordPresenceParams, ScreenTimeParams, UsageRecordPresenceResult, UsageScreenTimeResult } from "./types";
 import type { MemoryActivityEntry, MemoryInsightsResult, MemoryRecallStats } from "./types";
 import type { DiskDeleteResult, DiskEntry, DiskListing, DiskOverview, EmptyTrashResult } from "./types";
-import type { Note, NoteAsset, NoteAssetData, NoteAssetPart, NoteEditResult, NoteHistory, NotePage, NotePageChangedPayload, NotePassProgressPayload, NotesList, NotesSettings, NoteVersionPage } from "./types";
+import type { Note, NoteAsset, NoteAssetData, NoteAssetPart, NoteEditResult, NoteHistory, NotePage, NotePageExport, NotePageChangedPayload, NotePassProgressPayload, NotesList, NotesSettings, NoteVersionPage } from "./types";
 import type { CreateDatabaseParams, CreatePageParams, DatabaseQueryResult, DeleteViewParams, EditPageParams, ListNotesParams, NoteDatabase, NoteDatabaseView, NoteJobQueued, QueryDatabaseParams, SaveNotesSettingsParams, SaveViewParams, UpdateNoteParams, UpdateSchemaParams } from "./protocol/generated/protocol";
-import { mockCaptureNote, mockCreateDatabase, mockCreatePage, mockDeleteNote, mockDeleteView, mockQueryDatabase, mockSaveView, mockUpdateSchema, mockEditPage, mockExtractTasks, mockFinishAsset, mockListNotes, mockNotesSettings, mockPageHistory, mockPutAssetPart, mockReadAsset, mockReadPage, mockReadVersion, mockRestoreVersion, mockSaveNotesSettings, mockSplitItem, mockStructureNote, mockUpdateNote, onMockNotesPageChanged, onMockNotesPassProgress } from "./notesMock";
+import { mockCaptureNote, mockCreateDatabase, mockCreatePage, mockDeleteNote, mockDeleteView, mockQueryDatabase, mockSaveView, mockUpdateSchema, mockEditPage, mockExtractTasks, mockFinishAsset, mockListNotes, mockNotesSettings, mockPageHistory, mockPutAssetPart, mockReadAsset, mockReadPage, mockExportPage, mockReadVersion, mockRestoreVersion, mockSaveNotesSettings, mockSplitItem, mockStructureNote, mockUpdateNote, onMockNotesPageChanged, onMockNotesPassProgress } from "./notesMock";
 import { deriveRecallStats, type PacketInjection } from "./memoryStats";
-import { mockAddTrailMember, mockCarryTrailBrief, mockCreateTrail, mockListTrailCandidates, mockListTrails, mockPreviewTrailBrief, mockReadTrail, mockRemoveTrailMember, mockUpdateTrail, onMockTrailsChanged } from "./trailsMock";
-import type { AddTrailMemberResult, CarryTrailBriefResult, CreateTrailResult, ListTrailCandidatesResult, ListTrailsResult, PreviewTrailBriefResult, ReadTrailResult, RemoveTrailMemberResult, TrailMemberKind, TrailMemberRef, UpdateTrailResult } from "./protocol/generated/protocol";
+import { mockAddTrailMember, mockAnswerTrailSuggestion, mockCarryTrailBrief, mockCreateTrail, mockDissolveTrail, mockGetTrailGrouping, mockListTrailCandidates, mockListTrails, mockPreviewTrailBrief, mockReadTrail, mockRemoveTrailMember, mockSetTrailGrouping, mockUpdateTrail, onMockTrailsChanged } from "./trailsMock";
+import type { AddTrailMemberResult, AnswerTrailSuggestionResult, CarryTrailBriefResult, CreateTrailResult, DissolveTrailResult, GetTrailGroupingResult, ListTrailCandidatesResult, ListTrailsResult, PreviewTrailBriefResult, ReadTrailResult, RemoveTrailMemberResult, SetTrailGroupingResult, TrailMemberKind, TrailMemberRef, UpdateTrailResult } from "./protocol/generated/protocol";
 import type { TrailsChangedPayload } from "./trails";
 import { mockDeletePersonalApp, mockListApps, mockSetAppEnabled, mockSetAppPinned, onMockAppsChanged, type MockBadgeCounts } from "./appsMock";
 import { MOCK_APP_DRAFT_ID, MOCK_APP_HASH, MOCK_APP_OPEN_ID, mockCallPersonalAppTool, mockClosePersonalAppSurface, mockOpenPersonalAppSurface, mockGetPersonalAppDraft, mockGetPersonalAppOpen, mockLockPersonalApp, mockPreviewPersonalAppTool } from "./personalAppMock";
@@ -78,7 +88,16 @@ import type { CopyOutgoingResult, DiscardOutgoingResult, ListOutgoingResult, Rea
 import { BRIDGE_METHODS, type BridgeMethod, type BridgeMethodParams, type BridgeMethodResults, type BridgeNotification, type ContextBreakdownResult, type ContextWindow, type ContextWindowsResult, type ForkSessionResult, type ListSessionsParams, type ListSessionsResult, type ResolveReferenceResult, type Session as WireSession } from "./protocol/generated/protocol";
 import type { TurnImage, ArchiveProjectResult, ArchivedProjectsResult, UnarchiveProjectResult, ArchivedChatsResult, AttributionSettings, DelegationNotifyLevel, DelegationNotifySettingsView, ChatSearchHit, ChatSearchSettings, ReviewerSettings, ReviewerSettingsResult, SearchChatsResult, WorkerSettings } from "./protocol/generated/protocol";
 import type { CloneSnapshot as WireCloneSnapshot, CloneBrowserKind, CloneInputEvent } from "./protocol/generated/protocol";
-import type { VoiceCapabilitiesResult, VoiceLocalStatusResult, VoiceStartResult, VoiceProviderId, VoiceTranscriptEvent } from "./protocol/generated/protocol";
+import type {
+  VoiceCapabilitiesResult,
+  VoiceCloudProviderId,
+  VoiceConfigResult,
+  VoiceConfigSetParams,
+  VoiceLocalStatusResult,
+  VoiceProviderId,
+  VoiceStartResult,
+  VoiceTranscriptEvent,
+} from "./protocol/generated/protocol";
 import type {
   CommitExternalImportParams,
   DiscoverExternalImportParams,
@@ -107,10 +126,15 @@ import type {
   ManagedAgentOperationResult,
   ManagedAgentStatus,
   ListWorkspaceBranchesResult,
+  ReadImageFileResult,
   ReadWorkspaceFileResult,
   DispatchAgentShortcutResult,
   SubmitInputResult,
   WorkspaceChangesResult,
+  WorkspaceSourceControlResult,
+  WorkspaceFileDiffResult,
+  SourceControlArea,
+  SourceControlEntry,
   SessionChangesResult,
   WorkBoard,
   WorkBriefReceipt,
@@ -195,7 +219,7 @@ export type BackendMode = "tauri" | "web" | "mock";
  *  that behave differently per host (folder pickers, polls, the demo shell). */
 export const backendMode = (): BackendMode => (isTauri() ? "tauri" : webDaemon() ? "web" : "mock");
 let mockMenuBarSettings: MenuBarSettings = {
-  schemaVersion: 1, enabled: true, codexEnabled: true, claudeEnabled: false, cursorEnabled: false, opencodeEnabled: false, antigravityEnabled: false, selectedProvider: "codex", opencodeWorkspace: null, displayMode: "remaining", quotaWindow: "auto",
+  schemaVersion: 1, enabled: true, codexEnabled: true, claudeEnabled: true, cursorEnabled: false, opencodeEnabled: false, antigravityEnabled: false, selectedProvider: "codex", opencodeWorkspace: null, displayMode: "remaining", quotaWindow: "auto",
   showAccount: true, showTokens: true, showCost: true, refreshSeconds: 300,
 };
 
@@ -253,20 +277,27 @@ const COMMAND_BY_METHOD = Object.fromEntries(
 
 // Match daemon_host.rs's connection partitions. Sending the whole UI fan-out
 // at once exhausted its 24-job limit; slow GitHub calls also need to stay out
-// of the lanes used by settings, sessions, and health.
-const generalInvokes = createInvokeQueue(4);
-const githubInvokes = createInvokeQueue(2);
+// of the lanes used by settings, sessions, and health, and a send or a Stop
+// must never wait behind either.
+const invokeQueues = {
+  general: createInvokeQueue(4),
+  github: createInvokeQueue(2),
+  input: createInvokeQueue(2),
+  stop: createInvokeQueue(1),
+};
 
 function call<M extends BridgeMethod>(
   method: M,
   ...params: BridgeMethodParams[M] extends undefined ? [] : [BridgeMethodParams[M]]
 ): Promise<BridgeMethodResults[M]> {
-  const enqueue = method.startsWith("github/") ? githubInvokes : generalInvokes;
+  const line = invokeLine(method);
   const web = webDaemon();
-  if (web) return enqueue(() => web.call(method, params[0]) as Promise<BridgeMethodResults[M]>);
+  // A web page has no sockets to spare for sends and stops, so there they
+  // share the general ones and go to the front.
+  if (web) return invokeQueues[line === "github" ? line : "general"](() => web.call(method, params[0]) as Promise<BridgeMethodResults[M]>, goesFirst(method));
   // The one place the desktop learns whether the daemon is reachable: an
   // "unreachable" failure raises the banner, the next answered call clears it.
-  return enqueue(async () => {
+  return invokeQueues[line](async () => {
     // A failure from a call that began before newer proof of a live link is stale.
     const stamp = daemonCallStamp();
     let result: unknown;
@@ -279,7 +310,7 @@ function call<M extends BridgeMethod>(
     // Outside the try: reporting can never turn an answered call into a rejection.
     reportDaemonCallSuccess();
     return result;
-  }) as Promise<BridgeMethodResults[M]>;
+  }, goesFirst(method)) as Promise<BridgeMethodResults[M]>;
 }
 
 /** The app state, read as changes since the last document this window holds:
@@ -296,7 +327,7 @@ export type PrewarmChatAnswer = PrewarmChatResult & { unsupported?: true };
 const MISSING_METHOD = /method_not_found|unknown method|unknown command|not found/i;
 
 /** Whether a rejection says the host does not have the method. */
-function isMissingMethod(error: unknown): boolean {
+export function isMissingMethod(error: unknown): boolean {
   return MISSING_METHOD.test(errorMessage(error));
 }
 
@@ -330,10 +361,15 @@ export function watchDaemonConnection(): () => void {
   };
 }
 
+/** Daemon events are listened to as this window. The main window can show
+ *  another machine while the meter stays on this one, and the shell can only
+ *  keep their events apart when a listener names its window. */
+const asThisWindow = () => ({ target: new URLSearchParams(window.location.search).get("window") ?? "main" });
+
 const subscribe = <T,>(notification: BridgeNotification, handler: (payload: T) => void): Promise<UnlistenFn> => {
   const web = webDaemon();
   if (web) return Promise.resolve(web.subscribe(notification, payload => handler(payload as T)));
-  return listen<T>(notification, event => handler(event.payload));
+  return listen<T>(notification, event => handler(event.payload), asThisWindow());
 };
 
 /**
@@ -370,8 +406,23 @@ const AGENT_EVENT_BATCH = "agent-event-batch";
 /** Adapt a contract `UnitResult` (null) to the `Promise<void>` the app uses. */
 const unit = (result: Promise<null>): Promise<void> => result.then(() => undefined);
 const now = new Date().toISOString();
-const stateListeners = new Set<() => void>();
+export type StateChangeScope = "sessions" | "config";
+
+/** Parse the optional scope carried by a `state-changed` notification. Anything
+ *  absent or unrecognized reads as unscoped (`undefined`), meaning refresh all. */
+export function parseStateChangeScope(payload: unknown): StateChangeScope | undefined {
+  if (payload && typeof payload === "object" && "scope" in payload) {
+    const scope = (payload as { scope?: unknown }).scope;
+    if (scope === "sessions" || scope === "config") return scope;
+  }
+  return undefined;
+}
+
+const stateListeners = new Set<(scope?: StateChangeScope) => void>();
 const memoryListeners = new Set<(payload: MemoryChangedPayload) => void>();
+const mockThemes = createMockThemes();
+// The mock person runs one organization, so they are an admin of its lists.
+const mockThemeLists = createMockLists(list => listsOf(mockListCloudOwners().owners).some(({ id, admin }) => id === list && admin));
 // Mock app preferences: the core's record, held in memory for browser mode.
 let mockAppPreferences: AppPreferences = { revision: 0, values: {} };
 const appPreferenceListeners = new Set<() => void>();
@@ -992,6 +1043,44 @@ const mockKeptMemories = new Set<string>();
 const mockCleanupSuggestions = (): MemoryCleanupSuggestion[] => mockMemoryRecords
   .filter(record => record.status === "active" && !mockKeptMemories.has(record.id) && MOCK_AGENT_REPLIES.includes(record.body))
   .map(record => ({ record: structuredClone(record), reason: "agent_reply" }));
+const mockTasteRules: MemoryRecord[] = [];
+/** The chats the mock's memories came from or reached: id, title, day. */
+const MOCK_MEMORY_CHATS: Record<string, [title: string, at: string]> = {
+  "session-1": ["Checkout page redesign", "2026-08-24T10:00:00Z"],
+  "session-2": ["Release checklist", "2026-08-22T09:30:00Z"],
+  "chat-errors": ["Payments error handling", "2026-08-21T14:10:00Z"],
+  "chat-search": ["Product search is slow", "2026-08-19T08:00:00Z"],
+  "chat-cart": ["Cart page empty state", "2026-08-27T11:00:00Z"],
+  "chat-refunds": ["Refund flow tests", "2026-08-26T16:20:00Z"],
+  "chat-login": ["Fix the flaky login test", "2026-08-26T09:05:00Z"],
+  "chat-banner": ["Homepage banner copy", "2026-08-25T13:45:00Z"],
+};
+/** Where a mock memory came from, what was said there, and who knew it later. */
+const MOCK_STORIES: Record<string, { source: string; said?: string; later?: string[]; count?: number }> = {
+  mem_a1c4: { source: "session-1", said: "just use tailwind classes, no css in js please", later: ["chat-cart", "chat-refunds", "chat-banner"], count: 12 },
+  mem_a4d9: { source: "session-1", said: "keep it black and white, color only when it means something", later: ["chat-cart", "chat-banner"], count: 9 },
+  mem_a5aa: { source: "session-1", said: "no orange. no purple. nothing loud", later: ["chat-cart"], count: 4 },
+  mem_a2f7: { source: "session-2", said: "conventional commits, and leave the issue number out", later: ["chat-refunds", "chat-login", "chat-cart"], count: 14 },
+  mem_c1f3: { source: "chat-errors", said: "we use bun here not npm", later: ["chat-login", "chat-refunds"], count: 6 },
+  mem_u1c3: { source: "chat-search", said: "docs site is still on pnpm btw" },
+  mem_p1a8: { source: "chat-errors", said: "the worker needs a token, it can't read the keychain" },
+  mem_p2b5: { source: "chat-login", said: "only run the one test" },
+  mem_p3c7: { source: "chat-search" },
+  mem_k1a2: { source: "session-2", said: "sign it in CI, never on a laptop again", later: ["chat-login"], count: 3 },
+  mem_k2b3: { source: "chat-errors", said: "validate first, then touch the database", later: ["chat-refunds"], count: 5 },
+  mem_k3c4: { source: "chat-search", later: [] },
+  mem_k4d5: { source: "chat-errors", said: "one retry only, we charged people twice" },
+  mem_r1e4: { source: "session-2" },
+  mem_r2b8: { source: "session-2", said: "reviews tuesday and thursday" },
+};
+const mockMemoryChat = (id: string) => ({ sessionId: id, title: MOCK_MEMORY_CHATS[id][0], at: MOCK_MEMORY_CHATS[id][1] });
+/** The topics a dream would have sorted the mock's memories into. */
+const MOCK_TOPICS: { id: string; name: string; summary: string; records: string[] }[] = [
+  { id: "topic-design", name: "Design", summary: "You like quiet screens and one way to style them.", records: ["mem_a1c4", "mem_a4d9", "mem_a5aa", "mem_q004"] },
+  { id: "topic-shipping", name: "Shipping", summary: "You keep changes small and commits tidy.", records: ["mem_a2f7", "mem_p2b5", "mem_q002", "mem_q003", "mem_q001"] },
+  { id: "topic-setup", name: "Setup", summary: "You use bun and work in Indian time.", records: ["mem_a3b0", "mem_c1f3", "mem_u1c3", "mem_p1a8"] },
+];
+const mockChatLearnings = new Map<string, ChatLearning>();
 const mockMemoryRecords: MemoryRecord[] = [
   memRecord("mem_a1c4", "Styles exclusively with Tailwind v4 utilities — no CSS-in-JS, no inline style a utility can express.", "preference", "active", "user_explicit", { confidenceBps: 9600 }),
   memRecord("mem_a2f7", "Ships every commit as Conventional Commits; never cites issue or PR numbers in the message.", "decision", "active", "user_explicit", { confidenceBps: 8800 }),
@@ -1005,6 +1094,12 @@ const mockMemoryRecords: MemoryRecord[] = [
   memRecord("mem_p1a8", "Read-only workers need an injected GH_TOKEN — the sandbox blocks the keychain.", "fact", "proposed", "model_proposal", { confidenceBps: 7100, rationale: "run 8821 · seen in 3 sessions" }),
   memRecord("mem_p2b5", "Prefers vitest -t filters over whole-file runs while triaging.", "preference", "proposed", "model_proposal", { confidenceBps: 6200, rationale: "run 8813" }),
   memRecord("mem_p3c7", "Check the upstream tracker before deep-diving a security-hunt candidate.", "constraint", "proposed", "agent_proposal", { rationale: "The person said to keep this for every future hunt." }),
+  memRecord("mem_k1a2", "Release builds are signed in CI, because a laptop build once shipped with the wrong key.", "decision", "active", "model_proposal", { scopeKey: "project:acme/storefront", confidenceBps: 9100, createdAt: "2026-08-22T09:00:00Z" }),
+  memRecord("mem_k2b3", "Every API route validates its input before it reads the database.", "constraint", "active", "model_proposal", { scopeKey: "project:acme/storefront", confidenceBps: 8800, createdAt: "2026-08-21T09:00:00Z" }),
+  memRecord("mem_k3c4", "The export job writes Parquet, because CSV lost the column types.", "decision", "active", "model_proposal", { scopeKey: "project:acme/storefront", confidenceBps: 9000, createdAt: "2026-08-19T09:00:00Z" }),
+  memRecord("mem_k4d5", "Checkout keeps one retry per payment, since two charged some customers twice.", "decision", "proposed", "model_proposal", { scopeKey: "project:acme/storefront", confidenceBps: 7900, createdAt: "2026-08-23T09:00:00Z" }),
+  memRecord("mem_k5e6", "Search runs on Postgres until the catalog passes a million items.", "decision", "expired", "model_proposal", { scopeKey: "project:acme/storefront", createdAt: "2026-06-02T09:00:00Z", validTo: "2026-08-15T09:00:00Z" }),
+  memRecord("mem_k6f7", "The docs site deploys from the release tag, never from main.", "constraint", "active", "model_proposal", { scopeKey: "project:acme/docs", confidenceBps: 8600 }),
   // Agent replies an old "Remember this" saved whole, which the clean-up finds.
   ...MOCK_AGENT_REPLIES.map((body, index) => memRecord(`mem_j${index}`, body, "preference", "active", "user_explicit", { createdAt: `2026-08-0${index + 1}T09:00:00Z` })),
   memRecord("mem_d1c9", "Sprint-scoped: land the onboarding picker before Friday.", "constraint", "deleted", "model_proposal", { confidenceBps: 3000, createdAt: "2026-08-05T09:00:00Z", validTo: "2026-08-18T09:00:00Z" }),
@@ -1036,6 +1131,10 @@ function buildMockAudit(ids: string[]): PacketInjection[] {
   return audit;
 }
 const mockPacketAudit = buildMockAudit(RECALL_ELIGIBLE);
+for (const record of mockMemoryRecords) {
+  const story = MOCK_STORIES[record.id];
+  if (story) Object.assign(record, { sourceSessionId: story.source, createdAt: MOCK_MEMORY_CHATS[story.source][1] });
+}
 const daysAgo = (days: number) => new Date(Date.now() - days * 86_400_000).toISOString();
 const mockActivityLog: MemoryActivityEntry[] = [
   { source: "extraction", status: "completed", applied: 2, refused: 0, known: 3, at: daysAgo(0.1) },
@@ -1119,8 +1218,8 @@ function mockRetentionSettings(): MemoryRetentionSettings {
     ...(mockRetention.retireUnusedAfterDays ? { retireUnusedAfterDays: mockRetention.retireUnusedAfterDays } : {}),
     maxProposals: 200,
     maxActive: mockMemoryMaxRecords,
-    heldActive: mockMemoryRecords.filter(item => item.status === "active").length,
-    heldProposals: mockMemoryRecords.filter(item => item.status === "proposed").length,
+    heldActive: mockMemoryRecords.filter(item => item.scopeKey === "account:local" && item.status === "active").length,
+    heldProposals: mockMemoryRecords.filter(item => item.scopeKey === "account:local" && item.status === "proposed").length,
   };
 }
 let mockMemoryInjection = true;
@@ -1423,6 +1522,29 @@ const mockDiskEntry = (parent: string, name: string, sizeBytes: number, kind = "
 });
 const STANDARD = "A standard macOS folder. Delete what is inside it instead.";
 let mockDiskTree: Record<string, DiskEntry[]> = {
+  "/": [
+    mockDiskEntry("", "Users", 221 * GB, "directory", STANDARD),
+    mockDiskEntry("", "Applications", 96 * GB, "directory", STANDARD),
+    mockDiskEntry("", "System", 55 * GB, "directory", STANDARD),
+    mockDiskEntry("", "Library", 32 * GB, "directory", STANDARD),
+    mockDiskEntry("", "private", 19 * GB, "directory", STANDARD),
+  ],
+  "/Users": [
+    mockDiskEntry("/Users", "demo", 164.2 * GB, "directory", STANDARD),
+    mockDiskEntry("/Users", "Shared", 56.8 * GB, "directory", STANDARD),
+  ],
+  "/Applications": [
+    mockDiskEntry("/Applications", "Xcode.app", 38 * GB, "package"),
+    mockDiskEntry("/Applications", "Final Cut Pro.app", 25 * GB, "package"),
+    mockDiskEntry("/Applications", "Logic Pro.app", 21 * GB, "package"),
+    mockDiskEntry("/Applications", "GarageBand.app", 12 * GB, "package"),
+  ],
+  [`${MOCK_HOME}/Library`]: [
+    mockDiskEntry(`${MOCK_HOME}/Library`, "Developer", 37.7 * GB),
+    mockDiskEntry(`${MOCK_HOME}/Library`, "Containers", 31 * GB, "directory", STANDARD),
+    mockDiskEntry(`${MOCK_HOME}/Library`, "Caches", 12.8 * GB, "directory", STANDARD),
+    mockDiskEntry(`${MOCK_HOME}/Library`, "Application Support", 2.5 * GB, "directory", STANDARD),
+  ],
   [MOCK_HOME]: [
     mockDiskEntry(MOCK_HOME, "Library", 84 * GB, "directory", STANDARD),
     mockDiskEntry(MOCK_HOME, "code", 41 * GB),
@@ -1513,6 +1635,56 @@ export function mockEarlierEntries(entries: readonly SessionEntry[], beforeEntry
   page.reverse();
   return { entries: structuredClone(page), hasMore: !!page[0]?.parentEntryId, trimmedPayloads: 0 };
 }
+/** Does the entry at `index` open a turn? The daemon's rule: a turn starts at
+ * `turn.started`, or at a user message no `turn.started` precedes. */
+function mockOpensTurn(entries: readonly SessionEntry[], index: number): boolean {
+  const kind = entries[index]?.kind;
+  if (kind === "turn.started") return true;
+  return kind === "user.message" && (index === 0 || entries[index - 1]?.kind !== "turn.started");
+}
+
+/** The mock backend's history page, walked exactly as the daemon walks it:
+ * the active branch newest first, cut at the entry or byte budget, then
+ * trimmed back to a turn boundary so a page never opens mid-turn. Cursors
+ * are opaque to the client; this one just names the oldest entry held. */
+export function mockSessionHistory(forest: SessionForestSnapshot, options: { cursor?: string; maxEntries?: number; maxBytes?: number } = {}): SessionHistoryPage {
+  const maxEntries = Math.min(1_500, Math.max(1, options.maxEntries ?? 300));
+  const maxBytes = Math.min(24 * 1024 * 1024, Math.max(64 * 1024, options.maxBytes ?? 2 * 1024 * 1024));
+  const byId = new Map(forest.entries.map(entry => [entry.id, entry]));
+  const revision = `mock:${forest.entries.length}:${forest.head?.activeEntryId ?? ""}:${forest.head?.updatedAt ?? ""}`;
+  let start: SessionEntry | undefined;
+  if (options.cursor !== undefined) {
+    const before = options.cursor.startsWith("mock.") ? byId.get(options.cursor.slice(5)) : undefined;
+    if (!before) throw new Error("history cursor is not one this daemon issued");
+    start = before.parentEntryId ? byId.get(before.parentEntryId) : undefined;
+  } else {
+    start = byId.get(forest.head?.activeEntryId ?? "") ?? forest.entries.at(-1);
+  }
+  const newestFirst: SessionEntry[] = [];
+  let bytes = 0;
+  let cut = false;
+  for (let current = start; current; current = current.parentEntryId ? byId.get(current.parentEntryId) : undefined) {
+    if (newestFirst.length >= maxEntries) { cut = true; break; }
+    const size = JSON.stringify(current.payload).length;
+    if (newestFirst.length > 0 && bytes + size > maxBytes) { cut = true; break; }
+    bytes += size;
+    newestFirst.push(current);
+  }
+  let entries = newestFirst.reverse();
+  if (cut && entries[0]?.parentEntryId && !mockOpensTurn(entries, 0)) {
+    const boundary = entries.findIndex((_, index) => index > 0 && mockOpensTurn(entries, index));
+    if (boundary > 0) entries = entries.slice(boundary);
+  }
+  const oldest = entries[0];
+  return {
+    sessionId: forest.sessionId,
+    head: forest.head ?? null,
+    revision,
+    entries: structuredClone(entries),
+    olderCursor: oldest?.parentEntryId ? `mock.${oldest.id}` : null,
+    trimmedPayloads: 0,
+  };
+}
 function mockForest(sessionId: string): SessionForestSnapshot {
   const existing = mockForests[sessionId];
   if (existing) return structuredClone(existing);
@@ -1529,8 +1701,10 @@ function mockForest(sessionId: string): SessionForestSnapshot {
  * to time keystrokes. `?mockLoad=chats:60,running:8,turns:400` overrides the
  * defaults. `running` counts the other chats that stream; `live:1` makes the
  * long chat stream too, as when a follow-up is typed during its reply.
+ * `drafts:100` has it propose that many themes, one after the other, once the
+ * page sends `bridge.mockDrafts` (`scripts/bench/themes.mjs --drafts`).
  */
-export type MockLoad = { chats: number; running: number; turns: number; live: number };
+export type MockLoad = { chats: number; running: number; turns: number; live: number; drafts?: number };
 export function parseMockLoad(search: string): MockLoad | null {
   const params = new URLSearchParams(search);
   if (!params.has("mockLoad")) return null;
@@ -1538,13 +1712,27 @@ export function parseMockLoad(search: string): MockLoad | null {
   for (const part of (params.get("mockLoad") ?? "").split(",")) {
     const [key, raw] = part.split(":");
     const value = Number(raw);
-    if ((key === "chats" || key === "running" || key === "turns" || key === "live") && Number.isInteger(value) && value >= 0) load[key] = value;
+    if ((key === "chats" || key === "running" || key === "turns" || key === "live" || key === "drafts") && Number.isInteger(value) && value >= 0) load[key] = value;
   }
   load.chats = Math.max(1, Math.min(load.chats, 500));
   load.running = Math.min(load.running, load.chats - 1);
   load.turns = Math.min(load.turns, 5_000);
   load.live = load.live ? 1 : 0;
   return load;
+}
+
+/** Three calls a second, each answered at once. The mark is when the answer arrives. */
+function mockProposeThemes(sessionId: string, count: number) {
+  let made = 0;
+  const timer = setInterval(() => {
+    made += 1;
+    const frame = { itemId: `load-draft-${made}`, title: "mcp__bridge__themes_draft", data: { type: "tool_use", name: "mcp__bridge__themes_draft" } };
+    appendAgent(sessionId, "tool.started", { ...frame, status: "inProgress" });
+    const answer = mockThemeDrafts.add(made);
+    performance.mark(answer.name);
+    appendAgent(sessionId, "tool.completed", { ...frame, status: "completed", data: { ...frame.data, aggregatedOutput: JSON.stringify(answer) } });
+    if (made >= count) clearInterval(timer);
+  }, 330);
 }
 
 const MOCK_LOAD_REPLY = [
@@ -1597,6 +1785,7 @@ function applyMockLoad(load: MockLoad) {
   }
   const forest = mockForest(sessionId);
   mockForests[sessionId] = { ...forest, entries, leaves: entries.slice(-1), head: { ...forest.head!, activeEntryId: entries.at(-1)?.id ?? forest.head!.activeEntryId }, entryWindow: { returned: entries.length, total: entries.length, trimmedPayloads: 0 } };
+  if (load.drafts && typeof window !== "undefined") window.addEventListener("bridge.mockDrafts", () => mockProposeThemes(sessionId, Math.min(load.drafts!, 500)), { once: true });
   // Each running chat streams a reply at about twenty frames a second, with a
   // tool call every couple of seconds: what a live turn sends.
   const streaming = sessions.filter((_, index) => streams(index));
@@ -1778,6 +1967,34 @@ function appendAgent(sessionId: string, kind: string, fields: Partial<AgentEvent
   // Cloned per listener so no subscriber can mutate the stored row or another
   // subscriber's copy — the same isolation a wire round-trip gives.
   agentListeners.forEach(listener => listener(structuredClone(event)));
+}
+
+/** Mock sandbox runs, by chat, so a cancel can end one. */
+const mockSandboxRuns = new Map<string, ReturnType<typeof setTimeout>>();
+
+function mockSandboxRun(session: BridgeState["sessions"][number], planId: string) {
+  const runId = `mock-sandbox-${nextEventId}`;
+  const stages = ["waitingForMemory", "creating", "installing", "closing", "working", "saving"];
+  const step = (index: number) => {
+    if (index < stages.length) {
+      appendAgent(session.id, "auto.run_stage", { itemId: `auto-run:${runId}`, role: "system", status: "running", data: { runId, planId, stage: stages[index] } });
+      mockSandboxRuns.set(session.id, setTimeout(() => step(index + 1), 700));
+      return;
+    }
+    mockSandboxRuns.delete(session.id);
+    session.autoRunState = "completed";
+    appendAgent(session.id, "message.completed", { itemId: `auto-run-message:${runId}`, role: "assistant", status: "completed", text: "The work is committed and the tests pass." });
+    appendAgent(session.id, "auto.run_completed", {
+      itemId: `auto-run:${runId}`,
+      role: "system",
+      title: "Auto run completed",
+      status: "completed",
+      text: "The run finished.",
+      data: { runId, planId, status: "completed", branch: "bridge/auto-1a2b3c4d5e6f", commitsAhead: 2, prNumber: 128, prUrl: "https://github.com/example/demo/pull/128", closedNetwork: { failedInstalls: [], blocked: [{ host: "fonts.googleapis.com", code: "not_allowed", times: 2 }], refused: 2 } },
+    });
+    emitState();
+  };
+  step(0);
 }
 
 /** Mock `!` runs: one at a time per chat, settled after a short beat. */
@@ -2664,6 +2881,14 @@ export const bridgeApi = {
   listCloudOwners: async (): Promise<CloudOwners> => hasBackend() ? call("sync/list_cloud_owners") : mockListCloudOwners(),
   leaveCloudOwner: async (ownerId: string): Promise<CloudOwners> => hasBackend() ? call("sync/leave_cloud_owner", { ownerId }) : mockLeaveCloudOwner(ownerId),
   shareTasteRule: async (recordId: string, teamOwnerId: string): Promise<ShareTasteRuleResult> => hasBackend() ? call("sync/share_taste_rule", { recordId, teamOwnerId }) : mockShareTasteRule(recordId, teamOwnerId),
+  /** Propose a rule to a team or the organization for an admin to decide (#1440). */
+  proposePlaybook: async (params: ProposePlaybookParams): Promise<Playbook> => hasBackend() ? call("sync/propose_playbook", params) : mockProposePlaybook(params),
+  listMyPlaybooks: async (orgId: string): Promise<MyPlaybooks> => hasBackend() ? call("sync/list_my_playbooks", { orgId }) : mockListMyPlaybooks(),
+  /** Proposals chats drafted on this Mac, waiting for the person to send or discard. */
+  listPlaybookDrafts: async (): Promise<PlaybookDrafts> => hasBackend() ? call("sync/list_playbook_drafts") : mockListPlaybookDrafts(),
+  resolvePlaybookDraft: async (params: ResolvePlaybookDraftParams): Promise<ResolvePlaybookDraftResult> => hasBackend() ? call("sync/resolve_playbook_draft", params) : mockResolvePlaybookDraft(params),
+  /** An admin's agent drafts one rule for a team from its last 28 days (#1440): minutes, one or two hidden turns. */
+  draftOrgPlaybook: async (params: DraftOrgPlaybookParams): Promise<UsageDraftOrgPlaybookResult> => hasBackend() ? call("usage/draft_org_playbook", params) : mockDraftOrgPlaybook(params),
   /** The person's paired iPhones and this Mac's forwarding switches. Asks Bridge Cloud; signed out it answers at once. */
   listCompanions: async (): Promise<CompanionList> => hasBackend() ? call("companion/list_companions") : mockListCompanions(),
   /** A single-use pairing link (valid ten minutes) and its QR code. */
@@ -2688,12 +2913,20 @@ export const bridgeApi = {
     if (hasBackend()) return subscribe("sync/changed", () => handler());
     return onMockSyncChanged(handler);
   },
+  /** What a new Claude chat in a project has to ask before it starts. */
+  getFolderTrust: async (workspaceId: string, account?: string | null): Promise<FolderTrust> =>
+    hasBackend() ? call("config/get_folder_trust", { workspaceId, ...(account ? { account } : {}) }) : { files: [] },
   /** The app preferences record (theme, skin, transcript display). The core
    *  keeps it so a chat or another window can change it; see `appPreferences.ts`. */
   getAppPreferences: async (): Promise<AppPreferences> => hasBackend() ? call("config/get_app_preferences") : { ...mockAppPreferences, values: { ...mockAppPreferences.values } },
   saveAppPreferences: async (values: AppPreferenceValues): Promise<AppPreferences> => {
     if (hasBackend()) return call("config/save_app_preferences", { values });
-    const merged = { ...mockAppPreferences.values, ...values };
+    // Warm-start choices merge by agent and folder answers by folder, as the core merges them.
+    const merged = {
+      ...mockAppPreferences.values, ...values,
+      ...(values.warmStart ? { warmStart: { ...mockAppPreferences.values.warmStart, ...values.warmStart } } : {}),
+      ...(values.folderTrust ? { folderTrust: { ...mockAppPreferences.values.folderTrust, ...values.folderTrust } } : {}),
+    };
     if (JSON.stringify(merged) !== JSON.stringify(mockAppPreferences.values)) {
       mockAppPreferences = { revision: mockAppPreferences.revision + 1, values: merged };
       appPreferenceListeners.forEach(listener => listener());
@@ -2706,6 +2939,48 @@ export const bridgeApi = {
     appPreferenceListeners.add(handler);
     return () => { appPreferenceListeners.delete(handler); };
   },
+  /** Saved color themes and the chosen ones. Each write names the revision it
+   *  was based on; on `stale`, read again and retry. */
+  listThemes: async (): Promise<ThemeLibrary> => hasBackend() ? call("config/list_themes") : mockThemes.list(),
+  saveTheme: async (params: SaveThemeParams): Promise<ThemeWriteResult> => hasBackend() ? call("config/save_theme", params) : mockThemes.save(params),
+  removeTheme: async (params: RemoveThemeParams): Promise<ThemeWriteResult> => hasBackend() ? call("config/remove_theme", params) : mockThemes.remove(params),
+  selectThemes: async (params: SelectThemesParams): Promise<ThemeWriteResult> => hasBackend() ? call("config/select_themes", params) : mockThemes.select(params),
+  /** Make `themes` all there is of one collection, in one step. */
+  saveThemePack: async (params: SaveThemePackParams): Promise<ThemeWriteResult> => hasBackend() ? call("config/save_theme_pack", params) : mockThemes.savePack(params),
+  /** Color themes on open-vsx.org. The core asks; nothing about the person is sent. */
+  searchOpenVsx: async (params: SearchOpenVsxParams): Promise<OpenVsxSearchResult> => hasBackend() ? call("config/search_open_vsx", params) : mockOpenVsx.search(params),
+  /** The colors of one extension. Saves nothing. */
+  downloadOpenVsxPack: async (extensionId: string): Promise<OpenVsxPack> => hasBackend() ? call("config/download_open_vsx_pack", { extensionId }) : mockOpenVsx.download(extensionId),
+  /** The theme behind a `themes_draft` card. It is not saved. */
+  getThemeDraft: async (params: GetThemeDraftParams): Promise<ThemeDraft> => hasBackend() ? call("config/get_theme_draft", params) : mockThemeDrafts.get(params),
+  /** Put a saved theme on its page and publish that. Nobody new can open it by this, and a page that is there already changes only with `update`. */
+  shareTheme: async (params: ShareThemeParams): Promise<SharedThemePage> => {
+    if (hasBackend()) return call("config/share_theme", params);
+    const theme = mockThemes.list().themes.find(({ id }) => id === params.themeId);
+    if (!theme) throw new Error("That theme is not saved.");
+    return mockShareTheme(theme, params.update);
+  },
+  /** One page of a list of themes. The public one, without `listId`, needs no account. */
+  browseThemeList: async (params: Partial<BrowseThemeListParams>): Promise<ThemeListPage> => hasBackend() ? call("config/browse_theme_list", { sort: "new", ...params }) : mockThemeLists.browse(params),
+  /** The listed version with this hash, checked, to add it. */
+  takeListedTheme: async (params: TakeListedThemeParams): Promise<ThemeFile> => hasBackend() ? call("config/take_listed_theme", params) : mockThemeLists.take(params),
+  /** The theme that **Add to Bridge** on a shared page names, checked, to add it. The browser mock knows no pages and answers one of Bridge's scenes. */
+  takeLinkedTheme: async (params: TakeLinkedThemeParams): Promise<ThemeFile> => hasBackend() ? call("config/take_linked_theme", params) : { ...SCENE_THEMES[0], id: "shared", name: "Shared theme" },
+  /** The picture of a theme on a team's or organization's list, to look at before it is added. */
+  readListedPicture: async (params: ReadListedPictureParams): Promise<ArtifactImage> => hasBackend() ? call("config/read_listed_picture", params) : mockThemeLists.picture(params),
+  /** Put a saved theme on a list. */
+  publishTheme: async (params: PublishThemeParams): Promise<ThemeListing> => {
+    if (hasBackend()) return call("config/publish_theme", params);
+    const theme = mockThemes.list().themes.find(({ id }) => id === params.themeId);
+    if (!theme) throw new Error("That theme is not saved.");
+    return mockThemeLists.publish(theme, params);
+  },
+  listMyListedThemes: async (): Promise<ThemeListings> => hasBackend() ? call("config/list_my_listed_themes") : mockThemeLists.mine(),
+  /** What an admin of the list has to decide about. */
+  listWaitingThemes: async (listId: string): Promise<WaitingThemes> => hasBackend() ? call("config/list_waiting_themes", { listId }) : mockThemeLists.waiting(listId),
+  actOnListedTheme: async (params: ActOnListedThemeParams): Promise<void> => { if (hasBackend()) await call("config/act_on_listed_theme", params); else mockThemeLists.act(params); },
+  /** Refetch hint: a theme was saved, removed or chosen. Carries nothing. */
+  onThemesChanged: async (handler: () => void): Promise<UnlistenFn> => hasBackend() ? subscribe("config/themes_changed", () => handler()) : mockThemes.onChanged(handler),
   getChatDefaults: async (projectId?: string | null): Promise<ChatDefaultsView> => hasBackend() ? call("config/get_chat_defaults", { projectId: projectId ?? null }) : Promise.resolve(mockDefaultsView(mockState, projectId)),
   saveChatDefaults: async (params: SaveChatDefaultsParams): Promise<ChatDefaultsView> => {
     if (hasBackend()) return call("config/save_chat_defaults", params);
@@ -2766,6 +3041,20 @@ export const bridgeApi = {
       return await call("sessions/cancel_chat_prewarm", { reservedId });
     } catch {
       return { cancelled: false };
+    }
+  },
+  /**
+   * The person is typing in this chat: start its stopped agent now, so the
+   * send does not wait for it. Resolves false when the host has no such
+   * method, and never throws: a chat that was not warmed starts on send.
+   */
+  warmChat: async (sessionId: string): Promise<boolean> => {
+    if (!hasBackend()) return true;
+    try {
+      await call("sessions/warm_chat", { sessionId });
+      return true;
+    } catch (error) {
+      return !isMissingMethod(error);
     }
   },
   /** The tools of a chat, or of a draft with no chat yet. The read starts no process. */
@@ -2940,9 +3229,9 @@ export const bridgeApi = {
   // Reviews: PR reviews as background jobs on Bridge's own runner. The browser
   // preview has no runner and no GitHub, so it lists nothing and starts nothing
   // rather than inventing a job.
-  startReview: (params: { workspaceId: string; number: number; harnesses?: string[]; trigger?: ReviewTrigger }): Promise<ReviewJobResult> =>
+  startReview: (params: { workspaceId: string; number: number; harnesses?: string[]; trigger?: ReviewTrigger; fresh?: boolean }): Promise<ReviewJobResult> =>
     hasBackend()
-      ? call("reviews/start_review", { workspaceId: params.workspaceId, number: params.number, harnesses: params.harnesses ?? null, trigger: params.trigger ?? null })
+      ? call("reviews/start_review", { workspaceId: params.workspaceId, number: params.number, harnesses: params.harnesses ?? null, trigger: params.trigger ?? null, fresh: params.fresh ?? null })
       : Promise.reject(new Error(REVIEWS_NEED_DESKTOP)),
   listReviews: (workspaceId: string, number?: number): Promise<ReviewJobList> =>
     hasBackend() ? call("reviews/list_reviews", { workspaceId, number: number ?? null }) : Promise.resolve({ jobs: [] }),
@@ -3007,6 +3296,9 @@ export const bridgeApi = {
   /** The person opens one of their apps in its own pane. Only this UI calls it. */
   openPersonalAppSurface: async (appId: string): Promise<PersonalAppSurfaceOpen> =>
     hasBackend() ? call("apps/open_personal_app_surface", { appId }) : mockOpenPersonalAppSurface(appId),
+  /** The person's own app in one block of their page (A9). Close it with `closePersonalAppSurface`. */
+  openPageAppBlock: async (params: OpenPageAppBlockParams): Promise<PersonalAppSurfaceOpen> =>
+    hasBackend() ? call("apps/open_page_app_block", params) : mockOpenPersonalAppSurface(params.appId),
   /** The pane closed: its open, and any write waiting in it, go. */
   closePersonalAppSurface: async (openId: string): Promise<ClosePersonalAppSurfaceResult> =>
     hasBackend() ? call("apps/close_personal_app_surface", { openId }) : mockClosePersonalAppSurface(openId),
@@ -3044,6 +3336,15 @@ export const bridgeApi = {
     hasBackend() ? call("trails/list_trails", { includeArchived }) : Promise.resolve(mockListTrails(includeArchived)),
   readTrail: (trailId: string, refresh = false): Promise<ReadTrailResult> =>
     hasBackend() ? call("trails/read_trail", { trailId, refresh }) : Promise.resolve().then(() => mockReadTrail(trailId)),
+  /** `preview` also works out what grouping by link would make now. */
+  getTrailGrouping: (preview = false): Promise<GetTrailGroupingResult> =>
+    hasBackend() ? call("trails/get_trail_grouping", { preview }) : Promise.resolve(mockGetTrailGrouping(preview)),
+  setTrailGrouping: (enabled: boolean): Promise<SetTrailGroupingResult> =>
+    hasBackend() ? call("trails/set_trail_grouping", { enabled }) : Promise.resolve().then(() => mockSetTrailGrouping(enabled)),
+  answerTrailSuggestion: (sessionId: string, accept: boolean): Promise<AnswerTrailSuggestionResult> =>
+    hasBackend() ? call("trails/answer_trail_suggestion", { sessionId, accept }) : Promise.resolve().then(() => mockAnswerTrailSuggestion(sessionId, accept)),
+  dissolveTrail: (trailId: string): Promise<DissolveTrailResult> =>
+    hasBackend() ? call("trails/dissolve_trail", { trailId }) : Promise.resolve().then(() => mockDissolveTrail(trailId)),
   createTrail: (title: string, workspaceId?: string | null, sessionId?: string | null): Promise<CreateTrailResult> =>
     hasBackend() ? call("trails/create_trail", { title, workspaceId: workspaceId ?? undefined, sessionId: sessionId ?? undefined }) : Promise.resolve().then(() => mockCreateTrail(title, workspaceId, sessionId)),
   updateTrail: (trailId: string, change: { title?: string; archived?: boolean }): Promise<UpdateTrailResult> =>
@@ -3214,17 +3515,26 @@ export const bridgeApi = {
   skillSuggestions: (query: string, provider: SkillProvider): Promise<CapabilitySuggestion[]> => hasBackend() ? call("skills/skill_suggestions", { query, provider }) as Promise<CapabilitySuggestion[]> : Promise.resolve(mockSkills.community.filter(skill => skill.providerStates.some(state => state.provider === provider && state.installed) && `${skill.name} ${skill.description} ${skill.categories.join(" ")}`.toLowerCase().includes(query.toLowerCase())).map(skill => ({ id: skill.id, name: skill.name, command: skill.slug, relevance: `Matches “${query}”`, source: skill.source, providers: [provider], permissions: skill.permissions, risk: skill.risk, installed: true }))),
   previewSkillChange: async (skillId: string, action: SkillAction, targets: SkillProvider[]): Promise<SkillPreview> => {
     if (hasBackend()) return call("skills/preview_skill_change", { skillId, action, targets }) as Promise<SkillPreview>;
+    if (skillId.startsWith("shared:")) return mockPreviewSharedSkillChange(skillId, action, targets);
     const skill = mockSkills.community.find(item => item.id === skillId); if (!skill) throw new Error("Skill not found");
     const confirmationId = crypto.randomUUID(); mockSkillConsents.set(confirmationId, { skillId, action, targets });
     return { confirmationId, expiresAt: new Date(Date.now() + 300_000).toISOString(), action, skill: structuredClone(skill), targets, changes: targets.map(provider => `${action} ${skill.name} for ${provider}`), installer: mockSkills.installer };
   },
   executeSkillChange: async (confirmationId: string): Promise<SkillActionResult[]> => {
     if (hasBackend()) return call("skills/execute_skill_change", { confirmationId }) as Promise<SkillActionResult[]>;
+    const shared = mockExecuteSharedSkillChange(confirmationId); if (shared) return shared;
     const consent = mockSkillConsents.get(confirmationId); if (!consent) throw new Error("Confirmation is invalid or already used"); mockSkillConsents.delete(confirmationId);
     const skill = mockSkills.community.find(item => item.id === consent.skillId)!;
     for (const target of consent.targets) { const state = skill.providerStates.find(item => item.provider === target)!; state.installed = consent.action === "install"; state.managed = consent.action === "install"; state.installedRef = consent.action === "install" ? skill.pinnedRef : null; }
     return consent.targets.map(provider => ({ provider, action: consent.action, success: true, message: `${consent.action} completed`, error: null }));
   },
+  // Team and organization skills in Bridge Cloud. Installing one goes
+  // through previewSkillChange/executeSkillChange with its `shared:` id.
+  listSharedSkills: async (ownerId: string): Promise<SharedSkillList> => hasBackend() ? call("skills/list_shared_skills", { ownerId }) : mockListSharedSkills(ownerId),
+  previewSharedSkillPublish: async (skillId: string, ownerId: string): Promise<SharedSkillPublishPreview> =>
+    hasBackend() ? call("skills/preview_shared_skill_publish", { skillId, ownerId }) : mockPreviewSharedSkillPublish(mockSkills.personal.find(skill => skill.id === skillId), ownerId),
+  publishSharedSkill: async (confirmationId: string): Promise<SharedSkill> => hasBackend() ? call("skills/publish_shared_skill", { confirmationId }) : mockPublishSharedSkill(confirmationId),
+  removeSharedSkill: async (ownerId: string, recordId: string): Promise<SharedSkillList> => hasBackend() ? call("skills/remove_shared_skill", { ownerId, recordId }) : mockRemoveSharedSkill(ownerId, recordId),
   automationCatalog: (): Promise<AutomationCatalog> => hasBackend() ? call("automations/automation_catalog") as Promise<AutomationCatalog> : Promise.resolve(structuredClone(mockAutomations)),
   // Workflows: repeatable jobs on the user's own harness. Validation, approval
   // and widening are Rust's; the mock mirrors only what the screens rely on.
@@ -3695,6 +4005,14 @@ export const bridgeApi = {
     if (isTauri()) return invoke<EverywhereNativeStatus>("request_everywhere_access");
     return hasBackend() ? NATIVE_UNSUPPORTED : mockEverywhereNativeStatus();
   },
+  /** Shows macOS's Screen Recording prompt, and answers the status after it. */
+  requestEverywhereScreenRecording: async (): Promise<EverywhereNativeStatus> => {
+    if (isTauri()) return invoke<EverywhereNativeStatus>("request_everywhere_screen_recording");
+    return hasBackend() ? NATIVE_UNSUPPORTED : mockEverywhereNativeStatus();
+  },
+  /** A window the Mac app captured with both Option keys. Only the desktop app has one. */
+  onAppshot: (handler: (event: AppshotEvent) => void): Promise<UnlistenFn> =>
+    isTauri() ? listen<AppshotEvent>(APPSHOT_EVENT, event => handler(event.payload)) : Promise.resolve(() => undefined),
   /** A Bridge window with a text field to try Everywhere in. */
   openEverywherePractice: async (): Promise<void> => {
     if (isTauri()) await invoke<null>("open_everywhere_practice");
@@ -3897,7 +4215,27 @@ export const bridgeApi = {
     : Promise.resolve(mockEarlierEntries(mockForest(sessionId).entries, beforeEntryId, limit)),
   // Tens of bytes per poll instead of the entire history; equal digests mean
   // sessionForest would return unchanged store content.
+  /** A chat's history on its own: entries and head only, no Git, workspace
+   * rows or adoption reads, cut on whole turns. Pass `cursor` (the previous
+   * page's `olderCursor`) to read the turns just before it. */
+  sessionHistory: (sessionId: string, options: { cursor?: string; maxEntries?: number; maxBytes?: number } = {}): Promise<SessionHistoryPage> => {
+    if (!hasBackend()) {
+      try { return Promise.resolve(mockSessionHistory(mockForest(sessionId), options)); }
+      catch (error) { return Promise.reject(error); }
+    }
+    const params: { sessionId: string; cursor?: string; maxEntries?: number; maxBytes?: number } = { sessionId };
+    if (options.cursor !== undefined) params.cursor = options.cursor;
+    if (options.maxEntries !== undefined) params.maxEntries = options.maxEntries;
+    if (options.maxBytes !== undefined) params.maxBytes = options.maxBytes;
+    return call("sessions/get_session_history", params) as Promise<SessionHistoryPage>;
+  },
   sessionForestDigest: (sessionId: string): Promise<string> => hasBackend() ? call("sessions/get_session_forest_digest", { sessionId }).then(result => result.digest) : Promise.resolve(`mock-${sessionId}`),
+  sessionForestDigests: (sessionId: string): Promise<{ digest: string; historyDigest?: string }> => hasBackend()
+    ? call("sessions/get_session_forest_digest", { sessionId }).then(result => ({
+      digest: result.digest,
+      ...(typeof result.historyDigest === "string" ? { historyDigest: result.historyDigest } : {}),
+    }))
+    : bridgeApi.sessionForestDigest(sessionId).then(digest => ({ digest })),
   contextBreakdown: (sessionId: string): Promise<ContextBreakdownResult> => hasBackend() ? call("sessions/get_context_breakdown", { sessionId }) : Promise.resolve(mockContextBreakdown(sessionId)),
   // Same change-token contract as sessionForestDigest, scoped to breakdown
   // inputs: compilations, config revisions, adapter observations, branch.
@@ -4237,6 +4575,11 @@ export const bridgeApi = {
     if (hasBackend()) return call("notes/read_page", { id });
     return mockReadPage(id);
   },
+  /** The page as a publish would build it, for export as files (A10); nothing is uploaded. */
+  exportNotePage: async (id: string): Promise<NotePageExport> => {
+    if (hasBackend()) return call("notes/export_page", { id });
+    return mockExportPage(id);
+  },
   captureNote: async (body: string): Promise<Note> => {
     if (hasBackend()) return call("notes/capture_note", { body });
     return mockCaptureNote(body);
@@ -4364,6 +4707,11 @@ export const bridgeApi = {
     if (hasBackend()) return call("artifacts/reset_artifact_link", { artifactId });
     return mockResetArtifactLink(artifactId);
   },
+  /** The public link's preview image, a base64 PNG (A10). Best effort: see `refreshLinkCard`. */
+  putArtifactOgImage: async (artifactId: string, png: string): Promise<Artifact> => {
+    if (hasBackend()) return call("artifacts/put_artifact_og_image", { artifactId, png });
+    return mockPutArtifactOgImage(artifactId, png);
+  },
   revokeArtifactInvite: async (artifactId: string, inviteId: string): Promise<Artifact> => {
     if (hasBackend()) return call("artifacts/revoke_artifact_invite", { artifactId, inviteId });
     return mockRevokeArtifactInvite(artifactId, inviteId);
@@ -4381,6 +4729,16 @@ export const bridgeApi = {
   decideAgentArtifactChange: async (id: string, decision: "approve" | "deny"): Promise<AgentArtifactChange> => {
     if (hasBackend()) return call("artifacts/decide_agent_artifact_change", { id, decision });
     return mockDecideAgentArtifactChange(id, decision);
+  },
+  // An agent's organization change waits for the person in a card;
+  // only these, called from that card, decide it.
+  getOrgChange: async (id: string): Promise<OrgChange> => {
+    if (hasBackend()) return call("sync/get_org_change", { id });
+    return mockGetOrgChange(id);
+  },
+  decideOrgChange: async (id: string, decision: "approve" | "deny"): Promise<OrgChange> => {
+    if (hasBackend()) return call("sync/decide_org_change", { id, decision });
+    return mockDecideOrgChange(id, decision);
   },
   // Shared with me (A5): lists and readings come from Bridge Cloud and are
   // never stored; a duplicate is a new page in my own space.
@@ -4415,6 +4773,37 @@ export const bridgeApi = {
   pinSharedPage: async (pageId: string, pinned: boolean): Promise<SharedPage> => {
     if (hasBackend()) return call("artifacts/pin_shared_page", { pageId, pinned });
     return mockPinSharedPage(pageId, pinned);
+  },
+  // An HTML block's state on a synced page (A9), kept in the page's room.
+  getArtifactStorage: async (params: GetArtifactStorageParams): Promise<ArtifactStorageValue> => {
+    if (hasBackend()) return call("artifacts/get_artifact_storage", params);
+    return mockGetArtifactStorage(params);
+  },
+  setArtifactStorage: async (params: SetArtifactStorageParams): Promise<ArtifactStorageWritten> => {
+    if (hasBackend()) return call("artifacts/set_artifact_storage", params);
+    return mockSetArtifactStorage(params);
+  },
+  deleteArtifactStorage: async (params: DeleteArtifactStorageParams): Promise<ArtifactStorageDeleted> => {
+    if (hasBackend()) return call("artifacts/delete_artifact_storage", params);
+    return mockDeleteArtifactStorage(params);
+  },
+  listArtifactStorage: async (params: ListArtifactStorageParams): Promise<ArtifactStorageList> => {
+    if (hasBackend()) return call("artifacts/list_artifact_storage", params);
+    return mockListArtifactStorage(params);
+  },
+  // Other people's app blocks (A9): run only through this reader's own
+  // connection, after they approve the exact block.
+  getArtifactAppConnection: async (params: GetArtifactAppConnectionParams): Promise<ArtifactAppConnection> => {
+    if (hasBackend()) return call("artifacts/get_artifact_app_connection", params);
+    return { kind: "notConnected", server: "demo" };
+  },
+  approveArtifactAppConnection: async (params: ApproveArtifactAppConnectionParams): Promise<ApproveArtifactAppConnectionResult> => {
+    if (hasBackend()) return call("artifacts/approve_artifact_app_connection", params);
+    throw new Error("Apps from shared pages run only in the Bridge Mac app");
+  },
+  callArtifactAppTool: async (params: CallArtifactAppToolParams): Promise<PersonalAppCallResult> => {
+    if (hasBackend()) return call("artifacts/call_artifact_app_tool", params);
+    throw new Error("Apps from shared pages run only in the Bridge Mac app");
   },
   removeSharedPage: async (pageId: string): Promise<RemoveSharedPageResult> => {
     if (hasBackend()) return call("artifacts/remove_shared_page", { pageId });
@@ -4851,7 +5240,7 @@ export const bridgeApi = {
   },
   getConsolidationSettings: async (): Promise<MemoryConsolidationSettings> => {
     if (hasBackend()) return call("memory/get_consolidation_settings");
-    const heldRecords = mockMemoryRecords.filter(item => item.status === "active").length;
+    const heldRecords = mockMemoryRecords.filter(item => item.scopeKey === "account:local" && item.status === "active").length;
     return { scopeKey: "account:local", mode: mockConsolidationMode, maxRecords: mockMemoryMaxRecords, heldRecords, allowRemoval: false, debounceSeconds: 600, dreamHour: mockDreamHour };
   },
   /** Nightly cleanup on (`propose`) or `off`, and the local hour it dreams at. */
@@ -4884,7 +5273,89 @@ export const bridgeApi = {
     const open = (mockDreams[runId]?.operations ?? []).filter(operation => !operation.undoneAt).map(operation => operation.index);
     return mockUndo(runId, open);
   },
+  /** The repositories a memory can be about, and what each holds. */
+  memoryProjects: async (): Promise<ListMemoryProjectsResult> => {
+    if (hasBackend()) return call("memory/list_memory_projects");
+    const scopes = [...new Set(["project:acme/storefront", "project:acme/docs", "project:acme/mobile", ...mockMemoryRecords.map(record => record.scopeKey)])]
+      .filter(scopeKey => scopeKey.startsWith("project:"));
+    const count = (scopeKey: string, status: string) => mockMemoryRecords.filter(record => record.scopeKey === scopeKey && record.status === status).length;
+    return {
+      projects: scopes
+        .map(scopeKey => ({ scopeKey, name: scopeKey.slice("project:".length), active: count(scopeKey, "active"), waiting: count(scopeKey, "proposed"), retired: count(scopeKey, "expired") }))
+        .sort((a, b) => (b.active + b.waiting) - (a.active + a.waiting) || a.name.localeCompare(b.name)),
+    };
+  },
+  /** Reads one chat for rules and memories now. Answers as the reading starts.
+   *  `restOf` is the finished reading to go on from. */
+  learnFromChat: async (sessionId: string, restOf?: string): Promise<ChatLearning> => {
+    if (hasBackend()) return call("memory/learn_from_chat", { sessionId, restOf });
+    const learning: ChatLearning = { runId: crypto.randomUUID(), sessionId, status: "reading", rules: [], memories: [], alreadyKnown: 0, more: false };
+    mockChatLearnings.set(learning.runId, learning);
+    return structuredClone(learning);
+  },
+  /** How a reading is going, and what it learned. */
+  getChatLearning: async (runId: string): Promise<ChatLearning> => {
+    if (hasBackend()) return call("memory/get_chat_learning", { runId });
+    const learning = mockChatLearnings.get(runId);
+    if (!learning) throw new Error("That reading no longer exists.");
+    if (learning.status === "reading") {
+      const now = new Date().toISOString();
+      const taught = (id: string, body: string, over: Partial<MemoryRecord>): MemoryRecord =>
+        ({ id, scopeKey: "project:acme/storefront", kind: "code_prefer", body, provenance: "model_proposal", status: "active", validFrom: now, createdAt: now, updatedAt: now, ...over });
+      const rule = taught(crypto.randomUUID(), "Run only the tests for the files you changed, not the whole suite.", { layer: "taste", evidenceCount: 1, outcomeScore: 1 });
+      const memory = taught(crypto.randomUUID(), "The storefront's checkout ships behind a flag until February 2027.", { kind: "decision" });
+      mockTasteRules.unshift(rule);
+      mockMemoryRecords.unshift(memory);
+      Object.assign(learning, { status: "done", rules: [{ record: rule, said: "stop running the whole suite, just the changed ones" }], memories: [memory], alreadyKnown: 2 });
+      emitMemoryChanged(rule.scopeKey);
+    }
+    return structuredClone(learning);
+  },
+  /** Moves a saved or waiting memory between Memories and a project. The answer has a new id. */
+  moveMemoryRecord: async (recordId: string, scopeKey: string): Promise<MemoryRecord> => {
+    if (hasBackend()) return call("memory/move_memory_record", { recordId, scopeKey });
+    const old = mockMemoryRecords.find(item => item.id === recordId && (item.status === "active" || item.status === "proposed"));
+    if (!old) throw new Error("Only a saved or waiting memory can move.");
+    if (old.scopeKey === scopeKey) throw new Error("This memory is already there.");
+    const now = new Date().toISOString();
+    const record: MemoryRecord = { ...structuredClone(old), id: crypto.randomUUID(), scopeKey, supersedes: old.status === "active" ? old.id : undefined, validFrom: now, createdAt: now, updatedAt: now };
+    old.status = "superseded";
+    mockMemoryRecords.unshift(record);
+    emitMemoryChanged(scopeKey);
+    return structuredClone(record);
+  },
   /** Saved memories that may not be worth keeping. No model is called. */
+  /** What the memories are about: the nightly clean-up's named groups. */
+  memoryTopics: async (): Promise<MemoryTopics> => {
+    if (hasBackend()) return call("memory/get_topics");
+    const listed = mockMemoryRecords.filter(record => record.scopeKey === "account:local" && (record.status === "active" || record.status === "proposed"));
+    const brief = ({ id, status, kind, body }: MemoryRecord) => ({ id, status, kind, body });
+    const topics = MOCK_TOPICS.map(topic => ({ ...topic, records: listed.filter(record => topic.records.includes(record.id)).map(brief) })).filter(topic => topic.records.length > 0);
+    const sorted = new Set(topics.flatMap(topic => topic.records.map(record => record.id)));
+    return { scopeKey: "account:local", topics, unsorted: listed.filter(record => !sorted.has(record.id)).map(brief), sortedAt: daysAgo(0.3) };
+  },
+  /** The chats memories and rules came from, to name them in a list. */
+  memorySources: async (): Promise<MemorySources> => {
+    if (hasBackend()) return call("memory/get_memory_sources");
+    return { chats: [...new Set(Object.values(MOCK_STORIES).map(story => story.source))].map(mockMemoryChat) };
+  },
+  /** What the person said that a memory came from, and the chats that have
+   *  been given it since. */
+  memoryStory: async (recordId: string): Promise<MemoryStory> => {
+    if (hasBackend()) return call("memory/get_memory_story", { recordId });
+    const story = MOCK_STORIES[recordId];
+    if (!story) return { recordId, chats: [], chatCount: 0 };
+    const chats = (story.later ?? []).map(mockMemoryChat);
+    return { recordId, source: mockMemoryChat(story.source), said: story.said, chats, chatCount: story.count ?? chats.length };
+  },
+  /** What a chat started now would be told. Reads only. */
+  newChatMemories: async (): Promise<NewChatMemories> => {
+    if (hasBackend()) return call("memory/get_new_chat_memories");
+    if (!mockMemoryInjection) return { enabled: false, items: [], leftOut: 0, charsUsed: 0, charsMax: 4000 };
+    const items = mockMemoryRecords.filter(record => record.scopeKey === "account:local" && record.status === "active")
+      .map(record => ({ recordId: record.id, body: record.body, kind: record.kind, reason: "explicit pin" }));
+    return { enabled: true, items, leftOut: 0, charsUsed: items.reduce((sum, item) => sum + item.body.length + 40, 400), charsMax: 4000 };
+  },
   memoryCleanupSuggestions: async (): Promise<MemoryCleanupSuggestions> => {
     if (hasBackend()) return call("memory/get_cleanup_suggestions");
     return { scopeKey: "account:local", suggestions: mockCleanupSuggestions() };
@@ -4987,7 +5458,7 @@ export const bridgeApi = {
   },
   deleteMemoryRecord: async (recordId: string): Promise<MemoryRecord> => {
     if (hasBackend()) return call("memory/delete_memory_record", { recordId });
-    const record = mockMemoryRecords.find(item => item.id === recordId && item.status === "active");
+    const record = [...mockMemoryRecords, ...mockTasteRules].find(item => item.id === recordId && item.status === "active");
     if (!record) throw new Error("That memory pin is not active (unknown id or already forgotten).");
     const closedAt = new Date().toISOString();
     record.status = "deleted";
@@ -5012,10 +5483,10 @@ export const bridgeApi = {
   },
   // Without `refresh` this reads the stored report; running the model is always
   // an explicit action, because it sends memory text to the harness.
-  /** Taste rules in one status across every repository. The preview has
-   *  no reviews to learn from, so it has none. */
+  /** Taste rules in one status across every repository. The preview starts
+   *  with none; learning from a chat adds one. */
   listTasteRules: (status?: "active" | "proposed" | "paused" | "rejected" | "expired"): Promise<ListTasteRulesResult> =>
-    hasBackend() ? call("taste/list_taste_rules", { status: status ?? null }) : Promise.resolve({ rules: [] }),
+    hasBackend() ? call("taste/list_taste_rules", { status: status ?? null }) : Promise.resolve({ rules: structuredClone(mockTasteRules.filter(rule => rule.status === (status ?? "active"))) }),
   /** The review decisions behind one taste rule, oldest first. */
   getTasteEvidence: (recordId: string): Promise<TasteEvidence> =>
     hasBackend() ? call("taste/get_taste_evidence", { recordId }) : Promise.resolve({ signals: [], swept: 0 }),
@@ -5252,11 +5723,12 @@ export const bridgeApi = {
   // the text; a provider that cannot take them refuses explicitly, which is how
   // the composer surfaces "not supported" instead of dropping bytes.
   submitInput: async (sessionId: string, text: string, attachments?: readonly ComposerAttachment[], activeTurnInput?: "steer" | "queue"): Promise<SubmitInputResult> => {
-    const images: TurnImage[] = (attachments ?? []).map(attachment => ({
+    const images: TurnImage[] = (attachments ?? []).filter(hasPicture).map(attachment => ({
       mediaType: attachment.mediaType,
       base64Data: attachment.dataUri.split(",")[1] ?? "",
     }));
-    if (hasBackend()) return call("sessions/submit_input", { sessionId, text, attachments: images.length > 0 ? images : undefined, activeTurnInput });
+    const windows = turnWindows(attachments ?? []);
+    if (hasBackend()) return call("sessions/submit_input", { sessionId, text, attachments: images.length > 0 ? images : undefined, windows: windows.length > 0 ? windows : undefined, activeTurnInput });
     const session = mockState.sessions.find(item => item.id === sessionId); if (!session) throw new Error("Structured adapter session is not running");
     if (session.activeTurnId && activeTurnInput === "queue") {
       if (images.length) throw new Error("Images cannot be held in the queue; wait for the current step to finish.");
@@ -5339,23 +5811,46 @@ export const bridgeApi = {
     await bridgeApi.sendTurn(sessionId, text);
     return { disposition: "startedNewTurn", interceptions: [] };
   },
-  approveAutoPlan: async (sessionId: string, planId: string): Promise<AutoRunActionResult> => {
-    if (hasBackend()) return call("sessions/approve_auto_plan", { sessionId, planId });
+  /** What running this plan in a closed sandbox would use, or why it cannot. */
+  getAutoSandbox: async (sessionId: string, planId: string): Promise<AutoSandboxOffer> => {
+    if (hasBackend()) return call("sessions/get_auto_sandbox", { sessionId, planId });
+    const unavailable = mockState.sessions.find(item => item.id === sessionId)?.harness === "claude"
+      ? undefined
+      : "Only Claude Code can work in a closed sandbox for now. Choose This Mac.";
+    return {
+      unavailable,
+      setup: { sites: ["registry.npmjs.org"], install: ["npm install -g bun@1", "bun install --frozen-lockfile"] },
+      remembered: false,
+      uncommittedFiles: 2,
+    };
+  },
+  approveAutoPlan: async (sessionId: string, planId: string, sandbox?: AutoSandboxSetup): Promise<AutoRunActionResult> => {
+    if (hasBackend()) return call("sessions/approve_auto_plan", sandbox ? { sessionId, planId, sandbox } : { sessionId, planId });
     const session = mockState.sessions.find(item => item.id === sessionId);
     if (!session || !session.autoMode) throw new Error("Session is not an Auto mode chat");
     const proposal = mockAutoPlans.get(sessionId);
     if (!proposal || proposal.planId !== planId) throw new Error("Plan proposal is stale or missing");
     session.autoRunState = "running";
-    session.autoNonInteractive = true;
+    session.autoNonInteractive = !sandbox;
     appendAgent(sessionId, "auto.plan_approved", {
       itemId: `auto-plan:${proposal.planId}`,
       role: "assistant",
       title: `Plan v${proposal.revision} approved`,
       status: "approved",
       text: "Approved by human. Running end-to-end with no further prompts.",
-      data: { planId: proposal.planId, revision: proposal.revision, executionMode: proposal.executionMode, nonInteractive: true },
+      data: {
+        planId: proposal.planId,
+        revision: proposal.revision,
+        executionMode: proposal.executionMode,
+        nonInteractive: true,
+        ...(sandbox ? { runsIn: "closedSandbox", sandbox: { ...sandbox, uncommittedFiles: 2 } } : {}),
+      },
     });
     emitState();
+    if (sandbox) {
+      mockSandboxRun(session, proposal.planId);
+      return { session: structuredClone(session), proposal: structuredClone(proposal) };
+    }
     // As the core does: the approved plan is the first turn of the run.
     await bridgeApi.sendTurn(sessionId, `Carry out this approved plan end to end.\n\nGoal:\n${proposal.summary}\n\nPlan:\n${proposal.steps.map((step, index) => `${index + 1}. ${step}`).join("\n")}`);
     return { session: structuredClone(session), proposal: structuredClone(proposal) };
@@ -5417,6 +5912,8 @@ export const bridgeApi = {
     if (!session || !session.autoMode) throw new Error("Session is not an Auto mode chat");
     const proposal = mockAutoPlans.get(sessionId) ?? null;
     session.autoRunState = "cancelled";
+    clearTimeout(mockSandboxRuns.get(sessionId));
+    mockSandboxRuns.delete(sessionId);
     appendAgent(sessionId, "auto.run_cancelled", {
       itemId: proposal ? `auto-plan:${proposal.planId}` : `auto-run:${sessionId}`,
       role: "system",
@@ -5458,18 +5955,35 @@ export const bridgeApi = {
     ? call("voice/voice_local_status")
     : Promise.resolve({
         state: "unsupported",
-        engineVersion: "1.13.8",
-        modelId: "nemotron-speech-streaming-en-0.6b-560ms-int8-2026-04-25",
-        locale: "en-US",
-        downloadBytes: 482_197_219,
-        installedBytes: 694_157_312,
+        engineVersion: "transcribe-cpp-0.6.0-metal",
+        modelId: "nemotron-3.5-asr-streaming-0.6b",
+        locale: "en",
+        downloadBytes: 754_001_338,
+        installedBytes: 754_001_338,
         downloadedBytes: 0,
         reason: "Local dictation setup requires the desktop runtime",
       }),
-  voiceLocalSetup: (): Promise<VoiceLocalStatusResult> =>
-    call("voice/voice_local_setup", { confirmDownload: true }),
-  voiceLocalRemove: (): Promise<VoiceLocalStatusResult> =>
-    call("voice/voice_local_remove", { confirmRemoval: true }),
+  voiceLocalSetup: (modelId?: string): Promise<VoiceLocalStatusResult> =>
+    call("voice/voice_local_setup", { confirmDownload: true, ...(modelId ? { modelId } : {}) }),
+  voiceLocalRemove: (modelId?: string): Promise<VoiceLocalStatusResult> =>
+    call("voice/voice_local_remove", { confirmRemoval: true, ...(modelId ? { modelId } : {}) }),
+  voiceLocalPrewarm: (): Promise<void> =>
+    hasBackend() ? call("voice/voice_local_prewarm").then(() => undefined) : Promise.resolve(),
+  voiceConfigGet: (): Promise<VoiceConfigResult> => hasBackend()
+    ? call("voice/voice_config_get")
+    : Promise.resolve({
+        provider: "local",
+        localModelId: "nemotron-3.5-asr-streaming-0.6b",
+        cloudProvider: "deepgram",
+        cloudModelId: "nova-3",
+        language: "auto",
+        localModels: [],
+        cloudProviders: [],
+      }),
+  voiceConfigUpdate: (params: VoiceConfigSetParams): Promise<VoiceConfigResult> =>
+    call("voice/voice_config_set", params),
+  voiceCloudKeySet: (provider: VoiceCloudProviderId, apiKey?: string): Promise<VoiceConfigResult> =>
+    call("voice/voice_cloud_key_set", { provider, apiKey }),
   dispatchAgentShortcut: async (sessionId: string, token: string, objective: string): Promise<DispatchAgentShortcutResult> => {
     if (hasBackend()) return call("sessions/dispatch_agent_shortcut", { sessionId, token, objective });
     if (!objective.trim()) throw new Error("Agent shortcut objective cannot be empty; add what the specialist should do");
@@ -5505,6 +6019,22 @@ export const bridgeApi = {
   stopShellCommand: async (sessionId: string, itemId: string): Promise<StopShellCommandResult> => {
     if (hasBackend()) return call("sessions/stop_shell_command", { sessionId, itemId });
     return { stopped: mockStopShellCommand(sessionId, itemId) };
+  },
+  /** The Android phones and emulators on this Mac. */
+  listDevices: async (): Promise<DeviceList> => {
+    if (hasBackend()) return call("devices/list_devices");
+    return { sdkMissing: null, devices: [
+      { device: "Pixel_8", name: "Pixel_8", kind: "emulator", running: false, needsApproval: false, osVersion: null },
+    ] };
+  },
+  /** Start a device if needed, and get a one-use link to its live video. */
+  openDevice: async (device: string): Promise<DeviceStream> => {
+    if (hasBackend()) return call("devices/open_device", { device });
+    throw new Error("Devices need the Bridge app.");
+  },
+  shutDownDevice: async (device: string): Promise<DeviceShutDown> => {
+    if (hasBackend()) return call("devices/shut_down_device", { device });
+    return { device };
   },
   /** Stop one process an agent left running. `stopped` says the provider
    *  took the request; the row ends when the exit arrives as an event. */
@@ -5668,6 +6198,16 @@ export const bridgeApi = {
     if (hasBackend()) return call("workspaces/archive_workspace", { workspaceId });
     mockState.sessions = mockState.sessions.filter(session => session.workspaceId !== workspaceId); mockState.workspaces = mockState.workspaces.filter(workspace => workspace.id !== workspaceId); emitState(); return snapshot();
   },
+  /** The checkout's branch, its changes by area (staged, unstaged,
+   *  untracked, committed on the branch), the compare with the default
+   *  branch, and its ignored paths. Cheap: no patches. */
+  workspaceSourceControl: (workspaceId: string): Promise<WorkspaceSourceControlResult> =>
+    hasBackend() ? call("workspaces/workspace_source_control", { workspaceId }) : Promise.resolve(mockWorkspaceSourceControl(workspaceId)),
+  /** One file's diff in one area, for the Changes row that was opened. */
+  workspaceFileDiff: async (workspaceId: string, path: string, area: SourceControlArea, previousPath?: string | null): Promise<WorkspaceFileDiffResult> =>
+    hasBackend()
+      ? call("workspaces/workspace_file_diff", { workspaceId, path, area, ...(previousPath ? { previousPath } : {}) })
+      : mockWorkspaceFileDiff(path, area),
   workspaceChanges: (workspaceId: string): Promise<WorkspaceChangesResult> =>
     hasBackend() ? call("workspaces/workspace_changes", { workspaceId }) : Promise.resolve(mockWorkspaceChanges(workspaceId)),
   /** What one chat's own turns changed. Without `includePatches` only the
@@ -5705,6 +6245,8 @@ export const bridgeApi = {
   // of rejecting — the one way a mock can behave unlike the daemon.
   readWorkspaceFile: async (workspaceId: string, path: string): Promise<ReadWorkspaceFileResult> =>
     hasBackend() ? call("workspaces/read_workspace_file", { workspaceId, path }) : mockReadFile(path),
+  readImageFile: async (path: string): Promise<ReadImageFileResult> =>
+    hasBackend() ? call("workspaces/read_image_file", { path }) : {},
   writeWorkspaceFile: async (workspaceId: string, path: string, content: string, baseSha256: string | null): Promise<WriteWorkspaceFileResult> =>
     hasBackend() ? call("workspaces/write_workspace_file", { workspaceId, path, content, baseSha256 }) : mockWriteFile(path, content, baseSha256),
   onTerminal: async (handler: (chunk: TerminalChunk) => void): Promise<UnlistenFn> => hasBackend() ? subscribe<TerminalChunk>("session-output", handler) : () => undefined,
@@ -5724,7 +6266,7 @@ export const bridgeApi = {
     if (isTauri()) {
       return listen<AgentEvent[]>(AGENT_EVENT_BATCH, event => {
         for (const frame of event.payload) { recordStreamReceipt(frame); observeSendLatency(frame); handler(frame); }
-      });
+      }, asThisWindow());
     }
     // The daemon itself sends one `agent-event` per frame; only the desktop
     // shell batches them, so the browser takes them as they come.
@@ -5756,8 +6298,10 @@ export const bridgeApi = {
     initial = false;
     return off;
   },
-  onStateChanged: async (handler: () => void): Promise<UnlistenFn> => {
-    if (hasBackend()) return subscribe("state-changed", handler); stateListeners.add(handler); return () => stateListeners.delete(handler);
+  onStateChanged: async (handler: (scope?: StateChangeScope) => void): Promise<UnlistenFn> => {
+    if (hasBackend()) return subscribe("state-changed", payload => handler(parseStateChangeScope(payload)));
+    stateListeners.add(handler);
+    return () => stateListeners.delete(handler);
   },
   onAdaptersChanged: async (handler: () => void): Promise<UnlistenFn> => {
     if (hasBackend()) return subscribe("adapters-changed", handler);
@@ -6415,6 +6959,55 @@ function mockSessionChanges(sessionId: string, includePatches: boolean): Session
     deletions: files.reduce((sum, file) => sum + file.deletions, 0),
     changes: { ...folder, baseCommit: null, files, totalFiles: files.length },
   };
+}
+
+function mockEntry(path: string, area: SourceControlArea, status: SourceControlEntry["status"], additions: number | null, deletions: number | null, previousPath: string | null = null): SourceControlEntry {
+  return { path, previousPath, area, status, additions, deletions, binary: false };
+}
+
+function mockWorkspaceSourceControl(workspaceId?: string): WorkspaceSourceControlResult {
+  const workspace = mockState.workspaces.find(item => item.id === workspaceId);
+  const branch = workspace?.branch || "feat/files-panel";
+  const clean = workspace?.dirtyFiles === 0;
+  return {
+    repositoryState: "normal",
+    branch,
+    head: mockChatHead,
+    upstream: `origin/${branch}`,
+    entries: clean ? [] : [
+      mockEntry("src-tauri/bridge-core/src/policy.rs", "staged", "modified", 18, 4),
+      mockEntry("src-tauri/bridge-core/src/policy.rs", "unstaged", "modified", 2, 0),
+      mockEntry("src/App.tsx", "unstaged", "modified", 12, 3),
+      mockEntry("src/theme.ts", "unstaged", "deleted", 0, 9),
+      mockEntry("scripts/prepare-daemon.sh", "untracked", "untracked", 31, 0),
+    ],
+    entriesTruncated: false,
+    compare: {
+      baseRef: "origin/main",
+      mergeBase: "a1b2c3d4",
+      ahead: 3,
+      behind: 1,
+      entries: [
+        mockEntry("README.md", "committed", "modified", 6, 2),
+        mockEntry("src/components/Markdown.tsx", "committed", "added", 120, 0),
+        mockEntry("src/main.tsx", "committed", "modified", 4, 1),
+      ],
+      entriesTruncated: false,
+    },
+    compareUnavailable: null,
+    ignored: [".env.local", "dist/", "node_modules/"],
+    ignoredTruncated: false,
+  };
+}
+
+async function mockWorkspaceFileDiff(path: string, area: SourceControlArea): Promise<WorkspaceFileDiffResult> {
+  const known = area === "committed" ? undefined : mockWorkspaceChanges().files.find(file => file.path === path);
+  if (known) return { patch: known.patch, truncated: known.patchTruncated, binary: known.binary };
+  const lines = (mockFiles.get(path) ?? `// ${path}\n`).split("\n").filter(Boolean).slice(0, 6);
+  const body = area === "untracked" || (area === "committed" && path.endsWith("Markdown.tsx"))
+    ? lines.map(line => `+${line}`).join("\n")
+    : [`-${lines[0] ?? ""}`, `+${lines[0] ?? ""} // ${area}`, ...lines.slice(1).map(line => ` ${line}`)].join("\n");
+  return { patch: `@@ -1,${lines.length} +1,${lines.length} @@\n${body}\n`, truncated: false, binary: false };
 }
 
 function mockWorkspaceChanges(workspaceId?: string): WorkspaceChangesResult {

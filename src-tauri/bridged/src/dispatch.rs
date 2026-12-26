@@ -169,6 +169,10 @@ pub fn dispatch(
             let p: wire::OpenPersonalAppSurfaceParams = decode(method, params)?;
             reply(api::open_personal_app_surface(core, &p))
         }
+        MethodName::OpenPageAppBlock => {
+            let p: wire::OpenPageAppBlockParams = decode(method, params)?;
+            reply(api::open_page_app_block(core, &p))
+        }
         MethodName::ClosePersonalAppSurface => {
             let p: wire::ClosePersonalAppSurfaceParams = decode(method, params)?;
             reply(api::close_personal_app_surface(core, &p))
@@ -265,6 +269,22 @@ pub fn dispatch(
             let p: wire::ListTrailCandidatesParams = decode(method, params)?;
             reply(api::list_trail_candidates(core, &p))
         }
+        MethodName::GetTrailGrouping => {
+            let p: wire::GetTrailGroupingParams = decode(method, params)?;
+            reply(api::get_trail_grouping(core, p.preview))
+        }
+        MethodName::SetTrailGrouping => {
+            let p: wire::SetTrailGroupingParams = decode(method, params)?;
+            reply(api::set_trail_grouping(core, p.enabled))
+        }
+        MethodName::AnswerTrailSuggestion => {
+            let p: wire::AnswerTrailSuggestionParams = decode(method, params)?;
+            reply(api::answer_trail_suggestion(core, &p.session_id, p.accept))
+        }
+        MethodName::DissolveTrail => {
+            let p: wire::DissolveTrailParams = decode(method, params)?;
+            reply(api::dissolve_trail(core, &p.trail_id))
+        }
         MethodName::ListOutgoing => {
             let p: wire::ListOutgoingParams = decode(method, params)?;
             reply(api::list_outgoing(core, &p.session_id))
@@ -358,6 +378,10 @@ pub fn dispatch(
             let p: wire::ReadWorkspaceFileParams = decode(method, params)?;
             reply(api::read_workspace_file(core, &p.workspace_id, &p.path))
         }
+        MethodName::ReadImageFile => {
+            let p: wire::ReadImageFileParams = decode(method, params)?;
+            reply(api::read_image_file(&p.path))
+        }
         MethodName::WriteWorkspaceFile => {
             let p: wire::WriteWorkspaceFileParams = decode(method, params)?;
             reply(api::write_workspace_file(
@@ -426,6 +450,14 @@ pub fn dispatch(
             let p: wire::WorkspaceChangesParams = decode(method, params)?;
             reply(api::workspace_changes(core, &p.workspace_id))
         }
+        MethodName::WorkspaceSourceControl => {
+            let p: wire::WorkspaceSourceControlParams = decode(method, params)?;
+            reply(api::workspace_source_control(core, &p.workspace_id))
+        }
+        MethodName::WorkspaceFileDiff => {
+            let p: wire::WorkspaceFileDiffParams = decode(method, params)?;
+            reply(api::workspace_file_diff(core, &p.workspace_id, &p.path, p.previous_path.as_deref(), p.area))
+        }
         MethodName::SessionChanges => {
             let p: wire::SessionChangesParams = decode(method, params)?;
             reply(api::session_changes(core, &p.session_id, p.include_patches.unwrap_or(false)))
@@ -477,6 +509,16 @@ pub fn dispatch(
         MethodName::GetEarlierEntries => {
             let p: wire::GetEarlierEntriesParams = decode(method, params)?;
             reply(api::get_earlier_entries(core, &p.session_id, &p.before_entry_id, p.limit))
+        }
+        MethodName::GetSessionHistory => {
+            let p: wire::GetSessionHistoryParams = decode(method, params)?;
+            reply(api::get_session_history(
+                core,
+                &p.session_id,
+                p.cursor.as_deref(),
+                p.max_entries,
+                p.max_bytes,
+            ))
         }
         MethodName::GetContextBreakdown => {
             let p: wire::GetContextBreakdownParams = decode(method, params)?;
@@ -563,11 +605,22 @@ pub fn dispatch(
         }
         MethodName::SubmitInput => {
             let p: wire::SubmitInputParams = decode(method, params)?;
-            reply(api::submit_input_with_preference(core, p.session_id, p.text, p.attachments.unwrap_or_default(), p.active_turn_input))
+            reply(api::submit_input_with_windows(
+                core,
+                p.session_id,
+                p.text,
+                p.attachments.unwrap_or_default(),
+                p.windows.unwrap_or_default(),
+                p.active_turn_input,
+            ))
         }
         MethodName::ApproveAutoPlan => {
             let p: wire::ApproveAutoPlanParams = decode(method, params)?;
-            reply(api::approve_auto_plan(core, &p.session_id, &p.plan_id))
+            reply(api::approve_auto_plan(core, &p.session_id, &p.plan_id, p.sandbox))
+        }
+        MethodName::GetAutoSandbox => {
+            let p: wire::GetAutoSandboxParams = decode(method, params)?;
+            reply(api::get_auto_sandbox(core, &p.session_id, &p.plan_id))
         }
         MethodName::ReviseAutoPlan => {
             let p: wire::ReviseAutoPlanParams = decode(method, params)?;
@@ -585,6 +638,10 @@ pub fn dispatch(
         MethodName::VoiceLocalStatus => reply(api::voice_local_status(core)),
         MethodName::VoiceLocalSetup => { let p: wire::VoiceLocalSetupParams = decode(method, params)?; reply(api::voice_local_setup(core, p)) }
         MethodName::VoiceLocalRemove => { let p: wire::VoiceLocalRemoveParams = decode(method, params)?; reply(api::voice_local_remove(core, p)) }
+        MethodName::VoiceLocalPrewarm => reply(api::voice_local_prewarm(core)),
+        MethodName::VoiceConfigGet => reply(api::voice_config_get(core)),
+        MethodName::VoiceConfigSet => { let p: wire::VoiceConfigSetParams = decode(method, params)?; reply(api::voice_config_update(core, p)) }
+        MethodName::VoiceCloudKeySet => { let p: wire::VoiceCloudKeySetParams = decode(method, params)?; reply(api::voice_cloud_key_set(core, p)) }
         MethodName::DispatchAgentShortcut => {
             let p: wire::DispatchAgentShortcutParams = decode(method, params)?;
             reply(api::dispatch_agent_shortcut(
@@ -768,6 +825,25 @@ pub fn dispatch(
             reply(api::clean_up(core, &p.retire, &p.keep))
         }
         MethodName::GetTopics => reply(api::get_topics(core)),
+        MethodName::GetMemorySources => reply(api::get_memory_sources(core)),
+        MethodName::GetMemoryStory => {
+            let p: wire::GetMemoryStoryParams = decode(method, params)?;
+            reply(api::get_memory_story(core, &p.record_id))
+        }
+        MethodName::GetNewChatMemories => reply(api::get_new_chat_memories(core)),
+        MethodName::ListMemoryProjects => reply(api::list_memory_projects(core)),
+        MethodName::MoveMemoryRecord => {
+            let p: wire::MoveMemoryRecordParams = decode(method, params)?;
+            reply(api::move_memory_record(core, &p.record_id, &p.scope_key))
+        }
+        MethodName::LearnFromChat => {
+            let p: wire::LearnFromChatParams = decode(method, params)?;
+            reply(api::learn_from_chat(core, &p.session_id, p.rest_of.as_deref()))
+        }
+        MethodName::GetChatLearning => {
+            let p: wire::GetChatLearningParams = decode(method, params)?;
+            reply(api::get_chat_learning(core, &p.run_id))
+        }
         MethodName::GetMemoryModel => reply(api::get_memory_model(core)),
         MethodName::SetMemoryModel => {
             let p: wire::SetMemoryModelParams = decode(method, params)?;
@@ -1010,6 +1086,10 @@ pub fn dispatch(
             let p: wire::ReadPageParams = decode(method, params)?;
             reply(api::read_page(core, &p))
         }
+        MethodName::ExportPage => {
+            let p: wire::ExportPageParams = decode(method, params)?;
+            reply(api::export_page(core, &p))
+        }
         MethodName::CaptureNote => {
             let p: wire::CaptureNoteParams = decode(method, params)?;
             reply(api::capture_note(core, &p))
@@ -1118,6 +1198,10 @@ pub fn dispatch(
             let p: wire::ResetArtifactLinkParams = decode(method, params)?;
             reply_artifact(api::reset_artifact_link(core, &p))
         }
+        MethodName::PutArtifactOgImage => {
+            let p: wire::PutArtifactOgImageParams = decode(method, params)?;
+            reply_artifact(api::put_artifact_og_image(core, &p))
+        }
         MethodName::RevokeArtifactInvite => {
             let p: wire::RevokeArtifactInviteParams = decode(method, params)?;
             reply_artifact(api::revoke_artifact_invite(core, &p))
@@ -1149,6 +1233,34 @@ pub fn dispatch(
         MethodName::PinSharedPage => {
             let p: wire::PinSharedPageParams = decode(method, params)?;
             reply_artifact(api::pin_shared_page(core, &p))
+        }
+        MethodName::GetArtifactStorage => {
+            let p: wire::GetArtifactStorageParams = decode(method, params)?;
+            reply_artifact(api::get_artifact_storage(core, &p))
+        }
+        MethodName::SetArtifactStorage => {
+            let p: wire::SetArtifactStorageParams = decode(method, params)?;
+            reply_artifact(api::set_artifact_storage(core, &p))
+        }
+        MethodName::DeleteArtifactStorage => {
+            let p: wire::DeleteArtifactStorageParams = decode(method, params)?;
+            reply_artifact(api::delete_artifact_storage(core, &p))
+        }
+        MethodName::ListArtifactStorage => {
+            let p: wire::ListArtifactStorageParams = decode(method, params)?;
+            reply_artifact(api::list_artifact_storage(core, &p))
+        }
+        MethodName::GetArtifactAppConnection => {
+            let p: wire::GetArtifactAppConnectionParams = decode(method, params)?;
+            reply(api::get_artifact_app_connection(core, &p))
+        }
+        MethodName::ApproveArtifactAppConnection => {
+            let p: wire::ApproveArtifactAppConnectionParams = decode(method, params)?;
+            reply(api::approve_artifact_app_connection(core, &p))
+        }
+        MethodName::CallArtifactAppTool => {
+            let p: wire::CallArtifactAppToolParams = decode(method, params)?;
+            reply(api::call_artifact_app_tool(core, &p))
         }
         MethodName::RemoveSharedPage => {
             let p: wire::RemoveSharedPageParams = decode(method, params)?;
@@ -1246,6 +1358,18 @@ pub fn dispatch(
         MethodName::ListCloudOwners => reply(api::list_cloud_owners(core)),
         MethodName::LeaveCloudOwner => { let p:wire::LeaveCloudOwnerParams=decode(method,params)?; reply(api::leave_cloud_owner(core,&p)) },
         MethodName::ShareTasteRule => { let p:wire::ShareTasteRuleParams=decode(method,params)?; reply(api::share_taste_rule(core,&p)) },
+        MethodName::ProposePlaybook => { let p:wire::ProposePlaybookParams=decode(method,params)?; reply(api::propose_playbook(core,&p)) },
+        MethodName::ListMyPlaybooks => { let p:wire::ListMyPlaybooksParams=decode(method,params)?; reply(api::list_my_playbooks(core,&p)) },
+        MethodName::ListPlaybookDrafts => reply(api::list_playbook_drafts(core)),
+        MethodName::ResolvePlaybookDraft => { let p:wire::ResolvePlaybookDraftParams=decode(method,params)?; reply(api::resolve_playbook_draft(core,&p)) },
+        MethodName::GetOrgChange => {
+            let p: wire::GetOrgChangeParams = decode(method, params)?;
+            reply(api::get_org_change(core, &p))
+        }
+        MethodName::DecideOrgChange => {
+            let p: wire::DecideOrgChangeParams = decode(method, params)?;
+            reply(api::decide_org_change(core, &p))
+        }
         MethodName::ListCompanions => reply(api::list_companions(core)),
         MethodName::BeginCompanionPairing => reply(api::begin_companion_pairing(core)),
         MethodName::RemoveCompanion => { let p:wire::RemoveCompanionParams=decode(method,params)?; reply(api::remove_companion(core,&p)) },
@@ -1259,6 +1383,24 @@ pub fn dispatch(
         MethodName::RevokePhoneDevice => { let p:wire::RevokePhoneDeviceParams=decode(method,params)?; reply(api::revoke_phone_device(core,&p)) },
         MethodName::ResetPhoneLink => reply(api::reset_phone_link(core)),
         MethodName::GetAppPreferences => reply(api::get_app_preferences(core)),
+        MethodName::GetFolderTrust => { let p:wire::GetFolderTrustParams=decode(method,params)?; reply(api::get_folder_trust(core,&p)) },
+        MethodName::ListThemes => reply(api::list_themes(core)),
+        MethodName::SaveTheme => { let p:wire::SaveThemeParams=decode(method,params)?; reply(api::save_theme(core,&p)) },
+        MethodName::RemoveTheme => { let p:wire::RemoveThemeParams=decode(method,params)?; reply(api::remove_theme(core,&p)) },
+        MethodName::SelectThemes => { let p:wire::SelectThemesParams=decode(method,params)?; reply(api::select_themes(core,&p)) },
+        MethodName::SaveThemePack => { let p:wire::SaveThemePackParams=decode(method,params)?; reply(api::save_theme_pack(core,&p)) },
+        MethodName::SearchOpenVsx => { let p:wire::SearchOpenVsxParams=decode(method,params)?; reply(api::search_open_vsx(&p)) },
+        MethodName::GetThemeDraft => { let p:wire::GetThemeDraftParams=decode(method,params)?; reply(api::get_theme_draft(core,&p)) },
+        MethodName::ShareTheme => { let p:wire::ShareThemeParams=decode(method,params)?; reply_artifact(api::share_theme(core,&p)) },
+        MethodName::BrowseThemeList => { let p:wire::BrowseThemeListParams=decode(method,params)?; reply_artifact(api::browse_theme_list(core,&p)) },
+        MethodName::TakeListedTheme => { let p:wire::TakeListedThemeParams=decode(method,params)?; reply_artifact(api::take_listed_theme(core,&p)) },
+        MethodName::TakeLinkedTheme => { let p:wire::TakeLinkedThemeParams=decode(method,params)?; reply_artifact(api::take_linked_theme(core,&p)) },
+        MethodName::ReadListedPicture => { let p:wire::ReadListedPictureParams=decode(method,params)?; reply_artifact(api::read_listed_picture(core,&p)) },
+        MethodName::PublishTheme => { let p:wire::PublishThemeParams=decode(method,params)?; reply_artifact(api::publish_theme(core,&p)) },
+        MethodName::ListMyListedThemes => reply_artifact(api::list_my_listed_themes(core)),
+        MethodName::ListWaitingThemes => { let p:wire::ListWaitingThemesParams=decode(method,params)?; reply_artifact(api::list_waiting_themes(core,&p)) },
+        MethodName::ActOnListedTheme => { let p:wire::ActOnListedThemeParams=decode(method,params)?; reply_artifact(api::act_on_listed_theme(core,&p)) },
+        MethodName::DownloadOpenVsxPack => { let p:wire::DownloadOpenVsxPackParams=decode(method,params)?; reply(api::download_open_vsx_pack(&p)) },
         MethodName::SaveAppPreferences => { let p:wire::SaveAppPreferencesParams=decode(method,params)?; reply(api::save_app_preferences(core,&p)) },
         MethodName::ResolveChatSettings => { let p:wire::ResolveChatSettingsParams=decode(method,params)?; reply(api::resolve_chat_settings(core,&p)) },
         MethodName::CreateConfiguredChat => { let p:wire::CreateConfiguredChatParams=decode(method,params)?; reply(api::create_configured_chat(core,&p)) },
@@ -1277,6 +1419,10 @@ pub fn dispatch(
         MethodName::CancelChatPrewarm => {
             let p: wire::CancelChatPrewarmParams = decode(method, params)?;
             reply(api::cancel_chat_prewarm(core, &p))
+        }
+        MethodName::WarmChat => {
+            let p: wire::WarmChatParams = decode(method, params)?;
+            reply(api::warm_chat(core, &p))
         }
         MethodName::UpdateChatTools => { let p:wire::UpdateChatToolsParams=decode(method,params)?; reply(api::update_chat_tools(core,&p)) },
         MethodName::GetLimitRecoverySettings => reply(api::get_limit_recovery_settings(core)),
@@ -1343,6 +1489,10 @@ pub fn dispatch(
         MethodName::UsageRunOrgInsight => {
             let p: wire::RunOrgInsightParams = decode(method, params)?;
             reply(api::usage_run_org_insight(core, &p))
+        }
+        MethodName::UsageDraftOrgPlaybook => {
+            let p: wire::DraftOrgPlaybookParams = decode(method, params)?;
+            reply(api::usage_draft_org_playbook(core, &p))
         }
         MethodName::UsageListOrgInsights => {
             let p: wire::ListOrgInsightsParams = decode(method, params)?;
@@ -1820,6 +1970,22 @@ pub fn dispatch(
             let p: wire::ExecuteSkillChangeParams = decode(method, params)?;
             reply(api::execute_skill_change(core, &p.confirmation_id))
         }
+        MethodName::ListSharedSkills => {
+            let p: wire::ListSharedSkillsParams = decode(method, params)?;
+            reply(api::list_shared_skills(core, &p.owner_id))
+        }
+        MethodName::PreviewSharedSkillPublish => {
+            let p: wire::PreviewSharedSkillPublishParams = decode(method, params)?;
+            reply(api::preview_shared_skill_publish(core, &p))
+        }
+        MethodName::PublishSharedSkill => {
+            let p: wire::PublishSharedSkillParams = decode(method, params)?;
+            reply(api::publish_shared_skill(core, &p.confirmation_id))
+        }
+        MethodName::RemoveSharedSkill => {
+            let p: wire::RemoveSharedSkillParams = decode(method, params)?;
+            reply(api::remove_shared_skill(core, &p))
+        }
 
         MethodName::AutomationCatalog => reply(api::automation_catalog(core)),
         MethodName::SaveAutomation => {
@@ -1983,6 +2149,15 @@ pub fn dispatch(
         MethodName::ListBenchRuns => {
             let p: wire::ListBenchRunsParams = decode(method, params)?;
             reply(api::list_bench_runs(core, &p))
+        }
+        MethodName::ListDevices => reply(api::list_devices(core)),
+        MethodName::OpenDevice => {
+            let p: wire::OpenDeviceParams = decode(method, params)?;
+            reply(api::open_device(core, &p))
+        }
+        MethodName::ShutDownDevice => {
+            let p: wire::ShutDownDeviceParams = decode(method, params)?;
+            reply(api::shut_down_device(core, &p))
         }
         MethodName::DecideReview => {
             let p: wire::DecideReviewParams = decode(method, params)?;
@@ -2305,6 +2480,11 @@ mod tests {
         assert!(preview["budgetTokens"].as_u64().unwrap() > 0);
         let missing = dispatch(&core, MethodName::AddTrailMember, Some(json!({"trailId": id, "member": {"kind": "session", "ref": "nope"}})));
         assert!(missing.is_err());
+        assert_eq!(dispatch(&core, MethodName::GetTrailGrouping, Some(json!({}))).unwrap(), json!({"enabled": false}));
+        assert_eq!(dispatch(&core, MethodName::SetTrailGrouping, Some(json!({"enabled": true}))).unwrap(), json!({"enabled": true}));
+        assert_eq!(dispatch(&core, MethodName::AnswerTrailSuggestion, Some(json!({"sessionId": "nope", "accept": true}))).unwrap(), json!({}));
+        let made = dispatch(&core, MethodName::CreateTrail, Some(json!({"title": "Short lived"}))).unwrap();
+        assert_eq!(dispatch(&core, MethodName::DissolveTrail, Some(json!({"trailId": made["trail"]["id"]}))).unwrap(), json!({"chats": 0}));
         let refused = dispatch(&core, MethodName::ListTrails, Some(json!({"bogus": true})));
         assert!(refused.is_err(), "unknown fields are refused");
     }

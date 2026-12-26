@@ -18,7 +18,7 @@ use base64::Engine;
 use rusqlite::{params, Connection, OptionalExtension};
 use sha2::{Digest, Sha256};
 
-use super::client::{AssetDownload, CallError, ChangesAnswer, Owner, PagePullAnswer, PagePushAnswer, PresignAnswer, WireUpdate};
+use super::client::{AssetDownload, CallError, ChangesAnswer, Owner, PagePullAnswer, PagePushAnswer, PresignAnswer, Refusal, WireUpdate};
 use super::collection::{Applied, Collection, LocalChanges, PulledRecord};
 use crate::notes::doc;
 use crate::notes::service::NotesService;
@@ -47,9 +47,9 @@ pub(crate) trait PageCloud {
     fn pull(&mut self, page_id: &str, after: u64) -> Result<PagePullAnswer, CallError>;
     fn state(&mut self, page_id: &str, sha256: &str) -> Result<Vec<u8>, CallError>;
     fn changes(&mut self, owner_id: &str, after: u64) -> Result<ChangesAnswer, CallError>;
-    fn presign(&mut self, page_id: &str, sha256: &str, mime: &str, size: u64) -> Result<PresignAnswer, CallError>;
+    fn presign(&mut self, page_id: &str, sha256: &str, mime: &str, size: u64) -> Result<Result<PresignAnswer, Refusal>, CallError>;
     fn upload(&mut self, url: &str, headers: &BTreeMap<String, String>, bytes: Vec<u8>) -> Result<(), CallError>;
-    fn commit(&mut self, page_id: &str, sha256: &str) -> Result<(), CallError>;
+    fn commit(&mut self, page_id: &str, sha256: &str) -> Result<Result<(), Refusal>, CallError>;
     fn asset(&mut self, page_id: &str, hash: &str) -> Result<AssetDownload, CallError>;
 }
 
@@ -173,6 +173,8 @@ pub(crate) struct SpaceReport {
     pub pushed_pages: usize,
     pub pulled_pages: usize,
     pub page_errors: Vec<(String, String)>,
+    /// Structured refusals recorded per page (e.g. quota refusals on image upload).
+    pub page_refusals: Vec<(String, Refusal)>,
     /// Images could not go up: this Cloud has no image storage configured.
     pub assets_unavailable: bool,
     /// Pages whose room answered `404` or `403` to a pull, or `403` to a
@@ -708,8 +710,10 @@ fn push_space(notes: &NotesService, cloud: &mut dyn PageCloud, target: &SpaceTar
 
 // ---------------------------------------------------------------- images
 
-/// The `assets/<16 hex>.<ext>` names a page's Markdown uses.
+/// The `assets/<16 hex>.<ext>` names a page's Markdown uses. What a shared
+/// theme's CSS says is none of them.
 pub(crate) fn asset_refs(body: &str) -> BTreeSet<(String, String)> {
+    let body = crate::notes::publish::naming_images(body);
     let mut found = BTreeSet::new();
     for (index, _) in body.match_indices("assets/") {
         let rest = &body[index + "assets/".len()..];
@@ -807,10 +811,20 @@ fn upload_assets(notes: &NotesService, cloud: &mut dyn PageCloud, target: &Space
         let asset = notes.with_db(|db| unsent_asset(db, &target.space, &target.owner_id, &hash)).map_err(local)?;
         let Some((sha256, mime, bytes)) = asset else { continue };
         match upload_image(cloud, page_id, &sha256, &mime, bytes) {
-            Ok(true) => {}
-            Ok(false) => {
+            Ok(Ok(true)) => {}
+            Ok(Ok(false)) => {
                 report.assets_unavailable = true;
                 return Ok(false);
+            }
+            Ok(Err(refusal)) => {
+                let message = match (refusal.status, refusal.code.as_str()) {
+                    (402 | 429, "quota_exceeded") => super::artifacts::refused(&refusal, 0).to_string(),
+                    (status, _) => format!("an image was refused by Bridge Cloud (HTTP {status})"),
+                };
+                notes.with_db(|db| mark_page(db, page_id, Some(&message))).map_err(local)?;
+                report.page_errors.push((page_id.to_owned(), message));
+                report.page_refusals.push((page_id.to_owned(), refusal));
+                continue;
             }
             Err(CallError::Rejected(status)) => {
                 let message = format!("an image was refused by Bridge Cloud (HTTP {status})");
@@ -831,19 +845,25 @@ fn upload_assets(notes: &NotesService, cloud: &mut dyn PageCloud, target: &Space
 }
 
 /// Put one image in the page owner's storage unless it is there already.
-/// `Ok(false)`: this Bridge Cloud stores no images.
-pub(crate) fn upload_image(cloud: &mut dyn PageCloud, page_id: &str, sha256: &str, mime: &str, bytes: Vec<u8>) -> Result<bool, CallError> {
-    let answer = match cloud.presign(page_id, sha256, mime, bytes.len() as u64) {
+/// `Ok(Ok(false))`: this Bridge Cloud stores no images.
+/// `Ok(Err(refusal))`: Cloud refused the presign or commit with a structured refusal.
+pub(crate) fn upload_image(cloud: &mut dyn PageCloud, page_id: &str, sha256: &str, mime: &str, bytes: Vec<u8>) -> Result<Result<bool, Refusal>, CallError> {
+    let answer = match cloud.presign(page_id, sha256, mime, bytes.len() as u64)? {
         Ok(answer) => answer,
-        Err(CallError::Server(503)) => return Ok(false),
-        Err(error) => return Err(error),
+        Err(refusal) if refusal.status == 503 => return Ok(Ok(false)),
+        Err(refusal) if (500..=599).contains(&refusal.status) => return Err(CallError::Server(refusal.status)),
+        Err(refusal) => return Ok(Err(refusal)),
     };
     if answer.status == "upload" {
         let Some(url) = answer.url.as_deref() else { return Err(CallError::Malformed) };
         cloud.upload(url, &answer.headers, bytes)?;
-        cloud.commit(page_id, sha256)?;
+        match cloud.commit(page_id, sha256)? {
+            Ok(()) => {}
+            Err(refusal) if (500..=599).contains(&refusal.status) => return Err(CallError::Server(refusal.status)),
+            Err(refusal) => return Ok(Err(refusal)),
+        }
     }
-    Ok(true)
+    Ok(Ok(true))
 }
 
 fn ext_for(mime: &str) -> Option<&'static str> {

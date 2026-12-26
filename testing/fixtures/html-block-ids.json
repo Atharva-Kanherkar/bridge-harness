@@ -1,0 +1,123 @@
+{
+  "about": "Interactive block ids (A9): the same Markdown must give the same ids in src/artifactBundle.ts and notes/publish.rs. `ids` are the HTML blocks', `apps` (when present) the app blocks'.",
+  "cases": [
+    {
+      "name": "position among HTML fences",
+      "markdown": "```html\n<b>1</b>\n```\n\ntext\n\n```html\n<b>2</b>\n```\n",
+      "ids": [
+        "html-1",
+        "html-2"
+      ]
+    },
+    {
+      "name": "explicit id",
+      "markdown": "```html id=calc\n<b>calc</b>\n```\n\n```html\n<b>2</b>\n```\n",
+      "ids": [
+        "calc",
+        "html-2"
+      ]
+    },
+    {
+      "name": "id after other words",
+      "markdown": "```html title=x id=tally_2\n<b></b>\n```\n",
+      "ids": [
+        "tally_2"
+      ]
+    },
+    {
+      "name": "duplicate explicit id falls back",
+      "markdown": "```html id=calc\n<i></i>\n```\n\n```html id=calc\n<i></i>\n```\n",
+      "ids": [
+        "calc",
+        "html-2"
+      ]
+    },
+    {
+      "name": "reserved prefix falls back",
+      "markdown": "```html id=html-3\n<i></i>\n```\n",
+      "ids": [
+        "html-1"
+      ]
+    },
+    {
+      "name": "explicit id taken before the fallback that would collide",
+      "markdown": "```html\n<i></i>\n```\n\n```html id=board\n<i></i>\n```\n\n```html\n<i></i>\n```\n",
+      "ids": [
+        "html-1",
+        "board",
+        "html-3"
+      ]
+    },
+    {
+      "name": "invalid ids fall back",
+      "markdown": "```html id=bad.id\n<i></i>\n```\n\n```html id=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n<i></i>\n```\n\n```html id=\n<i></i>\n```\n",
+      "ids": [
+        "html-1",
+        "html-2",
+        "html-3"
+      ]
+    },
+    {
+      "name": "only the first word makes an HTML block",
+      "markdown": "```js\nlet html = 1\n```\n\n```htmlx\n<i></i>\n```\n\n```HTML\n<i></i>\n```\n",
+      "ids": [
+        "html-1"
+      ]
+    },
+    {
+      "name": "tilde fences count",
+      "markdown": "~~~html id=t\n<i></i>\n~~~\n",
+      "ids": [
+        "t"
+      ]
+    },
+    {
+      "name": "a fence inside a longer fence is code",
+      "markdown": "````md\n```html\n<i></i>\n```\n````\n\n```html\n<i></i>\n```\n",
+      "ids": [
+        "html-1"
+      ]
+    },
+    {
+      "name": "blocks inside toggles count in page order",
+      "markdown": "```html\n<i></i>\n```\n\n<details><summary>More</summary>\n\n```html id=inner\n<i></i>\n```\n\n```html\n<i></i>\n```\n\n</details>\n\n```html\n<i></i>\n```\n",
+      "ids": [
+        "html-1",
+        "inner",
+        "html-3",
+        "html-4"
+      ]
+    },
+    {
+      "name": "app blocks count apart from HTML blocks",
+      "markdown": "```app\n{\"app\":\"a\"}\n```\n\n```html\n<b></b>\n```\n\n```app id=board\n{\"app\":\"b\"}\n```\n",
+      "ids": [
+        "html-1"
+      ],
+      "apps": [
+        "app-1",
+        "board"
+      ]
+    },
+    {
+      "name": "an id taken by an HTML block is not reused by an app block",
+      "markdown": "```html id=calc\n<b></b>\n```\n\n```app id=calc\n{\"app\":\"a\"}\n```\n",
+      "ids": [
+        "calc"
+      ],
+      "apps": [
+        "app-1"
+      ]
+    },
+    {
+      "name": "explicit ids may not start with app-",
+      "markdown": "```html id=app-1\n<b></b>\n```\n\n```app\n{\"app\":\"a\"}\n```\n",
+      "ids": [
+        "html-1"
+      ],
+      "apps": [
+        "app-1"
+      ]
+    }
+  ]
+}

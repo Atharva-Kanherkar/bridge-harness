@@ -12,6 +12,9 @@ use serde_json::{json, Value};
 use crate::{store, store::SessionRepositoryLocation, BridgeError};
 
 const DEBOUNCE: Duration = Duration::from_millis(250);
+/// The oldest sample a send is stamped with. Every turn end takes one, and
+/// typing asks for a new one, so an older sample means neither happened.
+const SEND_SAMPLE_AGE: Duration = Duration::from_secs(60);
 
 #[derive(Default)]
 struct Slot {
@@ -82,6 +85,20 @@ impl Prepared {
         Ok(Self::observe(location))
     }
 
+    /// The stamp of a message about to be sent: the last sample when it is
+    /// recent, so the message does not wait for Git, and a new sample is
+    /// taken behind it. The turn's own end is measured exactly.
+    pub(crate) fn for_send(location: Option<SessionRepositoryLocation>) -> Self {
+        let recent = location.as_ref().and_then(|location| recent_sample(location, SEND_SAMPLE_AGE));
+        let Some(value) = recent else {
+            return Self::observe(location);
+        };
+        if let Some(location) = &location {
+            refresh(location.clone());
+        }
+        Self { location, value }
+    }
+
     pub(crate) fn observe(location: Option<SessionRepositoryLocation>) -> Self {
         let value = location.as_ref().map_or_else(unavailable, observe_location);
         Self { location, value }
@@ -146,6 +163,13 @@ fn observe_location(location: &SessionRepositoryLocation) -> Value {
     value
 }
 
+fn recent_sample(location: &SessionRepositoryLocation, age: Duration) -> Option<Value> {
+    let cache = cache();
+    let worktree = cache.locations.get(location)?.as_ref()?;
+    let (taken, value) = cache.worktrees.get(worktree)?.stamp.as_ref()?;
+    (taken.elapsed() <= age).then(|| value.clone())
+}
+
 fn record_sample(slot: &mut Slot, started: Instant, value: &Value) {
     if slot
         .stamp
@@ -180,9 +204,13 @@ pub(crate) fn for_entry(
 }
 
 pub(crate) fn invalidate_session(db: &Connection, session_id: &str) {
-    let Ok(Some(location)) = store::repository_location_for_session(db, session_id) else {
-        return;
-    };
+    if let Ok(Some(location)) = store::repository_location_for_session(db, session_id) {
+        refresh(location);
+    }
+}
+
+/// Measure `location` again soon, on the stamp thread.
+fn refresh(location: SessionRepositoryLocation) {
     let mut cache = cache();
     let now = Instant::now();
     match cache.locations.get(&location).cloned() {
@@ -374,6 +402,30 @@ mod tests {
         let dirty = &entries[1].payload["_bridgeRepoState"];
         assert_eq!(dirty["status"], "dirty");
         assert_eq!(dirty, &crate::store::repository_state_for_path(repo.path()));
+    }
+
+    #[test]
+    fn a_send_after_a_recent_sample_runs_no_git_and_asks_for_a_new_one() {
+        let repo = repository();
+        let db = crate::runtime::DbLock::new(crate::store::open(Path::new(":memory:")).unwrap());
+        let session_id = "repo-stamp-send";
+        chat(&db.lock().unwrap(), session_id, repo.path());
+        let location = || store::repository_location_for_session(&db.lock().unwrap(), session_id).unwrap();
+
+        let (runs, first) = git_runs(|| Prepared::for_send(location()));
+        assert!(runs > 0, "nothing measured yet, so this one measures");
+        assert_eq!(first.value()["status"], "clean");
+
+        std::fs::write(repo.path().join("tracked.txt"), "edited").unwrap();
+        let (runs, second) = git_runs(|| Prepared::for_send(location()));
+        assert_eq!(runs, 0, "the send waited for Git");
+        assert_eq!(second.value()["status"], "clean", "stamped with the last sample");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while Prepared::for_send(location()).value()["status"] != "dirty" {
+            assert!(Instant::now() < deadline, "the send asked for no new sample");
+            std::thread::sleep(DEBOUNCE * 2);
+        }
+        assert!(recent_sample(&location().unwrap(), Duration::ZERO).is_none(), "an old sample is not used");
     }
 
     #[test]

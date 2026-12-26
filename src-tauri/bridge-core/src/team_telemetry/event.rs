@@ -36,6 +36,8 @@ pub(crate) enum Kind {
     Reply,
     #[serde(rename = "tool.io")]
     ToolIo,
+    #[serde(rename = "rule.delivered")]
+    RuleDelivered,
 }
 
 impl Kind {
@@ -53,6 +55,7 @@ impl Kind {
             Self::Prompt => "prompt",
             Self::Reply => "reply",
             Self::ToolIo => "tool.io",
+            Self::RuleDelivered => "rule.delivered",
         }
     }
 
@@ -62,7 +65,9 @@ impl Kind {
             Self::SessionStarted | Self::SessionEnded | Self::TurnUsage | Self::QuotaReading | Self::PresenceMinute => {
                 TELEMETRY_USAGE
             }
-            Self::ToolCompleted | Self::ApprovalDecided | Self::PrLinked | Self::TurnFailed => TELEMETRY_ACTIVITY,
+            Self::ToolCompleted | Self::ApprovalDecided | Self::PrLinked | Self::TurnFailed | Self::RuleDelivered => {
+                TELEMETRY_ACTIVITY
+            }
             Self::Prompt => TELEMETRY_PROMPTS,
             Self::Reply | Self::ToolIo => TELEMETRY_TRANSCRIPTS,
         }
@@ -150,6 +155,10 @@ pub(crate) struct PullRequest {
     pub number: i64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub state: Option<&'static str>,
+    /// Distinct findings of the Bridge reviews that finished on it, none
+    /// dropped; absent when no review finished (Team Dashboard 17).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub findings: Option<u32>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
@@ -167,6 +176,17 @@ pub(crate) struct Account {
 pub(crate) struct Failure {
     pub reason: ProviderFailureCategory,
 }
+
+/// A team or organization rule a chat's packet carried: ids only, never the
+/// rule's words.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub(crate) struct DeliveredRule {
+    pub owner_id: String,
+    pub record_id: String,
+}
+
+/// The most rules one `rule.delivered` carries; the server takes no more.
+pub(crate) const MAX_DELIVERED_RULES: usize = 32;
 
 /// One event as it is uploaded.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -212,6 +232,8 @@ pub(crate) struct Event {
     pub failure: Option<Failure>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rules: Option<Vec<DeliveredRule>>,
 }
 
 impl Event {
@@ -239,6 +261,7 @@ impl Event {
             pr: None,
             failure: None,
             text: None,
+            rules: None,
         }
     }
 }
@@ -370,6 +393,16 @@ impl Event {
         }
         self.pr = self.pr.filter(|pr| is_repo(&pr.repo) && (1..=MAX_COUNT).contains(&pr.number));
         if self.kind == Kind::PrLinked && self.pr.is_none() {
+            return None;
+        }
+        // Rule ids are sent as they are or not at all: a hashed id would name
+        // no record the server knows.
+        let fits = |id: &str| wire_id(id) == id;
+        self.rules = self.rules.map(|rules| {
+            rules.into_iter().filter(|rule| fits(&rule.owner_id) && fits(&rule.record_id)).take(MAX_DELIVERED_RULES).collect::<Vec<_>>()
+        });
+        self.rules = self.rules.filter(|rules| !rules.is_empty());
+        if self.kind == Kind::RuleDelivered && self.rules.is_none() {
             return None;
         }
         Some(self)

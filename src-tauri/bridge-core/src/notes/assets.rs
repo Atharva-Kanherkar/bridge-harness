@@ -148,6 +148,13 @@ impl NotesService {
                 .optional()?)
         })
     }
+
+    /// The bytes at `path` if it is an image of the person's own space, under
+    /// this very name. An image of a team's page is not theirs to pass on.
+    pub(crate) fn own_asset(&self, path: &str) -> Result<Option<Vec<u8>>, BridgeError> {
+        let (hash, ext) = parse_path(path).ok_or_else(|| invalid(format!("{path} is not an asset path")))?;
+        self.with_db(|db| Ok(db.query_row("SELECT bytes FROM assets WHERE space_id=?1 AND hash=?2 AND ext=?3", params![self.space(), hash, ext], |row| row.get(0)).optional()?))
+    }
 }
 
 fn write_file(root: &Path, path: &str, bytes: &[u8]) {

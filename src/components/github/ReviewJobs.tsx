@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { CircleAlert, CircleCheck, RotateCcw, SquareArrowOutUpRight, X } from "lucide-react";
+import { CircleAlert, CircleCheck, History, RotateCcw, SquareArrowOutUpRight, X } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { bridgeApi } from "../../api";
 import { friendlyError } from "../../errors";
@@ -86,15 +86,16 @@ function JobRow({ job, now, onChanged }: { job: ReviewJob; now: number; onChange
       {job.findingCounts.total === 0 ? "No findings" : counts.map(severity => <span key={severity} className={cn("mr-1.5", SEVERITY_TEXT[severity])}>{job.findingCounts[severity]} {severity}</span>)}
     </span>}
     {job.trigger === "push" && <span className="text-caption text-muted-foreground">On push</span>}
-    {job.incrementalFromSha && <Tip label={`Reviews the commits since ${job.incrementalFromSha}`}><span className="text-caption text-muted-foreground">Re-review since <span className="font-mono">{job.incrementalFromSha.slice(0, 7)}</span></span></Tip>}
+    {job.incrementalFromSha && job.incrementalFromSha === job.headSha && <Tip label="Looks again at the commit the last posted review covered"><span className="text-caption text-muted-foreground">Second look</span></Tip>}
+    {job.incrementalFromSha && job.incrementalFromSha !== job.headSha && <Tip label={`Reviews the commits since ${job.incrementalFromSha}`}><span className="text-caption text-muted-foreground">Re-review since <span className="font-mono">{job.incrementalFromSha.slice(0, 7)}</span></span></Tip>}
     <span className="ml-auto flex items-center gap-1">
       {job.status === "posted" && job.postedReviewUrl && <a href={job.postedReviewUrl} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-meta text-foreground hover:bg-accent">
         View on GitHub <SquareArrowOutUpRight size={11} aria-hidden="true" />
       </a>}
-      {RETRYABLE.has(job.status) && <Button variant="quiet" size="2xs" disabled={busy} onClick={() => void act(() => bridgeApi.retryReview(job.id), "Couldn't retry the review.")}>
+      {RETRYABLE.has(job.status) && <Button variant="ghost" size="compact" disabled={busy} onClick={() => void act(() => bridgeApi.retryReview(job.id), "Couldn't retry the review.")}>
         <RotateCcw size={11} aria-hidden="true" /> Retry
       </Button>}
-      {!TERMINAL.has(job.status) && job.status !== "posting" && <Button variant="quiet" size="2xs" disabled={busy} onClick={() => void act(() => bridgeApi.cancelReview(job.id), job.status === "drafted" ? "Couldn't discard the draft." : "Couldn't cancel the review.")} aria-label={job.status === "drafted" ? "Discard this draft" : "Cancel this review"}>
+      {!TERMINAL.has(job.status) && job.status !== "posting" && <Button variant="ghost" size="compact" disabled={busy} onClick={() => void act(() => bridgeApi.cancelReview(job.id), job.status === "drafted" ? "Couldn't discard the draft." : "Couldn't cancel the review.")} aria-label={job.status === "drafted" ? "Discard this draft" : "Cancel this review"}>
         <X size={11} aria-hidden="true" /> {job.status === "drafted" ? "Discard" : "Cancel"}
       </Button>}
     </span>
@@ -222,7 +223,7 @@ export function ReviewJobsView({ reviews, repositoryUrl, reveal, sectionRef }: {
         {job.status === "drafted" && <ReviewDraft job={job} repositoryUrl={repositoryUrl} onPosting={update} />}
       </div>)}
     </div>
-    {hidden > 0 && <Button variant="quiet" size="2xs" className="mt-1.5" onClick={() => setShowAll(true)}>
+    {hidden > 0 && <Button variant="ghost" size="compact" className="mt-1.5" onClick={() => setShowAll(true)}>
       Show {hidden} more
     </Button>}
   </section>;
@@ -276,8 +277,39 @@ export function ReviewStatusLine({ reviews, onShow }: { reviews: PullRequestRevi
         : line.tone === "failed" ? <CircleAlert size={12} aria-hidden="true" className="shrink-0" /> : <CircleCheck size={12} aria-hidden="true" className="shrink-0 text-success" />}
       <Tip label={line.text}><span className="min-w-0 flex-1 truncate">{line.text}</span></Tip>
       {line.time && <span className="shrink-0 font-mono text-caption tabular-nums">{line.time}</span>}
-      <Button variant="quiet" size="2xs" className="shrink-0" disabled={line.tone === "failed" && busy} loading={line.tone === "failed" && busy} onClick={line.onAction}>{line.action}</Button>
+      <Button variant="ghost" size="compact" className="shrink-0" disabled={line.tone === "failed" && busy} loading={line.tone === "failed" && busy} onClick={line.onAction}>{line.action}</Button>
     </div>)}
+  </div>;
+}
+
+/** What the PR gained since `job` reviewed it: its commits come oldest first. */
+function sinceReview(job: ReviewJob, commits: readonly { oid: string }[]): string {
+  const at = commits.findIndex(commit => commit.oid === job.headSha);
+  if (at < 0) return "the branch has changed since";
+  const count = commits.length - 1 - at;
+  return count === 0 ? "no new commits" : `${count} new commit${count === 1 ? "" : "s"}`;
+}
+
+/** The PR's last posted review, and the two ways to review it again. Hidden
+ *  while a review is under way or a draft waits: the status line has those. */
+export function LastReviewLine({ reviews, commits, busy, onStart }: {
+  reviews: PullRequestReviews;
+  commits: readonly { oid: string }[];
+  busy: boolean;
+  onStart: (harnesses: string[], fresh: boolean) => void;
+}) {
+  const { jobs, now } = reviews;
+  const last = jobs.find(job => job.status === "posted");
+  if (!last || jobs.some(job => !TERMINAL.has(job.status))) return null;
+  const who = last.harnesses.map(harnessLabel).join(" and ");
+  const when = elapsed(last, now);
+  return <div data-last-review className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 rounded-md border border-border bg-card px-2.5 py-1.5 text-meta text-muted-foreground">
+    <History size={12} aria-hidden="true" className="shrink-0" />
+    <span className="min-w-0 flex-1">Last reviewed at <span className="font-mono text-foreground">{last.headSha.slice(0, 7)}</span> by {who}{when && ` ${when}`} · <span className="text-foreground">{sinceReview(last, commits)}</span></span>
+    <span className="flex shrink-0 items-center gap-1">
+      <Button variant="outline" size="compact" disabled={busy} onClick={() => onStart(last.harnesses, false)} tooltip={`${who} remembers the earlier review and looks at what changed`}>Re-review</Button>
+      <Button variant="ghost" size="compact" disabled={busy} onClick={() => onStart(last.harnesses, true)} tooltip="Reviews the whole pull request with no memory of earlier reviews">Fresh review</Button>
+    </span>
   </div>;
 }
 

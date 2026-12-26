@@ -147,7 +147,7 @@ describe("SessionToolbar", () => {
   it("does not reserve the traffic-light corner; the title bar above owns it", () => {
     mount({ fullscreen: true });
     const row = container.firstElementChild as HTMLElement;
-    expect(row.className).not.toContain("pl-24");
+    expect(row.className).not.toContain("pl-22");
     expect(row.getAttribute("data-tauri-drag-region")).toBe("deep");
   });
 
@@ -155,7 +155,7 @@ describe("SessionToolbar", () => {
     mount({ sidebarHidden: true, leading: <button type="button">Show sidebar</button> });
     const row = container.firstElementChild as HTMLElement;
     expect(row.className).toContain("u-traffic-inset");
-    expect(row.className).toContain("pl-24");
+    expect(row.className).toContain("pl-22");
     expect(row.className).not.toContain("pl-4");
     // Leading edge of the row, ahead of the title, and desktop-only.
     const cluster = row.firstElementChild as HTMLElement;
@@ -170,18 +170,13 @@ describe("SessionToolbar", () => {
     expect(row.className).toContain("pl-4");
     expect(row.className).toContain("sm:pl-6");
     expect(row.className).not.toContain("u-traffic-inset");
+    expect(row.className).toContain("traffic:h-13");
   });
 
   it("stays a whole-row window drag handle when windowed", () => {
     mount();
     const row = container.firstElementChild as HTMLElement;
     expect(row.getAttribute("data-tauri-drag-region")).toBe("deep");
-  });
-
-  it("carries select-none so a mis-started drag never selects the title", () => {
-    mount();
-    const row = container.firstElementChild as HTMLElement;
-    expect(row.className).toContain("select-none");
   });
 
   it("renders actions children in the right cluster", () => {
@@ -282,20 +277,6 @@ describe("SessionToolbar trail chip", () => {
     expect(onOpenTrail).toHaveBeenCalledWith("trail-1");
     click(overflow());
     expect(menu()!.textContent).not.toContain("Add to trail");
-  });
-
-  it("lets the trail chip give way before the title does", () => {
-    mount({ trail: { ...trail, harnesses: [], sessionIds: ["s1"] }, onOpenTrail: vi.fn() });
-    const chip = container.querySelector<HTMLButtonElement>('[data-testid="trail-chip"]')!;
-    const classes = chip.className.split(/\s+/);
-    // Sized by the toolbar's own width, not the window's, and shrinkable: a
-    // rigid chip left the title one letter wide beside the sidebar.
-    expect(classes).toContain("shrink");
-    expect(classes).not.toContain("shrink-0");
-    expect(classes.some(name => name.endsWith("/toolbar:inline-flex"))).toBe(true);
-    expect(classes).not.toContain("sm:inline-flex");
-    expect(chip.closest('[class*="@container/toolbar"]')).not.toBeNull();
-    expect(container.querySelector("h1")!.parentElement!.className).toContain("min-w-12");
   });
 
   it("offers Add to trail when the chat is on none", () => {

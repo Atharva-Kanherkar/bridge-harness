@@ -1,6 +1,7 @@
 import type { AuditAction } from "./audit";
 import { newAuditId } from "./directory";
 import { badRequest, HttpError, json, notFound } from "./http";
+import { isServiceId, serviceNames, unmatchedEvents } from "./ingest-keys";
 import {
   ATTRIBUTIONS,
   type Attribution,
@@ -180,7 +181,7 @@ function sessionFor(access: TelemetryAccess, session: SessionView) {
 /** The kinds a timeline shows at `level`; text kinds only to a caller who may read them. */
 function timelineKinds(level: TelemetryLevel, content: boolean): EventKind[] {
   const kinds: EventKind[] = ["session.started", "session.ended", "turn.usage"];
-  if (level >= 2) kinds.push("tool.completed", "approval.decided", "pr.linked", "turn.failed");
+  if (level >= 2) kinds.push("tool.completed", "approval.decided", "pr.linked", "turn.failed", "rule.delivered");
   if (content) {
     for (const [kind, needs] of Object.entries(TEXT_LEVEL)) if (needs <= level) kinds.push(kind as EventKind);
   }
@@ -189,10 +190,10 @@ function timelineKinds(level: TelemetryLevel, content: boolean): EventKind[] {
 
 /** A timeline row as the caller may see it: Activity details only from level 2, `has_text` only on text kinds. */
 function eventFor(level: TelemetryLevel, event: TimelineEvent) {
-  const { tool, approval, pr, failure, has_text: hasText, ...rest } = event;
+  const { tool, approval, pr, failure, rules, has_text: hasText, ...rest } = event;
   return {
     ...rest,
-    ...(level >= 2 ? { tool, approval, pr, failure } : {}),
+    ...(level >= 2 ? { tool, approval, pr, failure, rules } : {}),
     ...(TEXT_LEVEL[event.kind] === undefined ? {} : { has_text: hasText }),
   };
 }
@@ -233,6 +234,16 @@ export async function peopleNames(db: D1Database, ids: string[]) {
       .all<{ id: string; name: string | null; email: string | null }>();
     for (const row of results) names.set(row.id, { name: row.name, email: row.email });
   }
+  return names;
+}
+
+/**
+ * `peopleNames` with the organization's service rows named too: a key's
+ * identity, as the People list shows it, where a person would show a name.
+ */
+export async function namedRows(db: D1Database, orgId: string, ids: string[]) {
+  const names = await peopleNames(db, ids);
+  for (const [id, name] of await serviceNames(db, orgId, ids)) names.set(id, { name, email: null });
   return names;
 }
 
@@ -365,6 +376,8 @@ export async function telemetryOverviewHandler(ctx: Context): Promise<Response> 
       signed_in: managed.filter((row) => row.signed_in === 1).length,
       reporting: managed.filter((row) => recent.has(row.id)).length,
       never_reported: managed.filter((row) => !ever.has(row.id)).length,
+      // What ingest keys could not attribute to anyone: the organization's figure, for whoever manages the keys.
+      unmatched_events: access.scope === "org" ? await unmatchedEvents(db, orgId) : null,
       people: managed.map((row) => ({
         person_id: row.id,
         signed_in: row.signed_in === 1,
@@ -387,7 +400,7 @@ async function namesFor(db: D1Database, orgId: string, board: Board, more: strin
   for (const cell of board.heatmap.cells) {
     for (const list of Object.values(cell.top ?? {})) for (const row of list) personIds.add(row.person_id);
   }
-  const people = await peopleNames(db, [...personIds].toSorted());
+  const people = await namedRows(db, orgId, [...personIds].toSorted());
   const teams = await teamNames(db, orgId, [...teamIds].toSorted());
   return { people: Object.fromEntries(people), teams: Object.fromEntries(teams) };
 }
@@ -438,6 +451,7 @@ interface ListedPerson extends RosterRow {
   teams: { team_id: string; name: string }[];
   signed_in: boolean;
   managed: boolean;
+  service: boolean;
   status: PersonStatus;
 }
 
@@ -509,6 +523,7 @@ async function directoryOf(db: D1Database, orgId: string, ids: string[]) {
   ]);
   const out = new Map<string, { name: string | null; email: string | null; signed_in: boolean; teams: { team_id: string; name: string }[] }>();
   for (const row of persons.results) out.set(row.id, { name: row.name, email: row.email, signed_in: row.signed_in === 1, teams: [] });
+  for (const [id, name] of await serviceNames(db, orgId, ids)) out.set(id, { name, email: null, signed_in: false, teams: [] });
   for (const row of teams.results) out.get(row.person_id)?.teams.push({ team_id: row.id, name: row.name });
   return out;
 }
@@ -558,6 +573,8 @@ export async function telemetryPeopleHandler(ctx: Context): Promise<Response> {
       teams,
       signed_in: entry?.signed_in ?? false,
       managed: managedIds.has(row.person_id),
+      // An ingest key's identity (Team Dashboard 18): never a managed person.
+      service: isServiceId(row.person_id),
       status: statusOf(row),
     };
   });
@@ -597,10 +614,16 @@ export async function telemetryPersonHandler(ctx: Context): Promise<Response> {
   const { known, ...view } = answered(await store.person(orgId, range, personId));
   if (!known && !(await isOrgMember(ctx.env.DB, orgId, personId))) throw notFound();
   const names = await peopleNames(ctx.env.DB, [personId]);
+  const service = (await serviceNames(ctx.env.DB, orgId, [personId])).get(personId);
   return json(200, {
     ...range,
     level: access.level,
-    person: { id: personId, name: names.get(personId)?.name ?? null, email: names.get(personId)?.email ?? null },
+    person: {
+      id: personId,
+      name: service ?? names.get(personId)?.name ?? null,
+      email: names.get(personId)?.email ?? null,
+      service: isServiceId(personId),
+    },
     ...view,
   });
 }
@@ -866,6 +889,34 @@ export async function telemetryRepositoriesHandler(ctx: Context): Promise<Respon
     ...range,
     repositories: page.rows,
     next_cursor: page.next === null ? null : encodeCursor("repositories", page.next),
+  });
+}
+
+// ------------------------------------------------- outcomes (Team Dashboard 17)
+
+/**
+ * What the agent work turned into: the pull requests the caller's people first linked in the range, merged,
+ * closed and open, with time to merge, cost per merged PR (billed and API-equivalent apart) and review findings.
+ * Pull requests are linked at Activity, so below it the answer says so instead of showing zeros.
+ */
+export async function outcomesHandler(ctx: Context): Promise<Response> {
+  const query = strictQuery(ctx.url, ["from", "to"]);
+  const range = parseRange(query, ctx.now);
+  const { access, orgId, store } = await runnerStore(ctx);
+  if (access.level < 2) return json(200, { state: "needs_activity", level: access.level, ...range });
+  const counts = answered(await store.pullRequestOutcomes(orgId, range, access.people));
+  const allowed = access.teams === null ? null : new Set(access.teams);
+  const teams = counts.by_team.filter((group) => allowed === null || allowed.has(group.key));
+  const names = await teamNames(ctx.env.DB, orgId, teams.map((group) => group.key));
+  return json(200, {
+    state: "ready",
+    level: access.level,
+    ...range,
+    totals: counts.totals,
+    // A team deleted since its people linked the PR keeps its row, unnamed.
+    by_team: teams.map(({ key, ...figures }) => ({ team_id: key, name: names.get(key) ?? null, ...figures })),
+    by_repo: counts.by_repo.map(({ key, ...figures }) => ({ repo: key, ...figures })),
+    by_harness: counts.by_harness.map(({ key, ...figures }) => ({ harness: key, ...figures })),
   });
 }
 

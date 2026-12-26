@@ -709,12 +709,31 @@ describe("the schema C5 proves", () => {
     { name: "0002_artifacts.sql", sha256: "e863b9c4ea2d1583e65c4b6b7915926017a1891a708f5594b33682286544052c" },
     // Sharing (A3): invite links an owner can copy again. Additive.
     { name: "0003_artifact_sharing.sql", sha256: "d866a5c8785430ddb74251adc0e9ead3974207c3acfe1bbd626d72cfd9a7f600" },
+    // Ingest keys (Team Dashboard 18): one new table. Additive.
+    { name: "0004_ingest_keys.sql", sha256: "53bc6be3e98b60fea2f2979cfac65dc81d46e9ea28fd667ab2537d258a65d6a5" },
+    // Quotas (A12): per-owner pending upload index. Additive.
+    { name: "0005_owner_assets_pending_owner.sql", sha256: "4237ca03f98c6057a4e953dc79a1a575169a46714067a0400914a6dcb0535061" },
+    // Lists of themes: seven new tables, a view, and triggers on persons and organizations. Additive.
+    { name: "0006_theme_lists.sql", sha256: "af483e8f8474a8d8546ce519dcca2e5b7616af35cd6bc92cf731506d36557251" },
+    // The name of a listed theme's author: one nullable column. Additive.
+    { name: "0007_theme_authors.sql", sha256: "596f5252a0e257388b5a2635c2a3f94fdf512af79ae4421359daec2a3621231d" },
+    // Pictures on a team's list of themes: two new tables and a view, and the texts' own table again with room for CSS.
+    { name: "0008_theme_pictures.sql", sha256: "41c47f9e9c4c73448ff62328f2ac5ad68cca56d150f6132966474536601bbb94" },
   ];
   const OWNER_STORE_SCHEMA_SHA256 = "00cd7f40455f9c03fc7a188f2cdd2de7dc4be2a2407eed83ae793e7ebe380ab9";
 
   it("is byte-identical to C1 and C3's migrations", async () => {
     expect(JSON.parse(env.MIGRATION_DIGESTS)).toEqual(DIRECTORY_MIGRATIONS);
-    expect(env.TEST_MIGRATIONS.map((migration) => migration.name)).toEqual(["0001_directory.sql", "0002_artifacts.sql", "0003_artifact_sharing.sql"]);
+    expect(env.TEST_MIGRATIONS.map((migration) => migration.name)).toEqual([
+      "0001_directory.sql",
+      "0002_artifacts.sql",
+      "0003_artifact_sharing.sql",
+      "0004_ingest_keys.sql",
+      "0005_owner_assets_pending_owner.sql",
+      "0006_theme_lists.sql",
+      "0007_theme_authors.sql",
+      "0008_theme_pictures.sql",
+    ]);
     expect(await sha256(SCHEMA.join("\n"))).toBe(OWNER_STORE_SCHEMA_SHA256);
 
     const directory = await env.DB.prepare(
@@ -743,13 +762,33 @@ describe("the schema C5 proves", () => {
       "index:cloud_pages_owner",
       "index:devices_person",
       "index:devices_session",
+      "index:ingest_keys_org",
       "index:memberships_person",
       "index:organization_domains_verified",
       "index:owner_assets_pending_exp",
+      "index:owner_assets_pending_owner",
       "index:owners_directory_group",
       "index:owners_one_org_owner",
       "index:owners_org",
+      "index:persons_managed_org",
       "index:r2_gc_queue_due",
+      "index:theme_listings_added",
+      "index:theme_listings_added_dark",
+      "index:theme_listings_added_light",
+      "index:theme_listings_author",
+      "index:theme_listings_before",
+      "index:theme_listings_before_dark",
+      "index:theme_listings_before_light",
+      "index:theme_listings_new",
+      "index:theme_listings_new_dark",
+      "index:theme_listings_new_light",
+      "index:theme_listings_one_of_a_kind",
+      "index:theme_listings_waiting",
+      "index:theme_names_all",
+      "index:theme_names_dark",
+      "index:theme_names_light",
+      "index:theme_pictures_person",
+      "index:theme_reports_open",
       "table:artifact_access_requests",
       "table:artifact_assets",
       "table:artifact_email_invites",
@@ -759,6 +798,7 @@ describe("the schema C5 proves", () => {
       "table:audit_events",
       "table:cloud_pages",
       "table:devices",
+      "table:ingest_keys",
       "table:memberships",
       "table:organization_domains",
       "table:organizations",
@@ -768,8 +808,24 @@ describe("the schema C5 proves", () => {
       "table:owners",
       "table:persons",
       "table:r2_gc_queue",
+      "table:theme_adds",
+      "table:theme_copies",
+      "table:theme_count_days",
+      "table:theme_listings",
+      "table:theme_names",
+      "table:theme_picture_days",
+      "table:theme_pictures",
+      "table:theme_reports",
+      "table:theme_submissions",
       "trigger:audit_events_no_delete",
       "trigger:audit_events_no_update",
+      "trigger:theme_adds_count",
+      "trigger:theme_listings_insert",
+      "trigger:theme_listings_managed",
+      "trigger:theme_listings_policy",
+      "trigger:theme_listings_state",
+      "view:theme_open_orgs",
+      "view:theme_pictures_used",
     ]);
 
     // A live store that took writes, audited ones included, still has only

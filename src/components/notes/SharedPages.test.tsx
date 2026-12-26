@@ -6,9 +6,10 @@ import { bridgeApi } from "../../api";
 import { setPagesOrigin } from "../../artifactLinks";
 import * as externalLinks from "../../externalLinks";
 import { mockPublishArtifact, mockRevokeShared, mockUnpublishArtifact, resetArtifactsMock } from "../../artifactsMock";
+import { guardKey } from "../interactive/guard";
 import { mockCreatePage, mockReadPage, resetMockNotes } from "../../notesMock";
 import type { ArtifactReading, ArtifactsChangedPayload } from "../../types";
-import { readingParts, SHARED_FOCUS_MIN_MS, SHARED_LIST_PAGES, SHARED_REFRESH_MS, SharedBadge, SharedPagesContext, SharedReader, SharedSection } from "./SharedPages";
+import { copyOutside, flagOutsideBlocks, forgetReaderOrgs, fromOutside, readingParts, SHARED_FOCUS_MIN_MS, SHARED_LIST_PAGES, SHARED_REFRESH_MS, SharedBadge, SharedPagesContext, SharedReader, SharedSection } from "./SharedPages";
 
 // Excalidraw needs a real canvas; mirror NoteEditor.test.tsx to test the block around it.
 vi.mock("./editor/drawingCanvas", () => ({
@@ -26,6 +27,7 @@ beforeEach(() => {
   Object.defineProperty(globalThis, "localStorage", { configurable: true, value: { getItem: (key: string) => store.get(key) ?? null, setItem: (key: string, value: string) => { store.set(key, value); }, removeItem: (key: string) => { store.delete(key); } } });
   resetMockNotes();
   resetArtifactsMock();
+  forgetReaderOrgs();
   host = document.createElement("div");
   document.body.append(host);
   root = createRoot(host);
@@ -158,6 +160,184 @@ describe("reader", () => {
     await settle();
     return given;
   };
+
+  it("runs an HTML block once previews are isolated, and keeps it static on a public link", async () => {
+    // The page is from the reader's own organization, so its blocks run (A15).
+    vi.spyOn(bridgeApi, "listCloudOwners").mockResolvedValue({ owners: [{ id: "own_org_acme", kind: "org", name: "Acme", orgId: "org_acme", role: "member" }] } as never);
+    const base = await bridgeApi.readArtifact(ROADMAP);
+    vi.spyOn(bridgeApi, "readArtifact").mockResolvedValue({ ...base, markdown: "Tally\n\n```html id=calc\n<button>+1</button>\n```\n" });
+    await read();
+    await settle();
+    const frame = host.querySelector("[data-interactive-block=calc] iframe");
+    expect(frame?.getAttribute("sandbox")).toBe("allow-scripts");
+    expect(frame?.getAttribute("srcdoc")).toContain("bridge-frame-ready");
+    act(() => root.unmount());
+    root = createRoot(host);
+    await read(ROADMAP, { publicLink: true });
+    expect(host.querySelector("[data-interactive-block]")).toBeNull();
+    expect(host.querySelector("iframe")?.getAttribute("sandbox")).toBe("");
+  });
+
+  it("gives a shared page's HTML block that page's own images (A15)", async () => {
+    vi.spyOn(bridgeApi, "listCloudOwners").mockResolvedValue({ owners: [{ id: "own_org_acme", kind: "org", name: "Acme", orgId: "org_acme", role: "member" }] } as never);
+    const base = await bridgeApi.readArtifact(ROADMAP);
+    const sha256 = "0123456789abcdef".repeat(4);
+    vi.spyOn(bridgeApi, "readArtifact").mockResolvedValue({ ...base, images: [{ sha256, shortHash: "0123456789abcdef" }] as never, markdown: "Chart\n\n```html id=calc\n<img src=\"assets/0123456789abcdef.png\"><img src=\"assets/fedcba9876543210.png\">\n```\n" });
+    const image = vi.spyOn(bridgeApi, "readArtifactImage").mockResolvedValue({ mime: "image/png", data: "AAAA" } as never);
+    await read();
+    await settle();
+    const frame = host.querySelector<HTMLIFrameElement>("[data-interactive-block=calc] iframe")!;
+    const post = vi.spyOn(frame.contentWindow!, "postMessage").mockImplementation(() => undefined);
+    act(() => { window.dispatchEvent(new MessageEvent("message", { data: { type: "bridge-frame-ready", v: 1 }, source: frame.contentWindow, origin: "null" })); });
+    await vi.waitFor(() => expect(post).toHaveBeenCalledTimes(1));
+    // A name the page has no image for stays as written.
+    expect((post.mock.calls[0]![0] as { html: string }).html).toContain('<img src="data:image/png;base64,AAAA"><img src="assets/fedcba9876543210.png">');
+    expect(image.mock.calls).toEqual([[base.artifact.id, sha256]]);
+  });
+
+  it("fills the reading area with a page that is one HTML block, and not with a block among words (A15)", async () => {
+    vi.spyOn(bridgeApi, "listCloudOwners").mockResolvedValue({ owners: [{ id: "own_org_acme", kind: "org", name: "Acme", orgId: "org_acme", role: "member" }] } as never);
+    const base = await bridgeApi.readArtifact(ROADMAP);
+    const spy = vi.spyOn(bridgeApi, "readArtifact").mockResolvedValue({ ...base, markdown: "\n```html id=calc\n<button>+1</button>\n```\n" });
+    await read();
+    await settle();
+    expect(host.querySelector("[data-page-mode] [data-interactive-block=calc][data-fill] iframe")).not.toBeNull();
+    act(() => root.unmount());
+    root = createRoot(host);
+    spy.mockResolvedValue({ ...base, markdown: "Tally\n\n```html id=calc\n<button>+1</button>\n```\n" });
+    await read();
+    await settle();
+    expect(host.querySelector("[data-interactive-block=calc] iframe")).not.toBeNull();
+    expect(host.querySelector("[data-page-mode], [data-fill]")).toBeNull();
+  });
+
+  it("gives a paused lone block no reading height until it runs (A15)", async () => {
+    const base = await bridgeApi.readArtifact(ROADMAP);
+    vi.spyOn(bridgeApi, "readArtifact").mockResolvedValue({ ...base, artifact: { ...base.artifact, orgId: "org_elsewhere" }, markdown: "```html id=calc\n<button>+1</button>\n```\n" });
+    await read();
+    await settle();
+    // The box is as tall as the reading area only around a filling block.
+    const box = () => host.querySelector("[data-page-mode]")!;
+    expect([...box().classList].every(name => name.startsWith("has-[[data-fill]]:"))).toBe(true);
+    expect(box().querySelector("[data-paused=outside]")).not.toBeNull();
+    expect(box().querySelector("[data-fill]")).toBeNull();
+    await click("Run");
+    expect(box().querySelector("[data-fill] iframe")).not.toBeNull();
+  });
+
+  it("keeps the running block when a refresh adds, moves or removes words around it (A15)", async () => {
+    vi.spyOn(bridgeApi, "listCloudOwners").mockResolvedValue({ owners: [{ id: "own_org_acme", kind: "org", name: "Acme", orgId: "org_acme", role: "member" }] } as never);
+    const base = await bridgeApi.readArtifact(ROADMAP);
+    const block = "```html id=calc\n<input>\n```\n";
+    const texts = [block, `${block}\nBelow\n`, `Above\n\n${block}\nBelow\n`, `Above\n\n${block}`, `${block}\nBelow\n`, block];
+    let at = 0;
+    vi.spyOn(bridgeApi, "readArtifact").mockImplementation(async () => ({ ...base, markdown: texts[at]! }));
+    await read(ROADMAP, { revalidateToken: 0 });
+    await settle();
+    const frame = host.querySelector("[data-page-mode] iframe");
+    expect(frame).not.toBeNull();
+    // Moving an iframe reloads it as surely as making a new one.
+    const moved = vi.fn();
+    const watch = new MutationObserver(records => {
+      if (records.some(record => [...record.removedNodes, ...record.addedNodes].some(node => node.contains(frame)))) moved();
+    });
+    watch.observe(host, { childList: true, subtree: true });
+    for (at = 1; at < texts.length; at += 1) {
+      await read(ROADMAP, { revalidateToken: at });
+      await settle();
+      for (const words of ["Above", "Below"]) expect(host.textContent?.includes(words), `${at} ${words}`).toBe(texts[at]!.includes(words));
+      expect(host.querySelector("[data-page-mode]") !== null, String(at)).toBe(texts[at] === block);
+      expect(host.querySelector("iframe"), String(at)).toBe(frame);
+      expect(moved, String(at)).not.toHaveBeenCalled();
+    }
+    watch.disconnect();
+  });
+
+  it("pauses an HTML block from outside the reader's organization until they run it, once per content (A15)", async () => {
+    const base = await bridgeApi.readArtifact(ROADMAP);
+    vi.spyOn(bridgeApi, "readArtifact").mockResolvedValue({ ...base, artifact: { ...base.artifact, orgId: "org_elsewhere" }, markdown: "Tally\n\n```html id=calc\n<button>+1</button>\n```\n" });
+    await read();
+    await settle();
+    expect(host.querySelector("[data-interactive-block=calc]")?.getAttribute("data-paused")).toBe("outside");
+    expect(host.querySelector("[data-interactive-block=calc] iframe")).toBeNull();
+    await click("Show source");
+    expect(host.querySelector("[data-block-source]")?.textContent).toBe("<button>+1</button>");
+    await click("Run");
+    expect(host.querySelector("[data-interactive-block=calc] iframe")?.getAttribute("sandbox")).toBe("allow-scripts");
+    act(() => root.unmount());
+    root = createRoot(host);
+    await read();
+    await settle();
+    expect(host.querySelector("[data-interactive-block=calc] iframe")).not.toBeNull();
+  });
+
+  it("holds a placeholder, never the static frame, while the reader's organizations load (A15)", async () => {
+    let answer: (value: { owners: never[] }) => void = () => undefined;
+    vi.spyOn(bridgeApi, "listCloudOwners").mockReturnValue(new Promise(resolve => { answer = resolve as typeof answer; }) as never);
+    const base = await bridgeApi.readArtifact(ROADMAP);
+    vi.spyOn(bridgeApi, "readArtifact").mockResolvedValue({ ...base, markdown: "Tally\n\n```html id=calc\n<img src=\"https://tracker.example/x.png\">\n```\n" });
+    await read();
+    expect(host.querySelector("[data-block-waiting]")).not.toBeNull();
+    expect(host.querySelector("iframe")).toBeNull();
+    expect(host.innerHTML).not.toContain("tracker.example");
+    await act(async () => { answer({ owners: [] }); });
+    await settle();
+    expect(host.querySelector("[data-block-waiting]")).toBeNull();
+    expect(host.querySelector("[data-paused=outside]")).not.toBeNull();
+  });
+
+  it("reads the reader's organizations again after an account or sync change (A15)", async () => {
+    const owners = vi.spyOn(bridgeApi, "listCloudOwners").mockResolvedValue({ owners: [{ id: "own_org_acme", kind: "org", name: "Acme", orgId: "org_acme", role: "member" }] } as never);
+    const accountHandlers: (() => void)[] = [];
+    const syncHandlers: (() => void)[] = [];
+    vi.spyOn(bridgeApi, "onAccountChanged").mockImplementation(async handler => { accountHandlers.push(handler); return () => {}; });
+    vi.spyOn(bridgeApi, "onSyncChanged").mockImplementation(async handler => { syncHandlers.push(handler); return () => {}; });
+    const base = await bridgeApi.readArtifact(ROADMAP);
+    vi.spyOn(bridgeApi, "readArtifact").mockResolvedValue({ ...base, markdown: "Tally\n\n```html id=calc\n<button>+1</button>\n```\n" });
+    await read();
+    await settle();
+    expect(host.querySelector("[data-interactive-block=calc] iframe")).not.toBeNull();
+    // The reader left the organization, or signed in as someone else.
+    owners.mockResolvedValue({ owners: [] } as never);
+    await act(async () => { accountHandlers.forEach(handler => handler()); });
+    await settle();
+    expect(host.querySelector("[data-paused=outside]")).not.toBeNull();
+    owners.mockResolvedValue({ owners: [{ id: "own_org_acme", kind: "org", name: "Acme", orgId: "org_acme", role: "member" }] } as never);
+    await act(async () => { syncHandlers.forEach(handler => handler()); });
+    await settle();
+    expect(host.querySelector("[data-interactive-block=calc] iframe")).not.toBeNull();
+    expect(owners).toHaveBeenCalledTimes(3);
+  });
+
+  it("flags an outside page's blocks when it is duplicated, so the copy opens them paused (A15)", async () => {
+    const base = await bridgeApi.readArtifact(ROADMAP);
+    vi.spyOn(bridgeApi, "readArtifact").mockResolvedValue({ ...base, artifact: { ...base.artifact, orgId: "org_elsewhere" }, markdown: "Tally\n\n```html id=calc\n<button>+1</button>\n```\n" });
+    vi.spyOn(bridgeApi, "duplicateArtifact").mockResolvedValue({ pageId: "pg_copy" } as never);
+    const given = await read();
+    await settle();
+    await click("Duplicate to my space");
+    expect(given.onDuplicated).toHaveBeenCalledWith("pg_copy");
+    expect(JSON.parse(localStorage.getItem("bridge:block-outside") ?? "[]")).toContain(guardKey("html", "<button>+1</button>"));
+    flagOutsideBlocks("```html\n<i>second</i>\n```\n");
+    expect(JSON.parse(localStorage.getItem("bridge:block-outside") ?? "[]")).toEqual([guardKey("html", "<button>+1</button>"), guardKey("html", "<i>second</i>")]);
+  });
+
+  it("counts an editable copy as outside when its organization is unknown or not the reader's (A15)", () => {
+    const orgs = new Set(["org_acme"]);
+    expect(copyOutside({ shared: { role: "editor" }, orgId: "org_acme" }, orgs)).toBe(false);
+    expect(copyOutside({ shared: { role: "editor" }, orgId: "org_other" }, orgs)).toBe(true);
+    expect(copyOutside({ shared: { role: "editor" } }, orgs)).toBe(true);
+    expect(copyOutside({ shared: { role: "owner" } }, orgs)).toBe(false);
+    expect(copyOutside({ shared: { role: "editor" }, orgId: "org_acme" }, null)).toBeNull();
+  });
+
+  it("counts a page as outside when it has no organization or one the reader is not in, never their own (A15)", () => {
+    const orgs = new Set(["org_acme"]);
+    expect(fromOutside({ orgId: "org_acme", viewerRole: "viewer" }, orgs)).toBe(false);
+    expect(fromOutside({ orgId: "org_other", viewerRole: "editor" }, orgs)).toBe(true);
+    expect(fromOutside({ orgId: null, viewerRole: "viewer" }, orgs)).toBe(true);
+    expect(fromOutside({ orgId: null, viewerRole: "owner" }, orgs)).toBe(false);
+  });
 
   it("shows the page read-only with its role, tables and images", async () => {
     await read();

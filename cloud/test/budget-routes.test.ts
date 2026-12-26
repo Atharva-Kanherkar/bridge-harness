@@ -317,4 +317,17 @@ describe("a person's Mac", () => {
     const answer = await mine(loner);
     expect([answer.status, answer.body.budgets]).toEqual([200, []]);
   });
+
+  it("rejects a malformed agent stamp before creating a budget or audit row", async () => {
+    const { org } = await world();
+    const rejected = await callJson(`/v1/organizations/${org.id}/budgets`, {
+      method: "POST",
+      ...as(org.owner),
+      headers: { "x-bridge-via": "bridge-org" },
+      body: { target_kind: "org", target_id: org.id, month_microusd: 500 * USD },
+    });
+    expect(rejected.status).toBe(400);
+    expect((await list(org, org.owner)).body.budgets).toEqual([]);
+    expect(await auditDetails(org)).toEqual([]);
+  });
 });

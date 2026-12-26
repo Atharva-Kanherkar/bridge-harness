@@ -518,6 +518,63 @@ describe("shared page copies", () => {
     expect(button("More")).toBeUndefined();
   });
 
+  describe("opened by its page id alone", () => {
+    const openById = async () => {
+      const { pageId } = await bridgeApi.syncSharedPage(ROADMAP);
+      return () => render({ openRequest: { id: pageId, nonce: 1 } });
+    };
+    const article = () => host.querySelector("main article")?.getAttribute("aria-label");
+    const ownerActions = () => [button("Publish"), button("Share"), button("More")].filter(Boolean);
+
+    it("is a copy while the list is on its way, and when the list fails", async () => {
+      const open = await openById();
+      const list = vi.spyOn(bridgeApi, "listNotes").mockReturnValue(new Promise(() => {}));
+      await open();
+      await settle(30);
+      expect(article()).toBe("Q4 roadmap");
+      expect(bar()).not.toBeNull();
+      expect(ownerActions()).toEqual([]);
+      act(() => root.unmount());
+      root = createRoot(host);
+      list.mockRejectedValue(new Error("database is locked"));
+      await open();
+      await settle(30);
+      expect(bar()).not.toBeNull();
+      expect(ownerActions()).toEqual([]);
+    });
+
+    it("closes when its first sync says the copy was removed", async () => {
+      const open = await openById();
+      vi.spyOn(bridgeApi, "syncSharedPage").mockRejectedValue(new Error("Your access to this page ended, so its copy on this Mac was removed."));
+      const given = await open();
+      await settle(30);
+      expect(article()).toBeUndefined();
+      expect(given.onError).toHaveBeenCalledWith('Your access to "Q4 roadmap" ended, so its copy on this Mac was removed.');
+    });
+
+    it("stays when its first sync fails for another reason", async () => {
+      const open = await openById();
+      vi.spyOn(bridgeApi, "syncSharedPage").mockRejectedValue(new Error("the server failed"));
+      await open();
+      await settle(30);
+      expect(article()).toBe("Q4 roadmap");
+      expect(bar()).not.toBeNull();
+    });
+
+    it("is locked when access had already ended", async () => {
+      const open = await openById();
+      const real = bridgeApi.readNotePage;
+      vi.spyOn(bridgeApi, "readNotePage").mockImplementation(async id => {
+        const page = await real(id);
+        return page.sharedCopy ? { ...page, sharedCopy: { ...page.sharedCopy, revoked: true } } : page;
+      });
+      await open();
+      await settle(30);
+      expect(host.querySelector("main .note-editor")).toBeNull();
+      expect(host.querySelector('main [role="alert"]')?.textContent).toContain("Your access to this page ended.");
+    });
+  });
+
   it("pins the copy offline, and refuses a 26th pin in the bar", async () => {
     await openRoadmap();
     await click(button("Pin offline", bar()!));
@@ -1220,6 +1277,24 @@ describe("tasks and Start", () => {
     expect(rowTitles().some(title => title.includes("onbaording"))).toBe(false);
     expect(host.querySelector("textarea[aria-label='Your words']")).toBeNull();
   });
+
+  it("exports a page from its menu, saving what was typed first", async () => {
+    const exported = vi.spyOn(bridgeApi, "exportNotePage");
+    const clicked: string[] = [];
+    URL.createObjectURL = vi.fn(() => "blob:test");
+    URL.revokeObjectURL = vi.fn();
+    const anchor = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (this: HTMLAnchorElement) { clicked.push(this.download); });
+    await render();
+    await openNote(ONBOARDING);
+    const labels = (await openMenuItem(host, "More", "Export as Markdown")) ? menuItems().map(item => item.textContent?.trim()) : [];
+    expect(labels).toEqual(expect.arrayContaining(["Export as Markdown", "Export as HTML", "Print or save as PDF"]));
+    await act(async () => { menuItems().find(item => item.textContent?.trim() === "Export as Markdown")!.click(); });
+    // Saving what was typed comes first, so wait for the export instead of a fixed delay.
+    await vi.waitFor(() => expect(clicked).toHaveLength(1));
+    expect(exported).toHaveBeenCalledWith(mockIdOf(ONBOARDING));
+    expect(clicked[0]).toMatch(/\.md$/);
+    anchor.mockRestore();
+  });
 });
 
 describe("projects stay optional", () => {
@@ -1517,6 +1592,37 @@ describe("the list's saved views", () => {
     await act(async () => { release(); });
     await settle(60);
     expect(host.querySelector("section[aria-label='Pages']")?.textContent).toContain("Findings");
+  });
+
+  it("keeps the open note on transient refresh errors and reports once until a refresh succeeds", async () => {
+    const onError = vi.fn();
+    await render({ onError });
+    await openNote("Local-first sync libraries");
+    const pageId = mockIdOf("Local-first sync libraries");
+
+    const realRead = bridgeApi.readNotePage.bind(bridgeApi);
+    let shouldFail = true;
+    vi.spyOn(bridgeApi, "readNotePage").mockImplementation(async id => {
+      if (id === pageId && shouldFail) throw new Error("daemon temporarily unreachable");
+      return realRead(id);
+    });
+
+    // Two consecutive live updates fail with a non-gone error: note stays open, error reported once.
+    mockNotesAgentWrite(pageId, "first update");
+    await settle(60);
+    mockNotesAgentWrite(pageId, "second update");
+    await settle(60);
+    expect(host.textContent).toContain("Local-first sync libraries");
+    expect(onError).toHaveBeenCalledTimes(1);
+
+    // A successful refresh clears the reported flag so a later failure reports again.
+    shouldFail = false;
+    mockNotesAgentWrite(pageId, "third update");
+    await settle(60);
+    shouldFail = true;
+    mockNotesAgentWrite(pageId, "fourth update");
+    await settle(60);
+    expect(onError).toHaveBeenCalledTimes(2);
   });
 });
 

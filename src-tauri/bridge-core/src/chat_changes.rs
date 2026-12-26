@@ -22,10 +22,10 @@
 //! another writer editing the folder *during* a turn is indistinguishable
 //! from the turn itself.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Sender};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Condvar, LazyLock, Mutex, OnceLock};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -56,6 +56,12 @@ const SNAPSHOT_IDENTITY: [(&str, &str); 4] = [
 /// takes milliseconds, and serialising them is simpler than proving two
 /// never touch the same index.
 static SNAPSHOTS: Mutex<()> = Mutex::new(());
+
+/// Hold every snapshot back, as a busy worker would.
+#[cfg(test)]
+pub(crate) fn hold_snapshots() -> std::sync::MutexGuard<'static, ()> {
+    SNAPSHOTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -130,6 +136,65 @@ pub struct Job {
     pub turn: Option<String>,
 }
 
+/// End snapshots queued and not yet written, per chat, so the next turn's
+/// reader can wait for the turn before it ([`wait_for_end`]).
+struct PendingEnds {
+    counts: Mutex<HashMap<String, usize>>,
+    written: Condvar,
+}
+
+fn pending_ends() -> &'static PendingEnds {
+    static PENDING: OnceLock<PendingEnds> = OnceLock::new();
+    PENDING.get_or_init(|| PendingEnds { counts: Mutex::new(HashMap::new()), written: Condvar::new() })
+}
+
+fn end_queued(session_id: &str) {
+    *pending_ends().counts.lock().unwrap_or_else(std::sync::PoisonError::into_inner).entry(session_id.to_owned()).or_default() += 1;
+}
+
+fn end_settled(session_id: &str) {
+    let pending = pending_ends();
+    let mut counts = pending.counts.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(count) = counts.get_mut(session_id) {
+        *count = count.saturating_sub(1);
+        if *count == 0 {
+            counts.remove(session_id);
+        }
+    }
+    pending.written.notify_all();
+}
+
+/// Wait up to `timeout` for every End snapshot queued for `session_id` to be
+/// written: a follow-up queued while the turn before it ran is delivered as
+/// soon as that turn ends, maybe before its snapshot lands. False when the
+/// wait ran out. Hold no database lock while waiting.
+pub fn wait_for_end(session_id: &str, timeout: Duration) -> bool {
+    let pending = pending_ends();
+    let counts = pending.counts.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let (_counts, waited) = pending
+        .written
+        .wait_timeout_while(counts, timeout, |counts| counts.contains_key(session_id))
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    !waited.timed_out()
+}
+
+/// The paths one chat's finished turns changed, read from its chain once and
+/// kept current by [`record`], so a send never runs Git to learn them.
+#[derive(Default)]
+struct Touched {
+    /// End snapshots recorded since start. A read of the chain that overlaps
+    /// one is not kept.
+    ends: u64,
+    paths: Option<BTreeSet<String>>,
+}
+
+type TouchedByChat = HashMap<(PathBuf, String), Touched>;
+
+fn touched() -> std::sync::MutexGuard<'static, TouchedByChat> {
+    static TOUCHED: LazyLock<Mutex<TouchedByChat>> = LazyLock::new(Mutex::default);
+    TOUCHED.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 /// Snapshot a turn boundary in the background. The event handler that sees
 /// `turn.started` holds the database lock; a `git add` under it would stall
 /// every chat. One worker drains the queue in order, so a short turn's start
@@ -145,6 +210,13 @@ pub fn enqueue(job: Job) {
                     if let Err(error) = record(&job.repo, &job.session_id, job.phase, job.turn.as_deref()) {
                         eprintln!("[bridge] chat snapshot for {} failed: {error}", job.session_id);
                     }
+                    // Read here, so the next send finds them in memory.
+                    if job.phase == Phase::End {
+                        if let Err(error) = touched_paths(&job.repo, &job.session_id) {
+                            eprintln!("[bridge] changed paths of {} not read: {error}", job.session_id);
+                        }
+                        end_settled(&job.session_id);
+                    }
                 }
             });
         // Without the worker every send below fails and chats fall back to
@@ -154,9 +226,15 @@ pub fn enqueue(job: Job) {
         }
         Mutex::new(sender)
     });
+    if job.phase == Phase::End {
+        end_queued(&job.session_id);
+    }
     let queued = sender.lock().unwrap_or_else(std::sync::PoisonError::into_inner).send(job);
     if let Err(unsent) = queued {
         eprintln!("[bridge] chat snapshot for {} skipped: no snapshot worker", unsent.0.session_id);
+        if unsent.0.phase == Phase::End {
+            end_settled(&unsent.0.session_id);
+        }
     }
 }
 
@@ -206,6 +284,14 @@ pub fn record(repo: &Path, session_id: &str, phase: Phase, turn: Option<&str>) -
         update.arg(head);
     }
     output(&mut update)?;
+    if phase == Phase::End {
+        let mut touched = touched();
+        let chat = touched.entry((repo.to_path_buf(), session_id.to_owned())).or_default();
+        chat.ends += 1;
+        if let Some(paths) = &mut chat.paths {
+            paths.extend(record.paths);
+        }
+    }
     Ok(())
 }
 
@@ -247,6 +333,38 @@ pub fn session_changes(repo: &Path, session_id: &str, include_patches: bool) -> 
         deletions,
         changes: Some(changes),
     })
+}
+
+/// The paths `session_id`'s finished turns changed in `repo`, sorted and
+/// without repeats: what the turn-start team rule reminder matches against.
+/// Read from the snapshot chain the first time and from memory after that; no
+/// live snapshot is taken. Empty for a folder that is not a repository and for
+/// a chat with no snapshots.
+pub fn touched_paths(repo: &Path, session_id: &str) -> Result<Vec<String>, BridgeError> {
+    let key = (repo.to_path_buf(), session_id.to_owned());
+    let ends = {
+        let mut touched = touched();
+        let chat = touched.entry(key.clone()).or_default();
+        if let Some(paths) = &chat.paths {
+            return Ok(paths.iter().cloned().collect());
+        }
+        chat.ends
+    };
+    let paths: BTreeSet<String> = if git::is_repository(repo) {
+        read_chain(repo, session_id)?
+            .into_iter()
+            .filter(|snapshot| snapshot.record.phase == Phase::End)
+            .flat_map(|snapshot| snapshot.record.paths)
+            .collect()
+    } else {
+        BTreeSet::new()
+    };
+    let mut touched = touched();
+    let chat = touched.entry(key).or_default();
+    if chat.ends == ends {
+        chat.paths = Some(paths.clone());
+    }
+    Ok(paths.into_iter().collect())
 }
 
 /// The ref holding a chat's chain. Session ids are Bridge's own, but a ref

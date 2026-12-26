@@ -85,7 +85,7 @@ impl Limit {
 }
 
 /// Every tool of the `bridge` and `bridge-org` servers and its class.
-const TABLE: [(&str, Class); 37] = [
+const TABLE: [(&str, Class); 57] = [
     ("notes_search", Class::List { key: "pages" }),
     ("memory_search", Class::List { key: "records" }),
     ("notes_read", Class::Document { key: "markdown" }),
@@ -93,6 +93,8 @@ const TABLE: [(&str, Class); 37] = [
     ("chats_read", Class::Bounded),
     ("chats_history", Class::Bounded),
     ("settings_read", Class::Bounded),
+    (crate::themes::draft::READ_TOOL, Class::Bounded),
+    (crate::themes::draft::DRAFT_TOOL, Class::Write),
     (crate::html_render::RENDER_TOOL, Class::Bounded),
     (crate::html_render::PREVIEW_TOOL, Class::Bounded),
     ("org_overview", Class::Bounded),
@@ -112,6 +114,7 @@ const TABLE: [(&str, Class); 37] = [
     ("notes_edit", Class::Write),
     ("notes_append", Class::Write),
     ("notes_draw", Class::Write),
+    ("notes_html", Class::Write),
     ("notes_set", Class::Write),
     ("notes_publish", Class::Write),
     ("notes_share", Class::Write),
@@ -124,9 +127,26 @@ const TABLE: [(&str, Class); 37] = [
     ("notes_comments_read", Class::Bounded),
     ("notes_comment_reply", Class::Write),
     ("memory_propose", Class::Write),
+    ("playbook_propose", Class::Write),
+    ("policy_change", Class::Write),
+    ("team_create", Class::Write),
+    ("team_member_add", Class::Write),
+    ("member_invite", Class::Write),
+    ("budget_create", Class::Write),
+    ("decision_approve", Class::Write),
     ("outgoing_draft", Class::Write),
     ("settings_change", Class::Write),
     ("notify_user", Class::Write),
+    ("device_list", Class::List { key: "devices" }),
+    ("device_ui", Class::List { key: "elements" }),
+    ("device_logs", Class::Bounded),
+    ("device_screenshot", Class::Bounded),
+    ("device_open", Class::Write),
+    ("device_touch", Class::Write),
+    ("device_type", Class::Write),
+    ("device_press", Class::Write),
+    ("device_app", Class::Write),
+    ("device_shut_down", Class::Write),
 ];
 
 /// The limit of `tool`, or `None` for a name that is not a Bridge tool.

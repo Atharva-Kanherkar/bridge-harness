@@ -1,17 +1,26 @@
 //! Harness-independent streaming service. No database, adapter, credentials,
 //! model download, or microphone access lives at this boundary.
-use super::{capability, decode_audio, start_result, MAX_SESSION_BYTES};
+use super::{
+    capability, decode_audio, start_result, IDLE_LIMIT, MAX_SESSION_BYTES, RELEASE_WAIT,
+    SAMPLE_RATE, TAKE_LIMIT,
+};
 use crate::{
+    diagnostics,
     events::{CoreEvent, EventBus},
     BridgeError,
 };
 use bridge_protocol::messages as wire;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
-    mpsc, Arc, Mutex,
+    mpsc, Arc, Mutex, MutexGuard, PoisonError,
 };
 use std::time::{Duration, Instant};
 use uuid::Uuid;
+
+/// A panic elsewhere must not end dictation until the app restarts.
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 /// Deliberately bounded/sanitized: engine diagnostics may contain private text.
 #[derive(Debug, Clone, Copy)]
@@ -30,6 +39,18 @@ pub trait VoiceStream: Send {
 pub trait VoiceProvider: Send + Sync {
     /// This is metadata only: never download or load a model during a probe.
     fn supported_locales(&self) -> Vec<String>;
+    /// Optional catalog model identifier backed by this provider.
+    fn model_id(&self) -> Option<&str> {
+        None
+    }
+    /// Optional language hint configured on this provider.
+    fn language_hint(&self) -> Option<&str> {
+        None
+    }
+    /// Release any resident warm helper process immediately (e.g. on switching to cloud).
+    fn release_warm(&self) {}
+    /// Pre-load the local engine in the background so the first take skips model load.
+    fn prewarm(&self) {}
     /// Implementations must observe cancellation; a native helper must be
     /// killed/reaped before this stream is dropped. Busy ownership remains
     /// held until the worker actually returns, even after client cancellation.
@@ -40,16 +61,22 @@ pub trait VoiceProvider: Send + Sync {
 struct Limits {
     startup: Duration,
     rpc: Duration,
+    finish: Duration,
     lifetime: Duration,
+    idle: Duration,
     release: Duration,
 }
 impl Default for Limits {
     fn default() -> Self {
         Self {
             startup: Duration::from_secs(30),
-            rpc: Duration::from_secs(10),
-            lifetime: Duration::from_secs(150),
-            release: Duration::from_secs(3),
+            // Both leave room for one engine restart and replay, and both
+            // stay under the window's own limits (45 s and 70 s).
+            rpc: Duration::from_secs(40),
+            finish: Duration::from_secs(60),
+            lifetime: TAKE_LIMIT,
+            idle: IDLE_LIMIT,
+            release: RELEASE_WAIT,
         }
     }
 }
@@ -98,7 +125,7 @@ impl LocalVoiceService {
     }
 
     pub fn capability(&self) -> wire::VoiceProviderCapability {
-        let provider = self.provider.lock().unwrap().clone();
+        let provider = lock(&self.provider).clone();
         let (state, reason) = if provider.is_some() {
             (wire::VoiceAvailability::Ready, None)
         } else {
@@ -111,10 +138,7 @@ impl LocalVoiceService {
             )
         };
         let mut result = capability(wire::VoiceProviderId::Local, state, reason);
-        result.supported_locales = self
-            .provider
-            .lock()
-            .unwrap()
+        result.supported_locales = lock(&self.provider)
             .as_ref()
             .map(|p| p.supported_locales())
             .unwrap_or_default();
@@ -122,21 +146,42 @@ impl LocalVoiceService {
     }
 
     pub fn set_provider(&self, provider: Option<Arc<dyn VoiceProvider>>) {
-        *self.provider.lock().unwrap() = provider;
+        *lock(&self.provider) = provider;
     }
 
-    pub(crate) fn provider_slot(&self) -> Arc<Mutex<Option<Arc<dyn VoiceProvider>>>> {
-        self.provider.clone()
+    pub fn active_model_id(&self) -> Option<String> {
+        lock(&self.provider)
+            .as_ref()
+            .and_then(|p| p.model_id().map(ToOwned::to_owned))
+    }
+
+    pub fn active_language_hint(&self) -> Option<String> {
+        lock(&self.provider)
+            .as_ref()
+            .and_then(|p| p.language_hint().map(ToOwned::to_owned))
+    }
+
+    pub fn release_warm(&self) {
+        if let Some(provider) = lock(&self.provider).clone() {
+            provider.release_warm();
+        }
+    }
+
+    pub fn prewarm(&self) {
+        if lock(&self.active).is_some() {
+            return;
+        }
+        if let Some(provider) = lock(&self.provider).clone() {
+            provider.prewarm();
+        }
     }
 
     pub fn is_busy(&self) -> bool {
-        self.active.lock().unwrap().is_some()
+        lock(&self.active).is_some()
     }
 
     pub fn contains(&self, id: &str) -> bool {
-        self.active
-            .lock()
-            .unwrap()
+        lock(&self.active)
             .as_ref()
             .is_some_and(|take| take.id == id)
     }
@@ -146,10 +191,7 @@ impl LocalVoiceService {
         params: wire::VoiceStartParams,
         events: EventBus,
     ) -> Result<wire::VoiceStartResult, BridgeError> {
-        let provider = self
-            .provider
-            .lock()
-            .unwrap()
+        let provider = lock(&self.provider)
             .clone()
             .ok_or_else(|| invalid("Local dictation needs engine and model setup"))?;
         let id = Uuid::new_v4().to_string();
@@ -162,7 +204,7 @@ impl LocalVoiceService {
         let release_deadline = Instant::now() + self.limits.release;
         let mut commands = Some(commands);
         loop {
-            let mut active = self.active.lock().unwrap();
+            let mut active = lock(&self.active);
             if active.is_none() {
                 *active = Some(Active {
                     id: id.clone(),
@@ -185,7 +227,8 @@ impl LocalVoiceService {
             cancelled: cancelled.clone(),
             events: events.clone(),
             active: self.active.clone(),
-            deadline: Instant::now() + self.limits.lifetime,
+            lifetime: self.limits.lifetime,
+            idle: self.limits.idle,
         };
         // The guard is dropped after the stream, including an unwinding worker.
         let launch = std::thread::Builder::new()
@@ -213,7 +256,7 @@ impl LocalVoiceService {
                 ) {
                     return;
                 }
-                let active = active.lock().unwrap();
+                let active = lock(&active);
                 if let Some(take) = active
                     .as_ref()
                     .filter(|take| take.id == timeout_id && !cancelled.load(Ordering::Acquire))
@@ -243,9 +286,10 @@ impl LocalVoiceService {
         id: &str,
         command: Command,
         reply: mpsc::Receiver<Result<(), &'static str>>,
+        timeout: Duration,
     ) -> Result<(), BridgeError> {
         let commands = {
-            let active = self.active.lock().unwrap();
+            let active = lock(&self.active);
             let take = active
                 .as_ref()
                 .filter(|take| take.id == id && !take.cancelled.load(Ordering::Acquire))
@@ -256,7 +300,7 @@ impl LocalVoiceService {
             self.cancel(id);
             return Err(invalid("Local dictation input queue is full or closed"));
         }
-        match reply.recv_timeout(self.limits.rpc) {
+        match reply.recv_timeout(timeout) {
             Ok(result) => result.map_err(invalid),
             Err(_) => {
                 self.cancel(id);
@@ -280,16 +324,17 @@ impl LocalVoiceService {
                 reply,
             },
             received,
+            self.limits.rpc,
         )
     }
 
     pub fn stop(&self, id: &str) -> Result<(), BridgeError> {
         let (reply, received) = mpsc::channel();
-        self.request(id, Command::Finish { reply }, received)
+        self.request(id, Command::Finish { reply }, received, self.limits.finish)
     }
 
     pub fn cancel(&self, id: &str) {
-        let active = self.active.lock().unwrap();
+        let active = lock(&self.active);
         if let Some(take) = active.as_ref().filter(|take| take.id == id) {
             take.cancelled.store(true, Ordering::Release);
             let _ = take.commands.try_send(Command::Cancel);
@@ -299,7 +344,7 @@ impl LocalVoiceService {
 
 impl Drop for LocalVoiceService {
     fn drop(&mut self) {
-        if let Some(take) = self.active.lock().unwrap().as_ref() {
+        if let Some(take) = lock(&self.active).as_ref() {
             take.cancelled.store(true, Ordering::Release);
             let _ = take.commands.try_send(Command::Cancel);
         }
@@ -312,15 +357,87 @@ struct Worker {
     cancelled: Arc<AtomicBool>,
     events: EventBus,
     active: Arc<Mutex<Option<Active>>>,
-    deadline: Instant,
+    lifetime: Duration,
+    idle: Duration,
+}
+
+/// The loaded engine plus the audio it was given, so a helper that crashes or
+/// hangs costs a short pause instead of everything said so far.
+struct Engine {
+    provider: Arc<dyn VoiceProvider>,
+    cancelled: Arc<AtomicBool>,
+    stream: Option<Box<dyn VoiceStream>>,
+    /// Bounded by the session limit the worker checks before each append.
+    heard: Vec<i16>,
+    restarted: bool,
+}
+
+impl Engine {
+    fn start(
+        provider: Arc<dyn VoiceProvider>,
+        cancelled: Arc<AtomicBool>,
+    ) -> Result<Self, EngineFailure> {
+        let stream = provider.start(cancelled.clone())?;
+        Ok(Self {
+            provider,
+            cancelled,
+            stream: Some(stream),
+            heard: Vec::new(),
+            restarted: false,
+        })
+    }
+
+    fn append(&mut self, pcm: &[i16]) -> Result<Option<String>, EngineFailure> {
+        self.heard.extend_from_slice(pcm);
+        match self.stream()?.append(pcm) {
+            Ok(partial) => Ok(partial),
+            Err(failure) => self.restart(failure),
+        }
+    }
+
+    fn finish(&mut self) -> Result<String, EngineFailure> {
+        match self.stream()?.finish() {
+            Ok(text) => Ok(text),
+            Err(failure) => {
+                self.restart(failure)?;
+                self.stream()?.finish()
+            }
+        }
+    }
+
+    fn stream(&mut self) -> Result<&mut Box<dyn VoiceStream>, EngineFailure> {
+        self.stream.as_mut().ok_or(EngineFailure::Unavailable)
+    }
+
+    /// Replace a failed engine once and replay the take into the new one.
+    fn restart(&mut self, failure: EngineFailure) -> Result<Option<String>, EngineFailure> {
+        // Drop first: the old helper is killed and reaped before another
+        // process loads the same model.
+        self.stream = None;
+        if self.restarted || self.cancelled.load(Ordering::Acquire) {
+            return Err(failure);
+        }
+        self.restarted = true;
+        diagnostics::record(&format!(
+            "local dictation: engine failed ({failure:?}); restarting it and replaying {} s of audio",
+            self.heard.len() / SAMPLE_RATE as usize
+        ));
+        let mut stream = self.provider.start(self.cancelled.clone())?;
+        let mut partial = None;
+        for second in self.heard.chunks(SAMPLE_RATE as usize) {
+            partial = stream.append(second)?.or(partial);
+        }
+        self.stream = Some(stream);
+        Ok(partial)
+    }
 }
 
 impl Worker {
-    fn check_live(&self) -> Result<(), &'static str> {
+    fn check_live(&self, deadline: Instant) -> Result<(), &'static str> {
         if self.cancelled.load(Ordering::Acquire) {
             return Err("Local dictation was cancelled");
         }
-        if Instant::now() >= self.deadline {
+        if Instant::now() >= deadline {
             self.error("Local dictation reached its time limit");
             return Err("Local dictation reached its time limit");
         }
@@ -330,7 +447,7 @@ impl Worker {
     fn emit(&self, kind: wire::VoiceTranscriptKind, text: Option<String>, error: Option<String>) {
         // Serialize emission with cancellation. Never relabel an old result
         // with a replacement take's ID, even when its owner is unchanged.
-        let active = self.active.lock().unwrap();
+        let active = lock(&self.active);
         if self.cancelled.load(Ordering::Acquire)
             || !active.as_ref().is_some_and(|take| take.id == self.id)
         {
@@ -358,15 +475,17 @@ impl Worker {
         commands: mpsc::Receiver<Command>,
         ready: mpsc::Sender<Result<(), &'static str>>,
     ) -> Result<(), ()> {
-        let mut stream = match provider.start(self.cancelled.clone()) {
-            Ok(stream) => stream,
+        let mut engine = match Engine::start(provider, self.cancelled.clone()) {
+            Ok(engine) => engine,
             Err(_) => {
                 self.error("Local dictation engine could not load");
                 let _ = ready.send(Err("Local dictation engine could not load"));
                 return Err(());
             }
         };
-        if let Err(message) = self.check_live() {
+        // The take's own time starts once the model is loaded.
+        let deadline = Instant::now() + self.lifetime;
+        if let Err(message) = self.check_live(deadline) {
             let _ = ready.send(Err(message));
             return Err(());
         }
@@ -380,14 +499,18 @@ impl Worker {
             if self.cancelled.load(Ordering::Acquire) {
                 return Ok(());
             }
-            let Some(remaining) = self.deadline.checked_duration_since(Instant::now()) else {
+            let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
                 self.error("Local dictation reached its time limit");
                 return Err(());
             };
-            let command = match commands.recv_timeout(remaining) {
+            let command = match commands.recv_timeout(remaining.min(self.idle)) {
                 Ok(command) => command,
                 Err(mpsc::RecvTimeoutError::Timeout) => {
-                    self.error("Local dictation reached its time limit");
+                    self.error(if remaining <= self.idle {
+                        "Local dictation reached its time limit"
+                    } else {
+                        "Local dictation stopped because no more audio arrived"
+                    });
                     return Err(());
                 }
                 Err(_) => return Ok(()),
@@ -411,9 +534,9 @@ impl Worker {
                         let _ = reply.send(Err("Voice session exceeds the negotiated limit"));
                         return Err(());
                     }
-                    match stream.append(&pcm) {
+                    match engine.append(&pcm) {
                         Ok(partial) => {
-                            if let Err(message) = self.check_live() {
+                            if let Err(message) = self.check_live(deadline) {
                                 let _ = reply.send(Err(message));
                                 return Err(());
                             }
@@ -437,12 +560,10 @@ impl Worker {
                         }
                     }
                 }
-                Command::Finish { reply } => match stream.finish() {
+                Command::Finish { reply } => match engine.finish() {
                     Ok(text) if text.len() <= 64_000 => {
-                        if let Err(message) = self.check_live() {
-                            let _ = reply.send(Err(message));
-                            return Err(());
-                        }
+                        // Finished speech is delivered even past the deadline.
+                        // Cancellation is checked by every emit.
                         self.emit(wire::VoiceTranscriptKind::Final, Some(text), None);
                         self.emit(wire::VoiceTranscriptKind::Closed, None, None);
                         let _ = reply.send(Ok(()));
@@ -462,7 +583,7 @@ impl Worker {
 impl Drop for Worker {
     fn drop(&mut self) {
         self.cancelled.store(true, Ordering::Release);
-        let mut active = self.active.lock().unwrap();
+        let mut active = lock(&self.active);
         if active.as_ref().is_some_and(|take| take.id == self.id) {
             *active = None;
         }

@@ -39,13 +39,14 @@ The latency rows in the `events` table carry durations, counters, and bounded na
 
 | Row | Producer and fields |
 | --- | --- |
-| `latency.client` | Webview milestones from the click to each RPC, the first frame, and the first painted output. Steps are offsets from the click. |
+| `latency.client` | Webview milestones from the click to each RPC, the first frame, the first output published by the core, received, and painted. Steps are offsets from the click. |
 | `latency.rpc` | One daemon send-path RPC, broken down into dispatch, serialization, and write time, with response bytes. |
 | `latency.rpc_window` | Per-minute counts, mean and maximum latency, and largest payload for state reads and slow requests. A window mean describes a batch of calls. |
 | `latency.create_chat` | Configured chat creation's state-build and wire-conversion steps, with the snapshot session count. |
 | `latency.launch` | Chat start's resolve, prompt, context, spawn, and persistence timings. |
-| `latency.submit` | Input submission's gates, resume when needed, routing, preparation, and delivery. |
+| `latency.submit` | Input submission's gates, resume when needed, routing, preparation, and the parts of delivery: `repo_stamp`, `team_rules`, `provider_write` (the harness has the message here), and `persist`. |
 | `latency.harness` | Claude sidecar milestones from input on stdin through init, requesting, first byte, and first token. |
+| `latency.turn` | One row per turn of every harness: from the input handed to the provider to the first frame, first output, first text, and end. `firstOutputBridgeMs` is the time Bridge itself held the first output, from reading it to publishing it. |
 | `latency.db_lock` | Per-minute hold time of the database writer lock: the top call sites (`file:line`) by total hold, with calls, p99 and maximum. Holds of 50 ms or more are also logged to stderr. |
 
 Read a live Bridge data directory with a Node version that provides `node:sqlite`, such as Node 22. The report opens the databases read-only. Its `bridge.persist_gap_same_frame` is a historical estimate from the gap between persisted entries belonging to one provider frame. Use it alongside the direct fixture measurement.
@@ -73,6 +74,7 @@ Find the dispatch and adapter reader threads. Look for time waiting on the datab
 
 - Keep work in the send and per-frame paths bounded independently of session and history counts. Build app-wide state on the state-read path. The composer uses `sessions/create_configured_chat_session` and `sessions/start_chat_session`; legacy `sessions/create_configured_chat` and `sessions/start_chat` still return full state for older clients.
 - Keep process creation, network calls, and filesystem scans outside the database guard. The streaming repository-stamp tests cover the warm path. The remaining stamp fallback and general assertion are tracked in [#1042](https://github.com/Atharva-Kanherkar/bridge-harness/issues/1042) and [#1043](https://github.com/Atharva-Kanherkar/bridge-harness/issues/1043).
+- Build an adapter's descriptor before taking the database, and only the one the caller needs. Building all of them reads every installed runtime and, on macOS, the Keychain.
 - Release cache locks before filling them. Refresh once per key and serve the most recent known value while refreshing.
 - Prefer read connections for reads independent of the writer’s uncommitted state. Keep forest persistence and publication in order.
 - Measure the same workload before and after a performance change. Include the synthetic comparison and use the live ledger to explain which hop changed.
@@ -81,9 +83,11 @@ Find the dispatch and adapter reader threads. Look for time waiting on the datab
 
 Reads that do not depend on the writer's uncommitted state run on a small pool of read-only connections (`bridge_core::read_pool`, through `BridgeCore::with_read`). Set `BRIDGE_READ_POOL=off` (or `0`, `false`, `disabled`) before Bridge starts to turn the pool off: every such read then takes the writer lock again, exactly as before the pool existed. The value is read once at boot. Use it only to rule the pool out while investigating a wrong or stale read; it brings back the lock waits the pool removed.
 
-### Claude prewarm kill switch
+### Prewarm kill switch
 
-While a person types the first message of a new Claude chat, the app asks the core (`sessions/prewarm_chat`) to start the Claude harness for that draft under a reserved chat id, so its boot is over by Send. The first send adopts the warm process only when the launch it would make has exactly the warm launch's fingerprint; any difference stops the warm process and launches cold. One warm process exists at a time; it stops after 3 minutes with no touch, when its draft closes, when its daemon connection closes, on a Claude settings or account change, on sign-out and at shutdown. Each first launch's `latency.launch` row carries a `prewarm` object (`outcome` of `adopted`, `mismatch`, `dead` or `gone`, `ageMs`, `droppedFrames`, and the differing component names of a mismatch). Set `BRIDGE_PREWARM=off` (or `0`, `false`, `disabled`) before Bridge starts to turn it off: the method answers `skipped: disabled`, a reserved id on create is ignored, and every first Send launches cold as before. The value is read once at boot. The design is in [`testing/perf-prewarm-claude-launch.md`](../testing/perf-prewarm-claude-launch.md).
+While a person types the first message of a new Claude, Codex or OpenCode chat, the app asks the core (`sessions/prewarm_chat`) to start the agent for that draft under a reserved chat id, so its boot is over by Send. Claude starts whole. Codex and OpenCode write to their own settings or history when a conversation opens, so only their process starts and the first send opens the conversation in it. An OpenCode 1.x server also loads its providers, folder services and MCP servers ahead of the first prompt, on every chat start. The first send adopts the warm process only when the launch it would make has exactly the warm launch's fingerprint; any difference stops the warm process and launches cold. One warm process exists at a time; it stops after 3 minutes with no touch, when its draft closes, when its daemon connection closes, on a settings or account change of its agent, on sign-out and at shutdown. Each first launch's `latency.launch` row carries a `prewarm` object (`outcome` of `adopted`, `mismatch`, `dead` or `gone`, `ageMs`, `droppedFrames`, and the differing component names of a mismatch). Set `BRIDGE_PREWARM=off` (or `0`, `false`, `disabled`) before Bridge starts to turn it off: the method answers `skipped: disabled`, a reserved id on create is ignored, and every first Send launches cold as before. The value is read once at boot. The design is in [`testing/perf-prewarm-claude-launch.md`](../testing/perf-prewarm-claude-launch.md).
+
+A chat that already exists gets its agent back before the message too (`sessions/warm_chat`): on the first keystroke, and one second after a chat used in the last 24 hours comes on screen. The message may never come, so this start leaves the chat's place in the lists and its history as they were, and a thread that does not load is left to the send. A chat that has ended (stopped, cut off, or running when Bridge quit) waits for the keystroke, because a start reopens it: that clears the notice of a cut-off turn, and an open chat keeps its project from switching branches. One such agent with no turn yet is kept, for 5 minutes, beside the idle agents that had one, and never replaces them. `BRIDGE_PREWARM=off` turns this off as well.
 
 ## Build profiles and daily driver
 
@@ -129,3 +133,16 @@ BRIDGE_PERF_OUT=/tmp/bridge-perf-fixture.db \
   cargo test --manifest-path src-tauri/Cargo.toml --locked -p bridge-core --lib \
   perf_bench::perf_bench_generate_fixture -- --exact --ignored --nocapture --test-threads=1
 ```
+
+## Comparing the desktop app with another one
+
+`scripts/bench-desktop.mjs` launches macOS apps in turns and reports the time to the first window, and the CPU, wakeups and memory of each app while it sits idle in front. Use it to compare two builds of Bridge, or Bridge with another app. It stops when the Mac is busy (load average or GPU), and drops a round that became busy, because a background job can change every number.
+
+```bash
+node scripts/bench-desktop.mjs \
+  --app "Before=/tmp/before/Bridge.app" --env "Before:BRIDGE_DATA_DIR=/tmp/bench-before" \
+  --app "After=/tmp/after/Bridge.app" --env "After:BRIDGE_DATA_DIR=/tmp/bench-after" \
+  --rounds 5 --idle 60 --json result.json
+```
+
+Quit the apps first, and give Bridge a scratch data folder, or it opens your own data. The window time is when a window is on screen, not when you can type. These numbers are for our own before and after. ADEMark's published ones come from its own harness and machine.

@@ -10,6 +10,11 @@ declare global {
       /** JSON: `testing/fixtures/org-insights/validator-cases.json`, read by both test suites. */
       INSIGHT_VALIDATOR_CASES: string;
       INSIGHT_EVAL_CONTEXTS: string;
+      /** JSON: `testing/fixtures/org-playbooks/validator-cases.json`, read by both test suites. */
+      PLAYBOOK_VALIDATOR_CASES: string;
+      /** JSON: `testing/fixtures/org-playbooks/eval-contexts.json`. */
+      PLAYBOOK_EVAL_CONTEXTS: string;
+      HIBERNATION_SOURCES: string;
       /** SPKI PEM of the per-run APNs key, to verify provider tokens. */
       TEST_APNS_PUBLIC_KEY: string;
     }

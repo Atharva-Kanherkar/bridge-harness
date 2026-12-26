@@ -568,4 +568,20 @@ describe("the audit log", () => {
     // A reason a member typed is theirs to see in the queue, never copied into the log.
     expect(JSON.stringify(rows)).not.toContain("More room");
   });
+
+  it("rejects a malformed agent stamp before closing a decision or ending its seat", async () => {
+    const { org, ada } = await world();
+    const seat = await openSeat(org, ada);
+    const id = (await ask(org, ada, { kind: "cancel", seat_id: seat.seat_id, reason: "Leaving" })).body.decision.decision_id;
+    const rejected = await callJson(`/v1/organizations/${org.id}/decisions/${id}:approve`, {
+      method: "POST",
+      ...as(org.owner),
+      headers: { "x-bridge-via": "bridge-org" },
+      body: {},
+    });
+    expect(rejected.status).toBe(400);
+    expect((await queue(org, "open")).decisions.map((item) => [item.decision_id, item.status])).toEqual([[id, "pending"]]);
+    expect((await openSeats(org)).find((row) => row.seat_id === seat.seat_id)?.ended_on).toBeNull();
+    expect((await audits(org)).filter((row) => row.action === "decision.approve")).toEqual([]);
+  });
 });

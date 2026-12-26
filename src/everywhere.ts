@@ -24,6 +24,8 @@ export type EverywhereNativeStatus = {
   supported: boolean;
   /** Accessibility is granted to Bridge. */
   accessibility: boolean;
+  /** Screen Recording is granted, so an appshot can carry a picture. */
+  screenRecording: boolean;
   /** The key watcher and overlay are running. */
   running: boolean;
   /** The native layer's last try to help since Bridge started: why nothing appeared. */
@@ -42,7 +44,7 @@ export type EverywhereLastTry = {
   atMs: number;
 };
 
-export const NATIVE_UNSUPPORTED: EverywhereNativeStatus = { supported: false, accessibility: false, running: false, lastTry: null };
+export const NATIVE_UNSUPPORTED: EverywhereNativeStatus = { supported: false, accessibility: false, screenRecording: false, running: false, lastTry: null };
 
 export const LAST_TRY_LABEL: Record<EverywhereLastTryOutcome, string> = {
   suggested: "suggested",

@@ -161,9 +161,76 @@ fn a_long_chat_pages_its_newest_entries_and_still_serves_the_full_window() {
     let digest = client.call("sessions/get_session_forest_digest", json!({"sessionId": "long"}));
     let again = client.call("sessions/get_session_forest_digest", json!({"sessionId": "long"}));
     assert_eq!(digest["result"], again["result"]);
+    let full_token = digest["result"]["digest"].as_str().expect("digest string");
+    let history_token = digest["result"]["historyDigest"].as_str().expect("historyDigest string");
+    assert!(!history_token.is_empty());
+    assert!(full_token.starts_with(history_token), "full digest {full_token} extends historyDigest {history_token}");
 
     drop(client);
-    daemon.state.shutting_down.store(true, std::sync::atomic::Ordering::SeqCst);
+    daemon.state.shutting_down.request();
+    accept_loop.join().unwrap();
+    daemon.shutdown(Duration::from_secs(5));
+}
+
+#[test]
+fn chat_history_pages_whole_turns_over_the_socket_from_newest_to_the_root() {
+    let fixture = tempfile::tempdir().unwrap();
+    seed(fixture.path());
+    let (daemon, listener) = Daemon::start(DaemonConfig {
+        data_dir: fixture.path().to_path_buf(),
+        socket_path: None,
+        health_addr: None,
+        browser_extension_path: fixture.path().join("no-extension"),
+        handshake_timeout: Duration::from_millis(400),
+    })
+    .expect("daemon starts");
+    let daemon = std::sync::Arc::new(daemon);
+    let serve_daemon = daemon.clone();
+    let accept_loop = std::thread::spawn(move || {
+        bridged::serve(&serve_daemon, listener).expect("accept loop serves");
+    });
+    let mut client = Client::connect(&daemon.socket_path, &daemon.state.auth_token);
+    let newest = ENTRIES as i64;
+
+    let reply = client.call("sessions/get_session_history", json!({"sessionId": "long"}));
+    assert!(reply.get("error").is_none(), "{reply}");
+    let first = reply["result"].clone();
+    // 300 by default, opening on a user message, with no repository or
+    // workspace fields riding along.
+    assert_eq!(sequences(&first), ((newest - 299)..=newest).collect::<Vec<_>>());
+    assert_eq!(first["entries"][0]["kind"], json!("user.message"));
+    assert_eq!(first["head"]["activeEntryId"], first["entries"][299]["id"]);
+    assert!(first.get("repositoryDivergence").is_none() && first.get("workerLeases").is_none(), "history carries no snapshot fields");
+    let revision = first["revision"].clone();
+    assert!(revision.is_string());
+
+    let mut held = sequences(&first);
+    let mut cursor = first["olderCursor"].clone();
+    let mut pages = 1;
+    while let Some(next) = cursor.as_str() {
+        let reply = client.call("sessions/get_session_history", json!({"sessionId": "long", "cursor": next}));
+        assert!(reply.get("error").is_none(), "{reply}");
+        let page = &reply["result"];
+        let paged = sequences(page);
+        assert_eq!(*paged.last().unwrap(), held[0] - 1, "no gap and no overlap");
+        assert_eq!(page["revision"], revision, "reading never moves the revision");
+        held.splice(0..0, paged);
+        cursor = page.get("olderCursor").cloned().unwrap_or(Value::Null);
+        pages += 1;
+    }
+    assert_eq!(held, (1..=newest).collect::<Vec<_>>());
+    assert_eq!(pages, 7);
+
+    let small = client.call("sessions/get_session_history", json!({"sessionId": "long", "maxEntries": 3, "maxBytes": 1}));
+    assert_eq!(sequences(&small["result"]), vec![newest - 1, newest], "limits clamp; the page still opens a turn");
+
+    let bad = client.call("sessions/get_session_history", json!({"sessionId": "long", "cursor": "made-up"}));
+    assert!(bad.get("error").is_some(), "a cursor the daemon did not issue is refused: {bad}");
+    let unknown = client.call("sessions/get_session_history", json!({"sessionId": "long", "limit": 5}));
+    assert!(unknown.get("error").is_some(), "unknown params are refused: {unknown}");
+
+    drop(client);
+    daemon.state.shutting_down.request();
     accept_loop.join().unwrap();
     daemon.shutdown(Duration::from_secs(5));
 }

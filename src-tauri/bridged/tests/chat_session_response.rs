@@ -45,10 +45,7 @@ impl RunningDaemon {
     }
 
     fn stop(mut self) -> TestResult {
-        self.daemon
-            .state
-            .shutting_down
-            .store(true, std::sync::atomic::Ordering::SeqCst);
+        self.daemon.state.shutting_down.request();
         if let Some(handle) = self.accept_loop.take() {
             match handle.join() {
                 Ok(result) => result?,
@@ -113,10 +110,18 @@ impl Client {
     }
 }
 
+/// The oldest client the daemon still pairs with.
+fn oldest_minor() -> u32 {
+    let now = bridge_protocol::PROTOCOL_VERSION;
+    (0..=now.minor)
+        .find(|minor| now.accepts(bridge_protocol::ProtocolVersion { minor: *minor, ..now }))
+        .unwrap_or(now.minor)
+}
+
 #[test]
 fn legacy_create_and_start_still_return_aggregate_state() -> TestResult {
     let running = RunningDaemon::start()?;
-    let mut client = running.connect(73)?;
+    let mut client = running.connect(oldest_minor())?;
     let create = client.call(
         "sessions/create_configured_chat",
         Some(json!({
@@ -206,12 +211,12 @@ fn lean_create_and_start_leave_send_path_latency_rows() -> TestResult {
     running.stop()
 }
 
-/// A 1.94 client, which knows nothing of prewarm, still creates and starts
-/// a chat: the create needs no `reservedId`.
+/// The oldest client that pairs creates and starts a chat without prewarm:
+/// the create needs no `reservedId`.
 #[test]
-fn a_client_before_prewarm_creates_and_starts_a_chat() -> TestResult {
+fn the_oldest_client_creates_and_starts_a_chat_without_prewarm() -> TestResult {
     let running = RunningDaemon::start()?;
-    let mut client = running.connect(bridge_protocol::handshake::PREWARM_CHAT_MINOR - 1)?;
+    let mut client = running.connect(oldest_minor())?;
     let create = client.call(
         "sessions/create_configured_chat_session",
         Some(json!({

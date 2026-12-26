@@ -82,7 +82,7 @@ export function UsageResetRow({ snapshot, onUpdated, compact = false }: { snapsh
   return <div className={compact ? "mt-2 border-t border-border pt-2 text-caption" : "rounded-app bg-foreground/6 px-4 py-2.5 text-ui"}>
     <div className="flex items-center justify-between gap-3">
       <span className="text-foreground">{compact ? summary : `${harnessLabel(snapshot.provider)} · ${summary}`}</span>
-      <Button variant="outline" size="xs" className="shrink-0" tooltip={disabledReason ?? undefined} onClick={() => setConfirming(true)} disabled={disabled}>Use reset</Button>
+      <Button variant="outline" className="shrink-0" tooltip={disabledReason ?? undefined} onClick={() => setConfirming(true)} disabled={disabled}>Use reset</Button>
     </div>
     {disabledReason && <p className="mt-1 text-muted-foreground">{disabledReason}</p>}
     {result && <p role="status" className="mt-1 text-muted-foreground">{result}</p>}
@@ -91,8 +91,8 @@ export function UsageResetRow({ snapshot, onUpdated, compact = false }: { snapsh
         <h2 className="font-display text-base font-semibold text-foreground">Use {harnessLabel(snapshot.provider)} reset?</h2>
         {confirmation(snapshot, credit).map(line => <p key={line} className="mt-2 text-ui leading-relaxed text-muted-foreground">{line}</p>)}
         <div className="mt-5 flex justify-end gap-2">
-          <Button variant="outline" size="xs" onClick={() => setConfirming(false)}>Cancel</Button>
-          <Button variant="default" size="xs" onClick={() => void redeem()}>Use reset</Button>
+          <Button variant="outline" onClick={() => setConfirming(false)}>Cancel</Button>
+          <Button variant="default" onClick={() => void redeem()}>Use reset</Button>
         </div>
       </div>
     </div>, document.body)}

@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 
 use base64::Engine;
 use rusqlite::params;
+use serde_json::json;
 use sha2::{Digest, Sha256};
 
 use super::*;
@@ -34,6 +35,7 @@ struct FakeCloud {
     assets: BTreeMap<(String, String), (String, Vec<u8>)>,
     pending: BTreeMap<String, (String, String, String)>,
     images_off: bool,
+    presign_refusal: Option<Refusal>,
     calls: BTreeMap<&'static str, usize>,
     /// page -> requests for the agent open on it (A8)
     open_requests: BTreeMap<String, u64>,
@@ -144,18 +146,21 @@ impl PageCloud for FakeCloud {
         Ok(ChangesAnswer { changes: changes.into_iter().map(|(_, head)| head).collect(), feed_seq, has_more: false, latest_feed_seq: latest })
     }
 
-    fn presign(&mut self, page_id: &str, sha256: &str, mime: &str, _size: u64) -> Result<PresignAnswer, CallError> {
+    fn presign(&mut self, page_id: &str, sha256: &str, mime: &str, _size: u64) -> Result<Result<PresignAnswer, Refusal>, CallError> {
         self.count("presign");
         if self.images_off {
-            return Err(CallError::Server(503));
+            return Ok(Err(Refusal::new(503, "assets_unavailable")));
+        }
+        if let Some(refusal) = self.presign_refusal.clone() {
+            return Ok(Err(refusal));
         }
         let owner = self.rooms[page_id].owner.clone();
         if self.assets.contains_key(&(owner.clone(), sha256.to_owned())) {
-            return Ok(PresignAnswer { status: "exists".into(), url: None, headers: BTreeMap::new() });
+            return Ok(Ok(PresignAnswer { status: "exists".into(), url: None, headers: BTreeMap::new() }));
         }
         let url = format!("https://acct.r2.cloudflarestorage.com/pages/owners/{owner}/assets/{sha256}");
         self.pending.insert(url.clone(), (owner, sha256.to_owned(), mime.to_owned()));
-        Ok(PresignAnswer { status: "upload".into(), url: Some(url), headers: BTreeMap::from([("content-type".to_owned(), mime.to_owned())]) })
+        Ok(Ok(PresignAnswer { status: "upload".into(), url: Some(url), headers: BTreeMap::from([("content-type".to_owned(), mime.to_owned())]) }))
     }
 
     fn upload(&mut self, url: &str, _headers: &BTreeMap<String, String>, bytes: Vec<u8>) -> Result<(), CallError> {
@@ -166,10 +171,14 @@ impl PageCloud for FakeCloud {
         Ok(())
     }
 
-    fn commit(&mut self, page_id: &str, sha256: &str) -> Result<(), CallError> {
+    fn commit(&mut self, page_id: &str, sha256: &str) -> Result<Result<(), Refusal>, CallError> {
         self.count("commit");
         let owner = self.rooms[page_id].owner.clone();
-        self.assets.get(&(owner, sha256.to_owned())).map(drop).ok_or(CallError::Rejected(409))
+        if self.assets.contains_key(&(owner, sha256.to_owned())) {
+            Ok(Ok(()))
+        } else {
+            Ok(Err(Refusal::new(409, "asset_not_uploaded")))
+        }
     }
 
     fn asset(&mut self, page_id: &str, hash: &str) -> Result<AssetDownload, CallError> {
@@ -492,6 +501,67 @@ fn images_that_missed_a_pass_follow_without_an_edit() {
 }
 
 #[test]
+fn image_quota_refusals_keep_structured_numbers_and_do_not_abort_sync() {
+    let (_dir, notes) = service();
+    let png: Vec<u8> = [&b"\x89PNG\r\n\x1a\n"[..], &[7u8; 64][..]].concat();
+    let part = notes.put_asset_part(None, &B64.encode(&png)).unwrap();
+    let asset = notes.finish_asset(&part.upload_id, "image/png").unwrap();
+    let page_a = create(&notes, "With image", &format!("![a]({})", asset.path));
+    let page_b = create(&notes, "Plain", "still syncs");
+
+    // 429 pending_uploads does not abort the space pass and preserves structured refusal numbers.
+    let mut cloud = FakeCloud {
+        presign_refusal: Some(Refusal::from_body(
+            429,
+            None,
+            Some(serde_json::json!({"error": "quota_exceeded", "resource": "pending_uploads", "limit": 50, "used": 50})),
+        )),
+        ..FakeCloud::default()
+    };
+    let report = sync(&notes, &mut cloud);
+    assert_eq!(report.pushed_pages, 2);
+    assert_eq!(report.page_refusals.len(), 1);
+    assert_eq!(report.page_refusals[0].0, page_a);
+    assert!(matches!(
+        crate::cloud_sync::artifacts::refused(&report.page_refusals[0].1, 0),
+        crate::artifacts::ArtifactError::QuotaExceeded {
+            resource: bridge_protocol::messages::ArtifactQuotaResource::PendingUploads,
+            limit: 50,
+            used: 50
+        }
+    ));
+    assert!(report.page_errors[0].1.contains("Too many images are still uploading"));
+    assert!(cloud.rooms.contains_key(&page_b));
+
+    // 402 total_bytes on a dirty page's push_page preserves exact byte numbers for protocol 3102.
+    write(&notes, &page_a, &format!("![a]({})\nsecond edit", asset.path), "person");
+    let mut full = FakeCloud {
+        presign_refusal: Some(Refusal::from_body(
+            402,
+            None,
+            Some(serde_json::json!({"error": "quota_exceeded", "resource": "total_bytes", "limit": 512 << 20, "used": 512 << 20})),
+        )),
+        ..FakeCloud::default()
+    };
+    let push_report = push_page(&notes, &mut full, &target(&notes), &page_a).unwrap();
+    assert_eq!(push_report.page_refusals.len(), 1);
+    assert!(matches!(
+        crate::cloud_sync::artifacts::refused(&push_report.page_refusals[0].1, 0),
+        crate::artifacts::ArtifactError::QuotaExceeded {
+            resource: bridge_protocol::messages::ArtifactQuotaResource::TotalBytes,
+            limit,
+            used
+        } if limit == (512 << 20) && used == (512 << 20)
+    ));
+
+    // Direct upload_image (used by put_version) also preserves the structured Refusal.
+    let sha = format!("{:x}", Sha256::digest(&png));
+    let refusal = upload_image(&mut full, &page_a, &sha, "image/png", png).unwrap().unwrap_err();
+    assert_eq!(refusal.status, 402);
+    assert_eq!(refusal.quota.as_ref().map(|q| q.resource.as_str()), Some("total_bytes"));
+}
+
+#[test]
 fn a_feed_that_started_over_is_read_from_the_start() {
     let ((_a_dir, a), (_b_dir, b)) = (service(), service());
     let mut cloud = FakeCloud::default();
@@ -520,6 +590,24 @@ fn actors_cross_without_their_session() {
 fn asset_refs_reads_only_image_names() {
     let refs = asset_refs("![x](assets/0123456789abcdef.png) assets/0123456789abcdef.exe assets/xyz.png assets/fedcba9876543210.svg");
     assert_eq!(refs.into_iter().collect::<Vec<_>>(), vec![("0123456789abcdef".to_owned(), "png".to_owned()), ("fedcba9876543210".to_owned(), "svg".to_owned())]);
+}
+
+/// The CSS of a shared theme is somebody's text: a name in it asks for no image of this Mac's.
+#[test]
+fn asset_refs_takes_from_a_shared_theme_only_its_picture() {
+    let theme = |picture: &str| format!("```bridge-theme\n{}\n```", json!({ "picture": { "id": picture }, "css": "/* assets/aaaaaaaaaaaaaaaa.png */", "name": "assets/bbbbbbbbbbbbbbbb.png" }));
+    let names = |body: &str| asset_refs(body).into_iter().map(|(hash, ext)| format!("{hash}.{ext}")).collect::<Vec<_>>();
+    let own = theme("assets/0123456789abcdef.jpg");
+    assert_eq!(names(&own), ["0123456789abcdef.jpg"]);
+    assert_eq!(names(&own.replace('\n', "\r\n")), ["0123456789abcdef.jpg"]);
+    assert_eq!(names(&own.replace("bridge-theme", "Bridge-Theme")), ["0123456789abcdef.jpg"]);
+    assert_eq!(names(&own.trim_end_matches('`').replace("```", "~~~")), ["0123456789abcdef.jpg"], "a block that never ends");
+    for other in ["scene:ridge", "x assets/cccccccccccccccc.png", "assets/cccccccccccccccc.svg"] {
+        assert!(names(&theme(other)).is_empty(), "{other}");
+    }
+    assert!(names("```bridge-theme\nassets/dddddddddddddddd.png {\n```").is_empty());
+    let around = format!("![a](assets/1111111111111111.png)\n\n{own}\n\n![b](assets/2222222222222222.png)\n```bridge-themes\nassets/3333333333333333.png\n```");
+    assert_eq!(names(&around), ["0123456789abcdef.jpg", "1111111111111111.png", "2222222222222222.png", "3333333333333333.png"]);
 }
 
 #[test]
@@ -596,3 +684,19 @@ fn yrs_and_yjs_read_each_others_updates() {
     let encoded = ours.transact().encode_state_as_update_v1(&yrs::StateVector::default());
     assert_eq!(B64.encode(encoded), FROM_YRS, "update the constant here and in cloud/test/yjs-interop.test.ts");
 }
+
+#[test]
+fn a_rate_limited_presign_keeps_its_refusal_and_reads_as_a_short_wait() {
+    // A12: the edge limit answers `429 rate_limited` with a one-minute
+    // Retry-After; publish must say "wait a minute", not "still uploading".
+    let mut cloud = FakeCloud {
+        presign_refusal: Some(Refusal::from_body(429, Some(std::time::Duration::from_secs(60)), Some(serde_json::json!({"error": "rate_limited", "retry_after_s": 60})))),
+        ..FakeCloud::default()
+    };
+    let refusal = crate::cloud_sync::notes::upload_image(&mut cloud, "page_x", &"a".repeat(64), "image/png", vec![1, 2, 3]).unwrap().unwrap_err();
+    assert_eq!((refusal.status, refusal.code.as_str()), (429, "rate_limited"));
+    let message = crate::cloud_sync::artifacts::refused(&refusal, 0).to_string();
+    assert!(message.contains("Wait a minute"), "{message}");
+    assert!(!message.contains("still uploading"), "{message}");
+}
+

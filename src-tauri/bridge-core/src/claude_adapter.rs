@@ -27,13 +27,29 @@ pub(crate) mod failure;
 /// Where the Node module-compile cache for the Claude sidecar lives, so its
 /// SDK module load warms across launches (Node 22+; `NODE_COMPILE_CACHE`).
 /// Unregistered (e.g. in tests) means every launch skips the env var —
-/// warm compilation is an optimization, never a launch requirement.
+/// warm compilation is an optimization, never a launch requirement. The sidecar
+/// takes the variable out of its environment again, so nothing it starts
+/// writes here.
 static NODE_COMPILE_CACHE_ROOT: RwLock<Option<PathBuf>> = RwLock::new(None);
 
 pub fn register_node_compile_cache_root(root: impl Into<PathBuf>) {
     *NODE_COMPILE_CACHE_ROOT
         .write()
         .expect("the node compile cache root lock is never poisoned") = Some(root.into());
+}
+
+/// The sidecar's module cache inside the data directory.
+pub(crate) const SIDECAR_CACHE_DIR: &str = "claude-sidecar-cache";
+/// Where it was while every Node program a Claude chat ran wrote there too.
+const SHARED_CACHE_DIR: &str = "node-compile-cache";
+
+/// Delete the cache folder that older versions let grow without a limit.
+pub(crate) fn remove_shared_node_cache(data_dir: &Path) {
+    if let Err(error) = std::fs::remove_dir_all(data_dir.join(SHARED_CACHE_DIR)) {
+        if error.kind() != std::io::ErrorKind::NotFound {
+            eprintln!("[bridge] the old Node cache could not be removed: {error}");
+        }
+    }
 }
 
 /// Single source of truth for the Claude adapter's default model id.
@@ -51,7 +67,7 @@ pub fn discover_models() -> Result<Vec<crate::adapters::DiscoveredModel>, Bridge
     let sidecar = sidecar_entry()?;
     let mut command = Command::new(node);
     binary::hydrate_command_path(&mut command);
-    command.arg(sidecar).arg(serde_json::json!({ "catalog": true }).to_string())
+    sidecar_program(&mut command, &sidecar).arg(serde_json::json!({ "catalog": true }).to_string())
         .env_remove("NODE_OPTIONS").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
     configure_sdk_environment(&mut command);
     crate::adapters::configure_process_group(&mut command);
@@ -131,6 +147,16 @@ pub(crate) fn parse_discovered_models(output: &str) -> Result<Vec<crate::adapter
     Err(BridgeError::Adapter("Claude returned no model catalogue".into()))
 }
 
+/// Node's young generation, in MB. The sidecar relays frames and keeps little,
+/// so the default of up to 16 MB only costs memory, once per open chat.
+const SIDECAR_YOUNG_HEAP: &str = "--max-semi-space-size=1";
+
+/// Point a `node` command at the sidecar. Every launch of it uses the same V8
+/// flags: the module cache of one set of flags is not valid for another.
+pub(crate) fn sidecar_program<'a>(command: &'a mut Command, sidecar: &Path) -> &'a mut Command {
+    command.arg(SIDECAR_YOUNG_HEAP).arg(sidecar)
+}
+
 pub(crate) fn configure_sdk_environment(command: &mut Command) {
     match managed_sdk_module() {
         Some(module) => {
@@ -160,6 +186,9 @@ pub struct ClaudeRuntime {
     request_id: AtomicU64,
     stopped: bool,
     stderr_tail: crate::adapters::StderrTail,
+    /// The `commit_rules` frame last written, so an unchanged list is not
+    /// written again every turn.
+    commit_rules: Mutex<Option<String>>,
 }
 
 pub struct StartedClaude {
@@ -260,6 +289,8 @@ struct SidecarConfig<'a> {
     /// An incognito chat (`crate::incognito`): Claude Code writes no
     /// transcript for it.
     incognito: bool,
+    /// The person trusted `cwd` in Bridge (`crate::folder_trust`).
+    folder_trusted: bool,
 }
 
 /// The config JSON that the sidecar reads from its first argument.
@@ -311,6 +342,11 @@ fn sidecar_config(launch: &SidecarConfig<'_>) -> Value {
     if let (true, Some(fields)) = (launch.incognito, config.as_object_mut()) {
         fields.insert("incognito".into(), Value::Bool(true));
     }
+    // Only for a folder the person trusted in Bridge. The sidecar reads Claude
+    // Code's own record itself (see trust.mjs).
+    if let (true, Some(fields)) = (launch.folder_trusted, config.as_object_mut()) {
+        fields.insert("folderTrusted".into(), Value::Bool(true));
+    }
     config
 }
 
@@ -358,6 +394,28 @@ const CONFIG_COMPONENTS: &[&str] = &[
 /// The variable that picks the SDK module: its own component, `sdk`.
 const SDK_ENV: &str = "BRIDGE_CLAUDE_SDK_ENTRY";
 
+/// The plugins the person's organization syncs onto this Mac, apart from
+/// `plugins`, the ones installed here. Claude Code downloads, renames and
+/// removes the synced folders by itself while Bridge runs, so this component
+/// may differ between a warm process and the launch that adopts it: the chat
+/// runs the set of a moment ago, as every open chat does.
+pub(crate) const SYNCED_PLUGINS: &str = "syncedPlugins";
+
+/// The synced and the installed plugin paths of a launch's `plugins` list.
+fn split_synced_plugins(plugins: Option<&Value>) -> (String, String) {
+    let Some(paths) = plugins.and_then(Value::as_array) else {
+        let whole = plugins.map_or_else(|| "absent".to_owned(), Value::to_string);
+        return ("[]".to_owned(), whole);
+    };
+    let (synced, chosen): (Vec<&Value>, Vec<&Value>) = paths.iter().partition(|path| {
+        path.as_str().is_some_and(|path| {
+            let parts: Vec<_> = Path::new(path).components().map(|part| part.as_os_str()).collect();
+            parts.windows(2).any(|pair| pair[0] == "plugins" && pair[1] == "synced")
+        })
+    });
+    (serde_json::json!(synced).to_string(), serde_json::json!(chosen).to_string())
+}
+
 /// What a prepared sidecar command runs, component by component: `program`
 /// (node, or the watchdog wrapper and its arguments), `sidecar`, `sdk`, one
 /// component per config key, `account` (the variables the account sets and
@@ -380,6 +438,9 @@ pub(crate) fn launch_fingerprint(
     for key in CONFIG_COMPONENTS {
         fingerprint.insert(key, config.get(*key).map_or_else(|| "absent".to_owned(), Value::to_string));
     }
+    let (synced, chosen) = split_synced_plugins(config.get("plugins"));
+    fingerprint.insert("plugins", chosen);
+    fingerprint.insert(SYNCED_PLUGINS, synced);
     // A key this list does not name still counts, so a new config field can
     // never make two different launches look the same.
     if let Some(fields) = config.as_object() {
@@ -446,20 +507,7 @@ pub(crate) fn settings_stamp(cwd: &Path, config_dir: Option<&Path>) -> String {
     files.push(cwd.join(".claude").join("settings.json"));
     files.push(cwd.join(".claude").join("settings.local.json"));
     files.push(cwd.join(".mcp.json"));
-    files
-        .iter()
-        .map(|path| match std::fs::metadata(path) {
-            Ok(metadata) => {
-                let modified = metadata
-                    .modified()
-                    .ok()
-                    .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
-                    .map_or(0, |since| since.as_nanos());
-                format!("{}\t{}\t{modified}\n", path.display(), metadata.len())
-            }
-            Err(_) => format!("{}\tmissing\n", path.display()),
-        })
-        .collect()
+    crate::adapters::files_stamp(&files)
 }
 
 /// One Claude launch, built and not yet spawned: the sidecar command, and
@@ -607,9 +655,7 @@ pub(crate) fn prepare_command(
     // An interactive chat also gets Bridge's own `bridge` server. It is a
     // local stdio process with no sign-in, so it carries none of the
     // connector handshake cost described on `sidecar_mcp_servers`.
-    let bridge_server = crate::mcp_apps::attaches_to(interactive, write_mode, read_only_sandbox, briefing)
-        .then(|| crate::mcp_apps::ServerLaunch::for_session(bridge_session_id.filter(|_| interactive)))
-        .flatten();
+    let bridge_server = crate::mcp_apps::server_for(bridge_session_id, interactive, write_mode, read_only_sandbox, briefing);
     let launch_mcp_servers = sidecar_mcp_servers(
         briefing_config.is_some() || (read_only_sandbox.is_some() && network_allowed),
         &sdk_configuration.mcp_servers,
@@ -645,6 +691,7 @@ pub(crate) fn prepare_command(
         speed,
         tools,
         incognito: crate::incognito::launch_is_incognito(bridge_session_id),
+        folder_trusted: crate::folder_trust::trusted_in_bridge(Path::new(cwd)),
     });
     let command = sidecar_command(&node, &sidecar, &config, cwd, account, read_only_sandbox)?;
     Ok(PreparedCommand {
@@ -671,8 +718,7 @@ fn sidecar_command(
 ) -> Result<Command, BridgeError> {
     let mut command = crate::worker_sandbox::command(node, read_only_sandbox)?;
     binary::hydrate_command_path(&mut command);
-    command
-        .arg(sidecar)
+    sidecar_program(&mut command, sidecar)
         .arg(config.to_string())
         .current_dir(
             read_only_sandbox
@@ -806,6 +852,7 @@ pub(crate) fn spawn_prepared(
             request_id: AtomicU64::new(1),
             stopped: false,
             stderr_tail,
+            commit_rules: Mutex::new(None),
         },
         reader,
         startup_messages,
@@ -828,8 +875,13 @@ fn prepare_isolated_claude_config(
     Ok(isolated_root)
 }
 
-#[cfg(target_os = "macos")]
 fn claude_oauth_token() -> Result<Option<String>, BridgeError> {
+    Ok(keychain_login()?.and_then(|login| login.pointer("/claudeAiOauth/accessToken").and_then(Value::as_str).map(str::to_owned)))
+}
+
+/// Claude Code's own login record from the Keychain, `None` without one.
+#[cfg(target_os = "macos")]
+pub(crate) fn keychain_login() -> Result<Option<Value>, BridgeError> {
     let output = Command::new("/usr/bin/security")
         .args([
             "find-generic-password",
@@ -841,19 +893,15 @@ fn claude_oauth_token() -> Result<Option<String>, BridgeError> {
     if !output.status.success() {
         return Ok(None);
     }
-    let credentials: Value = serde_json::from_slice(&output.stdout).map_err(|error| {
+    serde_json::from_slice(&output.stdout).map(Some).map_err(|error| {
         BridgeError::Invalid(format!(
             "Claude Keychain credentials are invalid JSON: {error}"
         ))
-    })?;
-    Ok(credentials
-        .pointer("/claudeAiOauth/accessToken")
-        .and_then(Value::as_str)
-        .map(str::to_owned))
+    })
 }
 
 #[cfg(not(target_os = "macos"))]
-fn claude_oauth_token() -> Result<Option<String>, BridgeError> {
+pub(crate) fn keychain_login() -> Result<Option<Value>, BridgeError> {
     Ok(None)
 }
 
@@ -973,45 +1021,76 @@ pub(crate) fn sidecar_entry() -> Result<PathBuf, BridgeError> {
 /// `{ "rateLimits": { ... } }` snapshot shaped like the Codex payload so the UI
 /// can render both providers uniformly, or None when nothing parses.
 pub fn read_usage_snapshot(cwd: &str) -> Option<Value> {
+    read_usage_from(&binary::resolve("claude")?, cwd, USAGE_CHECK_TIMEOUT)
+}
+
+/// Longer than a slow sign-in with many connectors needs, so only a process
+/// that will never answer reaches it.
+const USAGE_CHECK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
+fn read_usage_from(binary: &Path, cwd: &str, timeout: std::time::Duration) -> Option<Value> {
     // Headless `/usage` only includes the "% used" windows once its network fetch
     // resolves, which is racy. Retry a few times; the frontend keeps the last good
-    // snapshot, so returning None just means "no fresh windows this poll".
+    // snapshot, so returning None just means "no fresh windows this poll". A probe
+    // that hung or was stopped by shutdown would only do the same again.
     for attempt in 0..3 {
         if attempt > 0 {
             std::thread::sleep(std::time::Duration::from_millis(1200));
         }
-        if let Some(snapshot) = read_usage_once(cwd) {
-            return Some(snapshot);
+        match read_usage_once(binary, cwd, timeout) {
+            Ok(Some(snapshot)) => return Some(snapshot),
+            Ok(None) => {}
+            Err(reason) => {
+                eprintln!("bridge: the Claude usage check was given up: {reason}");
+                return None;
+            }
         }
     }
     None
 }
 
-fn read_usage_once(cwd: &str) -> Option<Value> {
-    let binary = binary::resolve("claude")?;
-    let output = Command::new(binary)
+fn read_usage_once(binary: &Path, cwd: &str, timeout: std::time::Duration) -> Result<Option<Value>, String> {
+    let mut command = Command::new(binary);
+    command
         .args(["-p", "/usage", "--output-format", "json"])
         .current_dir(cwd)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .output()
-        .ok()?;
-    if !output.status.success() {
-        return None;
+        .stderr(Stdio::null());
+    let stdout = crate::provider_usage::probe_output(&mut command, timeout)?;
+    let Some(parsed) = parse_json_object(&stdout) else { return Ok(None) };
+    if parsed["is_error"] == true {
+        return Ok(None);
     }
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let parsed = parse_json_object(&stdout)?;
-    let text = parsed.get("result").and_then(Value::as_str)?;
+    let Some(text) = parsed["result"].as_str() else { return Ok(None) };
     let rate_limits = parse_usage_text(text);
-    if rate_limits
-        .as_object()
-        .map(|map| map.is_empty())
-        .unwrap_or(true)
-    {
-        return None;
+    let empty = rate_limits.as_object().is_none_or(|map| map.is_empty());
+    Ok((!empty).then(|| json!({ "rateLimits": rate_limits })))
+}
+
+/// Lets one usage check run at a time. Its answer goes to every listener, so a
+/// second request during a check has nothing to add.
+#[derive(Default)]
+struct UsageCheckGate(std::sync::atomic::AtomicBool);
+
+pub(crate) struct UsageCheck<'a>(&'a UsageCheckGate);
+
+impl UsageCheckGate {
+    fn enter(&self) -> Option<UsageCheck<'_>> {
+        (!self.0.swap(true, Ordering::SeqCst)).then_some(UsageCheck(self))
     }
-    Some(json!({ "rateLimits": rate_limits }))
+}
+
+impl Drop for UsageCheck<'_> {
+    fn drop(&mut self) {
+        self.0 .0.store(false, Ordering::SeqCst);
+    }
+}
+
+/// A turn to check Claude's usage, or None while another check is running.
+pub(crate) fn begin_usage_check() -> Option<UsageCheck<'static>> {
+    static GATE: UsageCheckGate = UsageCheckGate(std::sync::atomic::AtomicBool::new(false));
+    GATE.enter()
 }
 
 /// Best-effort extraction of the single JSON object printed by `--output-format json`.
@@ -1097,6 +1176,18 @@ fn classify_usage_label(head: &str) -> String {
 
 pub fn supports_native_resume() -> bool {
     node_executable().is_some() && sidecar_entry().is_ok()
+}
+
+/// The `commit_rules` frame to write, given the one last written: none when
+/// the list is unchanged, or empty and never sent (the sidecar starts with
+/// no rules). An emptied list is sent, so the hook stops citing old rules.
+fn commit_rules_frame(last: Option<&str>, rules: &[Value]) -> Option<(Value, String)> {
+    let frame = json!({ "type": "commit_rules", "rules": rules });
+    let encoded = frame.to_string();
+    if last == Some(encoded.as_str()) || (last.is_none() && rules.is_empty()) {
+        return None;
+    }
+    Some((frame, encoded))
 }
 
 /// The stream-json user frame for a turn: one text block, then one Anthropic
@@ -1302,6 +1393,17 @@ impl AdapterRuntime for ClaudeRuntime {
     fn app_control(&self, id: &str, request: &Value) -> Result<(), BridgeError> {
         write_value(&self.writer, &serde_json::json!({"type": "app_control", "id": id, "request": request}))
     }
+    /// See `sidecar/claude-agent/commit-rules.mjs`: the sidecar keeps the
+    /// list for its `git commit` and `gh pr create` hook.
+    fn set_commit_rules(&self, rules: &[Value]) -> Result<(), BridgeError> {
+        let mut last = self.commit_rules.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some((frame, encoded)) = commit_rules_frame(last.as_deref(), rules) else {
+            return Ok(());
+        };
+        write_value(&self.writer, &frame)?;
+        *last = Some(encoded);
+        Ok(())
+    }
     /// The streaming-input frame is an array of content blocks, so Bridge's
     /// trusted context rides as its own blocks ahead of the user's text —
     /// the tail channel that keeps `systemPrompt.append` byte-stable.
@@ -1498,7 +1600,11 @@ impl Drop for ClaudeRuntime {
 /// The managed payload wins when present, then the bundled sidecar — the same
 /// order the sidecar uses to resolve the module it imports.
 fn installed_sdk_version() -> Option<String> {
-    let package_manifest = managed_sdk_module()
+    sdk_version_with(managed_sdk_module())
+}
+
+fn sdk_version_with(managed_module: Option<PathBuf>) -> Option<String> {
+    let package_manifest = managed_module
         .and_then(|module| Some(module.parent()?.join("package.json")))
         .filter(|manifest| manifest.is_file())
         .or_else(|| {
@@ -1560,7 +1666,10 @@ fn mcp_call_frame(id: &str, tool: &str, arguments: &Value) -> Value {
 /// walking back to the payload root, so the module and the binary always come
 /// from the same installation.
 pub fn managed_sdk_module() -> Option<PathBuf> {
-    let entrypoint = crate::managed_runtime::managed_entrypoint("claude")?;
+    sdk_module_beside(&crate::managed_runtime::managed_entrypoint("claude")?)
+}
+
+fn sdk_module_beside(entrypoint: &Path) -> Option<PathBuf> {
     let payload_root = entrypoint
         .components()
         .collect::<Vec<_>>()
@@ -1599,7 +1708,7 @@ pub(crate) fn node_executable() -> Option<PathBuf> {
 pub fn availability() -> crate::agent_availability::AgentAvailability {
     availability_from(
         sidecar_entry().map_err(|error| error.to_string()),
-        installed_sdk_version,
+        || sdk_version_with(crate::managed_runtime::shown_entrypoint("claude").as_deref().and_then(sdk_module_beside)),
         node_executable(),
         node_version,
     )
@@ -1860,6 +1969,60 @@ mod tests {
         )));
     }
 
+    #[cfg(unix)]
+    fn fake_claude(directory: &Path, body: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let path = directory.join("claude");
+        std::fs::write(&path, format!("#!/bin/sh\necho $$ >> \"$(dirname \"$0\")/pids\"\n{body}\n")).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        path
+    }
+
+    #[cfg(unix)]
+    fn started(directory: &Path) -> Vec<i32> {
+        let pids = std::fs::read_to_string(directory.join("pids")).unwrap();
+        pids.lines().map(|pid| pid.parse().unwrap()).collect()
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_usage_check_that_never_answers_is_stopped_and_not_repeated() {
+        let directory = tempfile::tempdir().unwrap();
+        let claude = fake_claude(directory.path(), "sleep 60 &\necho $! >> \"$(dirname \"$0\")/pids\"\nwait");
+        let cwd = directory.path().to_string_lossy();
+        assert!(read_usage_from(&claude, &cwd, std::time::Duration::from_secs(2)).is_none());
+        let pids = started(directory.path());
+        assert_eq!(pids.len(), 2, "one check and the child it started: {pids:?}");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while pids.iter().any(|pid| unsafe { libc::kill(*pid, 0) } == 0) {
+            assert!(std::time::Instant::now() < deadline, "a process outlived its check: {pids:?}");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_usage_check_without_windows_is_asked_again() {
+        let directory = tempfile::tempdir().unwrap();
+        let claude = fake_claude(
+            directory.path(),
+            r#"if [ "$(wc -l < "$(dirname "$0")/pids")" -lt 2 ]; then echo '{"result":"Loading"}'; else echo '{"result":"Current session: 38% used"}'; fi"#,
+        );
+        let cwd = directory.path().to_string_lossy();
+        let usage = read_usage_from(&claude, &cwd, std::time::Duration::from_secs(20)).unwrap();
+        assert_eq!(usage["rateLimits"]["1_session"]["usedPercent"], 38);
+        assert_eq!(started(directory.path()).len(), 2);
+    }
+
+    #[test]
+    fn only_one_usage_check_runs_at_a_time() {
+        let gate = UsageCheckGate::default();
+        let first = gate.enter().expect("nothing is running");
+        assert!(gate.enter().is_none(), "a second check must wait for the first");
+        drop(first);
+        assert!(gate.enter().is_some(), "a finished check lets the next one run");
+    }
+
     #[test]
     fn parses_claude_usage_report_into_labeled_windows() {
         let text = "You are currently using your subscription to power your Claude Code usage\n\n\
@@ -1995,16 +2158,6 @@ mod tests {
     }
 
     #[test]
-    fn user_turn_is_structured_json_not_terminal_text() {
-        let value = json!({
-            "type": "user",
-            "message": {"role": "user", "content": [{"type": "text", "text": "hello"}]}
-        });
-        assert_eq!(value["type"], "user");
-        assert!(!value.to_string().contains("\\u001b"));
-    }
-
-    #[test]
     fn direct_tool_calls_need_the_sdk_whose_mcp_call_runs_the_gate() {
         for (version, supported) in [
             (Some("0.3.322"), true),
@@ -2026,6 +2179,17 @@ mod tests {
     }
 
     #[test]
+    fn the_commit_rules_frame_is_written_only_when_the_list_changes() {
+        let rules = vec![json!({"id": "pbk_a", "line": "[pbk_a] team rule: Prefer: x", "globs": ["src/**"]})];
+        assert_eq!(commit_rules_frame(None, &[]), None, "a chat with no rules writes nothing");
+        let (frame, sent) = commit_rules_frame(None, &rules).expect("the first list goes");
+        assert_eq!(frame, json!({"type": "commit_rules", "rules": rules}));
+        assert_eq!(commit_rules_frame(Some(&sent), &rules), None, "unchanged: not written every turn");
+        let (emptied, _) = commit_rules_frame(Some(&sent), &[]).expect("an emptied list is sent");
+        assert_eq!(emptied["rules"], json!([]));
+    }
+
+    #[test]
     fn a_direct_call_is_one_mcp_call_frame_with_its_id() {
         let arguments = json!({"channel_id": "C1", "message": "hi"});
         assert_eq!(
@@ -2037,16 +2201,6 @@ mod tests {
                 "arguments": {"channel_id": "C1", "message": "hi"}
             })
         );
-    }
-
-    #[test]
-    fn interrupt_control_request_is_structured() {
-        let value = json!({
-            "type": "control_request",
-            "request_id": "irq-1",
-            "request": {"subtype": "interrupt"}
-        });
-        assert_eq!(value["request"]["subtype"], "interrupt");
     }
 
     #[test]
@@ -2256,6 +2410,7 @@ mod tests {
             speed: None,
             tools,
             incognito: false,
+            folder_trusted: false,
         })
     }
 
@@ -2377,6 +2532,7 @@ mod tests {
             speed,
             tools,
             incognito: false,
+            folder_trusted: false,
         })
     }
 
@@ -2396,12 +2552,55 @@ mod tests {
         );
     }
 
+    #[test]
+    fn only_a_folder_trusted_in_bridge_says_so_to_the_sidecar() {
+        let servers = std::collections::BTreeMap::new();
+        let config = |folder_trusted| {
+            sidecar_config(&SidecarConfig {
+                session_id: "provider-1",
+                model: "claude-sonnet-5",
+                cwd: "/work/repo",
+                resume: false,
+                instructions: None,
+                write_mode: Some(WriteMode::Shared),
+                network_allowed: true,
+                output_dir: None,
+                plugins: &[],
+                mcp_servers: &servers,
+                briefing: None,
+                interactive: true,
+                read_only: false,
+                effort: None,
+                speed: None,
+                tools: None,
+                incognito: false,
+                folder_trusted,
+            })
+        };
+        assert!(config(false).get("folderTrusted").is_none(), "every other launch keeps its bytes");
+        assert_eq!(config(true)["folderTrusted"], true);
+    }
+
     /// The environment a command sets (`Some`) and removes (`None`).
     fn env_delta(command: &Command) -> std::collections::BTreeMap<String, Option<String>> {
         command
             .get_envs()
             .map(|(key, value)| (key.to_string_lossy().into_owned(), value.map(|value| value.to_string_lossy().into_owned())))
             .collect()
+    }
+
+    #[test]
+    fn the_old_node_cache_goes_and_the_sidecars_own_stays() {
+        let dir = tempfile::tempdir().unwrap();
+        for folder in [SHARED_CACHE_DIR, SIDECAR_CACHE_DIR] {
+            std::fs::create_dir_all(dir.path().join(folder).join("v26")).unwrap();
+            std::fs::write(dir.path().join(folder).join("v26/entry"), "x").unwrap();
+        }
+        remove_shared_node_cache(dir.path());
+        assert!(!dir.path().join(SHARED_CACHE_DIR).exists());
+        assert!(dir.path().join(SIDECAR_CACHE_DIR).join("v26/entry").is_file());
+        // Gone already: nothing to do.
+        remove_shared_node_cache(dir.path());
     }
 
     /// The prepared command of the golden chat: argv, cwd and the environment
@@ -2438,7 +2637,7 @@ mod tests {
             // The node sidecar with the config as its one argument, run directly
             // or under the parent-death watchdog.
             let args: Vec<String> = command.get_args().map(|arg| arg.to_string_lossy().into_owned()).collect();
-            let tail = [sidecar.to_string_lossy().into_owned(), config.to_string()];
+            let tail = [SIDECAR_YOUNG_HEAP.to_owned(), sidecar.to_string_lossy().into_owned(), config.to_string()];
             if command.get_program() == node.as_os_str() {
                 assert_eq!(args, tail);
             } else {
@@ -2525,6 +2724,14 @@ mod tests {
             config[key] = value;
             assert_eq!(changed(&fingerprint(&config, node, sidecar, &cwd, None)), [key], "{key}");
         }
+        // A synced plugin that comes or goes is its own component, and the
+        // only one a warm process may differ in.
+        let mut synced = base_config.clone();
+        synced["plugins"].as_array_mut().unwrap().push(json!("/home/me/.claude/plugins/synced/org/a800~g2"));
+        let differs = changed(&fingerprint(&synced, node, sidecar, &cwd, None));
+        assert_eq!(differs, [SYNCED_PLUGINS]);
+        assert!(crate::chat_prewarm::adoptable(&differs) && crate::chat_prewarm::adoptable(&[]));
+        assert!(!crate::chat_prewarm::adoptable(&[SYNCED_PLUGINS.to_owned(), "plugins".to_owned()]));
         let tools = chosen_launch(None);
         assert_eq!(
             changed(&fingerprint(&top_level_chat_config(None, Some(&tools)), node, sidecar, &cwd, None)),

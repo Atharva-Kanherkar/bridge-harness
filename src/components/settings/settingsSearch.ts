@@ -33,13 +33,19 @@ export type RegistryRow = SearchableRow & { id: string };
 export const SETTINGS_ROWS: RegistryRow[] = [
   { page: "account", id: "bridge-account", label: "Bridge account", description: "Sign in or sign out of Bridge, and who is signed in" },
 
-  { page: "general", id: "mode", label: "Mode", description: "Match macOS, Paper, or Graphite" },
+  { page: "general", id: "mode", label: "Mode", description: "Match macOS, light, or dark" },
   { page: "general", id: "window-background", label: "Window background", description: "Solid or tinted by your desktop" },
   { page: "general", id: "zoom", label: "Window zoom", description: "Scale the whole window" },
   { page: "general", id: "show-thinking", label: "Show thinking", description: "Draw or hide the model's reasoning text in the transcript" },
   { page: "general", id: "edit-activity", label: "Open edit activity automatically", description: "Open short Activity sections with file diffs in the transcript" },
   { page: "general", id: "tool-calls", label: "Tool calls in chat", description: "Show all, hide successful, hide all, or Zen: final answers only" },
+  { page: "general", id: "caret", label: "Caret", description: "The composer cursor: type, blinking, smooth motion, width and color" },
+  { page: "general", id: "caret-type", label: "Caret type", description: "Cursor shape: line, thin line, block, block outline, underline, thin underline" },
+  { page: "general", id: "caret-blinking", label: "Caret blinking", description: "Cursor blink: blink, smooth, phase, expand, solid" },
+  { page: "general", id: "caret-motion", label: "Caret smooth motion", description: "Glide the cursor when it moves: off, explicit, on" },
   { page: "general", id: "mission-control", label: "Show worker chats in Mission Control", description: "Also show chats for background tasks" },
+
+  { page: "themes", id: "theme", label: "Theme", description: "Colors and a picture behind Bridge: describe one, use your own picture, or try on Monochrome, Blue, Grove and others. Share, edit and export yours" },
 
   { page: "notifications", id: "notices", label: "Notices", description: "Toast, banner and sound for needs you, a waiting result, failed and completed turns" },
   { page: "notifications", id: "quiet-hours", label: "Quiet hours", description: "No banners or sounds between two times" },
@@ -58,6 +64,8 @@ export const SETTINGS_ROWS: RegistryRow[] = [
   { page: "everywhere", id: "everywhere-recent", label: "Recent suggestions", description: "What Everywhere suggested and where each one came from" },
   { page: "everywhere", id: "everywhere-tab-twice", label: "Tab twice", description: "Write a reply, expand notes or rewrite a selection in any app" },
   { page: "everywhere", id: "everywhere-ask", label: "Ask about your work", description: "Hold Option and Command to ask from any app" },
+  { page: "everywhere", id: "everywhere-appshots-switch", label: "Appshots", description: "Press both Option keys to attach the front window to a chat. Needs Screen Recording for the picture" },
+  { page: "everywhere", id: "everywhere-appshot-destination", label: "Appshot destination", description: "Which chat an appshot goes to" },
   { page: "everywhere", id: "everywhere-model", label: "Everywhere model", description: "Which model writes suggestions in other apps" },
   { page: "everywhere", id: "everywhere-default-access", label: "Apps Everywhere reads", description: "Which apps get suggestions and which are remembered" },
   { page: "everywhere", id: "everywhere-capture", label: "What Everywhere remembers", description: "Window titles only, or text from the apps you choose" },
@@ -92,6 +100,8 @@ export const SETTINGS_ROWS: RegistryRow[] = [
 
   { page: "permissions", id: "auto-approve", label: "Let agents act without asking", description: "Accept provider permission requests automatically" },
   { page: "permissions", id: "instruction-proposals", label: "Suggested instruction changes", description: "Let background agents suggest improvements to their instructions" },
+  { page: "permissions", id: "device-tools", label: "Let chats use Android devices", description: "Off by default" },
+  { page: "permissions", id: "folder-trust", label: "Trusted folders", description: "Whether Claude loads a project's CLAUDE.md, settings and hooks" },
   { page: "permissions", id: "personal-apps", label: "Allow personal apps through OpenCode", description: "Off by default, less safe" },
   { page: "permissions", id: "always-asks", label: "Sending or publishing from a browser", description: "Always asks, whatever the switch says" },
   { page: "permissions", id: "auto-approvals", label: "Recent auto-approvals", description: "The audit log of automatic decisions" },

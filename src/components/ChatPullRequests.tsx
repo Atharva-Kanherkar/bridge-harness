@@ -23,6 +23,7 @@ import { Input } from "@/components/ui/input";
 // terminal. The composer shelf and the Work pane draw what it returns.
 
 type ChatPrState = {
+  sessionId?: string;
   prs: SessionPullRequest[];
   loaded: boolean;
   refreshing: boolean;
@@ -30,44 +31,66 @@ type ChatPrState = {
   error?: string;
 };
 
-export function useChatPullRequests(sessionId: string | undefined, workspaceId: string | undefined) {
-  const [state, setState] = useState<ChatPrState>({ prs: [], loaded: false, refreshing: false });
-  const prsRef = useRef<SessionPullRequest[]>([]);
-  const inflight = useRef(false);
-  const queued = useRef<boolean | null>(null);
+const EMPTY_PRS: SessionPullRequest[] = [];
+
+export function useChatPullRequests(
+  sessionId: string | undefined,
+  workspaceId: string | undefined,
+  snapshot: SessionPullRequest[] = EMPTY_PRS,
+) {
+  const [state, setState] = useState<ChatPrState>();
+  // The sidebar already reads persisted snapshots without contacting GitHub.
+  // Use them even if they arrive after the live read starts. A successful
+  // empty response is authoritative, and a different chat's state never is.
+  const current = state?.sessionId === sessionId ? state : undefined;
+  const prs = current?.loaded ? current.prs : snapshot;
   const sessionRef = useRef(sessionId);
-  sessionRef.current = sessionId;
+  const prsRef = useRef(prs);
+  useEffect(() => { prsRef.current = prs; }, [prs]);
 
-  // One read at a time per chat: a burst of poller events (checks_changed,
-  // then ci_finished, then a focus) collapses to at most one trailing read.
-  const load = useCallback(async (refresh: boolean) => {
-    const target = sessionRef.current;
-    if (!target) return;
-    if (inflight.current) { queued.current = (queued.current ?? false) || refresh; return; }
-    inflight.current = true;
-    if (refresh) setState(current => ({ ...current, refreshing: true }));
-    try {
-      const result = await bridgeApi.githubSessionPrs(target, refresh);
-      if (sessionRef.current !== target) return;
-      prsRef.current = result.pullRequests;
-      setState({ prs: result.pullRequests, loaded: true, refreshing: false });
-    } catch (value) {
-      if (sessionRef.current !== target) return;
-      // Keep the last known cards: an outage is labelled, never blanked.
-      setState(current => ({ ...current, loaded: true, refreshing: false, error: friendlyError(value, "Couldn't load this chat's pull requests.") }));
-    } finally {
-      inflight.current = false;
-      if (queued.current !== null) { const refreshNext = queued.current; queued.current = null; void load(refreshNext); }
+  // Only coalesce requests within this visit. A previous chat can still be
+  // waiting on GitHub when the user switches chats, even back to the same id.
+  const inflight = useRef<{ queued: boolean | null } | null>(null);
+  const load = useCallback(async function load(refresh: boolean): Promise<void> {
+    if (!sessionId || sessionRef.current !== sessionId) return;
+    if (inflight.current) {
+      inflight.current.queued = (inflight.current.queued ?? false) || refresh;
+      return;
     }
-  }, []);
+    const request: { queued: boolean | null } = { queued: null };
+    inflight.current = request;
+    try {
+      const result = await bridgeApi.githubSessionPrs(sessionId, refresh);
+      if (inflight.current !== request) return;
+      setState({ sessionId, prs: result.pullRequests, loaded: true, refreshing: false });
+    } catch (value) {
+      if (inflight.current !== request) return;
+      const error = friendlyError(value, "Couldn't load this chat's pull requests.");
+      setState(previous => previous?.sessionId === sessionId
+        ? { ...previous, refreshing: false, error }
+        : { sessionId, prs: EMPTY_PRS, loaded: false, refreshing: false, error });
+    } finally {
+      if (inflight.current === request) {
+        inflight.current = null;
+        if (request.queued !== null) void load(request.queued);
+      }
+    }
+  }, [sessionId]);
 
-  // Reopening a chat is a fresh read: whatever happened while it was closed
-  // (a merge, a new push) shows up now rather than on the next poll.
   useEffect(() => {
-    prsRef.current = [];
-    setState({ prs: [], loaded: false, refreshing: false });
-    if (sessionId) void load(true);
+    sessionRef.current = sessionId;
+    // oxlint-disable-next-line react/set-state-in-effect -- load only sets state after awaiting the GitHub response
+    void load(true);
+    return () => {
+      sessionRef.current = undefined;
+      inflight.current = null;
+    };
   }, [sessionId, load]);
+
+  const reload = useCallback((refresh: boolean) => {
+    if (refresh) setState(previous => previous && { ...previous, refreshing: true });
+    return load(refresh);
+  }, [load]);
 
   useEffect(() => {
     if (!sessionId) return;
@@ -80,7 +103,7 @@ export function useChatPullRequests(sessionId: string | undefined, workspaceId: 
         if (payload.workspaceId === workspaceId && eventTouches(prsRef.current, payload.number)) void load(false);
       }),
     ];
-    const onFocus = () => { if (document.visibilityState === "visible") void load(true); };
+    const onFocus = () => { if (document.visibilityState === "visible") void reload(true); };
     window.addEventListener("focus", onFocus);
     document.addEventListener("visibilitychange", onFocus);
     return () => {
@@ -88,9 +111,9 @@ export function useChatPullRequests(sessionId: string | undefined, workspaceId: 
       window.removeEventListener("focus", onFocus);
       document.removeEventListener("visibilitychange", onFocus);
     };
-  }, [sessionId, workspaceId, load]);
+  }, [sessionId, workspaceId, load, reload]);
 
-  const interval = refreshInterval(state.prs);
+  const interval = refreshInterval(prs);
   useEffect(() => {
     if (interval === null) return;
     const timer = window.setInterval(() => { if (document.visibilityState !== "hidden") void load(false); }, interval);
@@ -98,13 +121,13 @@ export function useChatPullRequests(sessionId: string | undefined, workspaceId: 
   }, [interval, load]);
 
   const attach = useCallback(async (reference: string) => {
-    if (!sessionRef.current) throw new Error("Open a chat first.");
-    const result = await bridgeApi.githubAttachPr(sessionRef.current, reference);
+    if (!sessionId) throw new Error("Open a chat first.");
+    const result = await bridgeApi.githubAttachPr(sessionId, reference);
     await load(false);
     return result;
-  }, [load]);
+  }, [load, sessionId]);
 
-  return { ...state, reload: load, attach };
+  return { prs, loaded: current?.loaded ?? false, refreshing: current?.refreshing ?? !!sessionId, error: current?.error, reload, attach };
 }
 
 /** Pull requests linked to chats, keyed by session id. */
@@ -256,7 +279,7 @@ export function AttachPullRequest({ onAttach, variant = "inline" }: { onAttach: 
     } finally { setBusy(false); }
   };
   if (!open) {
-    return <Button variant={variant === "empty" ? "dashed" : "quiet"} size="2xs" onClick={() => setOpen(true)} className="self-start">
+    return <Button variant={variant === "empty" ? "outline" : "ghost"} size="compact" onClick={() => setOpen(true)} className="self-start">
       <Plus aria-hidden="true" /> Attach a pull request
     </Button>;
   }
@@ -276,10 +299,10 @@ export function AttachPullRequest({ onAttach, variant = "inline" }: { onAttach: 
         aria-describedby={error ? `${inputId}-error` : undefined}
         disabled={busy}
       />
-      <Button variant="default" size="xs" type="submit" disabled={busy || !value.trim()} loading={busy}>
+      <Button variant="default" type="submit" disabled={busy || !value.trim()} loading={busy}>
         Attach
       </Button>
-      <Button variant="quiet" size="xs" onClick={() => { setOpen(false); setError(undefined); }}>Cancel</Button>
+      <Button variant="ghost" onClick={() => { setOpen(false); setError(undefined); }}>Cancel</Button>
     </div>
     {error && <p id={`${inputId}-error`} role="alert" className="px-1 text-caption text-destructive">{error}</p>}
   </form>;

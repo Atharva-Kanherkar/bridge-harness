@@ -28,6 +28,8 @@ const POLICY = {
 
 let settings: EverywhereSettings = {
   enabled: true,
+  appshots: false,
+  appshotDestination: "automatic",
   provider: "claude",
   model: "haiku",
   tabTwice: true,
@@ -176,6 +178,7 @@ export function mockEverywhereNativeStatus(): EverywhereNativeStatus {
   return {
     supported: true,
     accessibility: true,
+    screenRecording: true,
     running: settings.enabled,
     lastTry: settings.enabled ? { app: "Mail", outcome: "suggested", detail: null, atMs: Date.now() - 90_000 } : null,
   };

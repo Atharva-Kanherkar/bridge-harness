@@ -47,6 +47,10 @@ struct FakeMsb {
     image_inspect: Option<Result<String, String>>,
     /// What `git rev-parse` prints, as a root agent could make it.
     rev_parse_prints: Option<String>,
+    /// Steps of a close that fail: `save`, `remove`, `reopen`, `delete`.
+    close_fails: Mutex<Vec<&'static str>>,
+    /// Hold the save step of a close until released.
+    hold_save: bool,
 }
 
 /// The manifest digest the fake msb reports by default.
@@ -93,7 +97,7 @@ impl Blocker {
 impl FakeMsb {
     fn new(root: PathBuf) -> Self {
         std::fs::create_dir_all(&root).unwrap();
-        Self { root, calls: Mutex::default(), removed: Mutex::default(), fail_on: None, doctor_ok: true, blocker: Arc::default(), stat_broken: false, copy_as: Mutex::default(), fail_with: None, create_times_out: false, remove_fails_with: None, home: None, image_inspect: None, rev_parse_prints: None }
+        Self { root, calls: Mutex::default(), removed: Mutex::default(), fail_on: None, doctor_ok: true, blocker: Arc::default(), stat_broken: false, copy_as: Mutex::default(), fail_with: None, create_times_out: false, remove_fails_with: None, home: None, image_inspect: None, rev_parse_prints: None, close_fails: Mutex::default(), hold_save: false }
     }
 
     fn vm_dir(&self, name: &str) -> PathBuf {
@@ -118,6 +122,40 @@ impl FakeMsb {
 
     fn calls_to(&self, verb: &str) -> Vec<Call> {
         self.calls.lock().unwrap().iter().filter(|call| call.args.first().map(String::as_str) == Some(verb)).cloned().collect()
+    }
+
+    fn close_fails(&self, step: &str) -> bool {
+        self.close_fails.lock().unwrap().contains(&step)
+    }
+
+    /// Saved copies, kept beside the VMs.
+    fn copy_dir(&self, copy: &str) -> PathBuf {
+        self.root.join("saved").join(copy)
+    }
+
+    fn snapshot(&self, args: &[String]) -> ProcessOutput {
+        match args[1].as_str() {
+            "create" => {
+                assert_eq!((args[3].as_str(), args[5].as_str()), ("--sandbox", "--full"), "{args:?}");
+                if self.hold_save {
+                    self.blocker.hold();
+                }
+                if self.close_fails("save") {
+                    return Self::fail(&format!("error: disk full ({SECRET})"));
+                }
+                std::fs::create_dir_all(self.root.join("saved")).unwrap();
+                let copied = std::process::Command::new("cp").arg("-R").arg(self.vm_dir(&args[4])).arg(self.copy_dir(&args[2])).status().unwrap();
+                assert!(copied.success());
+                Self::ok("")
+            }
+            "rm" if self.close_fails("delete") => Self::fail("error: group has active readers"),
+            "rm" if self.copy_dir(&args[2]).is_dir() => {
+                std::fs::remove_dir_all(self.copy_dir(&args[2])).unwrap();
+                Self::ok("")
+            }
+            "rm" => Self::fail("error: snapshot group not found"),
+            other => panic!("unexpected snapshot call {other}"),
+        }
     }
 
     fn ok(stdout: impl Into<Vec<u8>>) -> ProcessOutput {
@@ -181,6 +219,9 @@ impl FakeMsb {
                 Err(_) => Self::fail(""),
             };
         }
+        if argv == ["cat", "/proc/net/route"] {
+            return Self::ok("Iface\tDestination\tGateway \tFlags\neth0\t000010AC\t00000000\t0001\neth0\t00000000\t050010AC\t0003\n");
+        }
         if argv[0] == "stat" && self.stat_broken {
             return Self::fail(&format!("error: agent connection lost ({SECRET})"));
         }
@@ -234,6 +275,16 @@ impl MsbCli for FakeMsb {
                     Some(Err(stderr)) => Self::fail(stderr),
                 }
             }
+            "snapshot" => self.snapshot(&args),
+            "create" if args[1] == "--from-snapshot" => {
+                assert!(!self.vm_dir(&args[4]).exists(), "the open VM is gone before the closed one starts");
+                if self.close_fails("reopen") {
+                    return Ok(Self::fail("error: incomplete restore"));
+                }
+                let copied = std::process::Command::new("cp").arg("-R").arg(self.copy_dir(&args[2])).arg(self.vm_dir(&args[4])).status().unwrap();
+                assert!(copied.success());
+                Self::ok("")
+            }
             "create" => {
                 let name = &args[args.iter().position(|arg| arg == "--name").unwrap() + 1];
                 std::fs::create_dir_all(self.vm_dir(name)).unwrap();
@@ -258,6 +309,7 @@ impl MsbCli for FakeMsb {
                     Err(error) => Self::fail(&format!("copy {}: {error}", from.display())),
                 }
             }
+            "remove" if self.close_fails("remove") => Self::fail("error: the VM did not stop"),
             "remove" if self.remove_fails_with.is_some() => Self::fail(self.remove_fails_with.as_deref().unwrap()),
             "remove" => {
                 let name = args.last().unwrap();
@@ -332,6 +384,18 @@ const REFUSALS: [&str; 12] = [
     "deny@host",
 ];
 
+/// An allowlist: metadata and the host are refused first, then the sites.
+/// Never `allow@dns`: any name could then carry data out.
+fn allowlist_net(sites: &[&str], rest: &[&str]) -> Vec<String> {
+    let mut args = strings(&["--net", "none"]);
+    let refusals = ["deny@meta", "deny@100.100.100.200/32", "deny@192.0.0.192/32", "deny@[fd00:ec2::254/128]", "deny@host:tcp:1-52", "deny@host:tcp:54-65535", "deny@host:udp:1-52", "deny@host:udp:54-65535"];
+    for rule in refusals.iter().chain(sites).chain(&["deny@host"]) {
+        args.extend(strings(&["--net-rule", rule]));
+    }
+    args.extend(strings(rest));
+    args
+}
+
 fn net(profile: &str, rest: &[&str]) -> Vec<String> {
     let mut args = strings(&["--net", profile]);
     args.extend(strings(&REFUSALS));
@@ -363,30 +427,25 @@ fn an_allowlist_opens_only_its_hosts_and_an_empty_one_has_no_network() {
     let policy = EgressPolicy::parse(&["registry.npmjs.org".into(), "*.githubusercontent.com".into(), "git.example.com:8443".into()], &["10.0.0.0/8".into()]).unwrap();
     assert_eq!(
         msb_network_args(&policy),
-        net(
-            "none",
-            &[
-                "--net-rule",
-                "allow@*.githubusercontent.com:tcp:443",
-                "--net-rule",
-                "allow@git.example.com:tcp:8443",
-                "--net-rule",
-                "allow@registry.npmjs.org:tcp:443",
-                "--net-rule",
-                "allow@10.0.0.0/8",
-                "--tls-intercept",
-                "--tls-intercept-port",
-                "443",
-                "--tls-intercept-port",
-                "8443",
-            ]
+        allowlist_net(
+            &["allow@*.githubusercontent.com:tcp:443", "allow@git.example.com:tcp:8443", "allow@registry.npmjs.org:tcp:443"],
+            &["--net-rule", "allow@10.0.0.0/8", "--tls-intercept", "--tls-intercept-port", "443", "--tls-intercept-port", "8443"],
         )
     );
     assert_eq!(msb_network_args(&EgressPolicy::deny_all()), strings(&["--no-net"]));
+    // Plain HTTP on port 80 is allowed by host but never intercepted as TLS:
+    // interception there makes every request fail (apt's Debian mirrors).
+    let http = EgressPolicy::parse(&["deb.debian.org:80".into(), "deb.debian.org:443".into()], &[]).unwrap();
+    assert_eq!(
+        msb_network_args(&http),
+        allowlist_net(&["allow@deb.debian.org:tcp:443", "allow@deb.debian.org:tcp:80"], &["--tls-intercept", "--tls-intercept-port", "443"])
+    );
+    let http_only = EgressPolicy::parse(&["deb.debian.org:80".into()], &[]).unwrap();
+    assert_eq!(msb_network_args(&http_only), allowlist_net(&["allow@deb.debian.org:tcp:80"], &[]));
     // Private networks alone still need a network, but no TLS interception:
     // there is no host rule to inspect.
     let private_only = EgressPolicy::parse(&[], &["10.0.0.0/8".into()]).unwrap();
-    assert_eq!(msb_network_args(&private_only), net("none", &["--net-rule", "allow@10.0.0.0/8"]));
+    assert_eq!(msb_network_args(&private_only), allowlist_net(&[], &["--net-rule", "allow@10.0.0.0/8"]));
 }
 
 #[test]
@@ -403,7 +462,7 @@ fn the_repo_goes_in_as_a_bundle_and_only_the_task_branch_comes_back() {
     let create = &msb.calls_to("create")[0].args;
     let name = format!("bridge-{}", handle.id);
     assert_eq!(create[create.len() - 2..], ["--", DEFAULT_MSB_IMAGE], "the image comes last, after `--`: {create:?}");
-    for pair in [["--name", name.as_str()], ["--pull", "if-missing"], ["--max-duration", "6h"], ["--label", MSB_LABEL], ["--net", "public"]] {
+    for pair in [["--name", name.as_str()], ["--pull", "if-missing"], ["--max-duration", "6h"], ["--root-disk", "20G"], ["--label", MSB_LABEL], ["--net", "public"]] {
         assert!(create.windows(2).any(|w| w[0] == pair[0] && w[1] == pair[1]), "{pair:?} in {create:?}");
     }
     let hidden = crate::factory::test_git::git(&repo, &home, &["for-each-ref", "refs/bridge-factory"]);
@@ -964,7 +1023,7 @@ fn prepare_applies_task_resources_and_preflight_reports_capabilities() {
     t.resources = Some(super::super::sandbox::AutoResourceRequest {
         cpus: 6,
         memory_mib: 12288,
-        disk_gib: 20,
+        disk_gib: 48,
         gpu: None,
         max_wall_clock_secs: 1800,
     });
@@ -977,6 +1036,7 @@ fn prepare_applies_task_resources_and_preflight_reports_capabilities() {
     assert_eq!(flag("--cpus"), "6");
     assert_eq!(flag("--memory"), "12288M");
     assert_eq!(flag("--max-duration"), "2100s");
+    assert_eq!(flag("--root-disk"), "48G");
     provider.teardown(&handle).unwrap();
 }
 
@@ -1070,4 +1130,131 @@ fn custom_placeholder_uses_secret_conf_and_validates() {
         ..ScopedSecretGrant::default()
     };
     assert_eq!(overlap.validate_injected().unwrap_err().code(), "invalid_secret");
+}
+
+const DOOR: u16 = 45110;
+
+fn closing(set_up: impl FnOnce(&mut FakeMsb)) -> (tempfile::TempDir, PathBuf, Arc<FakeMsb>, MicrosandboxProvider) {
+    let dir = tempfile::tempdir().unwrap();
+    let (_, _, repo) = seed_repo(dir.path());
+    let mut msb = FakeMsb::new(dir.path().join("vms"));
+    set_up(&mut msb);
+    let msb = Arc::new(msb);
+    let provider = provider(&msb);
+    (dir, repo, msb, provider)
+}
+
+fn allowlist() -> EgressPolicy {
+    EgressPolicy::parse(&["registry.npmjs.org".into()], &[]).unwrap()
+}
+
+#[test]
+fn closing_the_network_keeps_the_work_and_leaves_one_port() {
+    let (_dir, repo, msb, provider) = closing(|_| {});
+    let handle = provider.prepare(&task(Some(repo)), &allowlist(), &injected()).unwrap();
+    let name = format!("bridge-{}", handle.id);
+    assert_eq!(sh(&provider, &handle, "echo installed > deps.txt").exit_code, Some(0));
+    let before = msb.calls.lock().unwrap().len();
+
+    let closed = provider.close_network(&handle, Some(DOOR)).unwrap();
+    assert_eq!(closed.door, Some("172.16.0.5:45110".parse().unwrap()));
+    let copy = format!("{name}-close");
+    let door = format!("allow@host:tcp:{DOOR}");
+    let calls: Vec<Call> = msb.calls.lock().unwrap()[before..].to_vec();
+    let expected = [
+        strings(&["snapshot", "create", &copy, "--sandbox", &name, "--full", "--quiet"]),
+        strings(&["remove", "--force", &name]),
+        strings(&["create", "--from-snapshot", &copy, "--name", &name, "--quiet", "--max-duration", "6h", "--label", MSB_LABEL, "--net", "none", "--net-rule", &door, "--net-rule", "deny@host", "--tls-intercept", "--tls-intercept-port", "1"]),
+        strings(&["snapshot", "rm", &copy, "--all", "--quiet"]),
+    ];
+    assert_eq!(calls[..4].iter().map(|call| call.args.clone()).collect::<Vec<_>>(), expected);
+    assert!(calls.iter().all(|call| call.env.is_empty()), "the closed VM gets no secret: {calls:?}");
+    assert!(!msb.copy_dir(&copy).exists(), "the saved copy holds private code");
+
+    assert_eq!(sh(&provider, &handle, "cat deps.txt").stdout.trim(), "installed");
+    assert_eq!(provider.close_network(&handle, None).unwrap_err().code(), "network_already_closed");
+    sh(&provider, &handle, "git add deps.txt && git commit -qm work");
+    assert_eq!(provider.export_branch(&handle).unwrap().commits, 1);
+    provider.teardown(&handle).unwrap();
+    assert!(!msb.vm_dir(&name).exists());
+}
+
+#[test]
+fn a_vm_with_no_door_and_no_interception_is_closed_completely() {
+    let (_dir, repo, msb, provider) = closing(|_| {});
+    let handle = provider.prepare(&task(Some(repo)), &EgressPolicy::guardrail(), &ScopedSecretGrant::default()).unwrap();
+    assert_eq!(provider.close_network(&handle, None).unwrap(), ClosedNetwork { door: None });
+    let reopened = msb.calls_to("create").pop().unwrap().args;
+    assert_eq!(reopened[reopened.len() - 4..], strings(&["--net", "none", "--net-rule", "deny@host"]));
+    provider.teardown(&handle).unwrap();
+}
+
+#[test]
+fn a_close_that_fails_leaves_no_open_vm_and_no_copy() {
+    for step in ["save", "reopen"] {
+        let (_dir, repo, msb, provider) = closing(|_| {});
+        let handle = provider.prepare(&task(Some(repo)), &allowlist(), &injected()).unwrap();
+        msb.close_fails.lock().unwrap().push(step);
+        let error = provider.close_network(&handle, Some(DOOR)).unwrap_err().to_string();
+        assert!(!error.contains(SECRET), "{error}");
+        let name = format!("bridge-{}", handle.id);
+        assert!(!msb.vm_dir(&name).exists(), "{step}: the open VM is still there");
+        assert!(!msb.copy_dir(&format!("{name}-close")).exists(), "{step}: the copy is still there");
+        provider.teardown(&handle).unwrap();
+    }
+}
+
+#[test]
+fn nothing_runs_in_an_open_vm_that_would_not_go_away() {
+    let (_dir, repo, msb, provider) = closing(|_| {});
+    let handle = provider.prepare(&task(Some(repo)), &allowlist(), &ScopedSecretGrant::default()).unwrap();
+    msb.close_fails.lock().unwrap().push("remove");
+    let error = provider.close_network(&handle, Some(DOOR)).unwrap_err().to_string();
+    assert!(error.contains("may still be running"), "{error}");
+    let ran = msb.calls_to("exec").len();
+    let spec = ExecSpec { argv: strings(&["true"]), timeout: Duration::from_secs(5), ..Default::default() };
+    assert!(provider.exec(&handle, &spec).is_err());
+    assert_eq!(msb.calls_to("exec").len(), ran, "the command never reached the VM");
+    msb.close_fails.lock().unwrap().clear();
+    provider.teardown(&handle).unwrap();
+}
+
+#[test]
+fn teardown_deletes_a_saved_copy_the_close_could_not() {
+    let (_dir, repo, msb, provider) = closing(|_| {});
+    let handle = provider.prepare(&task(Some(repo)), &allowlist(), &ScopedSecretGrant::default()).unwrap();
+    msb.close_fails.lock().unwrap().push("delete");
+    provider.close_network(&handle, Some(DOOR)).unwrap();
+    let copy = msb.copy_dir(&format!("bridge-{}-close", handle.id));
+    assert!(copy.exists());
+    msb.close_fails.lock().unwrap().clear();
+    provider.teardown(&handle).unwrap();
+    assert!(!copy.exists());
+}
+
+#[test]
+fn a_teardown_during_a_close_leaves_nothing_running() {
+    let (_dir, repo, msb, provider) = closing(|msb| msb.hold_save = true);
+    let handle = provider.prepare(&task(Some(repo)), &allowlist(), &ScopedSecretGrant::default()).unwrap();
+    std::thread::scope(|scope| {
+        let closing = scope.spawn(|| provider.close_network(&handle, Some(DOOR)));
+        msb.blocker.wait_started();
+        let cancelling = scope.spawn(|| provider.teardown(&handle));
+        while !provider.live_ids().is_empty() {
+            std::thread::yield_now();
+        }
+        msb.blocker.release();
+        closing.join().unwrap().ok();
+        cancelling.join().unwrap().unwrap();
+    });
+    assert!(!msb.vm_dir(&format!("bridge-{}", handle.id)).exists(), "the reopened VM outlived the cancel");
+}
+
+#[test]
+fn the_gateway_comes_from_the_default_route_only() {
+    let head = "Iface\tDestination\tGateway\tFlags\n";
+    assert_eq!(default_gateway(&format!("{head}eth0\t00000000\t050010AC\t0003\n")), Some(Ipv4Addr::new(172, 16, 0, 5)));
+    for bad in ["", "eth0\t00000000\t00000000\t0001", "eth0\t000010AC\t050010AC\t0003", "eth0\t00000000\tnonsense\t0003", "eth0"] {
+        assert_eq!(default_gateway(&format!("{head}{bad}\n")), None, "{bad}");
+    }
 }

@@ -89,6 +89,26 @@ pub struct EverywhereSettings {
     /// when Tab twice writes.
     #[serde(default)]
     pub unrestricted_harnesses: Vec<String>,
+    /// Both Option keys attach the window in front to a chat. Works with the
+    /// rest of Everywhere off. Off until the person turns it on.
+    #[serde(default)]
+    pub appshots: bool,
+    /// Which chat an appshot goes to.
+    #[serde(default)]
+    pub appshot_destination: AppshotDestination,
+}
+
+/// Where an appshot lands.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AppshotDestination {
+    /// The chat whose composer was last in use, if within a minute; else the open chat; else a new chat.
+    #[default]
+    Automatic,
+    /// The chat open in Bridge; a new chat when none is.
+    CurrentChat,
+    /// Always a new chat.
+    NewChat,
 }
 
 /// When Everywhere may read the connectors connected in a harness.
@@ -598,6 +618,8 @@ mod tests {
                 enabled: false,
             }],
             unrestricted_harnesses: vec!["codex".into()],
+            appshots: true,
+            appshot_destination: AppshotDestination::CurrentChat,
         }
     }
 
@@ -628,6 +650,14 @@ mod tests {
         assert_eq!(wire["settings"]["connectorLookups"], "ask");
         assert_eq!(wire["settings"]["connectors"][0]["server"], "claude.ai Slack");
         assert_eq!(wire["settings"]["unrestrictedHarnesses"], json!(["codex"]));
+        assert_eq!(wire["settings"]["appshots"], true);
+        assert_eq!(wire["settings"]["appshotDestination"], "current_chat");
+        let mut older = wire["settings"].clone();
+        older.as_object_mut().unwrap().remove("appshots");
+        older.as_object_mut().unwrap().remove("appshotDestination");
+        let older: EverywhereSettings = serde_json::from_value(older).unwrap();
+        assert!(!older.appshots, "settings saved before Appshots read as off");
+        assert_eq!(older.appshot_destination, AppshotDestination::Automatic);
         let mut extra = wire.clone();
         extra["settings"]["sneaky"] = json!(true);
         assert!(serde_json::from_value::<SaveEverywhereSettingsParams>(extra).is_err());

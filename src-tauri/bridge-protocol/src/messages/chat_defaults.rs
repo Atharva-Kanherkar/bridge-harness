@@ -239,7 +239,11 @@ pub enum PrewarmOutcome {
 pub enum PrewarmSkipReason {
     /// `BRIDGE_PREWARM=off`.
     Disabled,
+    /// A harness Bridge cannot start ahead of the first message.
     NotClaude,
+    /// An agent Bridge starts ahead only when the person chose it
+    /// (`warmStart`), and they have not.
+    NotOptedIn,
     Worktree,
     Agent,
     HarnessDisabled,
@@ -274,6 +278,15 @@ pub struct CancelChatPrewarmParams {
 #[serde(rename_all = "camelCase")]
 pub struct CancelChatPrewarmResult {
     pub cancelled: bool,
+}
+
+/// `sessions/warm_chat`: the person is typing in this chat. Starts its
+/// stopped agent in the background, so the send does not wait for it. Answers
+/// at once, and sends nothing to the model.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct WarmChatParams {
+    pub session_id: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]

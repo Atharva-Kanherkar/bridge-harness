@@ -11,15 +11,9 @@
       "adapterCalls": [
         {
           "session": "claude-chat",
-          "call": "send_turn_with_context",
+          "call": "send_turn",
           "args": [
-            "Read notes.txt and summarise it in five lines.",
-            [
-              {
-                "name": "bridge.credentials",
-                "value": "Browser access: when a task needs a browser (local app QA, UI tests, screenshots, extension tests, public pages), use ordinary browser automation such as Playwright with a fresh profile that is not signed in, or the available web/fetch tools. This includes localhost, 127.0.0.1, and [::1]. That is the only browser there is, apart from a browser tab the person attached to this chat, which is described separately when one exists. Bridge has no signed-in browser, no browser clone and no cookie import, so do not offer, request or wait for one. If a task needs the person's signed-in session, say that it cannot be done from here and ask how they want to proceed, for example with a test account. If automation is missing or fails, use another available tool, set it up within the task's permissions, or explain the limitation."
-              }
-            ]
+            "Read notes.txt and summarise it in five lines."
           ]
         }
       ],
@@ -145,7 +139,9 @@
         },
         {
           "kind": "state-changed",
-          "payload": null
+          "payload": {
+            "scope": "sessions"
+          }
         },
         {
           "kind": "agent-event",
@@ -257,7 +253,9 @@
         },
         {
           "kind": "state-changed",
-          "payload": null
+          "payload": {
+            "scope": "sessions"
+          }
         },
         {
           "kind": "agent-event",
@@ -391,11 +389,15 @@
         },
         {
           "kind": "state-changed",
-          "payload": null
+          "payload": {
+            "scope": "sessions"
+          }
         },
         {
           "kind": "state-changed",
-          "payload": null
+          "payload": {
+            "scope": "sessions"
+          }
         }
       ]
     },
@@ -693,11 +695,15 @@
         },
         {
           "kind": "state-changed",
-          "payload": null
+          "payload": {
+            "scope": "sessions"
+          }
         },
         {
           "kind": "state-changed",
-          "payload": null
+          "payload": {
+            "scope": "sessions"
+          }
         }
       ]
     },
@@ -722,15 +728,9 @@
       "adapterCalls": [
         {
           "session": "claude-chat",
-          "call": "send_turn_with_context",
+          "call": "send_turn",
           "args": [
-            "Reply with the single word ok.",
-            [
-              {
-                "name": "bridge.credentials",
-                "value": "Browser access: when a task needs a browser (local app QA, UI tests, screenshots, extension tests, public pages), use ordinary browser automation such as Playwright with a fresh profile that is not signed in, or the available web/fetch tools. This includes localhost, 127.0.0.1, and [::1]. That is the only browser there is, apart from a browser tab the person attached to this chat, which is described separately when one exists. Bridge has no signed-in browser, no browser clone and no cookie import, so do not offer, request or wait for one. If a task needs the person's signed-in session, say that it cannot be done from here and ask how they want to proceed, for example with a test account. If automation is missing or fails, use another available tool, set it up within the task's permissions, or explain the limitation."
-              }
-            ]
+            "Reply with the single word ok."
           ]
         }
       ],
@@ -856,7 +856,9 @@
         },
         {
           "kind": "state-changed",
-          "payload": null
+          "payload": {
+            "scope": "sessions"
+          }
         },
         {
           "kind": "agent-event",
@@ -1016,7 +1018,9 @@
         },
         {
           "kind": "state-changed",
-          "payload": null
+          "payload": {
+            "scope": "sessions"
+          }
         },
         {
           "kind": "agent-event",
@@ -1150,11 +1154,15 @@
         },
         {
           "kind": "state-changed",
-          "payload": null
+          "payload": {
+            "scope": "sessions"
+          }
         },
         {
           "kind": "state-changed",
-          "payload": null
+          "payload": {
+            "scope": "sessions"
+          }
         }
       ]
     },
@@ -1442,11 +1450,15 @@
         },
         {
           "kind": "state-changed",
-          "payload": null
+          "payload": {
+            "scope": "sessions"
+          }
         },
         {
           "kind": "state-changed",
-          "payload": null
+          "payload": {
+            "scope": "sessions"
+          }
         }
       ]
     },
@@ -1471,15 +1483,9 @@
       "adapterCalls": [
         {
           "session": "codex-chat",
-          "call": "send_turn_with_context",
+          "call": "send_turn",
           "args": [
-            "Read notes.txt and summarise it in five lines.",
-            [
-              {
-                "name": "bridge.credentials",
-                "value": "Browser access: when a task needs a browser (local app QA, UI tests, screenshots, extension tests, public pages), use ordinary browser automation such as Playwright with a fresh profile that is not signed in, or the available web/fetch tools. This includes localhost, 127.0.0.1, and [::1]. That is the only browser there is, apart from a browser tab the person attached to this chat, which is described separately when one exists. Bridge has no signed-in browser, no browser clone and no cookie import, so do not offer, request or wait for one. If a task needs the person's signed-in session, say that it cannot be done from here and ask how they want to proceed, for example with a test account. If automation is missing or fails, use another available tool, set it up within the task's permissions, or explain the limitation."
-              }
-            ]
+            "Read notes.txt and summarise it in five lines."
           ]
         }
       ],
@@ -1579,7 +1585,9 @@
         },
         {
           "kind": "state-changed",
-          "payload": null
+          "payload": {
+            "scope": "sessions"
+          }
         },
         {
           "kind": "agent-event",
@@ -1707,7 +1715,9 @@
         },
         {
           "kind": "state-changed",
-          "payload": null
+          "payload": {
+            "scope": "sessions"
+          }
         },
         {
           "kind": "agent-event",
@@ -1772,7 +1782,9 @@
         },
         {
           "kind": "state-changed",
-          "payload": null
+          "payload": {
+            "scope": "sessions"
+          }
         }
       ]
     },
@@ -1872,7 +1884,9 @@
         },
         {
           "kind": "state-changed",
-          "payload": null
+          "payload": {
+            "scope": "sessions"
+          }
         },
         {
           "kind": "agent-event",
@@ -1959,15 +1973,9 @@
       "adapterCalls": [
         {
           "session": "codex-chat",
-          "call": "send_turn_with_context",
+          "call": "send_turn",
           "args": [
-            "And list the line numbers.",
-            [
-              {
-                "name": "bridge.credentials",
-                "value": "Browser access: when a task needs a browser (local app QA, UI tests, screenshots, extension tests, public pages), use ordinary browser automation such as Playwright with a fresh profile that is not signed in, or the available web/fetch tools. This includes localhost, 127.0.0.1, and [::1]. That is the only browser there is, apart from a browser tab the person attached to this chat, which is described separately when one exists. Bridge has no signed-in browser, no browser clone and no cookie import, so do not offer, request or wait for one. If a task needs the person's signed-in session, say that it cannot be done from here and ask how they want to proceed, for example with a test account. If automation is missing or fails, use another available tool, set it up within the task's permissions, or explain the limitation."
-              }
-            ]
+            "And list the line numbers."
           ]
         }
       ],
@@ -2013,7 +2021,9 @@
         },
         {
           "kind": "state-changed",
-          "payload": null
+          "payload": {
+            "scope": "sessions"
+          }
         }
       ]
     },
@@ -2089,7 +2099,9 @@
         },
         {
           "kind": "state-changed",
-          "payload": null
+          "payload": {
+            "scope": "sessions"
+          }
         },
         {
           "kind": "agent-event",
@@ -2217,7 +2229,9 @@
         },
         {
           "kind": "state-changed",
-          "payload": null
+          "payload": {
+            "scope": "sessions"
+          }
         },
         {
           "kind": "agent-event",
@@ -2282,7 +2296,9 @@
         },
         {
           "kind": "state-changed",
-          "payload": null
+          "payload": {
+            "scope": "sessions"
+          }
         }
       ]
     },
@@ -2404,7 +2420,9 @@
         },
         {
           "kind": "state-changed",
-          "payload": null
+          "payload": {
+            "scope": "sessions"
+          }
         },
         {
           "kind": "agent-event",
@@ -2482,7 +2500,9 @@
         },
         {
           "kind": "state-changed",
-          "payload": null
+          "payload": {
+            "scope": "sessions"
+          }
         },
         {
           "kind": "agent-event",
@@ -2545,7 +2565,9 @@
         },
         {
           "kind": "state-changed",
-          "payload": null
+          "payload": {
+            "scope": "sessions"
+          }
         }
       ]
     },
@@ -2881,18 +2903,49 @@
               0
             ],
             [
-              "deliver",
+              "repo_stamp",
+              0,
+              0
+            ],
+            [
+              "team_rules",
+              0,
+              0
+            ],
+            [
+              "provider_write",
+              0,
+              0
+            ],
+            [
+              "persist",
               0,
               0
             ]
           ],
           "route": "NewTurn",
-          "resumed": false
+          "resumed": false,
+          "harness": "claude"
         },
         "created_at": "<time>"
       },
       {
         "id": 2,
+        "source": "latency",
+        "kind": "latency.turn",
+        "entity_id": "claude-chat",
+        "body": {
+          "harness": "claude",
+          "totalMs": 0,
+          "firstFrameMs": 0,
+          "firstOutputMs": 0,
+          "firstOutputBridgeMs": 0,
+          "firstTextMs": 0
+        },
+        "created_at": "<time>"
+      },
+      {
+        "id": 3,
         "source": "latency",
         "kind": "latency.submit",
         "entity_id": "claude-chat",
@@ -2920,61 +2973,45 @@
               0
             ],
             [
-              "deliver",
+              "repo_stamp",
+              0,
+              0
+            ],
+            [
+              "team_rules",
+              0,
+              0
+            ],
+            [
+              "provider_write",
+              0,
+              0
+            ],
+            [
+              "persist",
               0,
               0
             ]
           ],
           "route": "NewTurn",
-          "resumed": false
-        },
-        "created_at": "<time>"
-      },
-      {
-        "id": 3,
-        "source": "latency",
-        "kind": "latency.submit",
-        "entity_id": "codex-chat",
-        "body": {
-          "totalMs": 0,
-          "steps": [
-            [
-              "input_lease",
-              0,
-              0
-            ],
-            [
-              "gates",
-              0,
-              0
-            ],
-            [
-              "route",
-              0,
-              0
-            ],
-            [
-              "prepare",
-              0,
-              0
-            ],
-            [
-              "deliver",
-              0,
-              0
-            ]
-          ],
-          "route": "NewTurn",
-          "resumed": false
+          "resumed": false,
+          "harness": "claude"
         },
         "created_at": "<time>"
       },
       {
         "id": 4,
-        "source": "session",
-        "kind": "session.input.steered",
-        "entity_id": "codex-chat",
-        "body": "<id-7>",
+        "source": "latency",
+        "kind": "latency.turn",
+        "entity_id": "claude-chat",
+        "body": {
+          "harness": "claude",
+          "totalMs": 0,
+          "firstFrameMs": 0,
+          "firstOutputMs": 0,
+          "firstOutputBridgeMs": 0,
+          "firstTextMs": 0
+        },
         "created_at": "<time>"
       },
       {
@@ -3006,22 +3043,116 @@
               0
             ],
             [
-              "deliver",
+              "repo_stamp",
+              0,
+              0
+            ],
+            [
+              "team_rules",
+              0,
+              0
+            ],
+            [
+              "provider_write",
+              0,
+              0
+            ],
+            [
+              "persist",
               0,
               0
             ]
           ],
-          "route": "Queue",
-          "resumed": false
+          "route": "NewTurn",
+          "resumed": false,
+          "harness": "codex"
         },
         "created_at": "<time>"
       },
       {
         "id": 6,
+        "source": "latency",
+        "kind": "latency.turn",
+        "entity_id": "codex-chat",
+        "body": {
+          "harness": "codex",
+          "totalMs": 0,
+          "firstFrameMs": 0,
+          "firstOutputMs": 0,
+          "firstOutputBridgeMs": 0,
+          "firstTextMs": 0
+        },
+        "created_at": "<time>"
+      },
+      {
+        "id": 7,
+        "source": "session",
+        "kind": "session.input.steered",
+        "entity_id": "codex-chat",
+        "body": "<id-7>",
+        "created_at": "<time>"
+      },
+      {
+        "id": 8,
+        "source": "latency",
+        "kind": "latency.submit",
+        "entity_id": "codex-chat",
+        "body": {
+          "totalMs": 0,
+          "steps": [
+            [
+              "input_lease",
+              0,
+              0
+            ],
+            [
+              "gates",
+              0,
+              0
+            ],
+            [
+              "route",
+              0,
+              0
+            ],
+            [
+              "prepare",
+              0,
+              0
+            ],
+            [
+              "persist",
+              0,
+              0
+            ]
+          ],
+          "route": "Queue",
+          "resumed": false,
+          "harness": "codex"
+        },
+        "created_at": "<time>"
+      },
+      {
+        "id": 9,
         "source": "session",
         "kind": "session.input.delivered",
         "entity_id": "codex-chat",
         "body": "<id-7>",
+        "created_at": "<time>"
+      },
+      {
+        "id": 10,
+        "source": "latency",
+        "kind": "latency.turn",
+        "entity_id": "codex-chat",
+        "body": {
+          "harness": "codex",
+          "totalMs": 0,
+          "firstFrameMs": 0,
+          "firstOutputMs": 0,
+          "firstOutputBridgeMs": 0,
+          "firstTextMs": 0
+        },
         "created_at": "<time>"
       }
     ],
@@ -3045,7 +3176,10 @@
         "mode": "propose",
         "due_at": "<time>",
         "through_entry_id": null,
-        "known_count": 0
+        "known_count": 0,
+        "asked": 0,
+        "learned": null,
+        "after_entry_id": null
       },
       {
         "id": "<id-19>",
@@ -3066,7 +3200,10 @@
         "mode": "propose",
         "due_at": "<time>",
         "through_entry_id": null,
-        "known_count": 0
+        "known_count": 0,
+        "asked": 0,
+        "learned": null,
+        "after_entry_id": null
       }
     ],
     "queued_session_input": [
@@ -5422,6 +5559,7 @@
         "title_ladder_for": null,
         "archived_with_workspace": null,
         "speed": null,
+        "listed_at": null,
         "stop_reason": null,
         "auto_mode": 0,
         "auto_run_state": null,
@@ -5468,6 +5606,7 @@
         "title_ladder_for": null,
         "archived_with_workspace": null,
         "speed": null,
+        "listed_at": null,
         "stop_reason": null,
         "auto_mode": 0,
         "auto_run_state": null,

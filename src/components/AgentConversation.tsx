@@ -2,23 +2,25 @@ import { recordStreamCommit, recordStreamPaintProxy } from "../streamTiming";
 import { composeTranscript, planSteps } from "../transcript/compose";
 import { summarizeRun } from "../transcript/runSummary";
 import { offeredPermissionActions, resolutionCopy, type PermissionAction } from "../permissionActions";
-import { createContext, isValidElement, memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Component, createContext, isValidElement, memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { flushSync } from "react-dom";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
-import { AlertTriangle, ArrowDown, ArrowUpRight, BookmarkPlus, Brain, Check, ChevronDown, ChevronRight, Circle, Copy, CornerDownRight, FileText, Gauge, GitFork, Info, Navigation, PanelRight, PenLine, Reply, RotateCcw, ShieldAlert, X } from "lucide-react";
+import { AlertTriangle, AppWindow, ArrowDown, ArrowUpRight, BookmarkPlus, Brain, Check, ChevronDown, ChevronRight, Circle, Copy, CornerDownRight, FileText, Gauge, GitFork, Info, Navigation, PanelRight, PenLine, Reply, RotateCcw, ShieldAlert, X } from "lucide-react";
 import { APP_GLYPHS } from "../apps/registry";
-import { answeredPending, attachmentUris, compactionInFlight, delegationChildSessionId, deliveryNotes, delegationFacet, groupItems, isToolItem, mergeConversationProjections, projectActiveProcesses, projectSessionConversation, reduceConversation, sameItem, sameItems, subagentLabel, subagentSource, toolCallDisplay, type ConversationItem, type DeliveryNote, type PendingMessage, type Rendered } from "../conversation";
+import { answeredPending, attachedWindowLabels, attachmentUris, compactionInFlight, delegationChildSessionId, deliveryNotes, delegationFacet, isToolItem, mergeConversationProjections, projectActiveProcesses, projectSessionConversation, sameItem, sameItems, subagentLabel, subagentSource, toolCallDisplay, type ConversationItem, type DeliveryNote, type PendingMessage, type Rendered } from "../conversation";
 import { isToolLive } from "../transcript/toolCall";
 import { LAUNCH_STEPS, humanizeApprovalReason, humanizeCheckKind, humanizeCheckStatus, humanizeLaunchFailure, humanizeResolution, launchFailureStep } from "../humanize";
 import { projectGreetingLines, welcomeHeadline, type GreetingPart } from "../greetings";
 import { StreamingGreeting } from "./StreamingGreeting";
 import { InterruptedMarker, isInterrupted, type CutOffReview } from "./InterruptedMarker";
-import type { AgentEvent, ApprovalDecision, CompletionSummary, ContinuationFidelity, Session, SessionEntry, SessionStartupPhase, WorkerRepositoryBinding } from "../types";
+import type { AutoSandboxSetup, AgentEvent, ApprovalDecision, CompletionSummary, ContinuationFidelity, Session, SessionEntry, SessionStartupPhase, WorkerRepositoryBinding } from "../types";
 import { latestUsageSnapshot, type UsageSnapshot } from "../usage";
 import { describeError, describeFailure, friendlyError, type DescribedError } from "../errors";
 import { failedTurn } from "../failedTurn";
 import { readProviderFailure } from "../providerFailure";
 import { looksLikeDiff } from "./highlight";
 import { useTranscriptWindow } from "./transcriptWindow";
+import { DEFAULT_ROW_GAP, blockExtents, initialWindow, lastTranscriptViewport, noteTranscriptLayout, planWindow, rowHeights, transcriptLayoutSeen, windowParts, type WindowRange } from "./transcriptVirtual";
 import { PatchView } from "./DiffView";
 import { CopyButton, FileLinkContext, Markdown, MentionText, parseFileRef, useCopy, type FileLinks } from "./Markdown";
 import { ReplyQuoteCard } from "./ReplyContext";
@@ -27,26 +29,32 @@ import { HtmlRenderCall } from "./HtmlRenderCall";
 import { FrameActionsContext } from "../mcp-apps/frameActions";
 import { RunInTerminalContext, type RunInTerminal } from "./RunInTerminal";
 import { PersonalAppDraftCall } from "./PersonalAppDraftCall";
+import { ThemeDraftCall } from "./ThemeDraftCall";
 import { isPersonalAppItem } from "../transcript/personalApp";
+import { isThemeDraftItem } from "../transcript/themeDraft";
+import { trials } from "../themes/trying";
 import { isHtmlRenderItem } from "../transcript/htmlRender";
 import { OutgoingCard } from "./OutgoingCard";
 import { isOutgoingItem } from "../transcript/outgoing";
 import { agentSharingApprovalId } from "../transcript/agentArtifactChange";
 import { AgentSharingCard } from "./AgentSharingCard";
+import { OrgChangeCard } from "./OrgChangeCard";
+import { orgChangeApprovalId } from "../transcript/orgChange";
 import { isShellRunItem } from "../transcript/shellRun";
 import { ShellRunCard } from "./ShellRunCard";
 import { openExternalUrl } from "../externalLinks";
 import { harnessLabel, modelLabel } from "../utils";
 import { cn } from "@/lib/utils";
+import { useStickToBottom } from "./useStickToBottom";
 import { Button } from "@/components/ui/button";
 import { RowButton } from "@/components/ui/row";
 import { Skeleton, SkeletonRegion, SkeletonDot } from "@/components/ui/skeleton";
 import { Textarea } from "@/components/ui/textarea";
 import { Tip } from "@/components/ui/tooltip";
-import { MOTION_DURATION, useMotionStagger, useMotionTransition } from "../motion";
+import { MOTION_DURATION, useEntrance, useMotionStagger, useMotionTransition } from "../motion";
 import { bridgeApi } from "../api";
 import { SelectionActions } from "./SelectionActions";
-import { computeNarration, type NarrationView } from "../startupNarration";
+import { computeTurnLiveState, turnWentQuiet, type TurnLiveView } from "../startupNarration";
 import { useAutoExpandEditActivity, useShowThinking, useToolCallsInChat } from "../transcriptSettings";
 import { drawnItems, failedCall, hasWorkSince, lastAnswer } from "../transcript/toolCallsInChat";
 import { HarnessMark } from "./harnessMarks";
@@ -60,6 +68,7 @@ import type { WorkerRuntimeRecord } from "../types";
 import { reportedResult, summarizeChecks } from "./WorkerControls";
 
 import { AutoPlanCard } from "./AutoPlanCard";
+import type { LoadSandbox } from "./AutoSandboxChoice";
 import { PromptMutationApprovalCard } from "./PromptMutationApprovalCard";
 import { QuestionCard, type ResolveQuestion } from "./QuestionCard";
 import { useProviderUsageOverviews } from "./UsageDot";
@@ -69,9 +78,13 @@ import { describeTurnEnds, keepStable as keepStableTurnEnds, type TurnEnd } from
 import { keepStable, keepStableBlocks, sameRendered, transcriptBlocks, type TranscriptBlock } from "../transcript/blocks";
 import type { InteractionResolutionResult, SessionEntryWindowSummary } from "../protocol/generated/protocol";
 import type { EarlierHistory } from "../earlierHistory";
+import { createLiveReducer } from "../transcript/incremental";
+import { createGrouper } from "../transcript/grouping";
 import { useNow } from "../useNow";
 import { useLatest } from "../useLatest";
 import { useResetOnChange } from "../useResetOnChange";
+import { READING_BACK, chatViewState } from "../chatViewState";
+import { fitHeight, imageSize } from "../imageSize";
 
 /** What the transcript needs to page in history past the snapshot window. */
 export type EarlierHistoryControl = Pick<EarlierHistory, "available" | "loading" | "failed" | "load">;
@@ -137,28 +150,35 @@ const WELL = "block select-text rounded-md border border-border bg-code px-2.5 p
 /// so a row present on the first render appears without animating and only the
 /// rows that actually arrive later rise in — switching sessions must not replay
 /// the whole history.
-function TranscriptRow({ tone = "quiet", className, id, entryId, instant = false, children }: {
+function TranscriptRow({ tone = "quiet", className, id, entryId, rowKey, instant = false, isMessage = false, children }: {
   tone?: "quiet" | "alert";
   className?: string;
   id?: string;
   entryId?: string;
+  /** The row's transcript key: what a remembered reading position points at. */
+  rowKey?: string;
   /** Mount in place without an entrance animation: the row was already part of
    *  the conversation, it just arrived from a hydration slice. */
   instant?: boolean;
+  /** Words, and not a card. A theme's CSS styles these only: what asks for
+   *  something always looks like Bridge (src/themes/css.ts). */
+  isMessage?: boolean;
   children: ReactNode;
 }) {
   // An error has further to travel than an ordinary row: the extra 6px and the
   // slightly longer settle are what make it read as an interruption without
   // resorting to a shake, which this design system would wear badly.
   const alert = tone === "alert";
+  const enter = useEntrance();
   const transition = useMotionTransition(alert ? MOTION_DURATION.reveal * 1.5 : MOTION_DURATION.reveal);
   return (
     <motion.div
       id={id}
       data-entry-id={entryId}
+      data-row-key={rowKey}
+      data-own-look={isMessage ? undefined : ""}
       className={className}
-      layout={instant ? false : "position"}
-      initial={instant ? false : { opacity: 0, y: alert ? 12 : 6 }}
+      initial={instant ? false : enter({ opacity: 0, y: alert ? 12 : 6 })}
       animate={{ opacity: 1, y: 0 }}
       exit={{ opacity: 0, y: -4 }}
       transition={transition}
@@ -173,13 +193,14 @@ function TranscriptRow({ tone = "quiet", className, id, entryId, instant = false
 /// The one thing CSS genuinely cannot do here: `height: auto` is not an
 /// animatable value, so tool output and activity groups used to snap.
 function Disclosure({ open, className, children }: { open: boolean; className?: string; children: ReactNode }) {
+  const enter = useEntrance();
   const transition = useMotionTransition();
   return (
     <AnimatePresence initial={false}>
       {open && (
         <motion.div
           className={cn("overflow-hidden", className)}
-          initial={{ height: 0, opacity: 0 }}
+          initial={enter({ height: 0, opacity: 0 })}
           animate={{ height: "auto", opacity: 1 }}
           exit={{ height: 0, opacity: 0 }}
           transition={transition}
@@ -197,6 +218,7 @@ function Disclosure({ open, className, children }: { open: boolean; className?: 
 /// spinner giving way to the tick, rather than one glyph being overwritten by
 /// another between two frames.
 function StatusGlyph({ live, failed, succeeded }: { live: boolean; failed: boolean; succeeded: boolean }) {
+  const enter = useEntrance();
   const transition = useMotionTransition(MOTION_DURATION.tick);
   const state = live ? "live" : failed ? "failed" : succeeded ? "ok" : "idle";
   return (
@@ -205,7 +227,7 @@ function StatusGlyph({ live, failed, succeeded }: { live: boolean; failed: boole
         <motion.span
           key={state}
           className="flex shrink-0 items-center"
-          initial={{ opacity: 0, scale: 0.7 }}
+          initial={enter({ opacity: 0, scale: 0.7 })}
           animate={{ opacity: 1, scale: 1 }}
           exit={{ opacity: 0, scale: 0.7 }}
           transition={transition}
@@ -219,7 +241,6 @@ function StatusGlyph({ live, failed, succeeded }: { live: boolean; failed: boole
   );
 }
 
-/* ── Tool-call presentation ─────────────────────────────────────────────── */
 
 function formatThoughtDuration(ms: number): string {
   const total = Math.max(1, Math.round(ms / 1000));
@@ -328,9 +349,10 @@ const CHECK_STATE: Record<CheckState, { word: string; tone: string }> = {
 };
 
 function CheckGlyph({ state }: { state: CheckState }) {
+  const enter = useEntrance();
   const transition = useMotionTransition(MOTION_DURATION.tick);
   return <AnimatePresence mode="wait" initial={false}>
-    <motion.span key={state} className="flex size-3 shrink-0 items-center justify-center" initial={{ opacity: 0, scale: 0.7 }} animate={{ opacity: 1, scale: 1 }} exit={{ opacity: 0, scale: 0.7 }} transition={transition} aria-hidden="true">
+    <motion.span key={state} className="flex size-3 shrink-0 items-center justify-center" initial={enter({ opacity: 0, scale: 0.7 })} animate={{ opacity: 1, scale: 1 }} exit={{ opacity: 0, scale: 0.7 }} transition={transition} aria-hidden="true">
       {state === "running" && <SkeletonDot />}
       {state === "passed" && <Check size={12} className="text-success"/>}
       {state === "failed" && <X size={12} className="text-destructive"/>}
@@ -351,7 +373,7 @@ const ActionRow = memo(function ActionRow({ item, turnActive = true }: { item: C
   // `null` is "nobody has decided yet", which is not the same as closed: a patch
   // arriving mid-stream should still open the row, while a reader who collapsed
   // one keeps it collapsed.
-  const [toggled, setToggled] = useState<boolean | null>(null);
+  const [toggled, setToggled] = useRemembered<boolean | null>(`row:${item.key}`, null);
   const open = (toggled ?? !!call.patch) && !!body;
   const check = call.check && call.command ? { ...call.check, state: checkState(call, turnActive, runtimeActive) } : undefined;
   // What the call was for, in the harness's own words when it gave any; else
@@ -408,16 +430,17 @@ const ActionRow = memo(function ActionRow({ item, turnActive = true }: { item: C
           {/* flex-1 from a zero basis, so the path gives up room before the label does. */}
           {path && (fileRef
             ? <Button
-                variant="text" size="inline"
+                variant="link" size="inline"
                 onClick={() => links!.open(fileRef.path, fileRef.line)}
-                aria-label={`Open ${fileRef.path} in the Code pane`}
-                tooltip={`Open ${fileRef.path} in the Code pane`}
-                className="hidden min-h-8 min-w-0 flex-1 justify-start sm:flex"
+                aria-label={`Open ${fileRef.path} in Files`}
+                tooltip={`Open ${fileRef.path} in Files`}
+                className="hidden min-w-0 flex-1 justify-start self-stretch sm:flex"
               ><span className="min-w-0 truncate">{directory}</span></Button>
             : <Tip label={path}><span data-tool-path className="hidden min-w-0 flex-1 truncate text-muted-foreground sm:block">{directory}</span></Tip>)}
-          <Button variant="quiet" size="sm" className="ml-auto shrink-0"
+          <Button variant="ghost" className="ml-auto shrink-0"
             disabled={!body}
             aria-label={open ? "Collapse tool output" : "Expand tool output"}
+            aria-expanded={body ? open : undefined}
             onClick={() => body && setToggled(!open)}
           >
             {call.verb === "edit" && call.additions !== undefined && (
@@ -465,7 +488,13 @@ const SELF_OPENING_STEPS = 3;
 /// A settled run that failed opens on its failures: the reader clicking
 /// "needs the agent" wants the broken step, not the ninety-nine that were
 /// fine. "Show all" reveals the whole timeline from there.
-const ActivityGroup = memo(function ActivityGroup({ items, turnActive, autoExpandEditActivity }: { items: ConversationItem[]; turnActive: boolean; autoExpandEditActivity: boolean }) {
+function currentCallTitle(call: ReturnType<typeof toolCallDisplay>): string {
+  return call.passive ? `Watching${call.target ? ` ${call.target}` : ""}` : call.intent ?? `${call.doing}${call.target ? ` ${call.target}` : ""}`;
+}
+
+const NOW_CARD_DELAY_MS = 350;
+
+const ActivityGroup = memo(function ActivityGroup({ items, turnActive, openRun = false, autoExpandEditActivity }: { items: ConversationItem[]; turnActive: boolean; openRun?: boolean; autoExpandEditActivity: boolean }) {
   const runtimeActive = useContext(RuntimeActive);
   const tools = useMemo(() => items.filter(isToolItem), [items]);
   // Live is a claim about the *work*, not about the transcript. A thought left
@@ -473,6 +502,9 @@ const ActivityGroup = memo(function ActivityGroup({ items, turnActive, autoExpan
   // spinning forever, and neither must a tool call whose completion never
   // arrived: the turn is the outer bound of both.
   const live = tools.some(item => isToolLive(toolCallDisplay(item), turnActive, runtimeActive));
+  // Keep an open trailing run in Working mode across mid-turn thinking gaps so
+  // it does not flip to "Worked for 1s" and back between tool bursts.
+  const active = live || openRun;
   const watching = live && tools.filter(item => isToolLive(toolCallDisplay(item), turnActive, runtimeActive)).every(item => toolCallDisplay(item).passive);
   // A failed call is the agent's work, not the reader's. The marker names who
   // has to act instead of raising a human-attention alarm over a failure the
@@ -492,15 +524,17 @@ const ActivityGroup = memo(function ActivityGroup({ items, turnActive, autoExpan
     return [...latest.values()].slice(-4);
   }, [tools]);
   const glance = tools.length <= SELF_OPENING_STEPS && tools.some(item => !!toolCallDisplay(item).patch);
-  // `null` is "nobody has decided yet", which is not the same as closed.
-  const [toggled, setToggled] = useState<boolean | null>(null);
+  // `null` is "nobody has decided yet", which is not the same as closed. Kept
+  // per chat, so a return finds the groups the reader opened still open.
+  const groupKey = items[0]?.key ?? "";
+  const [toggled, setToggled] = useRemembered<boolean | null>(`group:${groupKey}`, null);
   // What the reader asked to see when they opened a failed run: the failures
   // alone, until "Show all" says otherwise.
-  const [failuresOnly, setFailuresOnly] = useState(false);
+  const [failuresOnly, setFailuresOnly] = useRemembered(`failures:${groupKey}`, false);
   const expanded = toggled ?? (autoExpandEditActivity && glance);
   const failedItems = useMemo(() => items.filter(item => isToolItem(item) && failedCall(item)), [items]);
   // A live run is never failure-only: the reader opened it to watch the work.
-  const focusFailures = failuresOnly && expanded && !live && needsAgent;
+  const focusFailures = failuresOnly && expanded && !active && needsAgent;
   const onToggle = () => {
     if (expanded) {
       setToggled(false);
@@ -508,8 +542,9 @@ const ActivityGroup = memo(function ActivityGroup({ items, turnActive, autoExpan
       return;
     }
     setToggled(true);
-    setFailuresOnly(!live && needsAgent);
+    setFailuresOnly(!active && needsAgent);
   };
+  const enter = useEntrance();
   // Rows revealed together arrive one after another at the same 40ms cadence the
   // CSS entrance used, so an expanding group unfolds instead of appearing whole.
   const stagger = useMotionStagger();
@@ -523,6 +558,18 @@ const ActivityGroup = memo(function ActivityGroup({ items, turnActive, autoExpan
   const currentItem = [...tools].reverse().find(item => isToolLive(toolCallDisplay(item), turnActive, runtimeActive));
   const current = currentItem ? toolCallDisplay(currentItem) : undefined;
   const progress = current?.progress ?? [...tools].reverse().map(toolCallDisplay).find(call => call.progress)?.progress;
+  // Delay NowCard expansion for silent sub-second tool calls (like 250ms file
+  // reads) so they do not flash an 80px card in and out; calls that already
+  // have output, progress, or a plan show immediately.
+  const currentKey = currentItem?.key;
+  const immediateNowCard = !!current && (Boolean(current.output?.trim()) || Boolean(current.progress) || latestPlan(items).length > 0);
+  const [delayedNowKey, setDelayedNowKey] = useState<string | null>(null);
+  useEffect(() => {
+    if (!currentKey || immediateNowCard) return;
+    const id = window.setTimeout(() => setDelayedNowKey(currentKey), NOW_CARD_DELAY_MS);
+    return () => window.clearTimeout(id);
+  }, [currentKey, immediateNowCard]);
+  const showNowCard = !!currentItem && !!current && !current.check && !expanded && (immediateNowCard || delayedNowKey === currentKey);
   // Wall-clock the run occupied, not the sum of call durations: overlapping
   // tool calls would otherwise be counted twice. Each item contributes the
   // window [start, start+duration]; the trailer reports the union's span, which
@@ -536,9 +583,13 @@ const ActivityGroup = memo(function ActivityGroup({ items, turnActive, autoExpan
     .filter(span => Number.isFinite(span.start));
   const workedMs = spans.length ? Math.max(...spans.map(s => s.end)) - Math.min(...spans.map(s => s.start)) : 0;
   const summary = summarizeRun(items, live);
+  // While NowCard waits out the 350ms burst delay for a silent tool call,
+  // show the active call's title beside the summary on the single header line
+  // (zero extra height, immediate visibility of what is running).
+  const inlineCallTitle = current && !current.check && !expanded && !showNowCard ? currentCallTitle(current) : undefined;
   // One faint line, Codex-style: how long the run took, then what it did. With
   // no timestamps the summary is the headline rather than a wrong duration.
-  const headline = live ? watching ? "Watching" : "Working" : workedMs > 0 ? `Worked for ${formatThoughtDuration(workedMs)}` : summary;
+  const headline = active ? watching ? "Watching" : "Working" : workedMs > 0 ? `Worked for ${formatThoughtDuration(workedMs)}` : summary;
   return (
     <div data-activity-group className="min-w-0">
       <Tip label={summary}><RowButton
@@ -548,11 +599,12 @@ const ActivityGroup = memo(function ActivityGroup({ items, turnActive, autoExpan
         aria-expanded={expanded}
         onClick={onToggle}
       >
-        {live && (watching ? <Circle size={7} className="shrink-0"/> : <PulseDot size={7}/>)}
-        {!live && needsAgent && <AlertTriangle size={12} className="shrink-0 text-destructive" aria-hidden="true"/>}
+        {active && (watching ? <Circle size={7} className="shrink-0"/> : <PulseDot size={7}/>)}
+        {!active && needsAgent && <AlertTriangle size={12} className="shrink-0 text-destructive" aria-hidden="true"/>}
         <span className="shrink-0">{headline}</span>
-        {!live && needsAgent && <span className="shrink-0 text-destructive">· needs the agent</span>}
-        {headline !== summary && <span className="min-w-0 truncate text-meta text-faint">{summary}</span>}
+        {!active && needsAgent && <span className="shrink-0 text-destructive">· needs the agent</span>}
+        {headline !== summary && <span className="shrink-0 text-meta text-faint">{summary}</span>}
+        {inlineCallTitle && inlineCallTitle !== summary && <span className="min-w-0 truncate text-meta text-faint">· {inlineCallTitle}</span>}
         <span className="sr-only">{stepCount} step{stepCount === 1 ? "" : "s"}</span>
         <ChevronDown size={13} className={cn("shrink-0 text-faint transition-transform", expanded && "rotate-180")} aria-hidden="true"/>
       </RowButton></Tip>
@@ -561,12 +613,12 @@ const ActivityGroup = memo(function ActivityGroup({ items, turnActive, autoExpan
       {checks.length > 0 && !expanded && <div data-check-list className="grid min-w-0 gap-px">
         {checks.map(item => <ActionRow key={item.key} item={item} turnActive={turnActive}/>)}
       </div>}
-      {currentItem && current && !current.check && !expanded && <NowCard item={currentItem} items={items}/>}
+      {showNowCard && <NowCard item={currentItem} items={items}/>}
       {!expanded && progress && <p role="status" className="truncate px-1.5 pb-1 text-meta text-muted-foreground">{progress}</p>}
       <Disclosure open={expanded}>
         <motion.div
           className="grid min-w-0 gap-px pb-1"
-          initial="hidden"
+          initial={enter("hidden")}
           animate="shown"
           variants={{ hidden: {}, shown: {} }}
           transition={stagger}
@@ -591,7 +643,7 @@ const ActivityGroup = memo(function ActivityGroup({ items, turnActive, autoExpan
   // The reducer rebuilds every item on every fold, so reference equality would
   // never hold and a live turn would re-render all hundred rows on every 50ms
   // flush. The signature says which rows a frame actually touched.
-}, (previous, next) => previous.turnActive === next.turnActive && previous.autoExpandEditActivity === next.autoExpandEditActivity && sameItems(previous.items, next.items));
+}, (previous, next) => previous.turnActive === next.turnActive && previous.openRun === next.openRun && previous.autoExpandEditActivity === next.autoExpandEditActivity && sameItems(previous.items, next.items));
 
 type NowStep = { step: string; state: "done" | "active" | "pending" };
 
@@ -651,7 +703,7 @@ const SHOWN_PLAN_STEPS = 6;
 /// it has been running, the newest output, and the plan around it.
 function NowCard({ item, items }: { item: ConversationItem; items: ConversationItem[] }) {
   const call = toolCallDisplay(item);
-  const title = call.passive ? `Watching${call.target ? ` ${call.target}` : ""}` : call.intent ?? `${call.doing}${call.target ? ` ${call.target}` : ""}`;
+  const title = currentCallTitle(call);
   const command = call.command && !title.includes(call.command) ? call.command : undefined;
   const tail = useMemo(() => outputTail(call.output), [call.output]);
   const plan = useMemo(() => latestPlan(items), [items]);
@@ -701,28 +753,30 @@ const ROW_VARIANTS = {
    session id and drives its own elapsed clock, so it needs nothing from
    `App.tsx` beyond the props this component already takes. */
 
-/// Ties the pure narration computation in `startupNarration.ts` to the live
+/// Ties the pure turn-live state machine in `startupNarration.ts` to the live
 /// `session-startup` subscription and a tick clock. Resets whenever the
 /// session id changes, so switching chats never carries over a stale phase.
-function useStartupNarration({ sessionId, switchingToLabel, compactingSince, hasPendingWork, streaming, hiddenWork, now }: {
+function useTurnLiveState({ sessionId, switchingToLabel, compactingSince, hasPendingWork, stopping, waitingForUser, streamingThought, runningTool, streamingReply, hiddenWork, now }: {
   sessionId?: string;
   switchingToLabel: string | null;
   compactingSince: number | null;
   hasPendingWork: boolean;
-  streaming: boolean;
+  stopping: boolean;
+  waitingForUser: boolean;
+  streamingThought: boolean;
+  runningTool: boolean;
+  streamingReply: boolean;
   hiddenWork: boolean;
   /** The transcript's live clock, ticking while there is work to time. */
   now: number;
-}): NarrationView {
+}): TurnLiveView {
   const reducedMotion = useReducedMotion() ?? false;
   const [phase, setPhase] = useState<SessionStartupPhase | null>(null);
   const [startedAt, setStartedAt] = useState<number | null>(null);
-  const [streamStartedAt, setStreamStartedAt] = useState<number | null>(null);
 
   useResetOnChange([sessionId], () => {
     setPhase(null);
     setStartedAt(null);
-    setStreamStartedAt(null);
   });
 
   useEffect(() => {
@@ -744,7 +798,6 @@ function useStartupNarration({ sessionId, switchingToLabel, compactingSince, has
   useResetOnChange([timing], () => {
     if (timing) return;
     setStartedAt(null);
-    setStreamStartedAt(null);
     setPhase(null);
   });
   // Stamping when work began reads the wall clock, which render must not.
@@ -753,23 +806,34 @@ function useStartupNarration({ sessionId, switchingToLabel, compactingSince, has
     if (timing) setStartedAt(value => value ?? Date.now());
   }, [timing]);
 
-  useEffect(() => {
-    // oxlint-disable-next-line react/set-state-in-effect -- records the moment the first token arrived; the clock is read after commit
-    if (streaming) setStreamStartedAt(value => value ?? Date.now());
-  }, [streaming]);
-
-  return computeNarration({
+  return computeTurnLiveState({
     hasPendingWork,
-    streaming,
-    hiddenWork,
+    stopping,
     switchingToLabel,
     compactingSince,
+    waitingForUser,
+    streamingThought,
+    runningTool,
+    streamingReply,
+    hiddenWork,
     latestPhase: phase,
     startedAt,
-    streamStartedAt,
     now,
     reducedMotion,
   });
+}
+
+/// When the open turn last fell silent, or null while it is not silent. A chat
+/// opened mid-silence counts from the opening.
+function useSilentSince(silent: boolean, sessionId?: string): number | null {
+  const [since, setSince] = useState<number | null>(null);
+  useResetOnChange([silent, sessionId], () => setSince(null));
+  // Stamping the moment reads the wall clock, which render must not.
+  useEffect(() => {
+    // oxlint-disable-next-line react/set-state-in-effect -- records the moment the turn fell silent; the clock is read after commit
+    if (silent) setSince(Date.now());
+  }, [silent, sessionId]);
+  return since;
 }
 
 /// The last answer as of when the chat was last at rest, held through a run.
@@ -791,51 +855,102 @@ const TranscriptHarness = createContext<string | null | undefined>(undefined);
 /// same preference from the same subscription.
 const ShowThinking = createContext(true);
 const RuntimeActive = createContext(true);
+/** The chat whose rows are drawn, for choices remembered per chat. */
+const ViewStateChat = createContext<string | undefined>(undefined);
+
+/** A row's own open or closed choice, remembered for its chat so a switch
+ * away and back restores it. Outside a chat it is plain component state. */
+function useRemembered<T>(key: string, initial: T): [T, (value: T) => void] {
+  const chat = useContext(ViewStateChat);
+  const [value, setValue] = useState<T>(() => {
+    const kept = chat ? chatViewState.get<T>(chat, key) : undefined;
+    return kept === undefined ? initial : kept;
+  });
+  const set = useCallback((next: T) => {
+    setValue(next);
+    if (chat) chatViewState.set(chat, key, next);
+  }, [chat, key]);
+  return [value, set];
+}
 
 /// The one "the agent is thinking" row: the harness mark and a pulsing word.
 /// The cold-start wait, a reply whose first token has not landed, and a
 /// streaming thought all draw this, so one statement has one look. No model
 /// name: the mark already says who.
-function ThinkingRow({ harness, label = "Thinking", elapsedMs, collapsed, children }: {
+function ThinkingRow({ harness, label = "Thinking", elapsedMs, collapsed, inline, preview, previewClassName, children }: {
   harness?: string | null;
   label?: string;
   elapsedMs?: number;
   /** Mark only: the handoff to streaming keeps it mounted so it does not restart. */
   collapsed?: boolean;
+  /** Render inline inside `<summary>` so a collapsible thought shares one row. */
+  inline?: boolean;
+  /** Latest single-line preview shown beside the label. */
+  preview?: string;
+  previewClassName?: string;
   children?: ReactNode;
 }) {
   const reducedMotion = useReducedMotion() ?? false;
   const context = useContext(TranscriptHarness);
   const mark = harness ?? context;
+  const labelNode = !collapsed && (
+    <span className="flex min-w-0 flex-1 items-baseline gap-2">
+      <span data-pulse={reducedMotion ? undefined : ""} className={cn(preview ? "shrink-0" : "truncate", !reducedMotion && "thinking-word")}>{label}</span>
+      {elapsedMs !== undefined && <span className="shrink-0 text-meta tabular-nums text-faint">{formatThoughtDuration(elapsedMs)}</span>}
+      {preview && <span className={cn("min-w-0 flex-1 truncate text-meta font-normal text-faint", previewClassName)}>{preview}</span>}
+    </span>
+  );
+  if (inline) {
+    return (
+      <span data-thinking-row className="flex min-w-0 flex-1 items-center gap-2.5 text-ui text-muted-foreground">
+        <HarnessMark harness={mark} live={!reducedMotion}/>
+        {labelNode}
+      </span>
+    );
+  }
   return (
     <div data-thinking-row className="min-w-0">
       <div className="flex min-h-8 min-w-0 items-center gap-2.5 text-ui text-muted-foreground">
         <HarnessMark harness={mark} live={!reducedMotion}/>
-        {!collapsed && <span className="flex min-w-0 items-baseline gap-2.5">
-          <span data-pulse={reducedMotion ? undefined : ""} className={cn("truncate", !reducedMotion && "thinking-word")}>{label}</span>
-          {elapsedMs !== undefined && <span className="shrink-0 text-meta tabular-nums text-faint">{formatThoughtDuration(elapsedMs)}</span>}
-        </span>}
+        {labelNode}
       </div>
       {children}
     </div>
   );
 }
 
-/// The status leads, with elapsed time kept as secondary metadata.
-function StartupStatusRow({ view, harness }: { view: NarrationView; harness?: string | null }) {
+/// The single persistent tail indicator for an active turn. Mounted once for
+/// the turn's duration and updated in place across phases so the live mark
+/// never duplicates, disappears in gaps, or triggers mount/unmount jitter.
+function TurnStatusRow({ view, harness }: { view: TurnLiveView; harness?: string | null }) {
   if (!view.mounted) return null;
-  return <ThinkingRow harness={harness} label={view.label} collapsed={view.collapsed} elapsedMs={view.showElapsed ? view.elapsedSeconds * 1000 : undefined}/>;
+  const stopping = view.phase === "stopping";
+  return (
+    <div
+      data-turn-status={view.phase}
+      role={stopping ? "status" : undefined}
+      aria-label={stopping ? "Stopping" : undefined}
+      className="flex min-h-8 justify-start"
+    >
+      <ThinkingRow
+        harness={harness}
+        label={view.label}
+        collapsed={view.quiet}
+        elapsedMs={view.showElapsed ? view.elapsedSeconds * 1000 : undefined}
+      />
+    </div>
+  );
 }
 
 function StallNotice({ onStop }: { onStop?: () => void }) {
   const [keepWaiting, setKeepWaiting] = useState(false);
   if (keepWaiting) return null;
   return (
-    <div role="status" className={NOTICE}>
+    <div data-own-look="" role="status" className={NOTICE}>
       <p>This turn has gone quiet. Stop it, or keep waiting.</p>
       <div className="mt-2 flex flex-wrap gap-2">
-        <Button variant="outline" size="sm" onClick={() => onStop?.()}>Stop</Button>
-        <Button variant="outline" size="sm" onClick={() => setKeepWaiting(true)}>Keep waiting</Button>
+        <Button variant="outline" onClick={() => onStop?.()}>Stop</Button>
+        <Button variant="outline" onClick={() => setKeepWaiting(true)}>Keep waiting</Button>
       </div>
     </div>
   );
@@ -857,10 +972,11 @@ const NO_PENDING_MESSAGES: readonly PendingMessage[] = [];
 const NO_PENDING_ADOPTIONS: WorkerRepositoryBinding[] = [];
 const NO_ANSWER: ResolveQuestion = async () => undefined;
 
-/* ── Conversation ───────────────────────────────────────────────────────── */
 
-export const AgentConversation = memo(function AgentConversation({ session, events = NO_EVENTS, forestEntries, activeProcessEntries, activeLeafId, repositoryDivergence, completion, continuationFidelity, now, onResolve, onAnswerQuestion = NO_ANSWER, onApproveAutoPlan, onRequestAutoPlanChanges, onRetryAutoPlan, onCancelAutoRun, onOpenSession, onWaiveCompletion, onRefreshBase, onRetryWorker, onOpenAgent, workerSessions, workerRuntimes, onStopWorker, onOpenAgents, onRetryCompaction, pendingAdoptions = NO_PENDING_ADOPTIONS, onResolveAdoption, preview, readOnly = false, working, pendingMessages = NO_PENDING_MESSAGES, queuedFollowUps = 0, highlightEntryId, onRemember, workspaceFiles, onOpenFile, onRunInTerminal, projectName, modelSwitch, onInterrupt, stopping, onAskAside, onCite, onFollowUp, onContinue, onReply, onRevealEntry, onBackgroundWork, entryWindow, olderPending = false, earlier, onForkSession, onRewindEntry, onRetryTurn, onEditTurn, onReviewChanges, cutOffReview, onFirstReview, leafEntryIds, density = "comfortable", besideOverview = false, leading, trailing, empty }: { session?: Session; projectName?: string; events?: AgentEvent[]; forestEntries?: SessionEntry[]; activeProcessEntries?: SessionEntry[]; activeLeafId?: string | null; repositoryDivergence?: string; completion?: CompletionSummary | null; continuationFidelity?: ContinuationFidelity; now?: number; onResolve: ResolvePermission; onAnswerQuestion?: ResolveQuestion; onApproveAutoPlan?: (planId: string) => Promise<void> | void; onRequestAutoPlanChanges?: (planId: string, revision: number) => void; onRetryAutoPlan?: (prompt: string) => Promise<void> | void; onCancelAutoRun?: () => Promise<void> | void; onOpenSession?: (sessionId: string) => void; onWaiveCompletion?: (attemptId: string, checkIds: string[], reason: string) => Promise<void>; onRefreshBase?: () => Promise<void>; onRetryWorker?: (childSessionId: string) => Promise<void>; /** Show a delegated agent in the dock's Agents pane. */ onOpenAgent?: (childSessionId: string) => void; /** Where a fan-out card reads each worker's live state; without them it reads the transcript alone. */ workerSessions?: readonly Session[]; workerRuntimes?: readonly WorkerRuntimeRecord[]; /** Stop one worker, the way every other surface stops one. */ onStopWorker?: (childSessionId: string) => Promise<void>; /** Open the dock's Agents pane on the lineage. */ onOpenAgents?: () => void; onRetryCompaction?: () => Promise<void>; pendingAdoptions?: WorkerRepositoryBinding[]; onResolveAdoption?: (childSessionId: string, decision: "adopt" | "discard") => Promise<void>; preview?: boolean; readOnly?: boolean; working?: boolean; pendingMessages?: readonly PendingMessage[]; /** Follow-ups the session still holds in its queue, oldest delivered first. */ queuedFollowUps?: number; highlightEntryId?: string | null; onRemember?: (text: string) => void; onForkSession?: (sessionId: string, entryId: string) => void; onRewindEntry?: (sessionId: string, entryId: string) => void; /** Send a failed turn's message again, as it was. */ onRetryTurn?: RetryTurn; /** Put a failed turn's message back in the composer. */ onEditTurn?: (prompt: ConversationItem) => void; /** Open the Changes pane from a turn's changes card; without it the card has no Review button. */ onReviewChanges?: () => void; /** The count the Changes action shows, offered beside a cut-off chat's warning. */ cutOffReview?: CutOffReview; /** Mark the Review action of the first turn that changed files, for the first-run guide; pressing it calls this as well. */ onFirstReview?: () => void; leafEntryIds?: string[]; workspaceFiles?: readonly string[]; onOpenFile?: (path: string, line?: number) => void; /** Run a shell block in the chat's own terminal; without it, shell blocks offer Copy alone. */ onRunInTerminal?: RunInTerminal; modelSwitch?: { harness: string; label: string } | null; onInterrupt?: () => void; stopping?: boolean; /** Open a side chat about text selected here. */ onAskAside?: (quoted: string) => void; /** Cite text selected here: the composer answers that passage next. Never sends. */ onCite?: (target: ReplyTarget) => void; /** A follow-up a visual proposes: fills the composer, never sends. */ onFollowUp?: (text: string) => void; /** Continue a chat Bridge closed mid-turn: puts a note in the composer, never sends. */ onContinue?: () => void; /** Reply on a settled agent message: the composer answers it next. Never sends. */ onReply?: (item: ConversationItem) => void; /** Scroll to an entry and highlight it: a sent reply's card jumps back to what it answered. */ onRevealEntry?: (entryId: string) => void; /** Where the chat reports work its agent left running; the composer shelf and the Work pane read it. The main chat passes the global store, a Mission Control tile its own. */ onBackgroundWork?: (work: BackgroundWork) => void; entryWindow?: SessionEntryWindowSummary; /** The chat opened on its newest page and the rest of its history is still being fetched. */ olderPending?: boolean; /** History past the snapshot window, paged in as the reader nears the top. Without it a windowed chat says how much it is not showing. */ earlier?: EarlierHistoryControl; density?: "comfortable" | "compact"; /** The scroll area runs under the floating overview card to the window edge: keep the rows clear of the card. */ besideOverview?: boolean; /** Drawn before the first row, inside the scroll: scrolls away with the head of the chat. */ leading?: ReactNode; /** Drawn after the last row, inside the scroll: a surface's own closing card. */ trailing?: ReactNode; /** Drawn instead of the new-chat greeting when there is nothing to show yet. */ empty?: ReactNode }) {
+export const AgentConversation = memo(function AgentConversation({ session, events = NO_EVENTS, forestEntries, activeProcessEntries, activeLeafId, repositoryDivergence, completion, continuationFidelity, now, onResolve, onAnswerQuestion = NO_ANSWER, onApproveAutoPlan, onLoadAutoSandbox, onRequestAutoPlanChanges, onRetryAutoPlan, onCancelAutoRun, onOpenSession, onWaiveCompletion, onRefreshBase, onRetryWorker, onOpenAgent, workerSessions, workerRuntimes, onStopWorker, onOpenAgents, onRetryCompaction, pendingAdoptions = NO_PENDING_ADOPTIONS, onResolveAdoption, preview, readOnly = false, working, pendingMessages = NO_PENDING_MESSAGES, queuedFollowUps = 0, highlightEntryId, onRemember, workspaceFiles, onOpenFile, onRunInTerminal, projectName, modelSwitch, onInterrupt, stopping, onAskAside, onCite, onFollowUp, onContinueNow, onContinue, onReply, onRevealEntry, onBackgroundWork, entryWindow, olderPending = false, earlier, historyError, onForkSession, onRewindEntry, onRetryTurn, onEditTurn, onReviewChanges, cutOffReview, onFirstReview, leafEntryIds, density = "comfortable", besideOverview = false, leading, trailing, empty }: { session?: Session; projectName?: string; events?: AgentEvent[]; forestEntries?: SessionEntry[]; activeProcessEntries?: SessionEntry[]; activeLeafId?: string | null; repositoryDivergence?: string; completion?: CompletionSummary | null; continuationFidelity?: ContinuationFidelity; now?: number; onResolve: ResolvePermission; onAnswerQuestion?: ResolveQuestion; onApproveAutoPlan?: (planId: string, sandbox?: AutoSandboxSetup) => Promise<void> | void; onLoadAutoSandbox?: LoadSandbox; onRequestAutoPlanChanges?: (planId: string, revision: number) => void; onRetryAutoPlan?: (prompt: string) => Promise<void> | void; onCancelAutoRun?: () => Promise<void> | void; onOpenSession?: (sessionId: string) => void; onWaiveCompletion?: (attemptId: string, checkIds: string[], reason: string) => Promise<void>; onRefreshBase?: () => Promise<void>; onRetryWorker?: (childSessionId: string) => Promise<void>; /** Show a delegated agent in the dock's Agents pane. */ onOpenAgent?: (childSessionId: string) => void; /** Where a fan-out card reads each worker's live state; without them it reads the transcript alone. */ workerSessions?: readonly Session[]; workerRuntimes?: readonly WorkerRuntimeRecord[]; /** Stop one worker, the way every other surface stops one. */ onStopWorker?: (childSessionId: string) => Promise<void>; /** Open the dock's Agents pane on the lineage. */ onOpenAgents?: () => void; onRetryCompaction?: () => Promise<void>; pendingAdoptions?: WorkerRepositoryBinding[]; onResolveAdoption?: (childSessionId: string, decision: "adopt" | "discard") => Promise<void>; preview?: boolean; readOnly?: boolean; working?: boolean; pendingMessages?: readonly PendingMessage[]; /** Follow-ups the session still holds in its queue, oldest delivered first. */ queuedFollowUps?: number; highlightEntryId?: string | null; onRemember?: (text: string) => void; onForkSession?: (sessionId: string, entryId: string) => void; onRewindEntry?: (sessionId: string, entryId: string) => void; /** Send a failed turn's message again, as it was. */ onRetryTurn?: RetryTurn; /** Put a failed turn's message back in the composer. */ onEditTurn?: (prompt: ConversationItem) => void; /** Open the Changes pane from a turn's changes card; without it the card has no Review button. */ onReviewChanges?: () => void; /** The count the Changes action shows, offered beside a cut-off chat's warning. */ cutOffReview?: CutOffReview; /** Mark the Review action of the first turn that changed files, for the first-run guide; pressing it calls this as well. */ onFirstReview?: () => void; leafEntryIds?: string[]; workspaceFiles?: readonly string[]; onOpenFile?: (path: string, line?: number) => void; /** Run a shell block in the chat's own terminal; without it, shell blocks offer Copy alone. */ onRunInTerminal?: RunInTerminal; modelSwitch?: { harness: string; label: string } | null; onInterrupt?: () => void; stopping?: boolean; /** Open a side chat about text selected here. */ onAskAside?: (quoted: string) => void; /** Cite text selected here: the composer answers that passage next. Never sends. */ onCite?: (target: ReplyTarget) => void; /** A follow-up a visual proposes: fills the composer, never sends. */ onFollowUp?: (text: string) => void; /** Continue a chat Bridge closed mid-turn, at once. */ onContinueNow?: () => Promise<void> | void; /** The same, as a draft: puts a note in the composer, never sends. */ onContinue?: () => void; /** Reply on a settled agent message: the composer answers it next. Never sends. */ onReply?: (item: ConversationItem) => void; /** Scroll to an entry and highlight it: a sent reply's card jumps back to what it answered. */ onRevealEntry?: (entryId: string) => void; /** Where the chat reports work its agent left running; the composer shelf and the Work pane read it. The main chat passes the global store, a Mission Control tile its own. */ onBackgroundWork?: (work: BackgroundWork) => void; entryWindow?: SessionEntryWindowSummary; /** The chat opened on its newest page and the rest of its history is still being fetched. */ olderPending?: boolean; /** History past the snapshot window, paged in as the reader nears the top. Without it a windowed chat says how much it is not showing. */ earlier?: EarlierHistoryControl; /** The chat's history could not be read and nothing is on screen: shown instead of the loading skeleton, with a way to try again. */ historyError?: { message: string; retry: () => void }; density?: "comfortable" | "compact"; /** The scroll area runs under the floating overview card to the window edge: keep the rows clear of the card. */ besideOverview?: boolean; /** Drawn before the first row, inside the scroll: scrolls away with the head of the chat. */ leading?: ReactNode; /** Drawn after the last row, inside the scroll: a surface's own closing card. */ trailing?: ReactNode; /** Drawn instead of the new-chat greeting when there is nothing to show yet. */ empty?: ReactNode }) {
   const paintFrames = useRef<{ first?: number; second?: number; ids: string[] }>({ ids: [] });
+  const chatId = session?.id;
+  useEffect(() => () => { if (chatId) trials.leave(chatId); }, [chatId]);
   useIsomorphicLayoutEffect(() => {
     const pending = paintFrames.current;
     pending.ids.push(...recordStreamCommit(events));
@@ -887,9 +1003,14 @@ export const AgentConversation = memo(function AgentConversation({ session, even
     () => forestEntries?.length ? projectSessionConversation(forestEntries, activeLeafId ?? null) : [],
     [forestEntries, activeLeafId],
   );
+  // The live window folded a batch at a time: a delta streaming into a long
+  // turn folds just what it added, not the whole turn again.
+  // One per mounted transcript, kept for its life; a chat switch hands it a
+  // different window, which it folds from the start.
+  const [reducer] = useState(createLiveReducer);
   const visibleItems = useMemo(() => {
-    return composeTranscript(durableItems, reduceConversation(events));
-  }, [durableItems, events]);
+    return composeTranscript(durableItems, reducer.reduce(events));
+  }, [durableItems, events, reducer]);
   // The reader's thinking preference, read ahead of every derived list so one
   // subscription feeds every thought row through `ShowThinking`.
   const [showThinking] = useShowThinking();
@@ -905,7 +1026,9 @@ export const AgentConversation = memo(function AgentConversation({ session, even
     () => drawnItems(visibleItems, toolCallsInChat, { liveTurn: turnActive ? latestTurn : null, settledAnswer, keepEntryId: highlightEntryId }),
     [visibleItems, toolCallsInChat, turnActive, latestTurn, settledAnswer, highlightEntryId],
   );
-  const renderedItems = useMemo(() => groupItems(drawn), [drawn]);
+  // Settled turns keep their grouped rows; only the open turn is walked again.
+  const [grouper] = useState(createGrouper);
+  const renderedItems = useMemo(() => grouper.group(drawn), [drawn, grouper]);
   // One card per delegation, drawn at its first worker row; the rows it holds
   // skip their own slot. Read through context so a later worker's row moving
   // re-draws the card even when the row it is anchored at did not change.
@@ -950,13 +1073,11 @@ export const AgentConversation = memo(function AgentConversation({ session, even
     onOpenAgents,
     onStopWorkers: readOnly || !onStopWorker ? undefined : ids => Promise.all(ids.map(id => onStopWorker(id))).then(() => undefined),
   }), [fanOuts, workerSessions, workerRuntimes, readOnly, onOpenAgents, onStopWorker, latestResult]);
-  // A thought the reader has hidden leaves no row at all once it settles:
-  // drawing the empty wrapper would leave its 20px gap behind in the turn.
-  // Streaming thoughts stay, because their pulsing row is the "still going"
-  // statement the preference keeps.
+  // When the reader hides thinking, reasoning rows leave no wrapper or gap at
+  // all: the persistent TurnStatusRow owns the live "Thinking" indicator.
   const shownItems = useStableRows(showThinking
     ? renderedItems
-    : renderedItems.filter(entry => entry.kind !== "item" || entry.item.type !== "reasoning" || isStreamingText(entry.item.status)));
+    : renderedItems.filter(entry => entry.kind !== "item" || entry.item.type !== "reasoning"));
   // Selecting a chat swaps `session` a commit before its forest snapshot
   // follows, so this is also the guard `ScrollFollow` places against: it keys
   // its remembered offset by the same id, and the row window resets with it.
@@ -971,7 +1092,12 @@ export const AgentConversation = memo(function AgentConversation({ session, even
   // render would turn a reader scrolling up mid-stream into a full mount of
   // the whole history, which is the stall this window exists to avoid.
   const rememberedAway = useMemo(() => readPositions.get(transcriptKey)?.pinned === false, [transcriptKey]);
-  const fullTranscript = !!highlightEntryId || rememberedAway;
+  // With real layout only the blocks near the reader mount (`TranscriptBlocks`),
+  // so the whole held history can be the scroll height from the first commit:
+  // nothing hydrates in idle slices, and nothing far away is ever drawn.
+  const [virtualized, setVirtualized] = useState(transcriptLayoutSeen);
+  const markVirtualized = useCallback(() => setVirtualized(true), []);
+  const fullTranscript = !!highlightEntryId || rememberedAway || virtualized;
   const { start: windowStart, instantBefore } = useTranscriptWindow(
     shownItems.length,
     transcriptKey,
@@ -1016,15 +1142,17 @@ export const AgentConversation = memo(function AgentConversation({ session, even
   }), [session?.harness, session?.kind, events, readOnly, preview]);
   const runtimeActive = !readOnly && !["stopped", "failed", "completed", "cancelled"].includes(session?.status ?? "");
   // Background processes and abandoned calls from earlier turns must not
-  // suppress the model's own status while a new request is starting.
-  const streaming = turnActive && visibleItems.some(item => item.turn === latestTurn
-    && (item.status === "streaming" || item.status === "inProgress"));
-  // The same question asked of the rows on screen, for the status row under
-  // them. Hidden work streams where nobody sees it, and an open question on
-  // screen is already the reason the turn is waiting.
+  // drive the current turn's live status.
+  const latestTurnItems = useMemo(
+    () => turnActive ? visibleItems.filter(item => item.turn === latestTurn) : [],
+    [turnActive, visibleItems, latestTurn],
+  );
+  const waitingForUser = latestTurnItems.some(item => (item.type === "approval" || item.type === "permission" || item.type === "question") && item.status === "pending");
+  const streamingThought = latestTurnItems.some(item => item.type === "reasoning" && isStreamingText(item.status));
+  const runningTool = latestTurnItems.some(item => isToolItem(item) && isToolLive(toolCallDisplay(item), turnActive, runtimeActive));
+  const streamingReply = latestTurnItems.some(item => item.type === "message" && item.role === "assistant" && isStreamingText(item.status) && item.text.trim().length > 0);
+  const streaming = streamingThought || runningTool || streamingReply;
   const hidesWork = toolCallsInChat !== "showAll";
-  const streamingOnScreen = !hidesWork ? streaming : turnActive && drawn.some(item => item.turn === latestTurn
-    && (isStreamingText(item.status) || item.status === "pending" || item.status === "planning"));
   // What closes each settled turn: its changes card and its caption, keyed by
   // the row they follow. The running turn has neither until it settles.
   // Unchanged ends keep the object the last render held, so a live flush
@@ -1046,6 +1174,14 @@ export const AgentConversation = memo(function AgentConversation({ session, even
   const heldRows = useRef(new Map<string, RowView>());
   const heldBlocks = useRef(new Map<string, TranscriptBlock<RowView>>());
   const heldPlacement = useRef(new Map<string, string>());
+  // Optimistic sends already shown on screen for this session and the durable
+  // user rows that replaced them: handing off without an exit ghost or second
+  // entrance keeps the prompt pinned cleanly above the composer.
+  const optimisticHandoff = useRef<{ session: string; shownTexts: Map<string, number>; instantKeys: Set<string> }>({
+    session: "",
+    shownTexts: new Map(),
+    instantKeys: new Set(),
+  });
   const presenceKey = session?.id ?? "preview";
   // The session whose rows have been on screen: a block mounting on the
   // transcript's first draw keeps its rows still.
@@ -1062,6 +1198,7 @@ export const AgentConversation = memo(function AgentConversation({ session, even
     onResolve,
     onAnswerQuestion,
     onApproveAutoPlan: readOnly ? undefined : onApproveAutoPlan,
+    onLoadAutoSandbox: readOnly ? undefined : onLoadAutoSandbox,
     onRequestAutoPlanChanges: readOnly ? undefined : onRequestAutoPlanChanges,
     onRetryAutoPlan: readOnly ? undefined : onRetryAutoPlan,
     onCancelAutoRun: readOnly ? undefined : onCancelAutoRun,
@@ -1078,7 +1215,7 @@ export const AgentConversation = memo(function AgentConversation({ session, even
     onRetryTurn,
     onEditTurn,
     onReviewChanges: readOnly ? undefined : onReviewChanges,
-  }), [session?.id, historySessionId, readOnly, preview, autoExpandEditActivity, onResolve, onAnswerQuestion, onApproveAutoPlan, onRequestAutoPlanChanges, onRetryAutoPlan, onCancelAutoRun, onOpenSession, onRefreshBase, onRetryWorker, onOpenAgent, onRetryCompaction, onRemember, onReply, onRevealEntry, onForkSession, onRewindEntry, onRetryTurn, onEditTurn, onReviewChanges]);
+  }), [session?.id, historySessionId, readOnly, preview, autoExpandEditActivity, onResolve, onAnswerQuestion, onApproveAutoPlan, onLoadAutoSandbox, onRequestAutoPlanChanges, onRetryAutoPlan, onCancelAutoRun, onOpenSession, onRefreshBase, onRetryWorker, onOpenAgent, onRetryCompaction, onRemember, onReply, onRevealEntry, onForkSession, onRewindEntry, onRetryTurn, onEditTurn, onReviewChanges]);
   const firstChanges = useMemo(() => [...turnEnds.values()].find(end => end.changes)?.changes, [turnEnds]);
   const markedReview = useMemo(() => onFirstReview && !readOnly && onReviewChanges && firstChanges
     ? { changes: firstChanges, onReview: onFirstReview }
@@ -1139,19 +1276,26 @@ export const AgentConversation = memo(function AgentConversation({ session, even
   // Hooks run unconditionally, ahead of the early returns below: the row
   // itself only renders past them, but its state still has to track every
   // render this component makes.
-  const hasPendingWork = !!working || pendingMessages.length > 0;
-  // The only reason to keep re-rendering while idle: the elapsed counter, the
-  // collapse-after-first-token timer and the stall check all read the clock.
+  const hasPendingWork = !!working || pendingMessages.length > 0 || streamingThought;
+  // The only reason to keep re-rendering while idle: the elapsed counter and
+  // the stall check read the clock.
   const liveNow = useNow(hasPendingWork || !!modelSwitch?.label || compaction?.since != null ? 250 : null);
-  const startupNarration = useStartupNarration({
+  const turnLive = useTurnLiveState({
     sessionId: session?.id,
     switchingToLabel: modelSwitch?.label ?? null,
     compactingSince: compaction?.since ?? null,
     hasPendingWork,
-    streaming: streamingOnScreen,
+    stopping: !!stopping,
+    waitingForUser,
+    streamingThought,
+    runningTool,
+    streamingReply,
     hiddenWork: hidesWork && turnActive && hasWorkSince(visibleItems, settledAnswer),
     now: liveNow,
   });
+  // A turn waiting on the reader, compacting or switching models is not silent:
+  // its card or its status row already says what it is doing.
+  const silentSince = useSilentSince(!!working && !stopping && !streaming && !waitingForUser && !modelSwitch?.label && compaction?.since == null, session?.id);
   if (!session && !preview && !readOnly) return <Empty title="No chat yet" copy="Start a chat from the sidebar, or open a workspace agent."/>;
   if (readOnly && !visibleItems.length) return <Empty title={events.length ? "No displayable transcript content" : "No recorded messages"} copy="This history segment has no renderable conversation events." />;
   // Selecting a chat commits `session` a commit before its forest snapshot
@@ -1160,17 +1304,21 @@ export const AgentConversation = memo(function AgentConversation({ session, even
   // render through the normal path below so a turn that starts mid-fetch is
   // never hidden behind the skeleton.
   const historyPending = !!session && !preview && forestEntries === undefined;
-  if (historyPending && !visibleItems.length && !activeProcesses.length && !working && !modelSwitch && !pendingMessages.length && !completion && !pendingAdoptions.length && repositoryDivergence !== "diverged" && continuationFidelity !== "projected_at_boundary" && continuationFidelity !== "projected_mid_turn") return <ChatHistorySkeleton density={density} besideOverview={besideOverview} />;
+  if (historyPending && !visibleItems.length && !activeProcesses.length && !working && !modelSwitch && !pendingMessages.length && !completion && !pendingAdoptions.length && repositoryDivergence !== "diverged" && continuationFidelity !== "projected_mid_turn") {
+    return historyError
+      ? <ChatHistoryError message={historyError.message} onRetry={historyError.retry} />
+      : <ChatHistorySkeleton density={density} besideOverview={besideOverview} />;
+  }
   // A chat Bridge closed mid-turn says so even when it has no rows to show:
   // the greeting would read as a fresh chat.
   const cutOff = isInterrupted(session) && !working;
-  if (!visibleItems.length && !activeProcesses.length && !working && !modelSwitch && !pendingMessages.length && !completion && !pendingAdoptions.length && repositoryDivergence !== "diverged" && continuationFidelity !== "projected_at_boundary" && continuationFidelity !== "projected_mid_turn" && !cutOff) return empty ?? <GreetingEmpty projectName={projectName} />;
+  if (!visibleItems.length && !activeProcesses.length && !working && !modelSwitch && !pendingMessages.length && !completion && !pendingAdoptions.length && repositoryDivergence !== "diverged" && continuationFidelity !== "projected_mid_turn" && !cutOff) return empty ?? <GreetingEmpty projectName={projectName} />;
   // A send is answered only by a user turn newer than the newest identical one
   // the chat already had when it was sent, so repeating "yes" or "continue"
-  // still shows its bubble at once. A send with neither words nor images has
+  // still shows its bubble at once. A send with no words, images or windows has
   // nothing to draw.
   const answered = answeredPending(pendingMessages, visibleItems);
-  const optimistic = pendingMessages.filter((message, index) => !answered.has(index) && (message.text.trim().length > 0 || (message.attachments?.length ?? 0) > 0));
+  const optimistic = pendingMessages.filter((message, index) => !answered.has(index) && (message.text.trim().length > 0 || (message.attachments?.length ?? 0) > 0 || (message.windows?.length ?? 0) > 0));
   // Content-addressed, occurrence-counted keys for the optimistic bubbles: when
   // an earlier pending message lands as a real message, the bubbles after it
   // keep their identity — one ghost fades, and no survivor flips its text.
@@ -1185,6 +1333,7 @@ export const AgentConversation = memo(function AgentConversation({ session, even
       key: text ? `pending-${text}:${occurrence}` : `pending-attachment-${occurrence}`,
       text,
       attachments: message.attachments ?? [],
+      windows: message.windows ?? [],
       delivery: message.delivery,
     };
   });
@@ -1192,12 +1341,11 @@ export const AgentConversation = memo(function AgentConversation({ session, even
   // while a resend of it is already on its way.
   const retryable = !readOnly && !preview && !turnActive && !optimistic.length && (onRetryTurn || onEditTurn) ? failedTurn(visibleItems) : null;
   const lastEventAt = events.length ? new Date(events[events.length - 1]?.createdAt ?? 0).getTime() : 0;
-  const clock = now ?? liveNow;
-  const stalled = !!working && !stopping && !streaming && lastEventAt > 0 && clock - lastEventAt > 45_000;
+  const stalled = turnWentQuiet({ silentSince, lastEventAt, now: now ?? liveNow });
   const tailLength = visibleItems.length ? visibleItems[visibleItems.length - 1].text.length : 0;
   // Hydration is a layout change above the reader: when they are pinned to the
   // bottom it must re-place them there, and when they scrolled up it must not.
-  const scrollSignature = `${visibleItems.length}:${tailLength}:${optimistic.length}:${working ? 1 : 0}:${shownItems.length - windowStart}:${activitySignature}`;
+  const scrollSignature = `${visibleItems.length}:${tailLength}:${optimistic.length}:${working ? 1 : 0}:${turnLive.mounted ? turnLive.phase : "idle"}:${shownItems.length - windowStart}:${activitySignature}`;
   const populated = transcriptIsForThisSession && (visibleItems.length > 0 || optimisticBubbles.length > 0);
   // The reply whose action bar stays visible: the last settled assistant message.
   let latestReplyKey: string | undefined;
@@ -1205,6 +1353,10 @@ export const AgentConversation = memo(function AgentConversation({ session, even
     const item = drawn[index];
     if (item.type === "message" && item.role === "assistant") latestReplyKey = item.key;
   }
+  // The first page of a chat with heavy tool output can start partway through
+  // a turn whose beginning is already drawn from the live stream. The rest is
+  // still paged in, but nothing is missing above the first row.
+  const startShown = events.some(event => event.sequence === 1 && event.sessionId === session?.id);
   const olderHidden = entryWindow ? Math.max(0, entryWindow.total - entryWindow.returned) : 0;
   // Ask for the next earlier page only once every row already held is
   // mounted: while rows still hydrate above the reader there is something to
@@ -1216,16 +1368,50 @@ export const AgentConversation = memo(function AgentConversation({ session, even
   // move keeps last render's array, so a live frame redraws only the block
   // that holds the turn it touched.
   /* oxlint-disable react/refs -- identity caches, read and written in render on purpose */
+  if (optimisticHandoff.current.session !== transcriptKey) {
+    optimisticHandoff.current = { session: transcriptKey, shownTexts: new Map(), instantKeys: new Set() };
+  }
+  const handoff = optimisticHandoff.current;
+  // The trailing open activity run in an active turn stays in Working mode
+  // across mid-turn thinking gaps until prose, an error, a user gate, or
+  // turn completion closes it.
+  let openActivityKey: string | undefined;
+  if (working && !stopping && !waitingForUser) {
+    for (let index = shownItems.length - 1; index >= 0; index -= 1) {
+      const entry = shownItems[index];
+      const entryTurn = entry.kind === "group" ? entry.items.at(-1)?.turn : entry.kind === "item" ? entry.item.turn : undefined;
+      if (entryTurn !== latestTurn) break;
+      if (entry.kind === "group") { openActivityKey = entry.key; break; }
+      if (entry.kind === "item") {
+        if (entry.item.type === "reasoning" || entry.item.type === "plan") continue;
+        if (isToolItem(entry.item) && !isHtmlRenderItem(entry.item) && !isPersonalAppItem(entry.item) && !isThemeDraftItem(entry.item) && !isOutgoingItem(entry.item) && !agentSharingApprovalId(entry.item) && !orgChangeApprovalId(entry.item) && !isShellRunItem(entry.item)) {
+          openActivityKey = entry.key;
+        }
+        break;
+      }
+      break;
+    }
+  }
   const rows = keepStable(heldRows, shownItems.slice(windowStart).map((entry, index): RowView => {
     const item = entry.kind === "item" ? entry.item : undefined;
     const retry = retryFor(entry);
+    if (item?.type === "message" && item.role === "user" && !heldRows.current.has(entry.key) && !handoff.instantKeys.has(entry.key)) {
+      const trimmed = item.text.trim();
+      const remaining = handoff.shownTexts.get(trimmed) ?? 0;
+      if (remaining > 0) {
+        if (remaining === 1) handoff.shownTexts.delete(trimmed);
+        else handoff.shownTexts.set(trimmed, remaining - 1);
+        handoff.instantKeys.add(entry.key);
+      }
+    }
     return {
       entry,
-      instant: windowStart + index < instantBefore,
+      instant: windowStart + index < instantBefore || handoff.instantKeys.has(entry.key),
       highlighted: !!highlightEntryId && item?.entryId === highlightEntryId,
       delivery: item ? delivery.get(item.key) : undefined,
       latest: item?.key === latestReplyKey,
       turnActive: turnActive && (entry.kind === "group" ? entry.items.some(row => row.turn === latestTurn) : item?.turn === latestTurn),
+      openRun: entry.key === openActivityKey,
       rewindable: !!item && !!leafEntryIds?.includes(item.entryId ?? ""),
       // Only an error row reads it, and it moves with every usage frame.
       errorContext: item?.type === "error" ? errorContext : undefined,
@@ -1233,32 +1419,37 @@ export const AgentConversation = memo(function AgentConversation({ session, even
       turnEnd: turnEnds.get(entry.key),
     };
   }), rowViewKey, sameRowView);
+  for (const [text, count] of seenPending) {
+    const trimmed = text.trim();
+    handoff.shownTexts.set(trimmed, Math.max(handoff.shownTexts.get(trimmed) ?? 0, count));
+  }
   const cut = transcriptBlocks(rows, rowViewKey, heldPlacement.current);
   heldPlacement.current = cut.placed;
   const blocks = keepStableBlocks(heldBlocks, cut.blocks);
   /* oxlint-enable react/refs */
-  return <MarkedReview.Provider value={markedReview}><FanOutContext.Provider value={fanOutView}><TranscriptHarness.Provider value={session?.harness}><ShowThinking.Provider value={showThinking}><RuntimeActive.Provider value={runtimeActive}><FileLinkContext.Provider value={fileLinks}><ChatRunInTerminal.Provider value={onRunInTerminal ?? null}><FrameActionsContext.Provider value={frameActions}><ScrollFollow sessionKey={transcriptKey} populated={populated} signature={scrollSignature} windowStart={windowStart} total={shownItems.length} headKey={shownItems[0]?.key} compensate={!fullTranscript} onNearTop={nearTop} className={cn("absolute inset-0 overflow-y-auto overscroll-y-none scroll-smooth [overflow-anchor:none]",
+  return <MarkedReview.Provider value={markedReview}><FanOutContext.Provider value={fanOutView}><TranscriptHarness.Provider value={session?.harness}><ShowThinking.Provider value={showThinking}><RuntimeActive.Provider value={runtimeActive}><ViewStateChat.Provider value={session?.id}><FileLinkContext.Provider value={fileLinks}><ChatRunInTerminal.Provider value={onRunInTerminal ?? null}><FrameActionsContext.Provider value={frameActions}><ScrollFollow sessionKey={transcriptKey} populated={populated} signature={scrollSignature} live={turnActive} sending={optimisticBubbles.length} windowStart={windowStart} total={shownItems.length} headKey={shownItems[0]?.key} compensate={!fullTranscript} onNearTop={nearTop} className={cn("absolute inset-0 overflow-y-auto overscroll-y-none scroll-smooth [overflow-anchor:none]",
     // a tile is narrow at any viewport width, so compact padding cannot key off `sm:`.
     density === "compact" ? "overflow-x-hidden px-3 pb-6 pt-3" : "px-4 py-5 pb-16 sm:px-8 sm:py-6", besideOverview && OVERVIEW_INSET)}>
-    <div data-conversation-content className="mx-auto flex w-full min-w-0 max-w-conversation flex-col gap-5">
-      {olderHidden > 0 && !earlier && <div role="status" className={NOTICE}>
+    {/* `data-rows` and `data-head-key` say what the transcript holds whether or
+        not every row is mounted: the chat-switch bench reads them. */}
+    <div data-conversation-content data-rows={rows.length} data-head-key={shownItems[0]?.key} className="mx-auto flex w-full min-w-0 max-w-conversation flex-col gap-5">
+      {olderHidden > 0 && !earlier && <div data-own-look="" role="status" className={NOTICE}>
         Showing the most recent {entryWindow!.returned.toLocaleString()} of {entryWindow!.total.toLocaleString()} events in this chat. {olderHidden.toLocaleString()} earlier {olderHidden === 1 ? "event is" : "events are"} kept in history but not rendered here.
       </div>}
       {pendingAdoptions.map(binding => <AdoptionCard key={binding.sessionId} binding={binding} onResolve={readOnly ? undefined : onResolveAdoption}/>)}
       {completion && <VerificationCard summary={completion} onWaive={readOnly ? undefined : onWaiveCompletion}/>}
-      {repositoryDivergence === "diverged" && <div role="alert" className={NOTICE}>This branch&apos;s context predates the current file state.</div>}
-      {continuationFidelity === "projected_at_boundary" && <div role="status" className={NOTICE}>Continuation restored from a phase-boundary projection; provider reasoning state was not transferred.</div>}
-      {continuationFidelity === "projected_mid_turn" && <div role="alert" className={NOTICE}>Continuation fidelity degraded: context was projected mid-turn and provider reasoning state was lost.</div>}
+      {repositoryDivergence === "diverged" && <div data-own-look="" role="alert" className={NOTICE}>This branch&apos;s context predates the current file state.</div>}
+      {continuationFidelity === "projected_mid_turn" && <div data-own-look="" role="alert" className={NOTICE}>Continuation fidelity degraded: context was projected mid-turn and provider reasoning state was lost.</div>}
       {/* Older history still on its way, from the daemon or from an idle
           slice: draw its placeholder where it will land. The head of the chat
           (`leading`) waits for the head to be mounted; drawn early, it read as
           the start of the chat while the rest was still loading. */}
-      {olderPending || windowStart > 0 || (earlier?.available && !earlier.failed)
+      {olderPending || windowStart > 0 || (earlier?.available && !earlier.failed && !startShown)
         ? <EarlierHistorySkeleton/>
         : earlier?.failed
-        ? <div role="alert" className={cn(NOTICE, "flex items-center gap-3")}>
+        ? <div data-own-look="" role="alert" className={cn(NOTICE, "flex items-center gap-3")}>
           <span className="min-w-0 flex-1">Couldn&apos;t load earlier messages.</span>
-          <Button variant="outline" size="sm" className="shrink-0" onClick={earlier.load}>Try again</Button>
+          <Button variant="outline" className="shrink-0" onClick={earlier.load}>Try again</Button>
         </div>
         : leading}
       {preview && <div className="w-fit mx-auto mb-[22px] px-2.5 py-1 border border-dashed border-border rounded-full text-muted-foreground text-caption">Design preview — sample conversation</div>}
@@ -1278,26 +1469,27 @@ export const AgentConversation = memo(function AgentConversation({ session, even
           removals (a resolved optimistic bubble, the working shimmer) still
           get their exit. */}
       {/* oxlint-disable-next-line react/refs -- `blocks` and `entrance` come from identity caches kept in refs on purpose */}
-      {blocks.map(block => <TranscriptBlockRows key={`${presenceKey}:${block.key}`} rows={block.rows} common={rowCommonProps} entrance={entrance}/>)}
+      <TranscriptBlocks chatKey={transcriptKey} presenceKey={presenceKey} density={density} blocks={blocks} common={rowCommonProps} entrance={entrance} highlightEntryId={highlightEntryId} onLayout={markVirtualized}/>
       <MarkDrawn mark={markDrawn}/>
-      {/* The rows that come and go after the last turn: a send still on its
-          way, the working and stopping rows, a stall. Removals here get
-          their exit. */}
-      <AnimatePresence initial={false} key={presenceKey}>
-        {optimisticBubbles.map(bubble => <TranscriptRow key={bubble.key}>
+      {/* Optimistic sends live outside AnimatePresence so the moment the durable
+          user row arrives they hand off in one commit with no fading ghost below
+          the prompt pushing the transcript upward. */}
+      {optimisticBubbles.map(bubble => <TranscriptRow isMessage key={`${presenceKey}:${bubble.key}`}>
         {bubble.delivery && <DeliveryLabel note={bubble.delivery}/>}
         <div className={BUBBLE}>
           {bubble.text ? <UserText text={bubble.text} onRevealEntry={onRevealEntry}/> : null}
+          <AttachedWindows labels={bubble.windows}/>
           {bubble.attachments.length > 0 && <div className="flex flex-wrap justify-end gap-1.5 pt-1.5">
-            {bubble.attachments.map((dataUri, index) => <img key={index} src={dataUri} alt={`Image you attached, still sending ${index + 1}`} className="max-h-40 rounded-panel"/>)}
+            {bubble.attachments.map((dataUri, index) => <AttachedImage key={index} src={dataUri} alt={`Image you attached, still sending ${index + 1}`}/>)}
           </div>}
         </div>
-        </TranscriptRow>)}
-        {startupNarration.mounted && <TranscriptRow key="working"><div className="flex justify-start"><StartupStatusRow view={startupNarration} harness={modelSwitch?.harness ?? compaction?.harness ?? session?.harness}/></div></TranscriptRow>}
-        {stopping && <TranscriptRow key="stopping"><SkeletonRegion label="Stopping" className="py-1"><Skeleton className="h-3 w-28" /></SkeletonRegion></TranscriptRow>}
+      </TranscriptRow>)}
+      <AnimatePresence initial={false} key={presenceKey}>
         {stalled && <TranscriptRow key="stalled"><StallNotice onStop={onInterrupt}/></TranscriptRow>}
       </AnimatePresence>
+      <TurnStatusRow view={turnLive} harness={modelSwitch?.harness ?? compaction?.harness ?? session?.harness}/>
       {cutOff && <InterruptedMarker
+        onContinueNow={readOnly || preview ? undefined : onContinueNow}
         onContinue={readOnly || preview ? undefined : onContinue}
         review={cutOffReview}
         onReview={readOnly || preview ? undefined : onReviewChanges}
@@ -1305,7 +1497,7 @@ export const AgentConversation = memo(function AgentConversation({ session, even
       {trailing}
       </div>
       {!readOnly && (onCite || onAskAside) && <SelectionActions key={session?.id} onCite={onCite} onAskAside={onAskAside}/>}
-  </ScrollFollow></FrameActionsContext.Provider></ChatRunInTerminal.Provider></FileLinkContext.Provider></RuntimeActive.Provider></ShowThinking.Provider></TranscriptHarness.Provider></FanOutContext.Provider></MarkedReview.Provider>;
+  </ScrollFollow></FrameActionsContext.Provider></ChatRunInTerminal.Provider></FileLinkContext.Provider></ViewStateChat.Provider></RuntimeActive.Provider></ShowThinking.Provider></TranscriptHarness.Provider></FanOutContext.Provider></MarkedReview.Provider>;
 });
 
 /// Changes that exist only in a worker's own worktree. The parent session cannot
@@ -1321,7 +1513,7 @@ function AdoptionCard({ binding, onResolve }: { binding: WorkerRepositoryBinding
     catch (cause) { setError(friendlyError(cause, decision === "adopt" ? "Couldn't adopt the worker's changes." : "Couldn't discard the worker's changes.")); }
     finally { setBusy(null); }
   };
-  return <div role="alert" className={PANEL}>
+  return <div data-own-look="" role="alert" className={PANEL}>
     <header className="flex flex-wrap items-center gap-x-2 gap-y-1 px-4 pt-3">
       <b className="text-ui font-semibold text-foreground">Worker changes are ready to review</b>
       {settling && <SkeletonDot label="Finishing" />}
@@ -1340,10 +1532,10 @@ function AdoptionCard({ binding, onResolve }: { binding: WorkerRepositoryBinding
     </details>
 
     <div className="ml-auto flex flex-wrap items-center justify-end gap-2">
-      <Button disabled={!!busy || settling || !onResolve} loading={busy === "discard"} variant="outline" size="sm" onClick={() => act("discard")}>
+      <Button disabled={!!busy || settling || !onResolve} loading={busy === "discard"} variant="outline" onClick={() => act("discard")}>
         <X className="size-3" aria-hidden="true" /> Discard
       </Button>
-      <Button disabled={!!busy || settling || !onResolve} loading={busy === "adopt"} size="sm" onClick={() => act("adopt")}>
+      <Button disabled={!!busy || settling || !onResolve} loading={busy === "adopt"} onClick={() => act("adopt")}>
         <Check className="size-3" aria-hidden="true" /> Adopt changes
       </Button>
     </div>
@@ -1365,7 +1557,7 @@ function VerificationCard({ summary, onWaive }: { summary: CompletionSummary; on
   const shell = failedVerdict ? PANEL_FAILED : PANEL;
   const title = summary.verdict === "verified" ? "Verified" : summary.verdict === "waived" ? "Verified with waiver" : summary.verdict === "changes_requested" ? "Changes requested" : summary.verdict === "superseded" ? "Evidence superseded" : summary.verdict === "failed" ? "Verification failed" : "Verifying";
   const statusIcon = (status: string) => status === "passed" ? <Check size={12} className="mt-0.5 shrink-0 text-success" aria-hidden="true"/> : status === "failed" ? <X size={12} className="mt-0.5 shrink-0 text-destructive" aria-hidden="true"/> : status === "skipped" || status === "blocked" || status === "stale" ? <AlertTriangle size={12} className="mt-0.5 shrink-0 text-warning" aria-hidden="true"/> : <Circle size={10} className="mt-1 shrink-0 text-muted-foreground" aria-hidden="true"/>;
-  return <section aria-label="Completion verification" className={shell}>
+  return <section data-own-look="" aria-label="Completion verification" className={shell}>
     <details className="group/verification">
       <summary className="flex min-h-11 cursor-pointer list-none flex-wrap items-center gap-x-2 gap-y-1 px-4 py-2.5 text-ui [&::-webkit-details-marker]:hidden">
         <ChevronRight size={14} className="shrink-0 text-muted-foreground transition-transform group-open/verification:rotate-90" aria-hidden="true" />
@@ -1380,11 +1572,11 @@ function VerificationCard({ summary, onWaive }: { summary: CompletionSummary; on
         {summary.checks.map(check => <div key={check.checkId} className="flex items-start gap-2 text-xs text-muted-foreground">{statusIcon(check.status)}<div className="min-w-0 flex-1"><div className="flex flex-wrap gap-x-2"><span className="text-foreground">{check.command || check.checkId}</span><span>{humanizeCheckKind(check.kind)}</span>{check.verifierFamily && <span>· {check.verifierFamily}</span>}</div>{check.detail && <p className="mt-0.5 truncate font-mono text-caption">{check.detail}</p>}</div><span className="shrink-0 text-caption">{humanizeCheckStatus(check.status)}</span></div>)}
         {summary.waiverReason && <p className="mt-2 rounded-md border border-border bg-background px-2 py-1.5 text-xs text-warning">Waiver: {summary.waiverReason}</p>}
         {onWaive && waiverChecks.length > 0 && !["verified", "waived"].includes(summary.verdict) && (summary.verdict !== "superseded" || summary.canWaiveSuperseded) && <div className="pt-2">
-          {!waiverOpen ? <Button variant="outline" size="sm" onClick={() => setWaiverOpen(true)}>{summary.verdict === "superseded" ? "Waive all required checks" : "Waive unresolved checks"}</Button> : <form onSubmit={event => { event.preventDefault(); const reason = waiverReason.trim(); if (!reason) { setWaiverError("Explain why these checks can be waived."); return; } setWaiving(true); setWaiverError(undefined); void onWaive(summary.attemptId, waiverChecks.map(check => check.checkId), reason).then(() => { setWaiverOpen(false); setWaiverReason(""); }).catch(error => setWaiverError(friendlyError(error, "Couldn't record the waiver."))).finally(() => setWaiving(false)); }} className="space-y-2 rounded-lg border border-border bg-background p-2.5">
+          {!waiverOpen ? <Button variant="outline" onClick={() => setWaiverOpen(true)}>{summary.verdict === "superseded" ? "Waive all required checks" : "Waive unresolved checks"}</Button> : <form onSubmit={event => { event.preventDefault(); const reason = waiverReason.trim(); if (!reason) { setWaiverError("Explain why these checks can be waived."); return; } setWaiving(true); setWaiverError(undefined); void onWaive(summary.attemptId, waiverChecks.map(check => check.checkId), reason).then(() => { setWaiverOpen(false); setWaiverReason(""); }).catch(error => setWaiverError(friendlyError(error, "Couldn't record the waiver."))).finally(() => setWaiving(false)); }} className="space-y-2 rounded-lg border border-border bg-background p-2.5">
             <p className="text-xs text-warning">This records human-approved risk for: {waiverChecks.map(check => check.command || check.checkId).join(", ")}. It remains distinct from Verified.</p>
             <Textarea autoFocus size="sm" value={waiverReason} onChange={event => setWaiverReason(event.target.value)} rows={2} placeholder="Reason for waiver" aria-label="Waiver reason"/>
             {waiverError && <p role="alert" className="text-xs text-destructive">{waiverError}</p>}
-            <div className="flex flex-wrap gap-2"><Button variant="quiet" size="sm" type="submit" disabled={waiving} loading={waiving}>{`Waive ${waiverChecks.length} check${waiverChecks.length === 1 ? "" : "s"}`}</Button><Button variant="outline" size="sm" disabled={waiving} onClick={() => { setWaiverOpen(false); setWaiverError(undefined); }}>Cancel</Button></div>
+            <div className="flex flex-wrap gap-2"><Button variant="ghost" type="submit" disabled={waiving} loading={waiving}>{`Waive ${waiverChecks.length} check${waiverChecks.length === 1 ? "" : "s"}`}</Button><Button variant="outline" disabled={waiving} onClick={() => { setWaiverOpen(false); setWaiverError(undefined); }}>Cancel</Button></div>
           </form>}
         </div>}
       </div>
@@ -1396,11 +1588,71 @@ function VerificationCard({ summary, onWaive }: { summary: CompletionSummary; on
 /// than to the top. Module scope, not component state: `ScrollFollow` unmounts
 /// whenever a chat falls back to its greeting, and the record has to outlive
 /// that. `pinned` records "was at the bottom", which reopens at the bottom of
-/// whatever has arrived since rather than at a stale offset.
-const readPositions = new Map<string, { top: number; pinned: boolean }>();
+/// whatever has arrived since rather than at a stale offset. `anchor` is the
+/// row the reader was on and how far its top sat from the viewport's: rows
+/// that arrive above it while the chat is away (a turn finishing, an earlier
+/// page) move every pixel offset, but not that row. `next` is the row under it,
+/// for when that one is gone: an earlier page can complete the group of tool
+/// calls at the top of the chat, which then goes by its new first call.
+interface RowPlace { key: string; offset: number }
+interface ReadPosition { top: number; pinned: boolean; anchor?: RowPlace & { next?: RowPlace } }
+const readPositions = new Map<string, ReadPosition>();
 const READ_POSITION_LIMIT = 64;
 
-function rememberReadPosition(key: string, position: { top: number; pinned: boolean }) {
+/** The row on screen to hold, and the scroll offset it was read at. */
+type ViewAnchor = { anchor: NonNullable<ReadPosition["anchor"]>; top: number };
+
+function readView(el: HTMLElement): ViewAnchor | null {
+  const anchor = readingAnchor(el);
+  return anchor ? { anchor, top: el.scrollTop } : null;
+}
+
+/// The first row whose bottom is below the viewport's top: what the reader is
+/// reading. Rows are in document order, so a binary search reads a handful of
+/// rectangles however long the transcript is.
+function readingAnchor(el: HTMLElement): ReadPosition["anchor"] {
+  const rows = el.querySelectorAll<HTMLElement>("[data-row-key]");
+  const box = el.getBoundingClientRect();
+  // No layout to read (a hidden pane, a test DOM): the pixel offset stands.
+  if (!rows.length || !box.height) return undefined;
+  const top = box.top;
+  let low = 0;
+  let high = rows.length - 1;
+  while (low < high) {
+    const middle = (low + high) >> 1;
+    if (rows[middle]!.getBoundingClientRect().bottom <= top) low = middle + 1;
+    else high = middle;
+  }
+  const row = rows[low]!;
+  // Only a row on screen: over a spacer, the nearest mounted row can be
+  // screens away, and holding it would hold nothing the reader sees.
+  const rect = row.getBoundingClientRect();
+  if (rect.bottom <= top || rect.top >= box.bottom) return undefined;
+  const key = row.dataset.rowKey;
+  if (!key) return undefined;
+  const under = rows[low + 1];
+  const next = under?.dataset.rowKey ? { key: under.dataset.rowKey, offset: under.getBoundingClientRect().top - top } : undefined;
+  return { key, offset: rect.top - top, next };
+}
+
+/// Where a remembered anchor row now sits, as a scroll offset; undefined when
+/// neither it nor the row under it is drawn (an unloaded page, another branch).
+function anchorTop(el: HTMLElement, anchor: NonNullable<ReadPosition["anchor"]>): number | undefined {
+  let under: HTMLElement | undefined;
+  for (const row of el.querySelectorAll<HTMLElement>("[data-row-key]")) {
+    if (anchor.next && row.dataset.rowKey === anchor.next.key) under = row;
+    if (row.dataset.rowKey === anchor.key) return offsetHolding(el, row, anchor.offset);
+  }
+  return anchor.next && under ? offsetHolding(el, under, anchor.next.offset) : undefined;
+}
+
+/// The scroll offset that puts `row` at `offset` below the top of the viewport.
+function offsetHolding(el: HTMLElement, row: HTMLElement, offset: number): number | undefined {
+  const rect = row.getBoundingClientRect();
+  return rect.height ? el.scrollTop + rect.top - el.getBoundingClientRect().top - offset : undefined;
+}
+
+function rememberReadPosition(key: string, position: ReadPosition) {
   readPositions.delete(key);
   readPositions.set(key, position);
   if (readPositions.size > READ_POSITION_LIMIT) {
@@ -1409,11 +1661,14 @@ function rememberReadPosition(key: string, position: { top: number; pinned: bool
   }
 }
 
-/// How close to the bottom still counts as following along.
+/// How close to the bottom a jump to a row still lands on the newest message.
 const PIN_SLACK = 80;
-/// How long after a scroll of ours the layout still counts as settling. Long
-/// enough for an image to decode or a code block to be highlighted, short
-/// enough that expanding a group an hour later is the reader's move, not ours.
+/// How close to the bottom a reader scrolling down starts following again. A
+/// line or two, for a reply that grows as they come down; more would pull back
+/// someone who is only lining up what they read.
+const FOLLOW_SLACK = 32;
+/// How long after a click a row that grows is one the reader opened, and how
+/// long rows trimmed above the reader may take to leave.
 const SETTLE_MS = 1200;
 /// How many screens above the reader the next earlier page is asked for. Far
 /// enough that it usually lands before they reach the top.
@@ -1430,9 +1685,77 @@ function scrollInstantly(el: HTMLElement, top: number): number {
   return target;
 }
 
-function ScrollFollow({ sessionKey, populated, signature, windowStart, total, headKey, compensate, onNearTop, className, children }: { sessionKey: string; populated: boolean; signature: string; windowStart: number; total: number; /** The first row's key, mounted or not: when it changes while rows only grew, history arrived above. */ headKey?: string; compensate: boolean; /** The reader is within a few screens of the top: fetch what is above. */ onNearTop?: () => void; className?: string; children: React.ReactNode }) {
+/// Make where the viewport is now the last move asked for. WebKit scrolls a
+/// wheel on its own thread, and a move the page asked for just before can still
+/// be on its way there: it then takes the reader back at their next tick. Only
+/// a newer move replaces it, and one to the current offset is not a move.
+function settle(el: HTMLElement) {
+  const top = el.scrollTop;
+  scrollInstantly(el, top - 1);
+  scrollInstantly(el, top);
+}
+
+/// Whether the reader has scrolled since the viewport was at `top`. A viewport
+/// resting on the end of a transcript too short for `top` has not been
+/// scrolled: the browser cut its offset when the transcript got shorter.
+function readerLeft(el: HTMLElement, top: number): boolean {
+  if (Math.abs(el.scrollTop - top) <= 1) return false;
+  const end = el.scrollHeight - el.clientHeight;
+  return top <= end + 1 || el.scrollTop < end - 1;
+}
+
+/// Whether a wheel turned up over `target` scrolls something inside the
+/// transcript (a tool's output, a long code block) and not the transcript. At
+/// its top, a block that contains its scrolling still keeps the wheel.
+function scrollsInside(target: EventTarget | null, el: HTMLElement): boolean {
+  for (let node = target instanceof Element ? target : null; node && node !== el; node = node.parentElement) {
+    const { overflowY, overscrollBehaviorY } = getComputedStyle(node);
+    if (!/auto|scroll/.test(overflowY)) continue;
+    if (node.scrollTop > 0) return true;
+    if (node.scrollHeight > node.clientHeight && /contain|none/.test(overscrollBehaviorY)) return true;
+  }
+  return false;
+}
+
+/// What the transcript's scroller lets the rows inside it do: the window of
+/// mounted blocks reads the scroller, holds the reader's row when it changes
+/// what is mounted above them, and brings a jumped-to entry on screen.
+interface ScrollerHandle {
+  /** The scroller, once it is attached. */
+  element(): HTMLDivElement | null;
+  /** Read the offset before a commit that swaps rows touches the page. React
+   *  removes the rows that leave before it puts the new ones in, and a layout
+   *  read in between (a leaving row's cleanup) makes WebKit cut the offset to
+   *  what is left at that moment. */
+  beforeSwap(): void;
+  /** Put that offset back, unless the commit placed the viewport itself. */
+  afterSwap(): void;
+  /** Put the first row on screen back where it was before the layout above it
+   *  moved, or the newest message while the reader follows it. False when there
+   *  is nothing to hold (no layout, nothing drawn). */
+  holdView(): boolean;
+  /** How far the first row on screen has moved down since it was read, in
+   *  pixels; undefined when there is no row to hold or the reader is following
+   *  the newest message. */
+  drift(): number | undefined;
+  /** Stop holding the row read last: the reader asked for somewhere else. */
+  release(): void;
+  /** Bring a row to the middle of the viewport at once. */
+  reveal(row: HTMLElement): void;
+  /** Called after every scroll the transcript makes itself. */
+  subscribe(listener: () => void): () => void;
+}
+const ScrollerContext = createContext<ScrollerHandle | null>(null);
+
+function ScrollFollow({ sessionKey, populated, signature, live = false, sending = 0, windowStart, total, headKey, compensate, onNearTop, className, children }: { sessionKey: string; populated: boolean; signature: string; /** A turn is running: rows grow by themselves. */ live?: boolean; /** The reader's own messages still on their way: one more, and they follow it. */ sending?: number; windowStart: number; total: number; /** The first row's key, mounted or not: when it changes while rows only grew, history arrived above. */ headKey?: string; compensate: boolean; /** The reader is within a few screens of the top: fetch what is above. */ onNearTop?: () => void; className?: string; children: React.ReactNode }) {
   const ref = useRef<HTMLDivElement | null>(null);
   const pinned = useRef(true);
+  // The first row on screen and where its top sat, read at the last scroll,
+  // ours or the reader's. WebKit has no scroll anchoring: whenever the layout
+  // above it moves (a block mounting at its real height, an image decoding, a
+  // resize), this row is put back before the frame paints.
+  const viewAnchor = useRef<ViewAnchor | null>(null);
+  const placedListeners = useRef(new Set<() => void>());
   // The chat this instance's state describes, and whether that chat has had its
   // opening placement yet. A switch invalidates both: nothing the previous chat
   // taught this container applies to the next one.
@@ -1441,15 +1764,29 @@ function ScrollFollow({ sessionKey, populated, signature, windowStart, total, he
   // The offset the last programmatic scroll asked for. The `scroll` event it
   // produces is the app moving the viewport, not the reader leaving the bottom.
   const placedTop = useRef<number | null>(null);
-  // How long a scroll counts as still settling, and so as still ours to finish.
-  const settleUntil = useRef(0);
+  // The offset last placed or scrolled to: which way the next scroll goes.
+  const lastTop = useRef(0);
+  // The size of the scroller and of what it holds at that moment.
+  const lastBox = useRef({ width: 0, height: 0, content: 0 });
+  // The offset before the commit in progress, until something is placed.
+  const beforeCommit = useRef<number | undefined>(undefined);
+  // The row the reader last clicked in, and its height then. Growing right
+  // after the click means they opened something there.
+  const clicked = useRef<{ row: HTMLElement; height: number; until: number } | null>(null);
   // The previous commit's head window and height. Hydration adds rows above
   // the reader; scroll anchoring is off (WebKit does not implement it), so the
   // height that arrived is added to `scrollTop` before paint.
   const previousFrame = useRef<{ key: string; windowStart: number; total: number; headKey?: string; height: number } | null>(null);
-  // `pinned`, mirrored into state so the jump button can render. The ref stays
-  // the source of truth: placement reads it synchronously, mid-commit.
+  // Rows trimmed from the top of a long chat leave on their exit animation, a
+  // moment after the commit that trimmed them. Until the settle window ends,
+  // or the reader scrolls, the row they are on is put back in place whenever
+  // the transcript's height moves.
+  const heldAnchor = useRef<{ anchor: NonNullable<ReadPosition["anchor"]>; until: number } | null>(null);
+  // `pinned`, following the newest message, mirrored into state so the jump
+  // button can render. The ref stays the source of truth: placement reads it
+  // synchronously, mid-commit.
   const [away, setAway] = useState(false);
+  const enter = useEntrance();
   const jumpTransition = useMotionTransition(MOTION_DURATION.tick);
 
   // Read at scroll time without re-binding the handler on every change.
@@ -1463,11 +1800,114 @@ function ScrollFollow({ sessionKey, populated, signature, windowStart, total, he
   const place = useCallback((el: HTMLDivElement, top: number, pin: boolean) => {
     pinned.current = pin;
     setAway(!pin);
-    settleUntil.current = Date.now() + SETTLE_MS;
     const target = scrollInstantly(el, top);
     placedTop.current = target;
+    lastTop.current = target;
+    lastBox.current = { width: el.clientWidth, height: el.clientHeight, content: el.scrollHeight };
+    beforeCommit.current = undefined;
+    // Following the newest message again: the top of the chat may be trimmed.
+    if (pin && chatViewState.get(sessionKey, READING_BACK)) chatViewState.set(sessionKey, READING_BACK, undefined);
+    viewAnchor.current = readView(el);
+    for (const listener of placedListeners.current) listener();
     return target;
+  }, [sessionKey]);
+
+  /// The row on screen read again, after rows mounted under the viewport. A
+  /// scroll that landed over a spacer remembered no row; the one that mounted
+  /// there is what the reader reads now, so it is what history retention keeps.
+  const reread = useCallback((el: HTMLDivElement) => {
+    const view = readView(el);
+    viewAnchor.current = view;
+    if (!view || pinned.current) return;
+    rememberReadPosition(sessionKey, { top: el.scrollTop, pinned: false, anchor: view.anchor });
+    chatViewState.set(sessionKey, READING_BACK, true);
+  }, [sessionKey]);
+
+  const drift = useCallback((): number | undefined => {
+    const el = ref.current;
+    const view = viewAnchor.current;
+    if (!el || !view || pinned.current || trackedFor.current !== sessionKey) return undefined;
+    // Moved since it was read: the reader's scroll, nothing to put back.
+    if (readerLeft(el, view.top)) return undefined;
+    const top = anchorTop(el, view.anchor);
+    return top === undefined ? undefined : top - el.scrollTop;
+  }, [sessionKey]);
+
+  const release = useCallback(() => { viewAnchor.current = null; }, []);
+
+  const beforeSwap = useCallback(() => { beforeCommit.current = ref.current?.scrollTop; }, []);
+  const afterSwap = useCallback(() => {
+    const el = ref.current;
+    const top = beforeCommit.current;
+    beforeCommit.current = undefined;
+    if (!el || top === undefined || Math.abs(el.scrollTop - top) <= 1) return;
+    const target = scrollInstantly(el, top);
+    // Back where it was last read: nothing the reader did. Otherwise their
+    // scroll is still to be reported, and its event says so.
+    if (Math.abs(top - lastTop.current) <= 1) placedTop.current = target;
   }, []);
+
+  /// Follow the newest message from its real end: the height floor a scroll
+  /// leaves behind can be taller than the rows.
+  const toNewest = useCallback((el: HTMLDivElement) => {
+    if (el.firstElementChild instanceof HTMLElement) el.firstElementChild.style.minHeight = "";
+    return place(el, el.scrollHeight, true);
+  }, [place]);
+
+  /// Stop following the newest message: the view stays on what is on screen.
+  const stay = useCallback((el: HTMLDivElement) => {
+    pinned.current = false;
+    setAway(true);
+    reread(el);
+  }, [reread]);
+
+  /// Keep the newest message on screen, unless the reader just opened something
+  /// that pushed it off: then what they opened stays where they clicked it.
+  const follow = useCallback((el: HTMLDivElement) => {
+    const at = clicked.current;
+    if (at && (Date.now() > at.until || !at.row.isConnected)) clicked.current = null;
+    else if (at && at.row.getBoundingClientRect().height - at.height > 1 && el.scrollHeight - el.scrollTop - el.clientHeight > 1) {
+      clicked.current = null;
+      stay(el);
+      return;
+    }
+    toNewest(el);
+  }, [toNewest, stay]);
+
+  /// The view held across a layout change above it. Our own scroll, like any
+  /// placement, so the `scroll` event it raises does not read as the reader's.
+  const holdView = useCallback((): boolean => {
+    const el = ref.current;
+    if (!el || trackedFor.current !== sessionKey) return false;
+    if (pinned.current) {
+      if (!landed.current || readerLeft(el, lastTop.current)) return false;
+      const floor = el.firstElementChild instanceof HTMLElement && el.firstElementChild.style.minHeight;
+      if (floor || el.scrollHeight - el.scrollTop - el.clientHeight > 1) follow(el);
+      return true;
+    }
+    const view = viewAnchor.current;
+    // Nothing was on screen to hold (the viewport was over a spacer), or the
+    // viewport moved since the row was read: a scroll whose event has not
+    // arrived yet (WebKit delivers a programmatic scroll's event late). That
+    // move is the reader's; hold whatever is on screen now from here on.
+    if (!view || readerLeft(el, view.top)) {
+      reread(el);
+      return false;
+    }
+    const top = anchorTop(el, view.anchor);
+    if (top === undefined) {
+      reread(el);
+      return false;
+    }
+    if (Math.abs(top - el.scrollTop) <= 1) return true;
+    const target = scrollInstantly(el, top);
+    placedTop.current = target;
+    lastTop.current = target;
+    // Clamped at an end: the row could not go back all the way, so the view
+    // is held from where it now is.
+    viewAnchor.current = Math.abs(target - top) > 1 ? readView(el) : { anchor: view.anchor, top: target };
+    return true;
+  }, [sessionKey, reread, follow]);
 
   /// The opening placement: the last-read position when this chat has one, the
   /// latest message otherwise.
@@ -1476,7 +1916,10 @@ function ScrollFollow({ sessionKey, populated, signature, windowStart, total, he
     const remembered = readPositions.get(sessionKey);
     if (remembered && !remembered.pinned && scrollable > 0) {
       landed.current = true;
-      place(el, Math.min(remembered.top, scrollable), false);
+      // The row the reader was on, where it is now; the pixel offset only
+      // when that row is not drawn.
+      const top = remembered.anchor ? anchorTop(el, remembered.anchor) ?? remembered.top : remembered.top;
+      place(el, Math.min(Math.max(0, top), scrollable), false);
       return;
     }
     // No remembered position, a remembered position that was pinned, or
@@ -1507,6 +1950,9 @@ function ScrollFollow({ sessionKey, populated, signature, windowStart, total, he
       pinned.current = true;
       placedTop.current = null;
       previousFrame.current = null;
+      viewAnchor.current = null;
+      beforeCommit.current = undefined;
+      clicked.current = null;
       setAway(false);
     }
     if (populated && !landed.current) land(el);
@@ -1523,6 +1969,20 @@ function ScrollFollow({ sessionKey, populated, signature, windowStart, total, he
     const previous = previousFrame.current;
     previousFrame.current = { key: sessionKey, windowStart, total, headKey, height };
     if (!previous || previous.key !== sessionKey || pinned.current) return;
+    // The first row changed: history arrived above the reader, or a long
+    // chat's oldest turns were trimmed. Either way the row they are on holds
+    // its place, when it is drawn and there is layout to read.
+    const anchor = headKey !== previous.headKey ? readPositions.get(sessionKey)?.anchor : undefined;
+    const anchored = anchor ? anchorTop(el, anchor) : undefined;
+    if (anchored !== undefined) {
+      if (Math.abs(anchored - el.scrollTop) > 1) rememberReadPosition(sessionKey, { top: place(el, anchored, false), pinned: false, anchor });
+      if (anchor) heldAnchor.current = { anchor, until: Date.now() + SETTLE_MS };
+      return;
+    }
+    // With layout to read, the row on screen is held wherever the rows above
+    // it went, whatever moved them. The height sums below are for when there
+    // is no row to hold.
+    if (holdView()) return;
     // A shrink changes the branch; it is not history arriving above a reader.
     // A full mount is a jump to a row, not hydration.
     const hydrated = compensate && total >= previous.total && windowStart < previous.windowStart;
@@ -1538,36 +1998,109 @@ function ScrollFollow({ sessionKey, populated, signature, windowStart, total, he
     if (delta === 0) return;
     const target = place(el, el.scrollTop + delta, false);
     // The reader did not leave their text; the transcript moved under them.
-    // Remember the offset that still points at that text.
-    rememberReadPosition(sessionKey, { top: target, pinned: false });
+    // Remember the offset that still points at that text; the row they are
+    // on, and its place on screen, did not change.
+    rememberReadPosition(sessionKey, { top: target, pinned: false, anchor: readPositions.get(sessionKey)?.anchor });
   });
 
   // The opening placement's second chance, and live follow after it: while the
-  // reader is at the bottom, every new item and every streamed character keeps
-  // them there.
-  useEffect(() => {
+  // reader is at the bottom, every new item and every streamed character pins
+  // before the browser paints so new lines do not flash un-scrolled for a frame.
+  // Sending a message follows it from wherever they were reading.
+  const sent = useRef({ key: sessionKey, sending });
+  useIsomorphicLayoutEffect(() => {
     const el = ref.current;
     if (!el || trackedFor.current !== sessionKey) return;
+    const more = sent.current.key === sessionKey && sending > sent.current.sending;
+    sent.current = { key: sessionKey, sending };
     if (!landed.current) { if (populated) land(el); return; }
-    if (pinned.current) place(el, el.scrollHeight, true);
-  }, [land, place, sessionKey, populated, signature]);
+    if (more) {
+      clicked.current = null;
+      heldAnchor.current = null;
+      rememberReadPosition(sessionKey, { top: toNewest(el), pinned: true });
+    } else if (pinned.current) follow(el);
+  }, [land, toNewest, follow, sessionKey, populated, signature, sending]);
 
-  // Rows can grow after they commit: an image decodes, a code block is
-  // highlighted. Re-pin while the reader is still at the bottom so the landing
-  // holds instead of drifting up by the height that arrived late. Bounded to
-  // the settle window on purpose, so growth the reader caused themselves, like
-  // expanding a group, is left exactly where they put it.
+  // The layout can change with no commit here: an image decodes, a diagram
+  // draws, a tool card expands, the window or the message box takes another
+  // size. A reader at the bottom stays there; anyone else keeps their row.
   useEffect(() => {
     const el = ref.current;
     if (!el || typeof ResizeObserver === "undefined") return;
     const observer = new ResizeObserver(() => {
-      if (trackedFor.current !== sessionKey || !pinned.current) return;
-      if (Date.now() > settleUntil.current) return;
-      place(el, el.scrollHeight, true);
+      // Until it has landed, the rows here are still the chat being left.
+      if (trackedFor.current !== sessionKey || !landed.current) return;
+      if (pinned.current) {
+        if (!readerLeft(el, lastTop.current)) follow(el);
+        return;
+      }
+      // Rows above the reader finished leaving: hold their row again.
+      const held = heldAnchor.current;
+      if (held && Date.now() <= held.until) {
+        const top = anchorTop(el, held.anchor);
+        if (top !== undefined && Math.abs(top - el.scrollTop) > 1) place(el, top, false);
+        return;
+      }
+      holdView();
     });
     observer.observe(el.firstElementChild ?? el);
+    observer.observe(el);
     return () => observer.disconnect();
-  }, [place, sessionKey]);
+  }, [place, follow, holdView, sessionKey]);
+
+  // A commit can make the rows shorter and then as tall as before. WebKit cuts
+  // the offset to the shorter end in between, and nothing else tells: no size
+  // changed, and the scroll event that follows looks like the reader's. This
+  // runs right after the commit and before that event. Only while following: a
+  // reader's own scroll can be here before its event too. A wheel turned up has
+  // ended the following by then, and a jump goes further than one screen.
+  useEffect(() => {
+    const el = ref.current;
+    if (!el || typeof MutationObserver === "undefined") return;
+    const observer = new MutationObserver(() => {
+      if (!pinned.current || trackedFor.current !== sessionKey || !landed.current) return;
+      const cut = lastTop.current - el.scrollTop;
+      if (cut <= 1 || cut > el.clientHeight) return;
+      const last = lastBox.current;
+      if (el.clientWidth !== last.width || el.clientHeight !== last.height || el.scrollHeight !== last.content) return;
+      placedTop.current = scrollInstantly(el, lastTop.current);
+    });
+    observer.observe(el.firstElementChild ?? el, { childList: true, characterData: true, subtree: true });
+    return () => observer.disconnect();
+  }, [sessionKey]);
+
+  // A wheel turned up stops following at once, before the scroll it makes
+  // reaches the page: a line streaming in between would undo it. And a click
+  // is where the reader opens things, by mouse or keyboard. While a turn runs
+  // only a control that opens something counts, because rows grow by
+  // themselves then.
+  const liveRef = useRef(live);
+  // The wheel that stopped following a running answer, until its scroll is here.
+  const leaving = useRef(false);
+  useEffect(() => { liveRef.current = live; }, [live]);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const onWheel = (event: WheelEvent) => {
+      if (!pinned.current || event.defaultPrevented || event.ctrlKey || event.deltaY > -1 || Math.abs(event.deltaX) > -event.deltaY) return;
+      if (el.scrollTop > 0 && !scrollsInside(event.target, el)) {
+        stay(el);
+        leaving.current = liveRef.current;
+      }
+    };
+    const onClick = (event: MouseEvent) => {
+      const target = event.target instanceof Element ? event.target : null;
+      const row = target && [...el.firstElementChild?.children ?? []].find(child => child.contains(target));
+      const opens = liveRef.current ? target?.closest("[aria-expanded], [data-show-all-steps], summary") : target;
+      clicked.current = opens && row instanceof HTMLElement ? { row, height: row.getBoundingClientRect().height, until: Date.now() + SETTLE_MS } : null;
+    };
+    el.addEventListener("wheel", onWheel, { passive: true });
+    el.addEventListener("click", onClick, true);
+    return () => {
+      el.removeEventListener("wheel", onWheel);
+      el.removeEventListener("click", onClick, true);
+    };
+  }, [stay]);
 
   // The reader may already be up there when the next page becomes askable:
   // parked on the placeholder while rows hydrated, or in a chat too short to
@@ -1581,8 +2114,39 @@ function ScrollFollow({ sessionKey, populated, signature, windowStart, total, he
   // from the same placement the opening landing uses.
   const jump = useCallback(() => {
     const el = ref.current;
-    if (el) place(el, el.scrollHeight, true);
-  }, [place]);
+    if (!el) return;
+    clicked.current = null;
+    const top = toNewest(el);
+    // Our own move never reaches the scroll handler, so forget the row the
+    // reader left here: a return lands on the newest message, and the top of
+    // the chat may be trimmed again.
+    heldAnchor.current = null;
+    rememberReadPosition(sessionKey, { top, pinned: true });
+    chatViewState.set(sessionKey, READING_BACK, undefined);
+  }, [toNewest, sessionKey]);
+
+  // A jump to an entry (search, a reply card) whose row was not mounted: it is
+  // centred at once, so the smooth scroll the caller asks for next has nowhere
+  // to go and never crosses rows that are still blank.
+  const reveal = useCallback((row: HTMLElement) => {
+    const el = ref.current;
+    if (!el) return;
+    const rect = row.getBoundingClientRect();
+    const top = el.scrollTop + rect.top - el.getBoundingClientRect().top - Math.max(0, (el.clientHeight - rect.height) / 2);
+    const pin = top >= el.scrollHeight - el.clientHeight - PIN_SLACK;
+    heldAnchor.current = null;
+    clicked.current = null;
+    const target = place(el, top, pin);
+    const anchor = pin ? undefined : viewAnchor.current?.anchor;
+    rememberReadPosition(sessionKey, { top: target, pinned: pin, anchor });
+    chatViewState.set(sessionKey, READING_BACK, pin ? undefined : true);
+  }, [place, sessionKey]);
+
+  const subscribe = useCallback((listener: () => void) => {
+    placedListeners.current.add(listener);
+    return () => { placedListeners.current.delete(listener); };
+  }, []);
+  const handle = useMemo<ScrollerHandle>(() => ({ element: () => ref.current, beforeSwap, afterSwap, holdView, drift, release, reveal, subscribe }), [beforeSwap, afterSwap, holdView, drift, release, reveal, subscribe]);
 
   return <><div ref={attach} className={className} onScroll={event => {
     const el = event.currentTarget;
@@ -1590,12 +2154,41 @@ function ScrollFollow({ sessionKey, populated, signature, windowStart, total, he
     placedTop.current = null;
     // Our own move, arriving back as an event. Leave `pinned` alone: this is
     // what used to disarm live follow halfway through its own animation.
-    if (placed !== null && Math.abs(el.scrollTop - placed) <= 2) return;
-    pinned.current = el.scrollHeight - el.scrollTop - el.clientHeight < PIN_SLACK;
+    if (placed !== null && Math.abs(el.scrollTop - placed) <= 1) return;
+    const last = lastBox.current;
+    lastBox.current = { width: el.clientWidth, height: el.clientHeight, content: el.scrollHeight };
+    const laidOutAgain = el.clientWidth !== last.width || el.clientHeight !== last.height || el.scrollHeight !== last.content;
+    if (landed.current && el.scrollTop < lastTop.current) {
+      // The pane or the rows took another size since, and the offset was cut
+      // on the way (a visual that shrinks and grows again between two frames):
+      // the newest message is still what is read. A wheel turned up has
+      // stopped following before it gets here.
+      if (pinned.current && laidOutAgain) { follow(el); return; }
+      // The transcript got shorter under a reader further up: their row goes
+      // back in place, and they are not at the bottom because of it.
+      if (!pinned.current && !readerLeft(el, lastTop.current) && holdView() && el.scrollHeight - el.scrollTop - el.clientHeight > 1) return;
+    }
+    heldAnchor.current = null;
+    clicked.current = null;
+    // Any move up stops following, unless it is the browser keeping a chat that
+    // got shorter at its bottom. That never starts it, except with the whole
+    // chat on screen. Coming back down to the bottom does.
+    const moved = el.scrollTop - lastTop.current;
+    const below = el.scrollHeight - el.scrollTop - el.clientHeight;
+    lastTop.current = el.scrollTop;
+    const fits = el.scrollHeight - el.clientHeight <= 1;
+    if (moved < 0) pinned.current = fits || (pinned.current && below <= 1);
+    else if (moved > 0) pinned.current ||= below < FOLLOW_SLACK;
+    if (moved < 0 && leaving.current) settle(el);
+    leaving.current = false;
     setAway(!pinned.current);
-    rememberReadPosition(sessionKey, { top: el.scrollTop, pinned: pinned.current });
+    const reading = readingAnchor(el);
+    viewAnchor.current = reading ? { anchor: reading, top: el.scrollTop } : null;
+    const anchor = pinned.current ? undefined : reading;
+    rememberReadPosition(sessionKey, { top: el.scrollTop, pinned: pinned.current, anchor });
+    chatViewState.set(sessionKey, READING_BACK, pinned.current ? undefined : true);
     askAbove(el);
-  }}>{children}</div>
+  }}><ScrollerContext.Provider value={handle}>{children}</ScrollerContext.Provider></div>
   {/* A sibling of the scroller, not a child: it holds still while the
       transcript moves, and clears the host's 2rem bottom fade. */}
   <AnimatePresence>
@@ -1604,7 +2197,7 @@ function ScrollFollow({ sessionKey, populated, signature, windowStart, total, he
       type="button"
       aria-label="Jump to latest message"
       title="Jump to latest"
-      initial={{ opacity: 0, y: 6 }}
+      initial={enter({ opacity: 0, y: 6 })}
       animate={{ opacity: 1, y: 0 }}
       exit={{ opacity: 0, y: 6 }}
       transition={jumpTransition}
@@ -1677,6 +2270,18 @@ function ChatHistorySkeleton({ density, besideOverview = false }: { density: "co
     <div className="mx-auto w-full min-w-0 max-w-conversation"><TranscriptSkeletonRows rows={SKELETON_ROWS}/></div>
     </div>
   </SkeletonRegion>;
+}
+
+/** A chat whose history could not be read, in place of the skeleton that
+ * would otherwise stay up for good. */
+function ChatHistoryError({ message, onRetry }: { message: string; onRetry: () => void }) {
+  return <div role="alert" className="absolute inset-0 flex flex-col items-center justify-center px-4 text-center sm:px-6">
+    <div className="flex w-full max-w-[440px] flex-col items-center">
+      <h2 className="text-balance font-display text-xl font-medium leading-tight tracking-tight text-foreground">Couldn&apos;t load this conversation</h2>
+      <p className="mt-2.5 max-w-[380px] text-ui leading-relaxed text-muted-foreground">{message}</p>
+      <Button variant="outline" className="mt-4" onClick={onRetry}>Try again</Button>
+    </div>
+  </div>;
 }
 
 /// The rows above the oldest one on screen, while they load. Same shapes as the
@@ -1770,26 +2375,28 @@ const MessageRow = memo(function MessageRow({ item, sessionId, delivery, latest,
   </> : null;
   if (item.role === "user") {
     const attachments = attachmentUris(item.data);
+    const windows = attachedWindowLabels(item.data);
     // The actions sit beside the bubble, out of flow: a hidden bar must not
     // leave an empty line of padding under every message the user sent.
     return <>
       {delivery && <DeliveryLabel note={delivery}/>}
-      <div className={cn(BUBBLE, "group relative")}>
-        <UserText text={item.text} onRevealEntry={onRevealEntry}/>
+      <div data-message-role="user" className={cn(BUBBLE, "group relative")}>
+        {item.text.trim() ? <UserText text={item.text} onRevealEntry={onRevealEntry}/> : null}
         {actions && <div data-reply-actions className="absolute bottom-0 right-full mr-1 flex items-center gap-0.5 opacity-0 transition-opacity focus-within:opacity-100 group-hover:opacity-100">{actions}</div>}
+        <AttachedWindows labels={windows}/>
         {attachments.length > 0 && <div className="flex flex-wrap justify-end gap-1.5 pt-1.5">
-          {attachments.map((dataUri, index) => <img key={index} src={dataUri} alt={`Attached image ${index + 1}`} className="max-h-40 rounded-panel"/>)}
+          {attachments.map((dataUri, index) => <AttachedImage key={index} src={dataUri} alt={`Attached image ${index + 1}`}/>)}
         </div>}
       </div>
     </>;
   }
   // No bubble, no card: the agent writes straight onto the canvas, in body
   // ink a step under `foreground` so prose reads as text rather than chrome.
-  return <div className="group relative w-full min-w-0 text-body text-body">
+  return <div data-message-role="assistant" className="group relative w-full min-w-0 text-body text-body">
     {subagentSource(item) && <div className="mb-1"><SubagentChip item={item}/></div>}
-    {/* A reply whose first token has not landed is the same statement a
-        streaming thought makes, so it draws the same row. */}
-    {isStreamingText(item.status) && !item.text.trim() ? <ThinkingRow harness={item.harness}/> : <StreamedProse text={item.text} streaming={item.status === "streaming"} />}
+    {/* An empty streaming reply is covered by the persistent TurnStatusRow
+        below, so it does not draw a second ThinkingRow. */}
+    {isStreamingText(item.status) && !item.text.trim() ? null : <StreamedProse text={item.text} streaming={item.status === "streaming"} />}
     {turnEnd?.changes && <TurnChangesCard changes={turnEnd.changes} onReview={onReviewChanges} className="mt-4"/>}
     {/* A reply that closes its turn carries the turn's caption, always shown,
         with the actions in flow before it: shown on the latest reply, and on
@@ -1812,6 +2419,31 @@ const MessageRow = memo(function MessageRow({ item, sessionId, delivery, latest,
   </div>;
 }, (previous, next) => previous.latest === next.latest && previous.delivery === next.delivery && previous.onRemember === next.onRemember && previous.onReply === next.onReply && previous.onRevealEntry === next.onRevealEntry && previous.onForkSession === next.onForkSession && previous.onRewind === next.onRewind && previous.rewindable === next.rewindable && previous.turnEnd === next.turnEnd && previous.onReviewChanges === next.onReviewChanges && sameItem(previous.item, next.item));
 
+/** The tallest an attached picture is drawn, in pixels. */
+const ATTACHED_IMAGE_HEIGHT = 160;
+
+/// A picture on a message, at its final size before it has decoded, so it
+/// never pushes the text under it down. One whose header does not give a size
+/// is only held to the same height.
+function AttachedImage({ src, alt }: { src: string; alt: string }) {
+  const box = useMemo(() => {
+    const size = imageSize(src);
+    return size && fitHeight(size, ATTACHED_IMAGE_HEIGHT);
+  }, [src]);
+  return box
+    ? <img src={src} alt={alt} width={box.width} height={box.height} className="h-auto max-w-full self-start rounded-panel"/>
+    : <img src={src} alt={alt} className="max-h-40 self-start rounded-panel"/>;
+}
+
+/// The windows sent with a message (Appshots), by name: their text went to the
+/// agent only.
+function AttachedWindows({ labels }: { labels: readonly string[] }) {
+  return <>{labels.map((label, index) => <p key={index} data-attached-window="" className="flex min-w-0 items-center gap-1.5 text-meta text-muted-foreground">
+    <AppWindow size={12} className="shrink-0" aria-hidden="true"/>
+    <span className="min-w-0 truncate">{label}</span>
+  </p>)}</>;
+}
+
 /// What the user wrote. A reply draws the message it answers as a card on
 /// top, not the raw quote the agent received; anything else is the text as is.
 /// Only the user's own words fold when they are long: the card is already cut
@@ -1828,8 +2460,8 @@ function UserText({ text, onRevealEntry }: { text: string; onRevealEntry?: (entr
 /// One icon in a message's action bar: 28px, with the name in a tooltip.
 function ReplyAction({ label, title, onClick, children }: { label: string; title?: string; onClick: () => void; children: ReactNode }) {
   return <Button
-    variant="quiet"
-    size="icon-xs"
+    variant="ghost"
+    size="icon"
     aria-label={label}
     tooltip={title ?? label}
     onClick={onClick}
@@ -1847,13 +2479,13 @@ function CopyReplyButton({ text }: { text: string }) {
   </ReplyAction>;
 }
 
-const ItemView = memo(function ItemView({ item, sessionId, delivery, latest, readOnly, turnActive, autoExpandEditActivity, onResolve, onAnswerQuestion, onApproveAutoPlan, onRequestAutoPlanChanges, onRetryAutoPlan, onCancelAutoRun, onOpenSession, onRefreshBase, onRetryWorker, onOpenAgent, onRetryCompaction, onRemember, onReply, onRevealEntry, onForkSession, onRewind, rewindable, errorContext, retryPrompt, onRetryTurn, onEditTurn, turnEnd, onReviewChanges }: { item: ConversationItem; sessionId?: string; delivery?: DeliveryNote; latest?: boolean; readOnly?: boolean; turnActive: boolean; autoExpandEditActivity: boolean; onResolve: ResolvePermission; onAnswerQuestion: ResolveQuestion; onApproveAutoPlan?: (planId: string) => Promise<void> | void; onRequestAutoPlanChanges?: (planId: string, revision: number) => void; onRetryAutoPlan?: (prompt: string) => Promise<void> | void; onCancelAutoRun?: () => Promise<void> | void; onOpenSession?: (sessionId: string) => void; onRefreshBase?: () => Promise<void>; onRetryWorker?: (childSessionId: string) => Promise<void>; onOpenAgent?: (childSessionId: string) => void; onRetryCompaction?: () => Promise<void>; onRemember?: (text: string) => void; onReply?: (item: ConversationItem) => void; onRevealEntry?: (entryId: string) => void; onForkSession?: (sessionId: string, entryId: string) => void; onRewind?: (sessionId: string, entryId: string) => void; rewindable?: boolean; errorContext?: ErrorContext; retryPrompt?: ConversationItem; onRetryTurn?: RetryTurn; onEditTurn?: (prompt: ConversationItem) => void; /** What closes the turn when this row is its last; a reply draws it, `TranscriptEntry` draws it after anything else. */ turnEnd?: TurnEnd; onReviewChanges?: () => void }) {
+const ItemView = memo(function ItemView({ item, sessionId, delivery, latest, readOnly, turnActive, openRun, autoExpandEditActivity, onResolve, onAnswerQuestion, onApproveAutoPlan, onLoadAutoSandbox, onRequestAutoPlanChanges, onRetryAutoPlan, onCancelAutoRun, onOpenSession, onRefreshBase, onRetryWorker, onOpenAgent, onRetryCompaction, onRemember, onReply, onRevealEntry, onForkSession, onRewind, rewindable, errorContext, retryPrompt, onRetryTurn, onEditTurn, turnEnd, onReviewChanges }: { item: ConversationItem; sessionId?: string; delivery?: DeliveryNote; latest?: boolean; readOnly?: boolean; turnActive: boolean; openRun?: boolean; autoExpandEditActivity: boolean; onResolve: ResolvePermission; onAnswerQuestion: ResolveQuestion; onApproveAutoPlan?: (planId: string, sandbox?: AutoSandboxSetup) => Promise<void> | void; onLoadAutoSandbox?: LoadSandbox; onRequestAutoPlanChanges?: (planId: string, revision: number) => void; onRetryAutoPlan?: (prompt: string) => Promise<void> | void; onCancelAutoRun?: () => Promise<void> | void; onOpenSession?: (sessionId: string) => void; onRefreshBase?: () => Promise<void>; onRetryWorker?: (childSessionId: string) => Promise<void>; onOpenAgent?: (childSessionId: string) => void; onRetryCompaction?: () => Promise<void>; onRemember?: (text: string) => void; onReply?: (item: ConversationItem) => void; onRevealEntry?: (entryId: string) => void; onForkSession?: (sessionId: string, entryId: string) => void; onRewind?: (sessionId: string, entryId: string) => void; rewindable?: boolean; errorContext?: ErrorContext; retryPrompt?: ConversationItem; onRetryTurn?: RetryTurn; onEditTurn?: (prompt: ConversationItem) => void; /** What closes the turn when this row is its last; a reply draws it, `TranscriptEntry` draws it after anything else. */ turnEnd?: TurnEnd; onReviewChanges?: () => void }) {
   if (readOnly) { onResolve = () => undefined; onAnswerQuestion = () => undefined; }
   if (item.type === "message") return <MessageRow item={item} sessionId={sessionId} delivery={delivery} latest={latest} onRemember={onRemember} onReply={onReply} onRevealEntry={onRevealEntry} onForkSession={onForkSession} onRewind={onRewind} rewindable={rewindable} turnEnd={turnEnd} onReviewChanges={onReviewChanges}/>;
   if (item.data.staleBase === true) return <StaleBaseCard item={item} onRefresh={onRefreshBase}/>;
   if (item.type === "reasoning") return <Reasoning item={item}/>;
   if (item.type === "plan") return <PlanCard item={item}/>;
-  if (item.type === "auto-plan") return <AutoPlanCard item={item} readOnly={readOnly} onApprove={onApproveAutoPlan} onRequestChanges={onRequestAutoPlanChanges} onRetry={onRetryAutoPlan} onCancel={onCancelAutoRun}/>;
+  if (item.type === "auto-plan") return <AutoPlanCard item={item} readOnly={readOnly} onApprove={onApproveAutoPlan} onLoadSandbox={onLoadAutoSandbox} onRequestChanges={onRequestAutoPlanChanges} onRetry={onRetryAutoPlan} onCancel={onCancelAutoRun}/>;
   const interaction = item.type === "approval" ? (item.data.approvalType === "prompt_mutation"
     ? <PromptMutationApprovalCard item={item} onResolve={onResolve}/>
     : <ApprovalCard item={item} onResolve={onResolve}/>)
@@ -1874,11 +2506,14 @@ const ItemView = memo(function ItemView({ item, sessionId, delivery, latest, rea
   if (item.type === "error") return <ErrorCard item={item} errorContext={errorContext} retryPrompt={retryPrompt} onRetryTurn={onRetryTurn} onEditTurn={onEditTurn}/>;
   if (isHtmlRenderItem(item)) return <HtmlRenderCall item={item} turnActive={turnActive}/>;
   if (isPersonalAppItem(item)) return <PersonalAppDraftCall item={item} sessionId={sessionId} readOnly={readOnly}/>;
+  if (isThemeDraftItem(item)) return <ThemeDraftCall item={item} sessionId={sessionId} readOnly={readOnly}/>;
   if (isOutgoingItem(item)) return <OutgoingCard item={item} sessionId={sessionId} readOnly={readOnly}/>;
   const sharingApproval = agentSharingApprovalId(item);
   if (sharingApproval) return <AgentSharingCard approvalId={sharingApproval} sessionId={sessionId} readOnly={readOnly}/>;
+  const orgApproval = orgChangeApprovalId(item);
+  if (orgApproval) return <OrgChangeCard approvalId={orgApproval} sessionId={sessionId} readOnly={readOnly}/>;
   if (isShellRunItem(item)) return <ShellRunCard item={item} onStop={sessionId && !readOnly ? stopShellRun(sessionId) : undefined}/>;
-  return <ActivityGroup items={[item]} turnActive={turnActive} autoExpandEditActivity={autoExpandEditActivity}/>;
+  return <ActivityGroup items={[item]} turnActive={turnActive} openRun={openRun} autoExpandEditActivity={autoExpandEditActivity}/>;
 });
 
 /** What one row draws beyond the props every row shares (`RowCommon`). */
@@ -1889,13 +2524,14 @@ type RowView = {
   delivery?: DeliveryNote;
   latest: boolean;
   turnActive: boolean;
+  openRun: boolean;
   rewindable: boolean;
   errorContext?: ErrorContext;
   retryPrompt?: ConversationItem;
   turnEnd?: TurnEnd;
 };
-type RowCommon = Omit<React.ComponentProps<typeof ItemView>, "item" | "delivery" | "latest" | "turnActive" | "rewindable" | "errorContext" | "retryPrompt" | "turnEnd">;
-const ROW_VIEW_FIELDS = ["entry", "instant", "highlighted", "delivery", "latest", "turnActive", "rewindable", "errorContext", "retryPrompt", "turnEnd"] as const;
+type RowCommon = Omit<React.ComponentProps<typeof ItemView>, "item" | "delivery" | "latest" | "turnActive" | "openRun" | "rewindable" | "errorContext" | "retryPrompt" | "turnEnd">;
+const ROW_VIEW_FIELDS = ["entry", "instant", "highlighted", "delivery", "latest", "turnActive", "openRun", "rewindable", "errorContext", "retryPrompt", "turnEnd"] as const;
 const sameRowView = (left: RowView, right: RowView) => ROW_VIEW_FIELDS.every(field => left[field] === right[field]);
 const rowViewKey = (row: RowView) => row.entry.key;
 
@@ -1931,6 +2567,423 @@ const TranscriptBlockRows = memo(function TranscriptBlockRows({ rows, common, en
   </AnimatePresence>;
 }, (previous, next) => previous.rows === next.rows && previous.common === next.common);
 
+/** The blocks the window mounts, by key, and whether it runs to the newest block. */
+type MountedWindow = { chat: string; keys: readonly string[]; toEnd: boolean };
+/** The rows the reader is using: focus, and the two ends of a selection. */
+type InUse = { focus?: string; selection?: readonly [string, string] };
+
+function sameInUse(left: InUse, right: InUse): boolean {
+  return left.focus === right.focus && left.selection?.[0] === right.selection?.[0] && left.selection?.[1] === right.selection?.[1];
+}
+
+/** The first of the transcript's own children: the spacer on top, or the first row. */
+const TRANSCRIPT_LEAD = ":scope > [data-transcript-spacer], :scope > [data-row-key]";
+/** How long after the last scroll event the reader counts as at rest. */
+const SCROLL_IDLE_MS = 150;
+/** How long after a scroll the transcript's height may not drop. */
+const FLOOR_MS = 600;
+
+/** Whether a row draws, or holds, the entry with this id. */
+function rowHoldsEntry(entry: Rendered, entryId: string): boolean {
+  return entry.kind === "item" ? entry.item.entryId === entryId : entry.items.some(item => item.entryId === entryId);
+}
+
+/**
+ * The transcript's blocks, with only those near the reader mounted.
+ *
+ * Without real layout (jsdom, a pane hidden from the start) every block
+ * mounts, exactly as before. Once a row has measured, the blocks that meet the
+ * viewport and an overscan around it mount, and each run of the others is a
+ * spacer as tall as its rows were (or, never seen, the chat's average row).
+ * A block that leaves unmounts whole, so its rows go at once with no exit
+ * animation, and one the window mounts (back, or for the first time) mounts
+ * without an entrance: only a block that arrives in the chat rises in.
+ *
+ * What the reader is using never unmounts: the block with keyboard focus, the
+ * blocks a selection spans, and the entry a jump is going to. Every change to
+ * what is mounted above the reader is followed, before paint, by the scroller
+ * putting the row on screen back where it was.
+ */
+const TranscriptBlocks = memo(function TranscriptBlocks({ chatKey, presenceKey, density, blocks, common, entrance, highlightEntryId, onLayout }: {
+  /** The chat the rows belong to: the key the scroller remembers it by. */
+  chatKey: string;
+  /** The prefix of every block's React key. */
+  presenceKey: string;
+  density: "comfortable" | "compact";
+  blocks: TranscriptBlock<RowView>[];
+  common: RowCommon;
+  entrance: boolean;
+  highlightEntryId?: string | null;
+  /** The transcript has real layout: the whole held history can be the scroll height. */
+  onLayout?: () => void;
+}) {
+  const scroller = useContext(ScrollerContext);
+  const [virtual, setVirtual] = useState(transcriptLayoutSeen);
+  const heights = useMemo(() => rowHeights(`${chatKey}:${density}`), [chatKey, density]);
+  const [mountedWindow, setMountedWindow] = useState<MountedWindow | null>(null);
+  const [inUse, setInUse] = useState<InUse>({});
+  const [gap, setGap] = useState(DEFAULT_ROW_GAP);
+
+  const extents = blockExtents(blocks, block => block.rows.map(row => row.entry.key), heights);
+  const blockAt = useMemo(() => new Map(blocks.map((block, index) => [block.key, index])), [blocks]);
+  const rowBlock = useMemo(() => {
+    const map = new Map<string, number>();
+    blocks.forEach((block, index) => { for (const row of block.rows) map.set(row.entry.key, index); });
+    return map;
+  }, [blocks]);
+  const target = useMemo(() => {
+    if (!highlightEntryId) return -1;
+    return blocks.findIndex(block => block.rows.some(row => rowHoldsEntry(row.entry, highlightEntryId)));
+  }, [blocks, highlightEntryId]);
+
+  // The window this render draws: the one the last scroll chose, followed to
+  // wherever its blocks are now; the opening one before any scroll has.
+  let range: WindowRange;
+  if (!virtual) range = { first: 0, last: blocks.length - 1 };
+  else {
+    let first = -1;
+    let last = -1;
+    if (mountedWindow?.chat === chatKey) {
+      for (const key of mountedWindow.keys) {
+        const index = blockAt.get(key);
+        if (index === undefined) continue;
+        if (first < 0 || index < first) first = index;
+        if (index > last) last = index;
+      }
+      if (first >= 0 && mountedWindow.toEnd) last = blocks.length - 1;
+    }
+    if (first >= 0) range = { first, last };
+    else {
+      const remembered = readPositions.get(chatKey);
+      const around = remembered && !remembered.pinned && remembered.anchor ? rowBlock.get(remembered.anchor.key) ?? rowBlock.get(remembered.anchor.next?.key ?? "") : undefined;
+      range = initialWindow(extents, lastTranscriptViewport(), around);
+    }
+  }
+  const kept = new Set<number>();
+  if (target >= 0) kept.add(target);
+  const focused = inUse.focus === undefined ? undefined : rowBlock.get(inUse.focus);
+  // The blocks either side of focus too: Tab and Shift+Tab move into a
+  // neighbour, which must be mounted before the key moves focus.
+  if (focused !== undefined) for (const index of [focused - 1, focused, focused + 1]) if (index >= 0 && index < blocks.length) kept.add(index);
+  let selected: WindowRange | null = null;
+  if (inUse.selection) {
+    const from = rowBlock.get(inUse.selection[0]);
+    const to = rowBlock.get(inUse.selection[1]);
+    if (from !== undefined || to !== undefined) selected = { first: Math.min(from ?? to!, to ?? from!), last: Math.max(from ?? to!, to ?? from!) };
+  }
+  const mounted = (index: number) => (index >= range.first && index <= range.last) || kept.has(index) || (!!selected && index >= selected.first && index <= selected.last);
+  const parts = windowParts(blocks.length, mounted, extents, gap);
+  // The spacer on top, at its rows' heights.
+  const topSpacer = parts[0]?.kind === "spacer" ? parts[0].height : 0;
+
+  // How much taller (or, negative, shorter) the spacer on top is drawn than its
+  // rows add up to: what it absorbed while the reader scrolled. Zero at rest.
+  const topAdjust = useRef({ chat: chatKey, value: 0 });
+  const lastScroll = useRef(-Infinity);
+
+  // What the callbacks below read: the latest render, not the one that made them.
+  const latest = useRef({ blocks, extents, range, virtual, chatKey, heights, gap, topSpacer });
+  useIsomorphicLayoutEffect(() => { latest.current = { blocks, extents, range, virtual, chatKey, heights, gap, topSpacer }; });
+
+  // Cut a new window when the viewport has moved past the current one. In a
+  // frame callback, so a fling does it at most once a frame; drawn before that
+  // frame paints, so the reader never sees a spacer where rows belong.
+  const refresh = useCallback((sync: boolean) => {
+    const now = latest.current;
+    const el = scroller?.element();
+    const content = el?.firstElementChild;
+    if (!now.virtual || !el || !content || !el.clientHeight || !now.blocks.length) return;
+    noteTranscriptLayout(el.clientHeight);
+    const lead = content.querySelector<HTMLElement>(TRANSCRIPT_LEAD);
+    const box = el.getBoundingClientRect();
+    const origin = lead ? lead.getBoundingClientRect().top - box.top + el.scrollTop : 0;
+    // Where the viewport is in the heights the window plans with. A spacer on
+    // top that absorbed a move is drawn at another height than its rows add
+    // up to: inside it, scale; below it, shift.
+    const drawn = lead?.hasAttribute("data-transcript-spacer") ? lead.getBoundingClientRect().height : 0;
+    const planned = lead?.hasAttribute("data-transcript-spacer") ? now.topSpacer : 0;
+    const offset = el.scrollTop - origin;
+    const at = Math.abs(drawn - planned) <= 1 ? offset : offset < drawn && drawn > 0 ? offset * planned / drawn : offset + planned - drawn;
+    let next = planWindow(now.extents, 0, at, el.clientHeight, now.range);
+    // While the spacer on top holds a move it absorbed, its first block stays
+    // in it: mounting that block would hand the move to the scroll offset in
+    // the middle of a scroll. It mounts once the scrolling stops.
+    if (next.first === 0 && next.last > 0 && topAdjust.current.value && performance.now() - lastScroll.current < SCROLL_IDLE_MS) next = { first: 1, last: next.last };
+    if (next.first === now.range.first && next.last === now.range.last) return;
+    // The page may not get shorter while the window swaps. React removes the
+    // blocks that leave before it inserts the ones that arrive, and a layout
+    // read in between (an unmounting row's cleanup) sees only the spacer on
+    // top: WebKit clamps the scroll offset to that height at once, and a
+    // reader who had just jumped down lands back up the chat. Chromium defers
+    // the clamp to the next frame. Settling the commit lifts the floor.
+    if (content instanceof HTMLElement) content.style.minHeight = `${content.getBoundingClientRect().height}px`;
+    const update = () => setMountedWindow({
+      chat: now.chatKey,
+      keys: now.blocks.slice(next.first, next.last + 1).map(block => block.key),
+      toEnd: next.last >= now.blocks.length - 1,
+    });
+    if (sync) flushSync(update);
+    else update();
+  }, [scroller]);
+  const frame = useRef(0);
+  const schedule = useCallback(() => {
+    if (frame.current || typeof requestAnimationFrame === "undefined") return;
+    frame.current = requestAnimationFrame(() => {
+      frame.current = 0;
+      refresh(true);
+    });
+  }, [refresh]);
+  useEffect(() => () => { if (frame.current) cancelAnimationFrame(frame.current); }, []);
+
+  // Rows measured once per block object: an unchanged block keeps its object
+  // (`keepStableBlocks`), and later growth arrives through the observer.
+  const measured = useRef(new WeakSet<TranscriptBlock<RowView>>());
+  const observer = useRef<ResizeObserver | null>(null);
+  const observed = useRef(new Set<Element>());
+  const seen = useRef<{ chat: string; keys: Set<string> }>({ chat: chatKey, keys: new Set() });
+  const contiguous = useRef<WindowRange | null>(null);
+  const revealed = useRef<string | null>(null);
+  const readOffset = useCallback(() => scroller?.beforeSwap(), [scroller]);
+
+  /** The mounted rows by key, and every row of a newly drawn block measured. */
+  const measure = (el: HTMLElement, content: HTMLElement): Map<string, HTMLElement> => {
+    const rows = new Map<string, HTMLElement>();
+    for (const child of content.children) {
+      const key = (child as HTMLElement).dataset?.rowKey;
+      if (key) rows.set(key, child as HTMLElement);
+    }
+    const rowGap = Number.parseFloat(getComputedStyle(content).rowGap);
+    const step = Number.isFinite(rowGap) ? rowGap : gap;
+    if (step !== gap) setGap(step);
+    for (const part of parts) {
+      if (part.kind !== "block") continue;
+      const block = blocks[part.index]!;
+      if (measured.current.has(block)) continue;
+      measured.current.add(block);
+      for (const row of block.rows) {
+        const element = rows.get(row.entry.key);
+        heights.set(row.entry.key, element ? element.getBoundingClientRect().height + step : 0);
+      }
+    }
+    noteTranscriptLayout(el.clientHeight);
+    return rows;
+  };
+
+  // The first real layout: rows that measure, in a scroller that has a height.
+  // In the frame after a commit, so the scroller is attached and the opening
+  // frame has painted; until then every row stays mounted, which is all jsdom
+  // ever sees. A later commit retires the frame this one asked for.
+  useEffect(() => {
+    if (virtual || typeof ResizeObserver === "undefined" || typeof requestAnimationFrame === "undefined") return;
+    let live = true;
+    const handle = requestAnimationFrame(() => {
+      const el = scroller?.element();
+      const content = el?.firstElementChild;
+      if (!live || !el || !el.clientHeight || !(content instanceof HTMLElement)) return;
+      const sample = content.querySelector<HTMLElement>(":scope > [data-row-key]");
+      if (!sample?.getBoundingClientRect().height) return;
+      measure(el, content);
+      setVirtual(true);
+    });
+    return () => {
+      live = false;
+      cancelAnimationFrame(handle);
+    };
+  });
+
+  /** After a commit: measure and observe what mounted, hold the reader's row,
+   *  centre a jump, and look again at the window. False before the scroller is
+   *  attached (a transcript's first commit attaches it after this runs). */
+  const settle = (): boolean => {
+    const el = scroller?.element();
+    const content = el?.firstElementChild;
+    if (!el || !(content instanceof HTMLElement)) return false;
+    content.style.minHeight = "";
+    scroller?.afterSwap();
+    const rows = measure(el, content);
+    if (!observer.current) {
+      observer.current = new ResizeObserver(entries => {
+        const now = latest.current;
+        let moved = false;
+        for (const entry of entries) {
+          const element = entry.target as HTMLElement;
+          const key = element.dataset.rowKey;
+          if (!key || !element.isConnected) continue;
+          const height = (entry.borderBoxSize?.[0]?.blockSize ?? element.getBoundingClientRect().height) + now.gap;
+          if (now.heights.get(key) === height) continue;
+          now.heights.set(key, height);
+          moved = true;
+        }
+        if (!moved) return;
+        // A row above the reader changed height while the transcript's total
+        // did not (another row made up for it, or the height floor held it):
+        // the scroller's own observer sees nothing, so hold the row here.
+        scroller?.holdView();
+        schedule();
+      });
+    }
+    for (const element of observed.current) {
+      if (element.isConnected) continue;
+      observer.current.unobserve(element);
+      observed.current.delete(element);
+    }
+    for (const element of rows.values()) {
+      if (observed.current.has(element)) continue;
+      observer.current.observe(element);
+      observed.current.add(element);
+    }
+    // What mounted or unmounted above the reader moved their row: put it back.
+    // While they scroll, by resizing the spacer on top, which leaves the scroll
+    // offset alone: writing it would stop a smooth scroll in flight (the Home
+    // key, a page key, a jump). At rest, by moving the offset; the spacer goes
+    // back to its rows' heights once the scrolling stops.
+    const lead = content.querySelector<HTMLElement>(TRANSCRIPT_LEAD);
+    const spacerOnTop = !!lead?.hasAttribute("data-transcript-spacer");
+    if (!spacerOnTop || topAdjust.current.chat !== chatKey) topAdjust.current = { chat: chatKey, value: 0 };
+    const moved = scroller?.drift();
+    if (lead && spacerOnTop && moved !== undefined && Math.abs(moved) > 1 && performance.now() - lastScroll.current < SCROLL_IDLE_MS) {
+      const height = lead.getBoundingClientRect().height;
+      const next = Math.max(0, height - moved);
+      lead.style.height = `${next}px`;
+      topAdjust.current = { chat: chatKey, value: topAdjust.current.value + next - height };
+    }
+    scroller?.holdView();
+    // A jump to an entry the window did not hold: centre it now.
+    if (!highlightEntryId) revealed.current = null;
+    else if (revealed.current !== highlightEntryId) {
+      revealed.current = highlightEntryId;
+      const before = contiguous.current;
+      const outside = !before || target < before.first || target > before.last;
+      const row = target >= 0 && outside ? document.getElementById(`forest-entry-${highlightEntryId}`) : null;
+      if (row && content.contains(row)) scroller?.reveal(row);
+    }
+    contiguous.current = range;
+    schedule();
+    return true;
+  };
+
+  const unsettled = useRef(false);
+  useIsomorphicLayoutEffect(() => {
+    if (seen.current.chat !== chatKey) seen.current = { chat: chatKey, keys: new Set() };
+    // Every block in the chat, mounted or not: a block the window mounts as
+    // the reader scrolls was already there, so it mounts without an entrance:
+    // history the reader scrolls to does not rise in as if it just arrived.
+    for (const block of blocks) seen.current.keys.add(block.key);
+    if (virtual) unsettled.current = !settle();
+  });
+  // The commit that attached the scroller: settle once it is there.
+  useEffect(() => {
+    if (!unsettled.current) return;
+    unsettled.current = !settle();
+  });
+  useEffect(() => () => observer.current?.disconnect(), []);
+
+  // Once the page has real layout, the chat can hold its whole history as
+  // scroll height; after the first paint, so the opening frame stays small.
+  useEffect(() => { if (virtual) onLayout?.(); }, [virtual, onLayout]);
+
+  useEffect(() => {
+    const el = scroller?.element();
+    if (!virtual || !el || !scroller) return;
+    let idle = 0;
+    let lift = 0;
+    // At rest: the spacer on top back to its rows' heights, and the reader's
+    // row held by the offset instead.
+    // At the top edge the reader asked for the top: they get the chat's first
+    // rows, not the row they passed on the way.
+    const rest = () => {
+      const adjust = topAdjust.current;
+      if (!adjust.value) return;
+      topAdjust.current = { chat: adjust.chat, value: 0 };
+      const lead = el.firstElementChild?.querySelector<HTMLElement>(TRANSCRIPT_LEAD);
+      if (lead?.hasAttribute("data-transcript-spacer")) lead.style.height = `${latest.current.topSpacer}px`;
+      if (el.scrollTop <= 1) scroller.release();
+      else scroller.holdView();
+      refresh(true);
+    };
+    const onMove = () => {
+      lastScroll.current = performance.now();
+      schedule();
+      window.clearTimeout(idle);
+      idle = window.setTimeout(rest, SCROLL_IDLE_MS);
+    };
+    const onScroll = () => {
+      // The floor `refresh` sets, from the scroll on: what a scroll sets off
+      // in the chat (history retention trimming rows above a reader who came
+      // down to the newest message) commits through the same swap.
+      const content = el.firstElementChild;
+      if (content instanceof HTMLElement && !content.style.minHeight) content.style.minHeight = `${content.getBoundingClientRect().height}px`;
+      // Lifted a while after the scrolling stops, when no commit has: a group
+      // that closes must not leave blank space under the last row.
+      window.clearTimeout(lift);
+      lift = window.setTimeout(() => { if (content instanceof HTMLElement) content.style.minHeight = ""; }, FLOOR_MS);
+      onMove();
+    };
+    // The opening placement may have scrolled before this listened.
+    schedule();
+    el.addEventListener("scroll", onScroll, { passive: true });
+    window.addEventListener("resize", onMove);
+    const unsubscribe = scroller.subscribe(() => refresh(false));
+    const rowOf = (node: Node | null | undefined): string | undefined => {
+      const element = node instanceof Element ? node : node?.parentElement;
+      const row = element?.closest<HTMLElement>("[data-row-key]");
+      return row && el.contains(row) ? row.dataset.rowKey : undefined;
+    };
+    const onFocusIn = (event: FocusEvent) => setInUse(previous => {
+      const next = { ...previous, focus: rowOf(event.target as Node) };
+      return sameInUse(previous, next) ? previous : next;
+    });
+    const onFocusOut = (event: FocusEvent) => setInUse(previous => {
+      const next = { ...previous, focus: rowOf(event.relatedTarget as Node | null) };
+      return sameInUse(previous, next) ? previous : next;
+    });
+    const onSelection = () => {
+      const selection = document.getSelection();
+      if (!selection || selection.isCollapsed) { setInUse(previous => previous.selection ? { ...previous, selection: undefined } : previous); return; }
+      const from = rowOf(selection.anchorNode);
+      const to = rowOf(selection.focusNode);
+      setInUse(previous => {
+        const next = { ...previous, selection: from || to ? [from ?? to!, to ?? from!] as const : undefined };
+        return sameInUse(previous, next) ? previous : next;
+      });
+    };
+    el.addEventListener("focusin", onFocusIn);
+    el.addEventListener("focusout", onFocusOut);
+    document.addEventListener("selectionchange", onSelection);
+    return () => {
+      el.removeEventListener("scroll", onScroll);
+      window.removeEventListener("resize", onMove);
+      el.removeEventListener("focusin", onFocusIn);
+      el.removeEventListener("focusout", onFocusOut);
+      document.removeEventListener("selectionchange", onSelection);
+      window.clearTimeout(idle);
+      window.clearTimeout(lift);
+      unsubscribe();
+    };
+  }, [virtual, scroller, schedule, refresh]);
+
+  /* oxlint-disable react/refs -- `seen` only decides a block's entrance, which its first render alone reads; `topAdjust` mirrors a height settle already drew */
+  return <><BeforeCommit read={readOffset}/>{parts.map(part => part.kind === "spacer"
+    ? <div key={`spacer:${blocks[part.from]!.key}`} aria-hidden="true" data-transcript-spacer="" className="shrink-0" style={{ height: Math.max(0, part.height + (part.from === 0 && topAdjust.current.chat === chatKey ? topAdjust.current.value : 0)) }}/>
+    : <TranscriptBlockRows
+      key={`${presenceKey}:${blocks[part.index]!.key}`}
+      rows={blocks[part.index]!.rows}
+      common={common}
+      entrance={entrance && !seen.current.keys.has(blocks[part.index]!.key)}
+    />)}</>;
+  /* oxlint-enable react/refs */
+});
+
+/** Calls `read` before each commit that draws the rows changes the page. */
+class BeforeCommit extends Component<{ read: () => void }> {
+  getSnapshotBeforeUpdate() {
+    this.props.read();
+    return null;
+  }
+  componentDidUpdate() {}
+  render() { return null; }
+}
+
 /** Calls `mark` after each commit that drew the rows. */
 function MarkDrawn({ mark }: { mark: () => void }) {
   useEffect(mark);
@@ -1957,15 +3010,19 @@ const TranscriptEntry = memo(function TranscriptEntry({ entry, instant, highligh
     : null;
   // An absorbed worker row can still be its turn's last row; the turn's end
   // (changes card and turn line) keeps its place instead of vanishing with it.
-  if (entry.kind === "item" && fanOutView?.fanOuts.absorbed.has(entry.item.key)) return trailingEnd ? <TranscriptRow instant={instant}>{trailingEnd}</TranscriptRow> : null;
-  if (entry.kind === "group") return <TranscriptRow instant={instant}>
-    <ActivityGroup items={entry.items} turnActive={itemProps.turnActive} autoExpandEditActivity={itemProps.autoExpandEditActivity}/>
+  if (entry.kind === "item" && fanOutView?.fanOuts.absorbed.has(entry.item.key)) return trailingEnd ? <TranscriptRow instant={instant} rowKey={entry.key}>{trailingEnd}</TranscriptRow> : null;
+  // A group names its first entry for retention: a collapsed group draws
+  // none of its own.
+  if (entry.kind === "group") return <TranscriptRow instant={instant} rowKey={entry.key}>
+    <ActivityGroup items={entry.items} turnActive={itemProps.turnActive} openRun={itemProps.openRun} autoExpandEditActivity={itemProps.autoExpandEditActivity}/>
     {trailingEnd}
   </TranscriptRow>;
-  if (entry.kind === "raw-group") return <TranscriptRow instant={instant}><RawEventGroup items={entry.items}/></TranscriptRow>;
+  if (entry.kind === "raw-group") return <TranscriptRow instant={instant} rowKey={entry.key}><RawEventGroup items={entry.items}/></TranscriptRow>;
   return <TranscriptRow
     instant={instant}
-    tone={(entry.item.type === "error" && entry.item.status !== "retrying") || (entry.item.status === "failed" && !isHtmlRenderItem(entry.item) && !isOutgoingItem(entry.item) && !isPersonalAppItem(entry.item) && !isShellRunItem(entry.item)) ? "alert" : "quiet"}
+    isMessage={entry.item.type === "message"}
+    rowKey={entry.key}
+    tone={(entry.item.type === "error" && entry.item.status !== "retrying") || (entry.item.status === "failed" && !isHtmlRenderItem(entry.item) && !isOutgoingItem(entry.item) && !isPersonalAppItem(entry.item) && !isThemeDraftItem(entry.item) && !isShellRunItem(entry.item)) ? "alert" : "quiet"}
     id={entry.item.entryId ? `forest-entry-${entry.item.entryId}` : undefined}
     entryId={entry.item.entryId}
     className={highlighted ? "rounded-panel bg-accent/60 ring-1 ring-ring/70" : undefined}
@@ -1998,6 +3055,7 @@ function ErrorCard({ item, errorContext, retryPrompt, onRetryTurn, onEditTurn }:
   const described = failure ? describeFailure(failure, item.text, describeOptions) : describeError(item.text, describeOptions);
   const degraded = item.status === "degraded";
   const tone = degraded ? "fault" : described.tone;
+  const enter = useEntrance();
   const transition = useMotionTransition(MOTION_DURATION.tick, MOTION_DURATION.reveal);
   // A resend can wait on a shortcut lookup before its bubble lands; a second
   // click in that gap must not send the message twice.
@@ -2015,7 +3073,7 @@ function ErrorCard({ item, errorContext, retryPrompt, onRetryTurn, onEditTurn }:
   return <div role="alert" data-failure-kind={degraded ? undefined : described.kind} className={`my-4 flex min-w-0 select-text gap-2.5 rounded-panel border p-3 ${ERROR_TONE_CLASS[tone]}`}>
     <motion.span
       className="mt-0.5 flex shrink-0"
-      initial={{ opacity: 0, scale: 0.6 }}
+      initial={enter({ opacity: 0, scale: 0.6 })}
       animate={{ opacity: 1, scale: 1 }}
       transition={transition}
     >
@@ -2027,11 +3085,11 @@ function ErrorCard({ item, errorContext, retryPrompt, onRetryTurn, onEditTurn }:
       <div className="flex min-w-0 items-start gap-2">
         <b className="min-w-0 flex-1 text-meta">{degraded ? item.title ?? "Unavailable history entry" : described.title}</b>
         {retryPrompt && ((onRetryTurn && offerRetry) || onEditTurn) && <div className="-my-1 -mr-1 flex shrink-0 items-center gap-0.5">
-          {onRetryTurn && offerRetry && <Button disabled={retrying} loading={retrying} variant="quiet" size="2xs" aria-label="Retry the same message" tooltip="Send the same message again" onClick={retry}>
+          {onRetryTurn && offerRetry && <Button disabled={retrying} loading={retrying} variant="ghost" size="compact" aria-label="Retry the same message" tooltip="Send the same message again" onClick={retry}>
             <RotateCcw className="size-2.75" aria-hidden="true"/>
             Retry
           </Button>}
-          {onEditTurn && <Button disabled={retrying} variant="quiet" size="2xs" aria-label="Edit in composer" tooltip="Put the message back in the composer to add to it" onClick={() => onEditTurn(retryPrompt)}>
+          {onEditTurn && <Button disabled={retrying} variant="ghost" size="compact" aria-label="Edit in composer" tooltip="Put the message back in the composer to add to it" onClick={() => onEditTurn(retryPrompt)}>
             <PenLine className="size-2.75" aria-hidden="true"/>Edit
           </Button>}
         </div>}
@@ -2219,7 +3277,7 @@ function ForestCard({ item, onRetryCompaction }: { item: ConversationItem; onRet
     {recoveryAction && <p className="mt-1.5 text-muted-foreground text-caption leading-relaxed">{recoveryAction}</p>}
     {retryError && <p className="mt-1.5 text-destructive text-caption leading-relaxed">{retryError}</p>}
     {retryable && <div className="mt-2.5 flex justify-end">
-      <Button disabled={retrying || retryAccepted} loading={retrying} variant="outline" size="sm" onClick={() => void retry()}>
+      <Button disabled={retrying || retryAccepted} loading={retrying} variant="outline" onClick={() => void retry()}>
         {retryAccepted ? <Check className="size-3" aria-hidden="true"/> : <RotateCcw className="size-3" aria-hidden="true"/>}
         {retryAccepted ? "Retry requested" : "Retry compaction"}
       </Button>
@@ -2244,12 +3302,16 @@ function RawEventGroup({ items }: { items: ConversationItem[] }) {
 /// The transcript's one thinking presentation, in its two states.
 ///
 /// Driven by `item.status` and nothing else: never by which agent produced the
-/// turn, never by a wire kind. Streaming is the `ThinkingRow` with the thought
-/// beneath it in faint ink; completed collapses to one borderless line and
-/// stays collapsed until the reader opens it. When the reader has turned
-/// thinking off (Appearance), streaming keeps the pulsing row and drops the
-/// text, and completed draws nothing at all: the preference hides a transcript,
-/// it does not change what a thought is.
+/// turn, never by a wire kind. Both states share one collapsible `<details>`
+/// shell that starts collapsed to a single borderless line with the latest
+/// non-empty line as a preview: `ThinkingRow` while streaming, `Thought for …`
+/// once completed. Expanding keeps the title bar fixed above a capped-height
+/// scrollable body that follows the tail while streaming until the reader
+/// scrolls up, and re-pins when they return to the bottom. Expanded state is
+/// kept per item so settling never collapses a thought the reader opened. When
+/// the reader has turned thinking off (Appearance), streaming keeps the pulsing
+/// row and drops the text, and completed draws nothing at all: the preference
+/// hides a transcript, it does not change what a thought is.
 ///
 /// `docs/transcript-behavior-contract.md` is the statement of this; every other
 /// row that means "still going" either draws `ThinkingRow` or is `PulseDot`,
@@ -2257,42 +3319,65 @@ function RawEventGroup({ items }: { items: ConversationItem[] }) {
 const Reasoning = memo(function Reasoning({ item }: { item: ConversationItem }) {
   const showThinking = useContext(ShowThinking);
   const streaming = isStreamingText(item.status);
-  if (!showThinking) {
-    return streaming
-      ? <div data-thinking="streaming" className="my-1 min-w-0"><ThinkingRow harness={item.harness}/></div>
-      : null;
-  }
+  const [open, setOpen] = useState(false);
   const text = item.text || stringList(item.data.summary);
+  const { containerRef, contentRef } = useStickToBottom({
+    enabled: showThinking && streaming && open,
+    contentKey: text,
+  });
+  if (!showThinking) return null;
   const durationMs = typeof item.data.durationMs === "number" ? item.data.durationMs : undefined;
-  const lastLine = text.split("\n").map(line => line.trim()).filter(Boolean).at(-1);
-  const label = durationMs !== undefined ? `Thought for ${formatThoughtDuration(durationMs)}` : "Thought for a moment";
-  if (streaming) {
-    const lines = text.split("\n").map(line => line.trim()).filter(Boolean);
-    return (
-      <div data-thinking="streaming" className="my-1 min-w-0">
-        <ThinkingRow harness={item.harness}>
-          {subagentSource(item) && <div className="mb-1 pl-6"><SubagentChip item={item}/></div>}
-          {lines.length > 0 && <div className="space-y-0.5 pl-6">
-            {lines.map((line, index) => <p key={index} className="whitespace-pre-wrap break-words text-meta leading-relaxed text-faint">{line}</p>)}
-          </div>}
-        </ThinkingRow>
-      </div>
-    );
-  }
+  const lines = text.split("\n").map(line => line.trim()).filter(Boolean);
+  const lastLine = lines.at(-1);
+  const hasText = lines.length > 0;
+  const label = streaming ? "Thinking" : durationMs !== undefined ? `Thought for ${formatThoughtDuration(durationMs)}` : "Thought for a moment";
   return (
-    <details data-thinking="completed" className="group my-1 min-w-0 [&_summary::-webkit-details-marker]:hidden">
-      <summary className="flex min-h-8 cursor-pointer items-center gap-2.5 text-meta text-muted-foreground transition-colors hover:text-foreground">
+    <details
+      open={open}
+      onToggle={event => {
+        const next = event.currentTarget.open;
+        if (next !== open) setOpen(next);
+      }}
+      data-thinking={streaming ? "streaming" : "completed"}
+      className="group my-1 min-w-0 [&_summary::-webkit-details-marker]:hidden"
+    >
+      <summary
+        onClick={event => {
+          event.preventDefault();
+          if (hasText || open) setOpen(previous => !previous);
+        }}
+        className={cn(
+          "flex min-h-8 items-center gap-2.5 text-meta text-muted-foreground transition-colors",
+          hasText || open ? "cursor-pointer hover:text-foreground" : "cursor-default",
+        )}
+      >
         <Brain size={13} className="shrink-0 text-muted-foreground" aria-hidden="true"/>
-        <span className="min-w-0 flex-1 truncate">
-          <span className="font-medium">{label}</span>
-          {lastLine && <span className="ml-2 font-normal text-muted-foreground">{lastLine}</span>}
+        <span className="flex min-w-0 flex-1 items-baseline gap-2">
+          <span className="shrink-0 font-medium">{label}</span>
+          {lastLine && <span className="min-w-0 flex-1 truncate font-normal text-muted-foreground group-open:hidden">{lastLine}</span>}
         </span>
         <SubagentChip item={item}/>
-        <ChevronRight size={12} className="ml-auto shrink-0 text-muted-foreground transition-transform group-open:rotate-90" aria-hidden="true"/>
+        {(hasText || open) && (
+          <ChevronRight size={12} className="ml-auto shrink-0 text-muted-foreground transition-transform group-open:rotate-90" aria-hidden="true"/>
+        )}
       </summary>
-      <div className="pb-2 pl-6 text-muted-foreground">
-        <Markdown text={text}/>
-      </div>
+      {hasText && (
+        <div
+          ref={containerRef}
+          data-thinking-body
+          className={cn(
+            "max-h-48 overflow-y-auto overscroll-contain pb-2 pl-6 pr-1 data-[scrolled-from-top]:mask-t-from-85%",
+            streaming ? "text-faint" : "text-muted-foreground",
+          )}
+        >
+          <div ref={contentRef} className={streaming ? "space-y-1" : undefined}>
+            {streaming
+              ? lines.map((line, index) => <p key={index} className="whitespace-pre-wrap break-words text-meta leading-relaxed">{line}</p>)
+              : <Markdown text={text}/>
+            }
+          </div>
+        </div>
+      )}
     </details>
   );
 }, (previous, next) => sameItem(previous.item, next.item));
@@ -2335,7 +3420,7 @@ function PermissionCard({ item, onResolve }: { item: ConversationItem; onResolve
       {actions.map(action => <Button
         key={`${action.optionId ?? "bridge"}:${action.decision}`}
         disabled={!!busy}
-        variant={action.decision === "accept" ? "default" : "outline"} size="sm"
+        variant={action.decision === "accept" ? "default" : "outline"}
         loading={busy === (action.optionId ?? action.decision)}
         onClick={() => void act(action)}
       >{action.decision === "decline" ? <X className="size-3" aria-hidden="true" /> : action.decision === "accept" ? <Check className="size-3" aria-hidden="true" /> : null}{action.label}</Button>)}
@@ -2356,6 +3441,7 @@ function approvalWriteMode(value: unknown): string {
 }
 
 function ApprovalCard({ item, onResolve }: { item: ConversationItem; onResolve: ResolvePermission }) {
+  const enter = useEntrance();
   const transition = useMotionTransition(MOTION_DURATION.tick);
   const [busy, setBusy] = useState<ApprovalDecision | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -2404,19 +3490,19 @@ function ApprovalCard({ item, onResolve }: { item: ConversationItem; onResolve: 
         ? <motion.div
             key="actions"
             className="flex flex-wrap justify-end gap-1.75 px-3.5 py-3 sm:px-4"
-            initial={{ opacity: 0 }}
+            initial={enter({ opacity: 0 })}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
             transition={transition}
           >
-            <Button disabled={!!busy} variant="outline" size="sm" onClick={() => { setBusy("decline"); setError(null); void Promise.resolve(onResolve(item.eventId, "decline")).catch(decisionFailed).finally(() => setBusy(null)); }}><X className="size-3" aria-hidden="true" /> Decline</Button>
-            {item.data.approvalType !== "delegation_path_scope" && <Button disabled={!!busy} variant="outline" size="sm" onClick={() => { setBusy("acceptForSession"); setError(null); void Promise.resolve(onResolve(item.eventId, "acceptForSession")).catch(decisionFailed).finally(() => setBusy(null)); }}>Allow for session</Button>}
-            <Button disabled={!!busy} loading={busy === "accept"} size="sm" onClick={() => { setBusy("accept"); setError(null); void Promise.resolve(onResolve(item.eventId, "accept")).catch(decisionFailed).finally(() => setBusy(null)); }}><Check className="size-3" aria-hidden="true" /> Allow once</Button>
+            <Button disabled={!!busy} variant="outline" onClick={() => { setBusy("decline"); setError(null); void Promise.resolve(onResolve(item.eventId, "decline")).catch(decisionFailed).finally(() => setBusy(null)); }}><X className="size-3" aria-hidden="true" /> Decline</Button>
+            {item.data.approvalType !== "delegation_path_scope" && <Button disabled={!!busy} variant="outline" onClick={() => { setBusy("acceptForSession"); setError(null); void Promise.resolve(onResolve(item.eventId, "acceptForSession")).catch(decisionFailed).finally(() => setBusy(null)); }}>Allow for session</Button>}
+            <Button disabled={!!busy} loading={busy === "accept"} onClick={() => { setBusy("accept"); setError(null); void Promise.resolve(onResolve(item.eventId, "accept")).catch(decisionFailed).finally(() => setBusy(null)); }}><Check className="size-3" aria-hidden="true" /> Allow once</Button>
           </motion.div>
         : <motion.div
             key="resolved"
             className="flex items-center gap-1.5 px-3.5 pb-3 pt-2.5 text-muted-foreground text-meta sm:px-4"
-            initial={{ opacity: 0, y: 4 }}
+            initial={enter({ opacity: 0, y: 4 })}
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0 }}
             transition={transition}
@@ -2478,7 +3564,7 @@ function StaleBaseCard({ item, onRefresh }: { item: ConversationItem; onRefresh?
         ? <div className="px-3.5 pb-3 pt-2.5 text-meta leading-relaxed text-muted-foreground sm:px-4">{blocker}</div>
         : <div className="flex flex-wrap items-center justify-end gap-1.75 px-3.5 py-3 sm:px-4">
             <span className="mr-auto text-meta text-muted-foreground">Or continue on the current revision.</span>
-            <Button disabled={busy || !onRefresh} loading={busy} size="sm" onClick={refresh}>Refresh workspace</Button>
+            <Button disabled={busy || !onRefresh} loading={busy} onClick={refresh}>Refresh workspace</Button>
           </div>}
   </div>;
 }
@@ -2548,7 +3634,7 @@ function DelegationRow({ item, nested = false, onOpenSession, onOpenAgent, onRet
       {paths.length > 0 && <small className="mt-1 block font-mono text-caption break-all text-muted-foreground">write scope: {paths.join(", ")}</small>}
       {childSessionId && onOpenSession
         ? <div className="mt-2 flex flex-wrap items-center gap-2">
-            <Button onClick={() => onOpenSession(childSessionId)} size="sm"><CornerDownRight className="size-3" aria-hidden="true" /> Open worker to approve</Button>
+            <Button onClick={() => onOpenSession(childSessionId)}><CornerDownRight className="size-3" aria-hidden="true" /> Open worker to approve</Button>
             <span className="text-muted-foreground">The worker is idle until you do.</span>
           </div>
         : <p className="mt-1 text-muted-foreground">Open the worker&apos;s conversation to allow or decline. The worker is idle until you do.</p>}
@@ -2584,7 +3670,7 @@ function DelegationRow({ item, nested = false, onOpenSession, onOpenAgent, onRet
   // back to that agent; its delegation's fan-out card is what counts them.
   return <div className={nested ? "min-w-0" : "my-3 min-w-0"}>
     <div className="flex min-w-0 items-center gap-1 -ml-2">
-      <RowButton tone="muted" className="@container flex-1" onClick={() => item.text && setOpen(value => !value)}>
+      <RowButton tone="muted" className="@container flex-1" aria-expanded={item.text ? open : undefined} onClick={() => item.text && setOpen(value => !value)}>
         {isResult ? <CornerDownRight size={13} className="shrink-0" aria-hidden="true" /> : <GitFork size={13} className="shrink-0" aria-hidden="true" />}
         <span className={facts ? "min-w-0 shrink truncate" : "min-w-0 flex-1 overflow-hidden whitespace-nowrap text-ellipsis"}>{item.data.harnessSubagent === true ? "Subagent" : isResult ? "Worker finished" : "Delegated"}{titleAddsInfo(item, isResult) && <b className="text-muted-foreground font-medium"> · {rowTitle(item, isResult)}</b>}</span>
         {facts && <Tip label={nodeText(facts)}><span data-worker-result-facts className="min-w-[3ch] flex-1 truncate text-caption text-muted-foreground">{facts}</span></Tip>}
@@ -2593,7 +3679,6 @@ function DelegationRow({ item, nested = false, onOpenSession, onOpenAgent, onRet
       </RowButton>
       {childSessionId && onOpenAgent && <Button
         variant="outline"
-        size="xs"
         onClick={() => onOpenAgent(childSessionId)}
         tooltip="Show this agent's chat in the Agents pane"
       ><PanelRight className="size-2.75" aria-hidden="true" /> Show in Agents</Button>}
@@ -2649,7 +3734,7 @@ function SteerChip({ item, onOpenSession }: { item: ConversationItem; onOpenSess
       ? <span className="shrink-0 text-caption font-medium text-warning">NOT DELIVERED</span>
       : queued && <span className="shrink-0 text-caption font-medium text-muted-foreground">AT NEXT STEP</span>}
     {!undelivered && unnotified && <span className="shrink-0 text-caption text-muted-foreground">ORCHESTRATOR NOT TOLD</span>}
-    {childSessionId && onOpenSession && <Button onClick={() => onOpenSession(childSessionId)} variant="outline" size="2xs">Open</Button>}
+    {childSessionId && onOpenSession && <Button onClick={() => onOpenSession(childSessionId)} variant="outline" size="compact">Open</Button>}
   </div>;
 }
 
@@ -2694,7 +3779,7 @@ function DelegationFailureCard({ item }: { item: ConversationItem }) {
     <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-border px-3.5 py-1.5 sm:px-4">
       <span className="inline-flex min-w-0 items-center gap-1.5 py-1 text-meta text-muted-foreground">{status.icon}<span className="min-w-0">{status.text}</span></span>
       {reason && <Button
-        variant="quiet" size="xs"
+        variant="ghost"
         aria-expanded={showDetails}
         aria-controls={detailsId}
         onClick={() => setShowDetails(open => !open)}
@@ -2707,7 +3792,7 @@ function DelegationFailureCard({ item }: { item: ConversationItem }) {
         <Button
           onClick={copy}
           aria-label={copied ? "Copied" : "Copy error"}
-          variant="outline" size="2xs" className="absolute right-1.5 top-1.5"
+          variant="outline" size="compact" className="absolute right-1.5 top-1.5"
         >{copied ? <Check className="size-2.75" aria-hidden="true"/> : <Copy className="size-2.75" aria-hidden="true"/>}{copied ? "Copied" : "Copy"}</Button>
       </div>
     </div>}
@@ -2769,9 +3854,8 @@ function WorkerFailureRow({ title, summary, cause, failureClass, childSessionId,
         disabled={busy}
         loading={busy}
         onClick={() => { setBusy(true); setError(undefined); void onRetryWorker(childSessionId).catch((cause: unknown) => setError(friendlyError(cause, "Couldn't retry the task."))).finally(() => setBusy(false)); }}
-        size="sm"
       ><RotateCcw className="size-3" aria-hidden="true" /> Retry this task</Button>}
-      {childSessionId && onOpenSession && <Button onClick={() => onOpenSession(childSessionId)} variant="outline" size="xs"><CornerDownRight className="size-3" aria-hidden="true" /> Open the worker</Button>}
+      {childSessionId && onOpenSession && <Button onClick={() => onOpenSession(childSessionId)} variant="outline"><CornerDownRight className="size-3" aria-hidden="true" /> Open the worker</Button>}
     </div>
     {error && <p className="mt-1.5 text-destructive">{error}</p>}
   </div>;

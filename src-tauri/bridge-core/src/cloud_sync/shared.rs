@@ -36,6 +36,8 @@ const NOT_A_LINK: &str = "This is not a link to a shared Bridge page.";
 const GONE: &str = "This shared page does not exist, or you can no longer open it.";
 const NOT_PUBLISHED: &str = "This page is not published right now.";
 const CHANGED: &str = "This page changed while it was opening. Open it again.";
+const IMAGE_GONE: &str = "This image is no longer part of the page.";
+const IMAGE_BROKEN: &str = "This image did not arrive intact. Try again.";
 const OPEN_FIRST: &str = "Open this shared page again to see its images.";
 const IMAGE_TYPES: [&str; 5] = ["image/png", "image/jpeg", "image/gif", "image/webp", "image/svg+xml"];
 
@@ -61,6 +63,8 @@ struct ReadingState {
     cached_bytes: usize,
     /// Artifacts a list named, so a 404 for one says its access ended.
     listed: HashSet<String>,
+    /// The app blocks each artifact's last reading listed, hash-checked (A9).
+    apps: HashMap<String, Vec<wire::PublishedAppBlock>>,
 }
 
 impl Readings {
@@ -97,6 +101,15 @@ impl Readings {
             && state.cache.is_empty()
             && state.cached_bytes == 0
             && state.listed.is_empty()
+            && state.apps.is_empty()
+    }
+
+    /// The app block `block_id` of `artifact_id` as its last reading on this
+    /// Mac listed it, for whoever is signed in now (sign-out clears it).
+    pub(crate) fn app(&self, artifact_id: &str, block_id: &str) -> Option<wire::PublishedAppBlock> {
+        let state = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.person_id.as_ref()?;
+        state.apps.get(artifact_id)?.iter().find(|app| app.block_id == block_id).cloned()
     }
 
     #[cfg(test)]
@@ -244,13 +257,24 @@ pub(super) fn canonical_page(notes: &NotesService, page_id: &str) -> Result<Opti
     })?)
 }
 
+/// The app block a reading listed, as [`crate::apps::artifact_open`] finds it.
+#[cfg(test)]
+pub(crate) fn app_for_test(core: &BridgeCore, artifact_id: &str, block_id: &str) -> Option<wire::PublishedAppBlock> {
+    readings(core).app(artifact_id, block_id)
+}
+
 /// A 404 for an artifact: say its access ended when a list had named it.
 fn gone(core: &BridgeCore, person_id: &str, artifact_id: &str) -> ArtifactError {
     let (listed, page_id) = readings(core).for_person(person_id, |state| {
         state.images.remove(artifact_id);
         state.public.remove(artifact_id);
+        state.apps.remove(artifact_id);
         (state.listed.remove(artifact_id), state.pages.get(artifact_id).cloned())
     });
+    // Its app blocks stop running here and now, not at the next page open.
+    if let Err(error) = core.try_db().and_then(|db| crate::apps::artifact_open::close_artifact(&db, artifact_id)) {
+        eprintln!("bridge artifacts: could not close the app blocks of a page whose access ended: {error}");
+    }
     if listed {
         core.events.publish(crate::events::CoreEvent::ArtifactsChanged(wire::ArtifactsChanged {
             artifact_id: artifact_id.to_owned(),
@@ -397,7 +421,7 @@ pub(crate) fn read_with(at: &Reach<'_>, params: &wire::ReadArtifactParams) -> Re
             Err(error) => return Err(call_error(error)),
         }
     } else {
-        cloud.session.call(|client, token, device| client.get_bytes(&format!("/v1/artifacts/{id}/versions/{version}"), token, device)).map_err(|error| match error {
+        cloud.session.call(|client, token, device| client.get_bytes(&format!("/v1/artifacts/{id}/versions/{version}"), token, device, crate::notes::publish::MAX_BUNDLE_BYTES)).map_err(|error| match error {
             CallError::NotFound => invalid(CHANGED),
             other => call_error(other),
         })?
@@ -408,7 +432,9 @@ pub(crate) fn read_with(at: &Reach<'_>, params: &wire::ReadArtifactParams) -> Re
     still_signed_in(&cloud)?;
     let bundle: Value = serde_json::from_slice(&bytes).map_err(|_| call_error(CallError::Malformed))?;
     let images = bundle_images(&bundle);
+    let apps = bundle_apps(&bundle);
     readings(at.core).for_person(&person_id, |state| {
+        state.apps.insert(id.to_owned(), apps.clone());
         if public {
             state.public.insert(id.to_owned());
         } else {
@@ -418,13 +444,64 @@ pub(crate) fn read_with(at: &Reach<'_>, params: &wire::ReadArtifactParams) -> Re
     });
     let title = bundle.get("title").and_then(Value::as_str).map_or_else(|| artifact.title.clone(), str::to_owned);
     let markdown = with_tables(&bundle);
-    Ok((wire::ArtifactReading { artifact, version, title, markdown, images }, bundle))
+    Ok((wire::ArtifactReading { artifact, version, title, markdown, images, apps }, bundle))
+}
+
+/// The current version behind a public link, read without the account, as a
+/// browser reads it: its Markdown and the images it lists.
+pub(crate) fn read_public(at: &Reach<'_>, token: &str) -> Result<(String, Vec<wire::ArtifactReadingImage>)> {
+    let pointer: Value = serde_json::from_slice(&public_get(at, token, "pointer", GONE)?).map_err(|_| call_error(CallError::Malformed))?;
+    let version = pointer.get("current_version").and_then(Value::as_str).ok_or_else(|| invalid(NOT_PUBLISHED))?;
+    let version = content_hash(version).map_err(|_| call_error(CallError::Malformed))?;
+    let bytes = public_get(at, token, &format!("bundle/{version}.json"), CHANGED)?;
+    if format!("{:x}", Sha256::digest(&bytes)) != version {
+        return Err(invalid(CHANGED));
+    }
+    let bundle: Value = serde_json::from_slice(&bytes).map_err(|_| call_error(CallError::Malformed))?;
+    Ok((bundle.get("markdown").and_then(Value::as_str).unwrap_or_default().to_owned(), bundle_images(&bundle)))
+}
+
+/// One image of a page behind a public link, its bytes checked against the SHA-256.
+pub(crate) fn public_image(at: &Reach<'_>, token: &str, sha256: &str) -> Result<Vec<u8>> {
+    let sha256 = content_hash(sha256)?;
+    let bytes = public_get(at, token, &format!("assets/{sha256}"), IMAGE_GONE)?;
+    if format!("{:x}", Sha256::digest(&bytes)) != sha256 {
+        return Err(invalid(IMAGE_BROKEN));
+    }
+    Ok(bytes)
+}
+
+fn public_get(at: &Reach<'_>, token: &str, file: &str, missing: &str) -> Result<Vec<u8>> {
+    let origin = at.pages.as_deref().ok_or_else(|| invalid(GONE))?;
+    match Client::new(at.config).map_err(call_error)?.pages_get(origin, &format!("/p/{token}/{file}")) {
+        Ok(download) => Ok(download.bytes),
+        Err(CallError::NotFound) => Err(invalid(missing)),
+        // The link moved to a newer version since the pointer was read.
+        Err(CallError::Rejected(302)) => Err(invalid(CHANGED)),
+        Err(error) => Err(call_error(error)),
+    }
 }
 
 fn public_route(at: &Reach<'_>, person_id: &str, id: &str) -> Result<(String, String)> {
     let origin = at.pages.clone().ok_or_else(|| invalid(GONE))?;
     let token = readings(at.core).for_person(person_id, |state| state.tokens.get(id).cloned()).ok_or_else(|| invalid(OPEN_FIRST))?;
     Ok((origin, token))
+}
+
+/// The app blocks a bundle lists that read as one and pass
+/// [`crate::apps::published::validate_published`], hash included; anything
+/// else is left out. Two entries for one block id keep the first valid one.
+pub(crate) fn bundle_apps(bundle: &Value) -> Vec<wire::PublishedAppBlock> {
+    let mut seen = std::collections::HashSet::new();
+    bundle
+        .get("apps")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|app| serde_json::from_value::<wire::PublishedAppBlock>(app.clone()).ok())
+        .filter(|app| crate::apps::published::validate_published(app).is_ok())
+        .filter(|app| seen.insert(app.block_id.clone()))
+        .collect()
 }
 
 /// The images a bundle lists, each checked for shape.
@@ -523,7 +600,7 @@ pub(crate) fn read_image_with(at: &Reach<'_>, params: &wire::ReadArtifactImagePa
 
 /// One image the artifact's last reading listed, its bytes checked against
 /// the SHA-256.
-fn image_bytes(at: &Reach<'_>, artifact: &str, sha256: &str) -> Result<(String, Arc<Vec<u8>>)> {
+pub(crate) fn image_bytes(at: &Reach<'_>, artifact: &str, sha256: &str) -> Result<(String, Arc<Vec<u8>>)> {
     let id = artifact_id(artifact)?;
     let sha256 = content_hash(sha256)?;
     let mut cloud = active_session(at)?;
@@ -548,11 +625,11 @@ fn image_bytes(at: &Reach<'_>, artifact: &str, sha256: &str) -> Result<(String, 
         cloud.session.call(|client, token, device| client.asset_get(token, device, &page, sha256))
     };
     let AssetDownload { bytes, .. } = download.map_err(|error| match error {
-        CallError::NotFound => invalid("This image is no longer part of the page."),
+        CallError::NotFound => invalid(IMAGE_GONE),
         other => call_error(other),
     })?;
     if format!("{:x}", Sha256::digest(&bytes)) != sha256 {
-        return Err(invalid("This image did not arrive intact. Try again."));
+        return Err(invalid(IMAGE_BROKEN));
     }
     still_signed_in(&cloud)?;
     let bytes = Arc::new(bytes);

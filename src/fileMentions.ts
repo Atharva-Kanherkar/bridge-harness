@@ -33,3 +33,7 @@ export function appendFileMention(text: string, path: string): string {
   const separator = text.length === 0 || /\s$/.test(text) ? "" : " ";
   return `${text}${separator}${formatFileMention(path)} `;
 }
+
+export function appendFileMentions(text: string, paths: readonly string[]): string {
+  return paths.reduce(appendFileMention, text);
+}

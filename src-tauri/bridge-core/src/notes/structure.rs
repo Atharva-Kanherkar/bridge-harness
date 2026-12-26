@@ -35,7 +35,8 @@ pub fn prompt(body: &str, projects: &[ProjectChoice], tags: &[String]) -> String
     let mut prompt = guards::projects_block(projects);
     prompt.push_str(&format!("<existing_tags>{}</existing_tags>\n", tags.join(", ")));
     prompt.push_str("<note>\n");
-    prompt.push_str(&body.chars().take(MAX_BODY_CHARS).collect::<String>());
+    // An HTML block reads as the words it shows, not its markup.
+    prompt.push_str(&super::markdown::visible_text(body).chars().take(MAX_BODY_CHARS).collect::<String>());
     prompt.push_str("\n</note>\n");
     prompt
 }

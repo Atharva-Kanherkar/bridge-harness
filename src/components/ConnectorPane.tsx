@@ -130,7 +130,7 @@ export function ConnectorPane({ visible = true, focusItemKey, onClose, onUnreadC
     }
   };
 
-  return <div className="relative flex h-full min-w-0 flex-col overflow-hidden bg-background">
+  return <div className="relative flex h-full min-w-0 flex-col overflow-hidden bg-background picture:bg-transparent">
     <header className="flex min-h-14 shrink-0 items-center gap-2 border-b border-border bg-muted/25 px-3 py-2">
       <Inbox size={15} aria-hidden="true" className="shrink-0 text-muted-foreground" />
       <div className="min-w-0 flex-1">
@@ -146,8 +146,8 @@ export function ConnectorPane({ visible = true, focusItemKey, onClose, onUnreadC
       <Button tooltip={includeReadMentions
           ? "Including messages you have already read"
           : "Only unread messages — turn on to check this connector is being read"}
-        variant="quiet"
-        size="icon-xs"
+        variant="ghost"
+        size="icon"
         role="switch"
         aria-checked={includeReadMentions}
         aria-pressed={includeReadMentions}
@@ -169,7 +169,7 @@ export function ConnectorPane({ visible = true, focusItemKey, onClose, onUnreadC
       </Button>
       <Button
         variant="ghost"
-        size="icon-xs"
+        size="icon"
         loading={busy}
         aria-label="Check for new messages"
         onClick={() => void (async () => {
@@ -184,7 +184,7 @@ export function ConnectorPane({ visible = true, focusItemKey, onClose, onUnreadC
       >
         <RefreshCw size={12} />
       </Button>
-      {onClose && <Button variant="ghost" size="icon-xs" onClick={onClose} aria-label="Close Inbox"><ChevronRight size={14} /></Button>}
+      {onClose && <Button variant="ghost" size="icon" onClick={onClose} aria-label="Close Inbox"><ChevronRight size={14} /></Button>}
     </header>
 
     {connector && !connector.available && <ConnectorHint connector={connector} />}
@@ -416,7 +416,7 @@ function Composer({ item, draft, busy, error, onDraft, onSend, onReact, onDismis
   const ready = !!item.card;
   return <div className="shrink-0 space-y-2 border-t border-border p-2.5">
     {!!suggestions.length && <div className="flex flex-wrap gap-1.5">
-      {suggestions.map(reply => <Button variant="chip" size="2xs"
+      {suggestions.map(reply => <Button variant="outline" size="compact"
         key={reply}
         onClick={() => onDraft(reply)}
       >
@@ -441,10 +441,10 @@ function Composer({ item, draft, busy, error, onDraft, onSend, onReact, onDismis
         placeholder={`Reply to ${item.author}…`}
       />
       <div className="flex shrink-0 flex-col gap-1.5">
-        <Button size="icon-xs" disabled={!ready || !draft.trim()} loading={busy} onClick={onSend} aria-label="Send reply">
+        <Button size="icon" disabled={!ready || !draft.trim()} loading={busy} onClick={onSend} aria-label="Send reply">
           <Send size={12} />
         </Button>
-        <Button variant="ghost" size="icon-xs" disabled={!ready} onClick={() => onReact("eyes")} aria-label="React with eyes">
+        <Button variant="ghost" size="icon" disabled={!ready} onClick={() => onReact("eyes")} aria-label="React with eyes">
           <span aria-hidden="true" className="text-meta leading-none">👀</span>
         </Button>
       </div>

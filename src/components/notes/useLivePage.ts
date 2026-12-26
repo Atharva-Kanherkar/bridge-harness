@@ -20,7 +20,9 @@ interface Seen {
 
 const NOBODY: NotePeer[] = [];
 
-export function useLivePage(pageId: string): LivePage {
+/** `visible` is false while the page is mounted but out of sight, as in a
+ *  closed dock: it is then not the page in front of the person. */
+export function useLivePage(pageId: string, visible = true): LivePage {
   // Kept with the page it is about, so another page starts from nothing.
   const [seen, setSeen] = useState<Seen | null>(null);
   const current = seen?.pageId === pageId ? seen : null;
@@ -31,20 +33,25 @@ export function useLivePage(pageId: string): LivePage {
     void bridgeApi.onNotesPresenceChanged(payload => {
       if (payload.pageId === pageId) setSeen({ pageId, live: payload.live, peers: payload.peers });
     }).then(stop => { if (alive) unlisten = stop; else stop(); });
+    return () => { alive = false; unlisten?.(); };
+  }, [pageId]);
+
+  useEffect(() => {
+    if (!visible) return;
+    let alive = true;
     void bridgeApi.setActivePage({ pageId }).then(active => {
       if (alive && active.pageId === pageId) setSeen(before => (before?.pageId === pageId ? { ...before, live: active.live } : { pageId, live: active.live, peers: NOBODY }));
     }).catch(() => {});
     return () => {
       alive = false;
-      unlisten?.();
       // The core keeps the socket a while in case the page comes back.
       void bridgeApi.setActivePage({ pageId: null }).catch(() => {});
     };
-  }, [pageId]);
+  }, [pageId, visible]);
 
   const cursor = useCallback((at: PageCursor) => {
-    void bridgeApi.setActivePage({ pageId, cursor: at }).catch(() => {});
-  }, [pageId]);
+    if (visible) void bridgeApi.setActivePage({ pageId, cursor: at }).catch(() => {});
+  }, [pageId, visible]);
 
   return { live: current?.live ?? "off", peers: current?.peers ?? NOBODY, cursor };
 }

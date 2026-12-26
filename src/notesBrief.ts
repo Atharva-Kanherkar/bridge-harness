@@ -6,6 +6,7 @@
 // sends its snapshot. `actorLabel` turns a page's last actor into a byline.
 
 import { harnessLabel } from "./utils";
+import { isHtmlInfo } from "./artifactBundle";
 import { markDrawings } from "./components/notes/editor/drawingScene";
 import type { Note } from "./types";
 
@@ -50,6 +51,34 @@ export function actorLabel(actor: string, chatTitle: (sessionId: string) => stri
   return `Written by ${harnessLabel(harness)} in ${chatTitle(sessionId) ?? "a chat"}`;
 }
 
+/** The page with each HTML block's source replaced by a marker: one block
+ *  can be hundreds of kilobytes, and notes_read hands out its source on request.
+ *  Blocks are found and counted by the core's fence rules (`drawing::find_fences`),
+ *  so a number here names the same block in notes_read and notes_html. */
+export function markHtmlBlocks(markdown: string): string {
+  let index = 0;
+  let open: { marker: string; length: number; html: boolean } | null = null;
+  const out: string[] = [];
+  for (const line of markdown.split("\n")) {
+    const [, run = "", rest = ""] = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line.replace(/\r+$/, "")) ?? [];
+    if (open) {
+      const closes: boolean = run.startsWith(open.marker) && run.length >= open.length && rest.trim() === "";
+      if (closes || !open.html) out.push(line);
+      if (closes) open = null;
+      continue;
+    }
+    out.push(line);
+    if (!run || (run.startsWith("`") && rest.includes("`"))) continue;
+    const html = isHtmlInfo(rest);
+    open = { marker: run.charAt(0), length: run.length, html };
+    if (html) {
+      const number = ++index;
+      out.push(`[html block ${number}: call notes_read on this page to see it summarized, and with block: ${number} for its source; change it with notes_html, never notes_edit]`);
+    }
+  }
+  return out.join("\n");
+}
+
 /** The open page as the Notes chat reads it. */
 export function notesContext({ note, markdown, projectName }: { note: Note; markdown: string; projectName?: string | null }): string {
   const lines = [
@@ -57,7 +86,8 @@ export function notesContext({ note, markdown, projectName }: { note: Note; mark
     `Kind: ${note.kind} · State: ${note.state} · Project: ${projectName ?? "none"}${note.tags.length ? ` · Tags: ${note.tags.join(", ")}` : ""}`,
     "---",
     // A drawing's JSON would fill the budget; notes_read describes it instead.
-    clip(markDrawings(markdown), CONTEXT_BODY_CHARS),
+    // An HTML block's source too: notes_read summarizes it.
+    clip(markHtmlBlocks(markDrawings(markdown)), CONTEXT_BODY_CHARS),
   ];
   return lines.join("\n");
 }

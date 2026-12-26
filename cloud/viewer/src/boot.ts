@@ -5,15 +5,33 @@
 export type Refusal = "no_access" | "policy_off" | "taken_down" | "unpublished";
 
 export type Boot =
-  | { mode: "public"; title: string; currentVersion: string }
-  | { mode: "private"; artifactId: string; role: string; title: string; currentVersion: string; version: string; history: boolean }
+  | { mode: "public"; title: string; currentVersion: string; sandboxOrigin?: string | null; /** Framed by another site (`/p/<token>/embed`, A10). */ embed?: boolean }
+  | {
+      mode: "private";
+      artifactId: string;
+      role: string;
+      title: string;
+      currentVersion: string;
+      version: string;
+      history: boolean;
+      /** The interactive blocks' host (A9); absent or null runs no blocks. */
+      sandboxOrigin?: string | null;
+      viewerSharedWrites?: boolean;
+    }
   | { mode: "signed_out"; signIn: string }
   | { mode: "invite" }
+  | { mode: "report"; title: string; siteKey: string | null }
   | { mode: Refusal; canRequest: boolean; artifactId: string | null };
 
 const HASH = /^[0-9a-f]{64}$/;
 const ARTIFACT = /^art_[A-Za-z0-9]{24}$/;
 const REFUSALS: readonly string[] = ["no_access", "policy_off", "taken_down", "unpublished"];
+const SANDBOX = /^(?:https:\/\/[a-z0-9.-]+|http:\/\/(?:localhost|127\.0\.0\.1))(?::\d{1,5})?$/;
+
+/** The interactive blocks' host (A9), as `bridge-pages` checks it; anything else leaves the blocks off. */
+function sandboxOf(value: unknown): string | null {
+  return typeof value === "string" && SANDBOX.test(value) ? value : null;
+}
 
 export function readBoot(doc: Document = document): Boot | null {
   const raw = doc.getElementById("bridge-boot")?.textContent;
@@ -27,7 +45,9 @@ export function readBoot(doc: Document = document): Boot | null {
   const text = (key: string) => (typeof value[key] === "string" ? (value[key] as string) : "");
   switch (value.mode) {
     case "public":
-      return HASH.test(text("currentVersion")) ? { mode: "public", title: text("title"), currentVersion: text("currentVersion") } : null;
+      return HASH.test(text("currentVersion"))
+        ? { mode: "public", title: text("title"), currentVersion: text("currentVersion"), sandboxOrigin: sandboxOf(value.sandboxOrigin), ...(value.embed === true ? { embed: true } : {}) }
+        : null;
     case "private":
       if (!ARTIFACT.test(text("artifactId")) || !HASH.test(text("version"))) return null;
       return {
@@ -38,9 +58,13 @@ export function readBoot(doc: Document = document): Boot | null {
         currentVersion: text("currentVersion"),
         version: text("version"),
         history: value.history === true,
+        sandboxOrigin: sandboxOf(value.sandboxOrigin),
+        viewerSharedWrites: value.viewerSharedWrites === true,
       };
     case "invite":
       return { mode: "invite" };
+    case "report":
+      return { mode: "report", title: text("title"), siteKey: /^[0-9A-Za-z_-]{1,64}$/.test(text("siteKey")) ? text("siteKey") : null };
     case "signed_out":
       return { mode: "signed_out", signIn: text("signIn").startsWith("/auth/start") ? text("signIn") : "/auth/start" };
     default:
@@ -63,13 +87,28 @@ export function followsLatest(boot: Reading): boolean {
   return boot.mode === "public" || boot.version === boot.currentVersion;
 }
 
-/**
- * The same page moved to the version a fresh pointer names, or null when it
- * names nothing new. A reader on an older version (history) stays there.
- */
-export function movedTo(boot: Reading, pointer: unknown): Reading | null {
-  if (!followsLatest(boot)) return null;
+/** The version a reader shows: the one it asked for on a private page, the current one on a public link. */
+export function versionOf(boot: Reading): string {
+  return boot.mode === "private" ? boot.version : boot.currentVersion;
+}
+
+/** A reader following the latest version, moved to `version`. */
+export function atVersion(boot: Reading, version: string): Reading {
+  return boot.mode === "private" ? { ...boot, currentVersion: version, version } : { ...boot, currentVersion: version };
+}
+
+/** A fresh pointer's current version, or null when it names none. */
+export function pointerVersion(pointer: unknown): string | null {
   const next = (pointer as { current_version?: unknown } | null)?.current_version;
-  if (typeof next !== "string" || !HASH.test(next) || next === boot.currentVersion) return null;
-  return boot.mode === "private" ? { ...boot, currentVersion: next, version: next } : { ...boot, currentVersion: next };
+  return typeof next === "string" && HASH.test(next) ? next : null;
+}
+
+/**
+ * Whether a reader pinned to an older version (history) lost it: the owner
+ * turned history off for them. Readers following the latest move on instead.
+ */
+export function historyRevoked(boot: Reading, pointer: unknown): boolean {
+  if (boot.mode !== "private" || followsLatest(boot)) return false;
+  const current = pointerVersion(pointer);
+  return (pointer as { allow_history?: unknown } | null)?.allow_history === false && current !== null && current !== boot.version;
 }

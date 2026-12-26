@@ -9,7 +9,9 @@ use crate::HostMode;
 use bridge_protocol::methods::MethodName;
 use serde_json::Value;
 use std::sync::atomic::{AtomicBool, Ordering};
+use serde::Serialize;
 use std::sync::{Arc, OnceLock};
+use std::time::Duration;
 use tauri::Manager;
 
 /// Sent by the webview after it saves Everywhere settings, and by the shell
@@ -18,6 +20,97 @@ use tauri::Manager;
 pub const SETTINGS_CHANGED_EVENT: &str = "bridge-everywhere-settings-changed";
 
 static INSTALLED: AtomicBool = AtomicBool::new(false);
+
+/// Both Option keys: the front app's window, for the webview to attach to a chat.
+pub const APPSHOT_EVENT: &str = "bridge-appshot";
+
+/// `screencapture` gets this long to write the picture; a hung one is killed.
+const CAPTURE_LIMIT: Duration = Duration::from_secs(5);
+
+/// What the webview receives for one appshot. `refused` means nothing was
+/// taken; `noPicture` says why only the text came.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppshotEvent {
+    pub app_name: String,
+    pub bundle_id: String,
+    pub window_title: String,
+    pub text: Option<String>,
+    pub image: Option<AppshotImage>,
+    pub refused: Option<String>,
+    pub no_picture: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppshotImage {
+    pub media_type: String,
+    pub base64_data: String,
+}
+
+/// Why there is no picture, before anything is run: none asked for, no window, or no permission.
+fn picture_blocked(shot: &bridge_everywhere::Appshot, screen_recording: bool) -> Option<String> {
+    if shot.refused.is_some() {
+        return None;
+    }
+    if shot.window_id.is_none() {
+        return Some("Bridge could not find the window on screen.".into());
+    }
+    if !screen_recording {
+        return Some("Allow Screen Recording in Settings → Everywhere to attach a picture of the window.".into());
+    }
+    None
+}
+
+/// Puts the native layer's read and the capture's result together. Only here
+/// is it known whether text came without its picture, so only here is that said.
+fn appshot_event(shot: bridge_everywhere::Appshot, picture: Result<Option<Vec<u8>>, String>) -> AppshotEvent {
+    use base64::Engine as _;
+    let (image, no_picture) = match picture {
+        Ok(Some(bytes)) => (
+            Some(AppshotImage { media_type: "image/png".into(), base64_data: base64::engine::general_purpose::STANDARD.encode(bytes) }),
+            None,
+        ),
+        Ok(None) => (None, None),
+        Err(reason) => (None, Some(reason)),
+    };
+    let refused = shot.refused.or_else(|| (image.is_none() && shot.text.is_none()).then(|| no_picture.clone().unwrap_or_else(|| "Nothing in that window could be captured.".into())));
+    let no_picture = no_picture.map(|reason| if shot.text.is_some() { format!("{reason} Only its text was attached.") } else { reason });
+    AppshotEvent { app_name: shot.app_name, bundle_id: shot.bundle_id, window_title: shot.window_title, text: shot.text, image, refused, no_picture }
+}
+
+/// One window by its window-server number, as PNG, through the system's
+/// `screencapture`. It needs Screen Recording; without it macOS writes a
+/// picture of the desktop only, which is why the caller checks first.
+#[cfg(target_os = "macos")]
+fn capture_window(window_id: u32, limit: Duration) -> Result<Vec<u8>, String> {
+    let file = tempfile::Builder::new().prefix("bridge-appshot-").suffix(".png").tempfile().map_err(|error| error.to_string())?;
+    let mut child = std::process::Command::new("/usr/sbin/screencapture")
+        .args(["-l", &window_id.to_string(), "-x", "-o", "-t", "png"])
+        .arg(file.path())
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map_err(|error| format!("The window could not be captured: {error}"))?;
+    let started = std::time::Instant::now();
+    let status = loop {
+        if let Some(status) = child.try_wait().map_err(|error| error.to_string())? {
+            break status;
+        }
+        if started.elapsed() >= limit {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err("Capturing the window took too long.".into());
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let bytes = std::fs::read(file.path()).unwrap_or_default();
+    if !status.success() || bytes.is_empty() {
+        return Err("The window could not be captured.".into());
+    }
+    Ok(bytes)
+}
 
 /// One protocol method through whichever host this process runs behind.
 fn call(app: &tauri::AppHandle, host: &OnceLock<HostMode>, method: &str, params: Value) -> Result<Value, String> {
@@ -67,11 +160,25 @@ impl bridge_everywhere::Backend for ShellBackend {
     fn call(&self, method: &str, params: Value) -> Result<Value, String> {
         call(&self.app, &self.host, method, params)
     }
+
+    #[cfg(target_os = "macos")]
+    fn appshot(&self, shot: bridge_everywhere::Appshot) -> Result<(), String> {
+        use tauri::Emitter;
+        let picture = match (picture_blocked(&shot, bridge_everywhere::status().screen_recording), shot.window_id) {
+            (Some(reason), _) => Err(reason),
+            (None, Some(id)) if shot.refused.is_none() => capture_window(id, CAPTURE_LIMIT).map(Some),
+            _ => Ok(None),
+        };
+        let event = appshot_event(shot, picture);
+        self.app.emit_to(crate::main_window::LABEL, APPSHOT_EVENT, event).map_err(|error| error.to_string())?;
+        crate::main_window::reveal(&self.app);
+        Ok(())
+    }
 }
 
 /// Starts the native layer and keeps it on the stored settings. Returns
 /// whether it is running; off macOS there is none.
-pub fn install(app: &tauri::App, host: Arc<OnceLock<HostMode>>) -> Result<bool, String> {
+pub fn install(app: &tauri::AppHandle, host: Arc<OnceLock<HostMode>>) -> Result<bool, String> {
     #[cfg(not(target_os = "macos"))]
     {
         let _ = (app, host);
@@ -81,7 +188,7 @@ pub fn install(app: &tauri::App, host: Arc<OnceLock<HostMode>>) -> Result<bool, 
     {
         use std::sync::mpsc;
         use tauri::{Emitter, Listener};
-        let handle = app.handle().clone();
+        let handle = app.clone();
         let backend = bridge_everywhere::Newest::new(ShellBackend { app: handle.clone(), host: host.clone() });
         let announce = handle.clone();
         // A save the native layer made (the edge handle) reaches the webview
@@ -167,6 +274,16 @@ fn request_everywhere_access() -> bridge_everywhere::NativeStatus {
     }
 }
 
+/// Shows macOS's Screen Recording prompt for Bridge, then reports the status.
+#[tauri::command]
+fn request_everywhere_screen_recording() -> bridge_everywhere::NativeStatus {
+    if INSTALLED.load(Ordering::Acquire) {
+        bridge_everywhere::request_screen_recording()
+    } else {
+        bridge_everywhere::UNSUPPORTED
+    }
+}
+
 /// Opens the practice window: a Bridge window with a field to try Everywhere in.
 #[tauri::command]
 fn open_everywhere_practice() -> Result<(), String> {
@@ -184,12 +301,14 @@ fn open_everywhere_practice() -> Result<(), String> {
 
 /// The commands the shell answers itself in every host mode: the native
 /// layer lives in this process, never in the daemon.
-pub const COMMANDS: &[&str] = &["everywhere_native_status", "request_everywhere_access", "open_everywhere_practice"];
+pub const COMMANDS: &[&str] =
+    &["everywhere_native_status", "request_everywhere_access", "request_everywhere_screen_recording", "open_everywhere_practice"];
 
 pub fn commands(invoke: tauri::ipc::Invoke<tauri::Wry>) -> bool {
     let handler: Box<dyn Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send + Sync> = Box::new(tauri::generate_handler![
         everywhere_native_status,
         request_everywhere_access,
+        request_everywhere_screen_recording,
         open_everywhere_practice
     ]);
     handler(invoke)
@@ -222,6 +341,48 @@ mod tests {
         assert_eq!(snapshot["settings"]["enabled"], Value::Bool(false));
         let refused = embedded(&core, MethodName::UnreadSummary, Value::Null).unwrap_err();
         assert!(refused.contains("not an Everywhere method"), "{refused}");
+    }
+
+    fn shot(window_id: Option<u32>, text: Option<&str>, refused: Option<&str>) -> bridge_everywhere::Appshot {
+        bridge_everywhere::Appshot {
+            bundle_id: "com.apple.Safari".into(),
+            app_name: "Safari".into(),
+            window_title: "PAY-19".into(),
+            window_id,
+            text: text.map(Into::into),
+            refused: refused.map(Into::into),
+        }
+    }
+
+    #[test]
+    fn an_appshot_needs_a_window_and_screen_recording_for_its_picture() {
+        assert_eq!(picture_blocked(&shot(Some(9), None, None), true), None);
+        assert!(picture_blocked(&shot(Some(9), None, None), false).unwrap().contains("Screen Recording"));
+        assert!(picture_blocked(&shot(None, Some("text"), None), true).unwrap().contains("could not find the window"));
+        assert_eq!(picture_blocked(&shot(Some(9), None, Some("private")), false), None, "a refused appshot asks for nothing");
+    }
+
+    #[test]
+    fn an_appshot_event_carries_the_picture_or_says_why_not() {
+        let full = appshot_event(shot(Some(9), Some("Invoice"), None), Ok(Some(vec![1, 2, 3])));
+        assert_eq!(full.image, Some(AppshotImage { media_type: "image/png".into(), base64_data: "AQID".into() }));
+        assert_eq!((full.refused, full.no_picture, full.text.as_deref()), (None, None, Some("Invoice")));
+
+        let text_only = appshot_event(shot(Some(9), Some("Invoice"), None), Err("It took too long.".into()));
+        assert_eq!((text_only.image, text_only.refused, text_only.no_picture.as_deref()), (None, None, Some("It took too long. Only its text was attached.")));
+
+        let nothing = appshot_event(shot(Some(9), None, None), Err("took too long".into()));
+        assert_eq!(nothing.refused.as_deref(), Some("took too long"), "no picture and no text is a refusal");
+
+        let refused = appshot_event(shot(None, None, Some("Bridge never captures a private window.")), Ok(None));
+        assert_eq!(refused.refused.as_deref(), Some("Bridge never captures a private window."));
+        let wire = serde_json::to_value(&full_event()).unwrap();
+        assert_eq!(wire["image"]["mediaType"], "image/png");
+        assert!(wire.get("noPicture").is_some() && wire.get("windowTitle").is_some());
+    }
+
+    fn full_event() -> AppshotEvent {
+        appshot_event(shot(Some(9), Some("Invoice"), None), Ok(Some(vec![0])))
     }
 
     #[test]

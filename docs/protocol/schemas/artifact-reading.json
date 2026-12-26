@@ -496,9 +496,121 @@
           "type": "string"
         }
       ]
+    },
+    "PublishedAppBlock": {
+      "description": "A personal-app block as a published version carries it: the app's view and what it may call, never the author's `harness`, `account` or `cwd`. `blockContentHash` is the SHA-256 of canonical JSON of `{server, reads (sorted), writes (sorted), viewHtml, sampleArgs}`; a reader's approval is bound to it.",
+      "properties": {
+        "appId": {
+          "type": "string"
+        },
+        "blockContentHash": {
+          "type": "string"
+        },
+        "blockId": {
+          "type": "string"
+        },
+        "intent": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "reads": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "sampleArgs": true,
+        "server": {
+          "type": "string"
+        },
+        "snapshot": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/PublishedAppSnapshot"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The author's reads as they were when kept, only when the author chose to include them."
+        },
+        "version": {
+          "format": "uint32",
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "viewHtml": {
+          "type": "string"
+        },
+        "writes": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "appId",
+        "blockContentHash",
+        "blockId",
+        "intent",
+        "name",
+        "reads",
+        "server",
+        "version",
+        "viewHtml",
+        "writes"
+      ],
+      "type": "object"
+    },
+    "PublishedAppCall": {
+      "description": "One kept read: the tool, its arguments, and its MCP result.",
+      "properties": {
+        "arguments": true,
+        "result": true,
+        "tool": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "arguments",
+        "result",
+        "tool"
+      ],
+      "type": "object"
+    },
+    "PublishedAppSnapshot": {
+      "description": "Reads the author's block made, kept with their consent, and when.",
+      "properties": {
+        "at": {
+          "description": "RFC 3339 time of the newest call kept.",
+          "type": "string"
+        },
+        "calls": {
+          "items": {
+            "$ref": "#/definitions/PublishedAppCall"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "at",
+        "calls"
+      ],
+      "type": "object"
     }
   },
   "properties": {
+    "apps": {
+      "default": [],
+      "description": "The version's personal-app blocks (A9), stripped of the author's connection. Empty for a version without any.",
+      "items": {
+        "$ref": "#/definitions/PublishedAppBlock"
+      },
+      "type": "array"
+    },
     "artifact": {
       "$ref": "#/definitions/Artifact"
     },

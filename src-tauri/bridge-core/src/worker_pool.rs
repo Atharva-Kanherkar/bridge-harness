@@ -1,7 +1,6 @@
+use crate::cached_sql::CachedSql;
 use crate::{
-    compaction_controller::CompactionController, delegation::DelegationRequest,
-    model::QueuedWorkerRequest, policy, session_supervisor::SessionSupervisor, store,
-    worker_lifecycle::WorkerLifecycleState, BridgeError,
+    delegation::DelegationRequest, model::QueuedWorkerRequest, policy, store, BridgeError,
 };
 use chrono::{DateTime, Duration, NaiveDateTime, Utc};
 use rusqlite::{Connection, OptionalExtension};
@@ -102,7 +101,7 @@ impl WorkerPool {
         db: &Connection,
         now: DateTime<Utc>,
     ) -> Result<Vec<String>, BridgeError> {
-        let mut statement = db.prepare(
+        let mut statement = db.prepare_cached(
             "SELECT session_id FROM worker_runtime
              WHERE lifecycle_state='warm' AND warm_until IS NOT NULL AND warm_until<=?1
              ORDER BY warm_until,session_id",
@@ -171,7 +170,7 @@ impl WorkerPool {
     /// report. Read-only, so the once-a-second maintenance pass can ask on a
     /// read connection and take the writer only when a row is due.
     pub fn has_terminal_queue_outcomes(db: &Connection) -> Result<bool, BridgeError> {
-        Ok(db.query_row(
+        Ok(db.cached_row(
             &format!("SELECT EXISTS(SELECT 1 {TERMINAL_UNREPORTED})"),
             [],
             |row| row.get(0),
@@ -214,11 +213,11 @@ impl WorkerPool {
     pub fn maintain_queue(db: &Connection, now: DateTime<Utc>) -> Result<(), BridgeError> {
         let stale_before = (now - Duration::minutes(DISPATCH_LEASE_MINUTES)).to_rfc3339();
         let now_text = now.to_rfc3339();
-        db.execute("UPDATE worker_queue SET queue_status='cancelled',blocked_at=NULL,last_error='parent session cancelled',updated_at=?1 WHERE queue_status IN ('queued','dispatching','blocked_on_human') AND parent_session_id IN (SELECT id FROM sessions WHERE status='cancelled')", rusqlite::params![now_text])?;
-        db.execute("UPDATE worker_queue SET queue_status=CASE WHEN attempt_count>=?1 THEN 'dead_letter' ELSE 'queued' END,attempt_count=attempt_count+1,claimed_at=NULL,last_error='stale dispatch lease expired',updated_at=?2 WHERE queue_status='dispatching' AND claimed_at IS NOT NULL AND claimed_at<=?3", rusqlite::params![MAX_QUEUE_ATTEMPTS,now_text,stale_before])?;
+        db.cached_execute("UPDATE worker_queue SET queue_status='cancelled',blocked_at=NULL,last_error='parent session cancelled',updated_at=?1 WHERE queue_status IN ('queued','dispatching','blocked_on_human') AND parent_session_id IN (SELECT id FROM sessions WHERE status='cancelled')", rusqlite::params![now_text])?;
+        db.cached_execute("UPDATE worker_queue SET queue_status=CASE WHEN attempt_count>=?1 THEN 'dead_letter' ELSE 'queued' END,attempt_count=attempt_count+1,claimed_at=NULL,last_error='stale dispatch lease expired',updated_at=?2 WHERE queue_status='dispatching' AND claimed_at IS NOT NULL AND claimed_at<=?3", rusqlite::params![MAX_QUEUE_ATTEMPTS,now_text,stale_before])?;
 
         let pending = {
-            let mut statement = db.prepare("SELECT id,parent_session_id,queue_status,expires_at,blocked_at FROM worker_queue WHERE queue_status IN ('queued','blocked_on_human') ORDER BY sequence")?;
+            let mut statement = db.prepare_cached("SELECT id,parent_session_id,queue_status,expires_at,blocked_at FROM worker_queue WHERE queue_status IN ('queued','blocked_on_human') ORDER BY sequence")?;
             let rows = statement
                 .query_map([], |row| {
                     Ok((
@@ -257,7 +256,7 @@ impl WorkerPool {
                 }
             }
         }
-        db.execute("UPDATE worker_queue SET queue_status='expired',last_error='queue TTL exceeded',updated_at=?1 WHERE queue_status='queued' AND expires_at IS NOT NULL AND expires_at<=?1", rusqlite::params![now_text])?;
+        db.cached_execute("UPDATE worker_queue SET queue_status='expired',last_error='queue TTL exceeded',updated_at=?1 WHERE queue_status='queued' AND expires_at IS NOT NULL AND expires_at<=?1", rusqlite::params![now_text])?;
         Ok(())
     }
 
@@ -271,33 +270,6 @@ impl WorkerPool {
             rusqlite::params![session_id],
             |row| row.get(0),
         )?)
-    }
-
-    pub fn expire_warm_workers(
-        db: &Connection,
-        now: DateTime<Utc>,
-    ) -> Result<Vec<String>, BridgeError> {
-        let session_ids = Self::warm_workers_due(db, now)?;
-        for session_id in &session_ids {
-            CompactionController::request_before_suspend(db, session_id, "warm_idle_timeout")?;
-            SessionSupervisor::transition(
-                db,
-                session_id,
-                WorkerLifecycleState::Checkpointing,
-                Some("warm_idle_timeout"),
-            )?;
-            SessionSupervisor::transition(
-                db,
-                session_id,
-                WorkerLifecycleState::Stopped,
-                Some("checkpoint_requested"),
-            )?;
-            db.execute(
-                "UPDATE worker_leases SET lease_status='checkpointed',updated_at=?2 WHERE session_id=?1",
-                rusqlite::params![session_id, now.to_rfc3339()],
-            )?;
-        }
-        Ok(session_ids)
     }
 
     pub fn claim_next_queued(
@@ -536,68 +508,6 @@ mod tests {
         // any typed failure once, without asking whether the cause could have
         // changed. Keeping a second, laxer answer around was an invitation.
         assert!(!crate::worker_retry::decide(&result, 0, true, 0).is_retry());
-    }
-
-    #[test]
-    fn expired_warm_worker_requests_checkpoint_then_stops() {
-        let db = store::open(std::path::Path::new(":memory:")).unwrap();
-        db.execute(
-            "INSERT INTO projects(id,name,path,created_at) VALUES('p','Demo','/tmp/pool','now')",
-            [],
-        )
-        .unwrap();
-        db.execute("INSERT INTO workspaces(id,project_id,city,title,branch,path,status,created_at) VALUES('w','p','Oslo','Task','bridge/task','/tmp/pool-w','idle','now')", []).unwrap();
-        db.execute("INSERT INTO sessions(id,workspace_id,harness,label,status,metric_source) VALUES('parent','w','codex','Parent','working','reported')", []).unwrap();
-        db.execute("INSERT INTO sessions(id,workspace_id,harness,label,status,metric_source,parent_session_id,depth) VALUES('child','w','codex','Worker','warm','reported','parent',1)", []).unwrap();
-        store::upsert_worker_runtime(
-            &db,
-            &crate::model::WorkerRuntimeRecord {
-                session_id: "child".into(),
-                parent_session_id: "parent".into(),
-                lifecycle_state: "warm".into(),
-                task_family: "implementation".into(),
-                compatibility_key: "key".into(),
-                result_status: "reported".into(),
-                retry_count: 0,
-                warm_until: Some("2026-07-13T00:00:00+00:00".into()),
-                worktree_path: None,
-                worktree_branch: None,
-                last_result: None,
-                last_activity_at: None,
-                waiting_since: None,
-                waiting_reason: None,
-                progress_summary: None,
-                updated_at: "now".into(),
-                failure_class: None,
-            },
-        )
-        .unwrap();
-        db.execute("INSERT INTO worker_leases(session_id,workspace_id,role,capability_tier,task_family,write_mode,lease_status,created_at,updated_at) VALUES('child','w','implementation','standard','implementation','shared','warm','now','now')", []).unwrap();
-
-        let now = DateTime::parse_from_rfc3339("2026-07-13T00:01:00Z")
-            .unwrap()
-            .with_timezone(&Utc);
-        assert_eq!(
-            WorkerPool::expire_warm_workers(&db, now).unwrap(),
-            vec!["child"]
-        );
-        assert_eq!(
-            store::worker_runtime(&db, "child")
-                .unwrap()
-                .unwrap()
-                .lifecycle_state,
-            "stopped"
-        );
-        let entries = store::session_entries(&db, "child").unwrap();
-        assert_eq!(
-            entries
-                .iter()
-                .map(|entry| entry.kind.as_str())
-                .collect::<Vec<_>>(),
-            vec!["compaction.requested", "session.status", "session.status"]
-        );
-        assert_eq!(entries[1].payload["status"], "checkpointing");
-        assert_eq!(entries[2].payload["status"], "stopped");
     }
 
     #[test]

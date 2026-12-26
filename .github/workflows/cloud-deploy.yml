@@ -23,7 +23,7 @@ name: Cloud deploy
 on:
   push:
     branches: [main]
-    paths: ['cloud/**']
+    paths: ['cloud/**', 'shared/interactive/**', 'src/themes/*.ts']
   workflow_dispatch:
     inputs:
       environment:
@@ -143,6 +143,47 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
 
+      # Interactive blocks (A9) run on a site outside the viewer's. Staging
+      # uses workers.dev, a public suffix; production waits for its own apex
+      # domain, and until then its viewer shows HTML blocks as a notice.
+      - name: Deploy the interactive block sandbox (bridge-sandbox, staging only)
+        id: sandbox
+        if: needs.target.outputs.environment == 'staging'
+        run: |
+          npx wrangler deploy --config sandbox/wrangler.jsonc --env "$TARGET" | tee sandbox-deploy.log
+          origin=$(grep -oE 'https://bridge-sandbox-staging\.[a-z0-9-]+\.workers\.dev' sandbox-deploy.log | head -n 1)
+          if [ -z "$origin" ]; then echo "::error::The sandbox deploy printed no workers.dev URL"; exit 1; fi
+          echo "origin=$origin" >> "$GITHUB_OUTPUT"
+        env:
+          TARGET: ${{ needs.target.outputs.environment }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+
+      - name: Smoke check the sandbox relay
+        if: steps.sandbox.outputs.origin != ''
+        run: |
+          headers=$(curl -fsS -D - -o /dev/null "$SANDBOX/frame/v1")
+          echo "$headers" | grep -qi "content-security-policy:.*connect-src 'none'.*frame-ancestors $PAGES_URL" || { echo "::error::The sandbox relay is missing its policy"; exit 1; }
+          html=$(curl -fsS -D - -o /dev/null "$SANDBOX/frame/v1/html")
+          echo "$html" | grep -qi "content-security-policy:.*https://cdnjs.cloudflare.com.*connect-src 'none'.*frame-ancestors $PAGES_URL" || { echo "::error::The HTML block relay is missing its policy"; exit 1; }
+        env:
+          SANDBOX: ${{ steps.sandbox.outputs.origin }}
+          PAGES_URL: ${{ needs.target.outputs.pages_url }}
+
+      # bridge-pages names files that only one build of bridge-viewer has, so
+      # the two must move together or not at all.
+      - name: Note the live versions of the viewer
+        id: live
+        run: |
+          viewer=$(bash scripts/live-version.sh viewer/wrangler.jsonc "$TARGET")
+          pages=$(bash scripts/live-version.sh pages/wrangler.jsonc "$TARGET")
+          echo "viewer=$viewer" >> "$GITHUB_OUTPUT"
+          echo "pages=$pages" >> "$GITHUB_OUTPUT"
+        env:
+          TARGET: ${{ needs.target.outputs.environment }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+
       - name: Deploy the web viewer's files (bridge-viewer)
         run: npx wrangler deploy --config viewer/wrangler.jsonc --env "$TARGET"
         env:
@@ -151,8 +192,23 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
 
       - name: Deploy the web viewer's routes (bridge-pages)
-        run: npx wrangler deploy --config pages/wrangler.jsonc --env "$TARGET"
+        run: npx wrangler deploy --config pages/wrangler.jsonc --env "$TARGET" ${SANDBOX_ORIGIN:+--var "SANDBOX_ORIGIN:$SANDBOX_ORIGIN"}
         env:
+          TARGET: ${{ needs.target.outputs.environment }}
+          SANDBOX_ORIGIN: ${{ steps.sandbox.outputs.origin }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+
+      - name: Put the previous viewer files back (bridge-pages did not deploy)
+        id: restore
+        if: (failure() || cancelled()) && steps.live.outputs.viewer != ''
+        run: |
+          pages=$(bash scripts/live-version.sh pages/wrangler.jsonc "$TARGET")
+          if [ "$pages" != "$PAGES_BEFORE" ]; then echo "bridge-pages moved to $pages, so the new files stay"; exit 0; fi
+          npx wrangler rollback "$VIEWER_BEFORE" --config viewer/wrangler.jsonc --env "$TARGET" --yes --message "bridge-pages did not deploy"
+        env:
+          VIEWER_BEFORE: ${{ steps.live.outputs.viewer }}
+          PAGES_BEFORE: ${{ steps.live.outputs.pages }}
           TARGET: ${{ needs.target.outputs.environment }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}

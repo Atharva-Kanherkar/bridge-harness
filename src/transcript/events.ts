@@ -213,8 +213,27 @@ export interface AutoPlanApproved extends Framed {
   revision?: number;
   executionMode?: "direct" | "orchestrator";
   nonInteractive: boolean;
+  /** Set when the plan runs in a closed sandbox. */
+  sandbox?: { uncommittedFiles: number };
   title: string;
   text: string;
+}
+
+/** What a sandbox run is doing, in order. */
+export type AutoRunStage = "waitingForMemory" | "creating" | "installing" | "closing" | "working" | "saving";
+
+export interface AutoRunStageChanged extends Framed {
+  type: "auto.run_stage";
+  runId: string;
+  planId?: string;
+  /** Absent for a stage this build does not know. */
+  stage?: AutoRunStage;
+}
+
+/** What a closed sandbox could not do, for the person to read once. */
+export interface AutoRunBlocked {
+  failedInstalls: { command: string; exitCode?: number }[];
+  sites: string[];
 }
 
 export interface AutoRunCancelled extends Framed {
@@ -244,6 +263,9 @@ export interface AutoRunCompleted extends Framed {
   commitsAhead?: number;
   commandsPassed?: number;
   commandsFailed?: number;
+  /** Why the work has no pull request although it was meant to get one. */
+  deliveryError?: string;
+  blocked?: AutoRunBlocked;
 }
 
 /* ── Approvals and interactions ────────────────────────────────────────── */
@@ -320,6 +342,8 @@ export interface CompactionReported extends Framed {
   title: string;
   text: string;
   status?: string;
+  /** True when the request runs on a detached outgoing runtime (model switch). */
+  background?: boolean;
 }
 
 /**
@@ -471,6 +495,7 @@ export type TranscriptEvent =
   | AutoPlanFailed
   | AutoPlanApproved
   | AutoRunCancelled
+  | AutoRunStageChanged
   | AutoRunCompleted
   | ApprovalRequested
   | ApprovalResolved

@@ -92,6 +92,22 @@ pub struct ReadWorkspaceFileParams {
     pub path: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ReadImageFileParams {
+    /// Absolute path of a file the person picked.
+    pub path: String,
+}
+
+/// The picked file as an image, when its bytes say it is one.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ReadImageFileResult {
+    /// Absent for a file that is not a PNG, JPEG, GIF or WebP, or is over 20 MB.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image: Option<super::TurnImage>,
+}
+
 /// One workspace file opened in the editor.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -300,6 +316,117 @@ pub struct WorkspaceChangesResult {
     pub files: Vec<WorkspaceFileChange>,
     pub total_files: Option<usize>,
     pub files_truncated: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct WorkspaceSourceControlParams {
+    pub workspace_id: String,
+}
+
+/// Where a changed path lives. Mirrors
+/// `bridge_core::source_control::SourceControlArea`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SourceControlArea {
+    /// In the index, waiting for the next commit.
+    Staged,
+    /// Changed in the working tree but not staged, merge conflicts included.
+    Unstaged,
+    /// New and never added.
+    Untracked,
+    /// Committed on this branch since it left its base.
+    Committed,
+}
+
+/// Mirrors `bridge_core::source_control::SourceControlStatus`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SourceControlStatus {
+    Modified,
+    Added,
+    Deleted,
+    Renamed,
+    Copied,
+    Untracked,
+    Conflicted,
+}
+
+/// One changed path in one area. Mirrors
+/// `bridge_core::source_control::SourceControlEntry`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SourceControlEntry {
+    pub path: String,
+    pub previous_path: Option<String>,
+    pub area: SourceControlArea,
+    pub status: SourceControlStatus,
+    /// `None` when not counted: binary, or an untracked file past the
+    /// inspection budget.
+    pub additions: Option<i64>,
+    pub deletions: Option<i64>,
+    pub binary: bool,
+}
+
+/// The branch measured against the branch accepted work lands on. Mirrors
+/// `bridge_core::source_control::SourceControlCompare`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SourceControlCompare {
+    /// As Git names it: `origin/main`.
+    pub base_ref: String,
+    pub merge_base: String,
+    pub ahead: i64,
+    pub behind: i64,
+    /// Every file that differs between the merge base and HEAD.
+    pub entries: Vec<SourceControlEntry>,
+    pub entries_truncated: bool,
+}
+
+/// `workspaces/workspace_source_control`' result: the checkout's branch, its
+/// changes by area, the branch compare, and its gitignored paths. Mirrors
+/// `bridge_core::source_control::WorkspaceSourceControl`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceSourceControlResult {
+    pub repository_state: WorkspaceRepositoryState,
+    /// `None` when HEAD is detached.
+    pub branch: Option<String>,
+    /// `None` before the first commit.
+    pub head: Option<String>,
+    pub upstream: Option<String>,
+    /// Staged, unstaged and untracked rows; a path staged and edited again
+    /// appears once per area.
+    pub entries: Vec<SourceControlEntry>,
+    pub entries_truncated: bool,
+    pub compare: Option<SourceControlCompare>,
+    pub compare_unavailable: Option<String>,
+    /// Gitignored files, and wholly ignored folders once each as `dir/`.
+    pub ignored: Vec<String>,
+    pub ignored_truncated: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct WorkspaceFileDiffParams {
+    pub workspace_id: String,
+    /// Relative to the workspace root. Absolute paths and `..` are refused.
+    pub path: String,
+    /// A rename's original path, so the diff pairs the two.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous_path: Option<String>,
+    pub area: SourceControlArea,
+}
+
+/// One file's diff in one area. Mirrors
+/// `bridge_core::source_control::SourceControlFileDiff`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceFileDiffResult {
+    /// Unified diff without the `diff --git` header; empty for binary files.
+    pub patch: String,
+    pub truncated: bool,
+    pub binary: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

@@ -1,18 +1,25 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
-import { Archive, ArrowUpToLine, AtSign, Bot, Check, CheckCheck, ChevronRight, CircleDot, Copy, EyeOff, Folder, FolderPlus, FolderTree, GitFork, MoreHorizontal, Search, Settings2, SquarePen, type LucideIcon } from "lucide-react";
+import { Archive, ArrowUpToLine, AtSign, Bot, Check, CheckCheck, ChevronRight, CircleDot, Copy, CornerUpLeft, EyeOff, Folder, FolderPlus, FolderTree, GitFork, MoreHorizontal, Search, Settings2, SquarePen, type LucideIcon } from "lucide-react";
 import { Pin, PinOff, Pinned } from "./pinIcons";
 import { WindowNavButtons } from "./WindowNavButtons";
 import { APP_GLYPHS, APPS_GLYPH, type AppKey, type BadgeText, type LaunchEntry } from "../apps/registry";
 import { HarnessMark } from "./harnessMarks";
 import { FittedTitle } from "./FittedTitle";
 import type { AgentEvent, AttentionKind, Project, Session, SessionStatus, Workspace } from "../types";
-import type { ArrangeChatsParams, ArrangeProjectsParams, ChatSearchHit, CreateProjectGroupParams, ProjectItem, ProjectLayout, ReviewJob, SearchChatsResult, SessionPullRequest, TrailSummary } from "../protocol/generated/protocol";
+import type { ArrangeChatsParams, ArrangeProjectsParams, ChatSearchHit, CreateProjectGroupParams, ProjectItem, ProjectLayout, ReviewJob, SearchChatsResult, SessionPullRequest, TrailGroupingPreview, TrailSuggestion, TrailSummary } from "../protocol/generated/protocol";
 import { EMPTY_PROJECT_LAYOUT } from "../projectLayoutRules";
 import { buildProjectTree, placeNames } from "../projectTree";
 import { ProjectTreeDialogs, SidebarProjectTree, type ProjectTreeActions, type TreeDialog } from "./SidebarProjectTree";
+import { NO_SIDEBAR_SELECTION, treeSelectionFrom, type SidebarSelection } from "./sidebarSelection";
+
+export type { SidebarSelection };
 import { SidebarTrailButton } from "./trails/SidebarTrailButton";
+import { SidebarTrailBoard, TrailQuestion, type TrailBoardActions } from "./trails/SidebarTrailBoard";
+import { TrailGroupingHint } from "./trails/TrailGroupingHint";
+import { GroupLabel } from "./SidebarGroupLabel";
 import { trailsBySession } from "../trails";
+import { questionText, trailBoard } from "../trailBoard";
 import { PullRequestGlyph, type SidebarPullRequests } from "./ChatPullRequests";
 import { SHELF_TONE } from "./WorkShelf";
 import { sidebarPrChip } from "../workSummary";
@@ -26,15 +33,18 @@ import { toPublicAlias } from "../referenceChip";
 import { MenuItem, MenuPanel, MenuSeparator, useMenuPanel } from "@/components/ui/menu-panel";
 import { Button } from "@/components/ui/button";
 import { RowButton } from "@/components/ui/row";
+import { MachineMenu } from "./MachineMenu";
 import { Tip } from "@/components/ui/tooltip";
 import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/input-group";
 import { SidebarFilterMenu } from "./SidebarFilterMenu";
 import { CHAT_SEARCH_LIST_ID, ChatSearchResults, chatSearchOptionId } from "./ChatSearchResults";
 import { CHAT_SEARCH_MIN_CHARS, useChatSearch, type ChatSearchRequest, type ChatSearchSnapshot, type OpenSearchHit } from "../chatSearch";
 import { SIDEBAR_CHAT_DRAG } from "./missionControl/drag";
+import { canLearnFrom } from "./LearnFromChat";
 import { SidebarRunning } from "./SidebarRunning";
 import { backgroundLabel, rememberRunning, runningChats } from "../sidebarRunning";
 import {
+  DEFAULT_CHAT_VIEW,
   GROUP_ROW_CAP,
   NO_PROJECT_GROUP_KEY,
   agentOptions,
@@ -99,25 +109,30 @@ export function rowStatus(status: SessionStatus, liveAgents = 0, unread?: Attent
   return null;
 }
 
-/** How long the pointer rests on a row before its history is read. Long
- * enough that sweeping across the list reads nothing, short enough to finish
- * before the click. */
+/** How long the pointer or keyboard focus rests on a row before its history is
+ * read. Long enough that sweeping across the list reads nothing, short enough
+ * to finish before the click. */
 export const PREFETCH_INTENT_MS = 90;
 
-/** Hover intent for one row: a resting pointer or keyboard focus triggers the
- * callback once; a pointer that moves on before the delay does not. */
-function usePrefetchIntent(onPrefetch?: () => void) {
+/** Hover and focus intent for one row. Resting on it starts the prefetch;
+ * leaving it before or after that calls it off. */
+function usePrefetchIntent(onPrefetch?: () => (() => void) | undefined) {
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const callOff = useRef<(() => void) | undefined>(undefined);
   const latest = useLatest(onPrefetch);
-  useEffect(() => () => clearTimeout(timer.current), []);
-  return useMemo(() => ({
-    start: () => {
+  const intent = useMemo(() => ({
+    rest: () => {
       clearTimeout(timer.current);
-      timer.current = setTimeout(() => latest.current?.(), PREFETCH_INTENT_MS);
+      timer.current = setTimeout(() => { callOff.current = latest.current?.(); }, PREFETCH_INTENT_MS);
     },
-    cancel: () => clearTimeout(timer.current),
-    now: () => { clearTimeout(timer.current); latest.current?.(); },
+    leave: () => {
+      clearTimeout(timer.current);
+      callOff.current?.();
+      callOff.current = undefined;
+    },
   }), [latest]);
+  useEffect(() => intent.leave, [intent]);
+  return intent;
 }
 
 /**
@@ -127,15 +142,20 @@ function usePrefetchIntent(onPrefetch?: () => void) {
  */
 type ChatRowActions = {
   open: (chatId: string) => void;
-  /** Warm a chat's history before the click lands. */
-  prefetch?: (chatId: string) => void;
+  /** Warm a chat's history before the click lands. Returns how to call it off. */
+  prefetch?: (chatId: string) => (() => void) | undefined;
   archive?: (chat: Session) => void;
   markRead?: (chatId: string) => void;
   markUnread?: (chatId: string) => void;
   mention?: (chat: Session) => void;
   fork?: (chat: Session) => void;
   saveAsWorkflow?: (chat: Session) => void;
+  learnFrom?: (chat: Session) => void;
   openTrail?: (trailId: string) => void;
+  /** Take the chat off the trail it is listed under. */
+  leaveTrail?: (chatId: string) => void;
+  /** Put a chat that is on none on a trail. */
+  joinTrail?: (chat: Session) => void;
   /** Pin the chat, or unpin it. */
   togglePin?: (chatId: string) => void;
   /** Put the chat first in its section. */
@@ -166,6 +186,7 @@ const ChatRow = memo(function ChatRow({
   unread,
   pullRequests,
   trail,
+  listedByTrail = false,
   pinned = false,
   movable = false,
   first = false,
@@ -188,6 +209,8 @@ const ChatRow = memo(function ChatRow({
   pullRequests?: SessionPullRequest[];
   /** The trail this chat sits on: hovering the row shows its button, hovering that shows the trail. */
   trail?: TrailSummary;
+  /** The list is grouped by trail: the menu can take the chat off its trail, or put it on one. */
+  listedByTrail?: boolean;
   /** The chat is pinned: its menu offers Unpin. */
   pinned?: boolean;
   /** The list can be rearranged right now (no search or filter is on). */
@@ -207,10 +230,13 @@ const ChatRow = memo(function ChatRow({
   const onMention = actions.mention && !chat.incognito ? () => actions.mention?.(chat) : undefined;
   const onFork = actions.fork && forkable ? () => actions.fork?.(chat) : undefined;
   const onSaveAsWorkflow = actions.saveAsWorkflow && forkable ? () => actions.saveAsWorkflow?.(chat) : undefined;
+  const onLearnFrom = actions.learnFrom && canLearnFrom(chat) ? () => actions.learnFrom?.(chat) : undefined;
   const onJumpToParent = forkedFrom ? () => actions.open(forkedFrom) : undefined;
   const onMarkRead = actions.markRead && (() => actions.markRead?.(chat.id));
   const onMarkUnread = actions.markUnread && (() => actions.markUnread?.(chat.id));
   const onOpenTrail = actions.openTrail;
+  const onLeaveTrail = listedByTrail && trail && actions.leaveTrail ? () => actions.leaveTrail?.(chat.id) : undefined;
+  const onJoinTrail = listedByTrail && !trail && !chat.incognito && actions.joinTrail ? () => actions.joinTrail?.(chat) : undefined;
   const onTogglePin = actions.togglePin && (() => actions.togglePin?.(chat.id));
   const onMoveToTop = actions.moveToTop && movable && !first ? () => actions.moveToTop?.(chat.id) : undefined;
   const name = chatName(chat);
@@ -248,9 +274,10 @@ const ChatRow = memo(function ChatRow({
         actions.moveBy?.(chat.id, event.key === "ArrowUp" ? -1 : 1);
       } : undefined}
       onClick={onClick}
-      onPointerEnter={intent.start}
-      onPointerLeave={intent.cancel}
-      onFocus={intent.now}
+      onPointerEnter={intent.rest}
+      onPointerLeave={intent.leave}
+      onFocus={intent.rest}
+      onBlur={intent.leave}
       aria-description={movable ? DRAG_TO_ARRANGE : DRAG_TO_MISSION_CONTROL}
       aria-keyshortcuts={movable && actions.moveBy ? "Alt+ArrowUp Alt+ArrowDown" : undefined}
       aria-current={active ? "page" : undefined}
@@ -314,11 +341,14 @@ const ChatRow = memo(function ChatRow({
       onMention={onMention}
       onFork={onFork}
       onSaveAsWorkflow={onSaveAsWorkflow}
+      onLearnFrom={onLearnFrom}
       onArchive={onArchive}
       forkLabel={forkLabel}
       onJumpToParent={onJumpToParent}
       onMarkRead={unread ? onMarkRead : undefined}
       onMarkUnread={unread ? undefined : onMarkUnread}
+      onLeaveTrail={onLeaveTrail}
+      onJoinTrail={onJoinTrail}
     />
     <HarnessMark harness={chat.harness} size={13} className={cn("mr-2 shrink-0", !active && "text-muted-foreground")} />
     </span>
@@ -390,11 +420,14 @@ function ChatRowMenu({
   onMention,
   onFork,
   onSaveAsWorkflow,
+  onLearnFrom,
   onArchive,
   forkLabel,
   onJumpToParent,
   onMarkRead,
   onMarkUnread,
+  onLeaveTrail,
+  onJoinTrail,
 }: {
   chat: Session;
   name: string;
@@ -405,6 +438,8 @@ function ChatRowMenu({
   onMention?: () => void;
   onFork?: () => void;
   onSaveAsWorkflow?: () => void;
+  /** Read this chat for rules and memories now. */
+  onLearnFrom?: () => void;
   onArchive?: () => void;
   forkLabel?: string;
   onJumpToParent?: () => void;
@@ -412,6 +447,8 @@ function ChatRowMenu({
   onMarkRead?: () => void;
   /** Offered while it is not; brings the dot back until you open it. */
   onMarkUnread?: () => void;
+  onLeaveTrail?: () => void;
+  onJoinTrail?: () => void;
 }) {
   const menu = useMenuPanel<HTMLButtonElement>({ width: ROW_MENU_WIDTH, height: ROW_MENU_HEIGHT_ESTIMATE });
   const alias = toPublicAlias(chat.id);
@@ -426,8 +463,8 @@ function ChatRowMenu({
       >
         <Button
           ref={menu.triggerRef}
-          variant="quiet"
-          size="icon-xs"
+          variant="ghost"
+          size="icon"
           onClick={event => { event.stopPropagation(); menu.toggle(); }}
           tooltip={`Chat actions for ${name}`}
           aria-label={`Chat actions for ${name}`}
@@ -454,6 +491,13 @@ function ChatRowMenu({
           <MenuItem label="Mark as unread" onClick={run(onMarkUnread)} leading={<CircleDot size={12} strokeWidth={1.7} className="shrink-0 text-muted-foreground" aria-hidden="true" />} />
         )}
         {(onMarkRead || onMarkUnread) && <MenuSeparator />}
+        {onLeaveTrail && (
+          <MenuItem label="Take off this trail" onClick={run(onLeaveTrail)} leading={<CornerUpLeft size={12} strokeWidth={1.7} className="shrink-0 text-muted-foreground" aria-hidden="true" />} />
+        )}
+        {onJoinTrail && (
+          <MenuItem label="Add to trail…" onClick={run(onJoinTrail)} leading={<APP_GLYPHS.trails size={12} strokeWidth={1.7} className="shrink-0 text-muted-foreground" aria-hidden="true" />} />
+        )}
+        {(onLeaveTrail || onJoinTrail) && <MenuSeparator />}
         <MenuItem
           label="Copy chat ID"
           onClick={run(() => { void navigator.clipboard?.writeText(alias); })}
@@ -468,6 +512,9 @@ function ChatRowMenu({
         )}
         {onSaveAsWorkflow && (
           <MenuItem label="Save as workflow…" onClick={run(onSaveAsWorkflow)} leading={<APP_GLYPHS.workflows size={12} strokeWidth={1.7} className="shrink-0 text-muted-foreground" aria-hidden="true" />} />
+        )}
+        {onLearnFrom && (
+          <MenuItem label="Learn from this chat" onClick={run(onLearnFrom)} leading={<APP_GLYPHS.memory size={12} strokeWidth={1.7} className="shrink-0 text-muted-foreground" aria-hidden="true" />} />
         )}
         {onJumpToParent && forkLabel && (
           <MenuItem label={`Open parent: ${forkLabel}`} onClick={run(onJumpToParent)} leading={<GitFork size={12} strokeWidth={1.7} className="shrink-0 text-muted-foreground" aria-hidden="true" />} />
@@ -554,53 +601,9 @@ function SectionLabel({ children, action, icon: Icon = Folder }: { children: Rea
   );
 }
 
-/** A date, agent or status group's header. The Project grouping draws a
- *  tree instead (`SidebarProjectTree`). */
-function GroupLabel({
-  label,
-  count,
-  folded,
-  active,
-  onToggle,
-}: {
-  label: string;
-  count: number;
-  folded: boolean;
-  active: boolean;
-  onToggle: () => void;
-}) {
-  return (
-    <div
-      className={cn(
-        "group flex h-7 w-full items-center gap-2 rounded-md pl-2 pr-1 text-left text-ui text-foreground/90 transition-colors",
-        active ? "bg-accent font-medium text-foreground" : "hover:bg-accent/70 hover:text-foreground",
-      )}
-    >
-      <Tip label={folded ? `Show ${label}` : `Hide ${label}`}>
-      <RowButton
-        size="bare"
-        tone="plain"
-        onClick={onToggle}
-        aria-expanded={!folded}
-        className="h-full flex-1"
-      >
-        <ChevronRight
-          size={11}
-          strokeWidth={2}
-          aria-hidden="true"
-          className={cn("shrink-0 text-muted-foreground/60 transition-transform", !folded && "rotate-90")}
-        />
-        <span className="min-w-0 truncate text-meta text-muted-foreground">{label}</span>
-      </RowButton>
-      </Tip>
-      <span className="ml-auto shrink-0 text-caption tabular-nums text-muted-foreground/60">{count}</span>
-    </div>
-  );
-}
-
 function RailIconButton({ label, onClick, children }: { label: string; onClick: () => void; children: React.ReactNode }) {
   return (
-    <Button variant="quiet" size="icon-xs" onClick={onClick} tooltip={label} aria-label={label}>
+    <Button variant="ghost" size="icon" onClick={onClick} tooltip={label} aria-label={label}>
       {children}
     </Button>
   );
@@ -665,6 +668,22 @@ const PINNED_SECTION = "__pinned__";
  *  or after the last row when `slot` is the section's length. */
 type DropAt = { section: string; slot: number };
 
+/** What the host does for a sidebar grouped by trail. */
+export type SidebarTrailGrouping = {
+  /** Open "is this chat part of that?" questions. */
+  suggestions: readonly TrailSuggestion[];
+  /** What grouping would make, while the person has not been offered it yet. */
+  offer?: TrailGroupingPreview;
+  /** The offer was taken or turned down: never make it again. */
+  onOfferDone: () => void;
+  onChoose: (enabled: boolean) => void;
+  onAnswer: (sessionId: string, accept: boolean) => void;
+  onArchive: (trailId: string) => void;
+  onUngroup: (trailId: string) => void;
+  onTakeOff: (trailId: string, sessionId: string) => void;
+  onAddTo: (chat: Session) => void;
+};
+
 export type BridgeSidebarProps = {
   /** Every top-level session. The rail derives both the project tree and the
    * history from this one list, so a chat cannot be visible in one and missing
@@ -693,6 +712,9 @@ export type BridgeSidebarProps = {
   /** Trails, for the trail button and card on a chat's row. */
   trails?: readonly TrailSummary[];
   onOpenTrail?: (trailId: string) => void;
+  /** Trails that make themselves. Absent when the host cannot: the filter
+   *  menu then does not offer Trail. */
+  trailGrouping?: SidebarTrailGrouping;
   /** PR reviews at work (`useActiveReviews`): the Active group lists them
    * beside the running chats, since a review has no chat of its own. */
   activeReviews?: readonly ReviewJob[];
@@ -714,8 +736,8 @@ export type BridgeSidebarProps = {
   onRenameProjectGroup?: (id: string, name: string) => void;
   /** Delete a group; what was in it takes its place. */
   onDeleteProjectGroup?: (id: string) => void;
-  activeSessionId?: string;
-  settingsActive: boolean;
+  /** The single place the main canvas is showing beside this rail. */
+  selection?: SidebarSelection;
   accountName: string;
   newChatBusy?: boolean;
   /** Drawer state below the sm breakpoint, where the rail is off-canvas. */
@@ -725,8 +747,6 @@ export type BridgeSidebarProps = {
   /** Opens a new incognito chat draft (erased when the chat ends), or leaves
    *  the one already open. */
   onOpenIncognitoChat?: () => void;
-  /** The open draft is incognito, so its button shows pressed. */
-  incognitoDraftOpen?: boolean;
   /** The "+" on a project, folder or checkout row, grouped-by-project only —
    * skips the picker step since the row already names the workspace (a
    * project's: its main checkout). */
@@ -747,8 +767,6 @@ export type BridgeSidebarProps = {
   /** An app screen, not a chat, is beside the sidebar: the Apps row and the
    *  pins wear the app glyphs and 4px rows. In a chat they keep their icons. */
   appChrome?: boolean;
-  /** The app on screen, so its pin reads as current. */
-  activeApp?: AppKey | null;
   onOpenApp: (key: AppKey) => void;
   /** Absent when the host cannot unpin: the pinned rows then show no Unpin. */
   onUnpinApp?: (key: AppKey) => void;
@@ -756,8 +774,9 @@ export type BridgeSidebarProps = {
   railTrailing?: React.ReactNode;
   onOpenSettings: () => void;
   onOpenSession: (id: string) => void;
-  /** The pointer is resting on (or focus reached) a chat: warm its history. */
-  onPrefetchSession?: (id: string) => void;
+  /** The pointer or focus is resting on a chat: warm its history. Returns how
+   * to call it off, for when the reader moves on. */
+  onPrefetchSession?: (id: string) => (() => void) | undefined;
   /** Open the search field on `query` and search deeper, as `/find` does,
    * or put an earlier search back as it was. A new `nonce` repeats the
    * request for the same query. */
@@ -777,6 +796,7 @@ export type BridgeSidebarProps = {
   onForkChat?: (chat: Session) => void;
   /** Draft a workflow from this chat and open it in the Workflows page. */
   onSaveChatAsWorkflow?: (chat: Session) => void;
+  onLearnFromChat?: (chat: Session) => void;
   /** Chats the person pinned, in pin order (`sessions/get_chat_layout`). */
   pinnedChatIds?: readonly string[];
   /** The order the person arranged chats in, first to last. */
@@ -808,6 +828,7 @@ export function BridgeSidebar({
   pullRequests,
   trails,
   onOpenTrail,
+  trailGrouping,
   activeReviews = NO_REVIEWS,
   onOpenReview,
   workspaces,
@@ -818,15 +839,13 @@ export function BridgeSidebar({
   onCreateProjectGroup,
   onRenameProjectGroup,
   onDeleteProjectGroup,
-  activeSessionId,
-  settingsActive,
+  selection = NO_SIDEBAR_SELECTION,
   accountName,
   newChatBusy = false,
   mobileOpen = false,
   onCloseMobile,
   onOpenNewChat,
   onOpenIncognitoChat,
-  incognitoDraftOpen = false,
   onNewChatInProject,
   onArchiveProject,
   onArchiveRepository,
@@ -835,7 +854,6 @@ export function BridgeSidebar({
   appsBadge,
   pinnedApps = [],
   appChrome = false,
-  activeApp,
   onOpenApp,
   onUnpinApp,
   railTrailing,
@@ -850,6 +868,7 @@ export function BridgeSidebar({
   onMentionChat,
   onForkChat,
   onSaveChatAsWorkflow,
+  onLearnFromChat,
   pinnedChatIds = NO_IDS,
   chatOrder = NO_IDS,
   onArrangeChats,
@@ -861,6 +880,11 @@ export function BridgeSidebar({
   onBack,
   onForward,
 }: BridgeSidebarProps) {
+  const activeSessionId = selection.kind === "session" ? selection.sessionId : undefined;
+  const activeApp = selection.kind === "app" ? selection.app : null;
+  const settingsActive = selection.kind === "settings";
+  const incognitoDraftOpen = selection.kind === "incognito-draft";
+  const treeSelection = useMemo(() => treeSelectionFrom(selection), [selection]);
   const [width, setWidth] = useState(readWidth);
   const [internalCollapsed, setInternalCollapsed] = useState(() => localStorage.getItem(COLLAPSED_KEY) === "1");
   const collapsed = collapsedProp ?? internalCollapsed;
@@ -870,7 +894,10 @@ export function BridgeSidebar({
     else setInternalCollapsed(resolved);
   }, [collapsed, onCollapsedChange]);
   const [resizing, setResizing] = useState(false);
-  const [view, setView] = useState<ChatView>(readChatView);
+  const [savedView, setView] = useState<ChatView>(readChatView);
+  // A saved trail view with a host that cannot make trails reads as the default.
+  const view = useMemo<ChatView>(() => savedView.groupBy === "trail" && !trailGrouping ? { ...savedView, groupBy: DEFAULT_CHAT_VIEW.groupBy } : savedView, [savedView, trailGrouping]);
+  const viewRef = useLatest(view);
   // A `/find` that is already waiting opens the field from the first frame.
   const [searchOpen, setSearchOpen] = useState(!!searchRequest);
   const [query, setQuery] = useState(searchRequest?.query ?? "");
@@ -907,14 +934,16 @@ export function BridgeSidebar({
     if (ownsCollapsed) localStorage.setItem(COLLAPSED_KEY, collapsed ? "1" : "0");
   }, [collapsed, ownsCollapsed]);
 
+  const grouping = useLatest(trailGrouping);
   const changeView = useCallback((next: ChatView) => {
     setView(next);
     writeChatView(next);
+    if ((next.groupBy === "trail") !== (viewRef.current.groupBy === "trail")) grouping.current?.onChoose(next.groupBy === "trail");
     // A cap and a fold both belong to a group key, and the keys change meaning
     // with the grouping.
     setShownInFull(new Set());
     setFoldedGroups(new Set());
-  }, []);
+  }, [grouping, viewRef]);
 
   const toggleCollapsed = useCallback(() => setCollapsed(value => !value), [setCollapsed]);
 
@@ -1087,10 +1116,11 @@ export function BridgeSidebar({
   const chatsById = useMemo(() => new Map(chats.map(chat => [chat.id, chat])), [chats]);
   const trailBySession = useMemo(() => trailsBySession(trails ?? []), [trails]);
   // One actions object for every chat row; see `ChatRowActions`.
-  const rowHandlers = useLatest({ onOpenSession, onPrefetchSession, onArchiveChat, onMarkChatRead, onMarkChatUnread, onMentionChat, onForkChat, onSaveChatAsWorkflow, onOpenTrail });
+  const rowHandlers = useLatest({ onOpenSession, onPrefetchSession, onArchiveChat, onMarkChatRead, onMarkChatUnread, onMentionChat, onForkChat, onSaveChatAsWorkflow, onLearnFromChat, onOpenTrail, trailGrouping, trailBySession });
   const canArrange = !!onArrangeChats;
   const canPrefetch = !!onPrefetchSession, canArchive = !!onArchiveChat, canMarkRead = !!onMarkChatRead, canMarkUnread = !!onMarkChatUnread;
-  const canMention = !!onMentionChat, canFork = !!onForkChat, canSaveAsWorkflow = !!onSaveChatAsWorkflow, canOpenTrail = !!onOpenTrail;
+  const canMention = !!onMentionChat, canFork = !!onForkChat, canSaveAsWorkflow = !!onSaveChatAsWorkflow, canLearn = !!onLearnFromChat, canOpenTrail = !!onOpenTrail;
+  const canGroupByTrail = !!trailGrouping, byTrail = view.groupBy === "trail";
   // The project tree, built from every chat so a filter never reorders it:
   // what was never arranged sits by its newest chat.
   const projectTree = useMemo(() => {
@@ -1109,8 +1139,8 @@ export function BridgeSidebar({
     return (id: string | null | undefined) => (id ? names.get(id) : undefined);
   }, [projectTree]);
   const visible = useMemo(
-    () => filterChats(chats, { query, status: view.status, agent: view.agent, workspaceTitle, liveAgents }),
-    [chats, query, view.status, view.agent, workspaceTitle, liveAgents],
+    () => filterChats(chats, { query, status: view.status, agent: view.agent, workspaceTitle, liveAgents, trailTitle: byTrail ? id => trailBySession.get(id)?.title : undefined }),
+    [chats, query, view.status, view.agent, workspaceTitle, liveAgents, byTrail, trailBySession],
   );
   // Pinned chats leave their group for the Pinned section; filters apply to
   // both, so a search still finds a pinned chat.
@@ -1124,7 +1154,22 @@ export function BridgeSidebar({
   // A filtered list cannot say where the chats it hides should go, so the
   // order only moves while everything is listed. Pinning still works.
   const filtering = searching || view.status !== "all" || view.agent !== "all";
-  const movable = canArrange && !filtering;
+  // A list grouped by trail orders itself.
+  const movable = canArrange && !filtering && !byTrail;
+  const board = useMemo(
+    () => byTrail ? trailBoard({ chats: split.rest, trails: trails ?? [], suggestions: trailGrouping?.suggestions, liveAgents, unread, pullRequests, now, filtering }, chats) : [],
+    [byTrail, split.rest, trails, trailGrouping?.suggestions, liveAgents, unread, pullRequests, now, filtering, chats],
+  );
+  const chatTitle = useCallback((id: string) => {
+    const chat = chatsById.get(id);
+    return chat && chatName(chat);
+  }, [chatsById]);
+  const boardActions = useMemo<TrailBoardActions>(() => ({
+    openTrail: id => rowHandlers.current.onOpenTrail?.(id),
+    answer: (sessionId, accept) => rowHandlers.current.trailGrouping?.onAnswer(sessionId, accept),
+    archive: id => rowHandlers.current.trailGrouping?.onArchive(id),
+    ungroup: id => rowHandlers.current.trailGrouping?.onUngroup(id),
+  }), [rowHandlers]);
   const byProject = view.groupBy === "project";
   // The tree's chats per workspace, and the chats no known workspace holds.
   const treeChats = useMemo(() => {
@@ -1268,13 +1313,19 @@ export function BridgeSidebar({
     mention: canMention ? chat => rowHandlers.current.onMentionChat?.(chat) : undefined,
     fork: canFork ? chat => rowHandlers.current.onForkChat?.(chat) : undefined,
     saveAsWorkflow: canSaveAsWorkflow ? chat => rowHandlers.current.onSaveChatAsWorkflow?.(chat) : undefined,
+    learnFrom: canLearn ? chat => rowHandlers.current.onLearnFromChat?.(chat) : undefined,
     openTrail: canOpenTrail ? id => rowHandlers.current.onOpenTrail?.(id) : undefined,
+    leaveTrail: canGroupByTrail ? id => {
+      const trail = rowHandlers.current.trailBySession.get(id);
+      if (trail) rowHandlers.current.trailGrouping?.onTakeOff(trail.id, id);
+    } : undefined,
+    joinTrail: canGroupByTrail ? chat => rowHandlers.current.trailGrouping?.onAddTo(chat) : undefined,
     togglePin: canArrange ? id => arrangement.current.togglePin(id) : undefined,
     moveToTop: canArrange ? id => arrangement.current.moveToTop(id) : undefined,
     moveBy: canArrange ? (id, delta) => arrangement.current.moveBy(id, delta) : undefined,
     dragStart: canArrange ? id => arrangement.current.dragStart(id) : undefined,
     dragEnd: canArrange ? () => arrangement.current.dragEnd() : undefined,
-  }), [rowHandlers, arrangement, canPrefetch, canArchive, canMarkRead, canMarkUnread, canMention, canFork, canSaveAsWorkflow, canOpenTrail, canArrange]);
+  }), [rowHandlers, arrangement, canPrefetch, canArchive, canMarkRead, canMarkUnread, canMention, canFork, canSaveAsWorkflow, canLearn, canOpenTrail, canArrange, canGroupByTrail]);
   // Every chat with a turn or a worker in flight, whatever the filters say.
   // The clocks carry from pass to pass, so a run whose start the live buffer
   // has since dropped keeps the time it had rather than starting over.
@@ -1306,6 +1357,7 @@ export function BridgeSidebar({
         key={chat.id}
         className="relative flex flex-col gap-0.5"
         data-chat-row={chat.id}
+        data-thread-item=""
         onDragOver={dragging ? overRow(section, index) : undefined}
         onDrop={dragging ? dropHere : undefined}
       >
@@ -1324,6 +1376,7 @@ export function BridgeSidebar({
           unread={unread?.[chat.id]}
           pullRequests={pullRequests?.[chat.id]}
           trail={trailBySession.get(chat.id)}
+          listedByTrail={byTrail}
           pinned={section === PINNED_SECTION}
           movable={movable}
           first={index === 0}
@@ -1400,14 +1453,15 @@ export function BridgeSidebar({
         // spread in as the plain attribute it is.
         {...(hidden ? { inert: "" } : {})}
         aria-hidden={hidden || undefined}
+        data-slot="sidebar"
         className={cn(
           "z-40 flex shrink-0 flex-col font-sans antialiased",
           "fixed inset-y-0 left-0 w-[min(84vw,20rem)] transition-transform duration-300 ease-out-bridge",
           mobileOpen ? "visible translate-x-0" : "invisible -translate-x-full",
-          "sm:visible sm:relative sm:z-20 sm:w-(--sidebar-w) sm:translate-x-0",
+          "sm:visible sm:relative sm:z-20 sm:w-(--sidebar-w) sm:translate-none",
           "u-vibrancy-sidebar bg-sidebar",
           // Hidden means hidden: no rail, no icons, not even the seam.
-          hidden ? "overflow-hidden" : "border-r border-sidebar-border",
+          hidden ? "overflow-hidden" : "border-r border-sidebar-border picture:border-transparent",
           animateWidth ? "sm:transition-[width] sm:duration-300 sm:ease-out-bridge" : "sm:transition-none",
         )}
         style={{
@@ -1419,12 +1473,12 @@ export function BridgeSidebar({
           rail wipes off the edge instead of reflowing every row on the way out. */}
       {/* The contents fade as the width goes, so the outgoing header does not
           sit beside the chrome row's incoming panel button for the whole wipe. */}
-      <div className={cn(
+      <div data-slot="sidebar-inner" className={cn(
         "flex w-full min-h-0 flex-1 flex-col sm:w-(--sidebar-panel-w) sm:transition-opacity sm:duration-200",
         hidden && "sm:opacity-0",
       )}>
       {showWindowNav && (
-        <div className="flex h-11 shrink-0 items-center gap-0.5 u-traffic-inset pl-24 pr-1.5" data-tauri-drag-region="deep">
+        <div className="flex h-11 shrink-0 items-center gap-0.5 u-traffic-inset pl-22 pr-3 traffic:h-13" data-tauri-drag-region="deep">
           <WindowNavButtons
             spread
             // In the drawer this is the one visible way to put the rail
@@ -1486,11 +1540,11 @@ export function BridgeSidebar({
           <Tip label="New Chat" shortcut={chordLabel("new-chat")}>
             <Button
               variant="outline"
-              size={searchOpen ? "icon-sm" : "sm"}
+              size={searchOpen ? "icon" : "default"}
               onClick={() => { closeSearch(); onOpenNewChat(); }}
               disabled={newChatBusy}
               aria-label="New Chat"
-              className={cn(searchOpen ? "size-8 sm:size-8" : "min-w-0 flex-1 justify-start")}
+              className={cn(!searchOpen && "min-w-0 flex-1 justify-start")}
             >
               <SquarePen strokeWidth={1.6} aria-hidden="true" />
               {!searchOpen && <><span className="min-w-0 flex-1 truncate text-left">New Chat</span><span aria-hidden="true" className="text-caption font-normal text-muted-foreground">{chordLabel("new-chat")}</span></>}
@@ -1499,19 +1553,18 @@ export function BridgeSidebar({
           {!searchOpen && onOpenIncognitoChat && (
             <Button
               variant={incognitoDraftOpen ? "secondary" : "outline"}
-              size="icon-sm"
+              size="icon"
               onClick={onOpenIncognitoChat}
               disabled={newChatBusy}
               aria-label="New incognito chat"
               aria-pressed={incognitoDraftOpen}
               tooltip={incognitoDraftOpen ? "Leave incognito" : "New incognito chat"}
-              className="size-8 sm:size-8"
             >
               <EyeOff strokeWidth={1.6} aria-hidden="true" />
             </Button>
           )}
           {!searchOpen && (
-            <Button variant="outline" size="icon-sm" onClick={openSearch} aria-label="Search" tooltip="Search" className="size-8 sm:size-8">
+            <Button variant="outline" size="icon" onClick={openSearch} aria-label="Search" tooltip="Search">
               <Search strokeWidth={1.6} aria-hidden="true" />
             </Button>
           )}
@@ -1534,8 +1587,8 @@ export function BridgeSidebar({
                 {row}
                 <span className="absolute right-1 top-1 flex opacity-0 transition-opacity has-focus-visible:opacity-100 group-hover/pin:opacity-100">
                   <Button
-                    variant="quiet"
-                    size="icon-2xs"
+                    variant="ghost"
+                    size="icon-compact"
                     onClick={() => onUnpinApp(app.key)}
                     tooltip={`Unpin ${app.name}`}
                     aria-label={`Unpin ${app.name}`}
@@ -1609,12 +1662,22 @@ export function BridgeSidebar({
           {pinnedRows.length > 0 && (
             <section aria-label="Pinned chats" className="mb-2 flex flex-col gap-0.5" data-sidebar-pinned="">
               <SectionLabel icon={Pinned}>Pinned</SectionLabel>
-              {pinnedRows.map((chat, index) => renderChat(chat, PINNED_SECTION, index, pinnedRows.length, false))}
+              {pinnedRows.map((chat, index) => {
+                const row = renderChat(chat, PINNED_SECTION, index, pinnedRows.length, false);
+                // A pin takes the chat out of the trail list, not its question.
+                const question = byTrail ? trailGrouping?.suggestions.find(asked => asked.sessionId === chat.id) : undefined;
+                return question ? (
+                  <div key={chat.id} className="flex flex-col">
+                    {row}
+                    <TrailQuestion text={questionText(question, chatTitle)} onAnswer={accept => boardActions.answer(chat.id, accept)} />
+                  </div>
+                ) : row;
+              })}
             </section>
           )}
-          <SectionLabel action={
+          <SectionLabel icon={byTrail ? APP_GLYPHS.trails : Folder} action={
             <span className="flex items-center gap-0.5">
-              <SidebarFilterMenu view={view} agents={agents} allowProjectGrouping onChange={changeView} />
+              <SidebarFilterMenu view={view} agents={agents} allowProjectGrouping allowTrailGrouping={canGroupByTrail} onChange={changeView} />
               {byProject && onCreateProjectGroup && (
                 <RailIconButton label="New group" onClick={() => setTreeDialog({ kind: "create", parentId: null })}>
                   <FolderTree size={13} strokeWidth={1.5} aria-hidden="true" />
@@ -1625,8 +1688,16 @@ export function BridgeSidebar({
               </RailIconButton>
             </span>
           }>
-            Projects
+            {byTrail ? "Trails" : "Projects"}
           </SectionLabel>
+          {trailGrouping?.offer && !byTrail && !filtering && (
+            <TrailGroupingHint
+              chats={trailGrouping.offer.chats}
+              trails={trailGrouping.offer.trails}
+              onAccept={() => { trailGrouping.onOfferDone(); changeView({ ...view, groupBy: "trail" }); }}
+              onDismiss={trailGrouping.onOfferDone}
+            />
+          )}
 
           {byProject ? (
             <SidebarProjectTree
@@ -1636,12 +1707,14 @@ export function BridgeSidebar({
               unknown={treeChats.unknown}
               filtering={filtering}
               needle={needle}
-              activeSessionId={activeSessionId}
+              selection={treeSelection}
               movable={!filtering}
               actions={treeActions}
               openDialog={setTreeDialog}
               renderChats={renderTreeChats}
             />
+          ) : byTrail ? (
+            <SidebarTrailBoard sections={board} filtering={filtering} activeSessionId={activeSessionId} chatTitle={chatTitle} actions={boardActions} renderChat={renderChat} />
           ) : groups.map(group => {
             // Capped while searching too: a one-letter query matches nearly
             // every chat, and mounting all of them froze the field.
@@ -1683,7 +1756,9 @@ export function BridgeSidebar({
 
         {/* A rail pinned to the bottom: the account's settings entry and the
             usage dot. */}
-        <div className="mt-1 flex shrink-0 items-center gap-0.5 border-t border-sidebar-border pt-1.5">
+        <div className="mt-1 shrink-0 border-t border-sidebar-border pt-1.5">
+          <MachineMenu />
+          <div className="flex items-center gap-0.5">
           <RowButton tone="selection" shape="card" active={settingsActive} onClick={onOpenSettings} aria-label={`Open settings for ${accountName}`} aria-current={settingsActive ? "page" : undefined} className="flex-1">
             <Settings2 size={16} strokeWidth={1.6} className={cn(!settingsActive && "text-muted-foreground")} aria-hidden="true" />
             <span className={cn("truncate text-meta", !settingsActive && "text-muted-foreground")}>Settings</span>
@@ -1691,6 +1766,7 @@ export function BridgeSidebar({
           {/* The usage dot: a quick look at account quota, with the Usage app
               for the full screen. */}
           {railTrailing}
+          </div>
         </div>
       </div>
       </div>

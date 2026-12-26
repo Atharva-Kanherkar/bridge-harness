@@ -6,7 +6,7 @@ import { AgentConversation } from "./AgentConversation";
 import type { PendingMessage } from "../conversation";
 import { useActiveTurnInput } from "../activeTurnSettings";
 import { activeTurnAction } from "../sessionInput";
-import { ComposerPill } from "./ComposerPill";
+import { ComposerPill, useCaretRequest } from "./ComposerPill";
 import { ChatModelControl } from "./ChatModelControl";
 import type { AccountChoice } from "../providerAccounts";
 import { HarnessMark, harnessTintClass } from "./harnessMarks";
@@ -14,7 +14,9 @@ import { harnessLabel, slashCommandsForHarness, slashOwnershipBadge } from "../u
 import { bridgeApi } from "../api";
 import { friendlyError } from "../errors";
 import { usePolledSessionForest } from "../forest";
-import { applyFileMention as insertFileMention, fileMentionQuery } from "../fileMentions";
+import { appendFileMentions, applyFileMention as insertFileMention, fileMentionQuery } from "../fileMentions";
+import { canPickFiles } from "../pathPicker";
+import { pickAttachments } from "../pickAttachments";
 import { useChatChangedFiles } from "../chatChangedFiles";
 import { FileMentionMenu, SIDE_CHAT_MENTION_TRIGGERS } from "./FileMentionMenu";
 import { useComposerSuggestion } from "../useComposerSuggestion";
@@ -22,6 +24,8 @@ import { ComposerSuggestionStatus } from "./ComposerSuggestionStatus";
 import { composerSlashMatches, composerSlashToken, insertComposerSlash } from "../composerSlash";
 import { SIDE_CHAT_COMMANDS } from "../sideChat";
 import { type ComposerAttachment, imageFilesFromClipboard, prepareImage } from "../pasteAttachments";
+import { appshotTargetKey } from "../appshots";
+import { useAppshotInbox } from "../appshotInbox";
 import { cn } from "@/lib/utils";
 import type { AdapterDescriptor, AgentEvent, ApprovalDecision, Harness, Session, SlashCommand } from "../types";
 import type { ChatSessionSettings, InteractionResolutionResult, QuestionAction, SuggestionSettingsSnapshot } from "../protocol/generated/protocol";
@@ -39,7 +43,7 @@ import { useResetOnChange } from "../useResetOnChange";
 // real chat in the sidebar after the panel closes. The panel is the delegation
 // surface, not the session's home; reopening later is ordinary navigation.
 
-export function AsideChat({ session, adapters, accounts, events, pendingMessages, working, queuedFollowUpCount = 0, modelSwitch = null, lifecycle, initialDraft, workspaceFiles = [], slashCommands = [], suggestionSettings, onSend, onChangeModel, onChangeEffort, onResolve, onAnswerQuestion = async () => undefined, onRetryCompaction, onPromote, onClose, docked = false, tag = "aside", leading, placeholder, headerActions }: {
+export function AsideChat({ session, adapters, accounts, events, pendingMessages, working, queuedFollowUpCount = 0, modelSwitch = null, lifecycle, initialDraft, workspaceFiles = [], onMentionStart, slashCommands = [], suggestionSettings, onSend, onChangeModel, onChangeEffort, onResolve, onAnswerQuestion = async () => undefined, onRetryCompaction, onPromote, onClose, docked = false, tag = "aside", leading, placeholder, headerActions }: {
   session: Session;
   /** The chat adapters, for the header model picker. */
   adapters: AdapterDescriptor[];
@@ -52,7 +56,9 @@ export function AsideChat({ session, adapters, accounts, events, pendingMessages
   working: boolean;
   queuedFollowUpCount?: number;
   /** Workspace paths for the same `@` mention typeahead the main composer uses. */
-  workspaceFiles?: string[];
+  workspaceFiles?: readonly string[];
+  /** The reader began an `@` mention: a moment to refresh `workspaceFiles`. */
+  onMentionStart?: () => void;
   /** Slash commands already loaded by the host; the aside does not refetch them. */
   slashCommands?: SlashCommand[];
   suggestionSettings?: SuggestionSettingsSnapshot;
@@ -101,6 +107,8 @@ export function AsideChat({ session, adapters, accounts, events, pendingMessages
   const activeAction = activeTurnAction(adapters.find(adapter => adapter.id === session.harness)?.capabilities, activeTurnInput);
   const [draft, setDraft] = useState(initialDraft ?? "");
   const [attachments, setAttachments] = useState<ComposerAttachment[]>([]);
+  const appshotTarget = appshotTargetKey({ kind: "aside", sessionId: session.id });
+  useAppshotInbox(appshotTarget, arrived => setAttachments(current => [...current, ...arrived]));
   const [composerError, setComposerError] = useState<string>();
   const [sending, setSending] = useState(false);
   const [changingEffort, setChangingEffort] = useState(false);
@@ -123,6 +131,8 @@ export function AsideChat({ session, adapters, accounts, events, pendingMessages
   const slashOpen = slashQuery != null && slashMatches.length > 0 && !slashDismissed;
 
   const mentionQuery = fileMentionQuery(draft);
+  const mentioning = mentionQuery != null;
+  useEffect(() => { if (mentioning) onMentionStart?.(); }, [mentioning, onMentionStart]);
   const workspaceFileOptions = useMemo(() => workspaceFiles.map(path => {
     const lowerPath = path.toLowerCase();
     return { path, lowerPath, lowerBase: lowerPath.split("/").pop() ?? lowerPath };
@@ -244,15 +254,24 @@ export function AsideChat({ session, adapters, accounts, events, pendingMessages
     inputRef.current?.focus();
   };
 
+  const pickDraftFiles = async () => {
+    setComposerError(undefined);
+    try {
+      const { images, paths } = await pickAttachments();
+      setAttachments(current => [...current, ...images]);
+      setDraft(current => appendFileMentions(current, paths));
+    } catch (error) { setComposerError(friendlyError(error, "Couldn't attach that file.")); }
+    inputRef.current?.focus();
+  };
+
+  const [caretRequest, requestCaret, clearCaretRequest] = useCaretRequest();
+
   function applySlash(command: SlashCommand) {
     if (!slashToken) return;
     const inserted = insertComposerSlash(draft, slashToken, command.name);
     setDraft(inserted.text);
     setSelection([inserted.caret, inserted.caret]);
-    window.setTimeout(() => {
-      const input = inputRef.current;
-      if (input?.value === inserted.text) { input.focus(); input.setSelectionRange(inserted.caret, inserted.caret); }
-    }, 0);
+    requestCaret(inserted.text, inserted.caret);
     setSlashIndex(0);
     setSlashDismissed(true);
   }
@@ -316,14 +335,14 @@ export function AsideChat({ session, adapters, accounts, events, pendingMessages
             </div>
           </div>
           {headerActions}
-          <Button variant="quiet" size="xs" className="shrink-0" tooltip="Continue this aside as a full chat"
+          <Button variant="ghost" className="shrink-0" tooltip="Continue this aside as a full chat"
             onClick={onPromote}
             aria-label="Open as chat"
           >
             {!docked && "Open as chat"}
             <ArrowUpRight size={12} aria-hidden="true"/>
           </Button>
-          {onClose && <Button variant="quiet" size="icon-xs" className="shrink-0"
+          {onClose && <Button variant="ghost" size="icon" className="shrink-0"
             onClick={onClose}
             aria-label="Close aside"
           >
@@ -363,53 +382,57 @@ export function AsideChat({ session, adapters, accounts, events, pendingMessages
           {lifecycle?.error && !composerError && <p className="mb-2 px-1 text-caption text-destructive">{friendlyError(lifecycle.error, "The side chat couldn't start.")} You can retry below.</p>}
           <ComposerSuggestionStatus error={completion.error} onRetry={completion.retry} />
           {composerError && <p className="mb-2 px-1 text-caption text-destructive">{composerError}</p>}
-          <div className="relative">
-            {mentionOpen && <FileMentionMenu id="aside-file-mention-listbox" optionIdPrefix="aside-file-mention-option-" files={fileMatches} query={mentionQuery ?? ""} activeIndex={mentionIndex} changes={mentionChanges} triggers={SIDE_CHAT_MENTION_TRIGGERS} listRef={mentionListRef} className="absolute inset-x-0 bottom-full mb-2 max-h-[min(320px,45vh)]" onActiveIndexChange={setMentionIndex} onPick={applyMention} />}
-            {slashOpen && <div id="aside-slash-listbox" role="listbox" className="u-glass-popover absolute inset-x-0 bottom-full z-20 mb-2 flex max-h-[min(320px,45vh)] flex-col overflow-hidden rounded-float">
-              <div className="flex shrink-0 items-center gap-2 border-b border-border px-3 py-1.5 text-caption text-muted-foreground font-medium">
-                <span>Commands & skills</span>
-                <span className="normal-case tracking-normal text-muted-foreground">{slashMatches.length}</span>
-              </div>
-              <div ref={slashListRef} className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
-                {slashMatches.map((command, index) => <RowButton size="bare" shape="flush" id={`aside-slash-option-${index}`} key={`${command.harness}:${command.kind}:${command.name}`} role="option" aria-selected={index === slashIndex} data-slash-index={index} onMouseEnter={() => setSlashIndex(index)} onMouseDown={e => { e.preventDefault(); applySlash(command); }}><span className="flex w-full min-w-0 items-center gap-2 px-3 py-2">
-                  <span className="whitespace-nowrap font-mono text-meta text-foreground">/{command.name}</span>
-                  <span className="min-w-0 flex-1 overflow-hidden text-ellipsis whitespace-nowrap text-caption text-muted-foreground">{command.description}</span>
-                  <span className="shrink-0 rounded border border-border px-1 py-px text-caption text-muted-foreground font-medium">{slashOwnershipBadge(command.harness)}</span>
-                </span></RowButton>)}
-              </div>
-            </div>}
-            <ComposerPill
-              layout="dock"
-              className="mx-0 max-w-none px-0 pb-0 pt-0 sm:px-0 sm:pb-0"
-              value={draft}
-              onChange={value => { setDraft(value); setSlashDismissed(false); setSlashIndex(0); setMentionDismissed(false); setMentionIndex(0); }}
-              onSelectionChange={(start, end) => setSelection([start, end])}
-              onSubmit={() => void send()}
-              onKeyDown={onComposerKeyDown}
-              onPaste={handlePaste}
-              onAttachFiles={attachFiles}
-              attachments={attachments}
-              onRemoveAttachment={id => setAttachments(current => current.filter(attachment => attachment.id !== id))}
-              autocomplete={mentionOpen ? {
-                controls: "aside-file-mention-listbox",
-                activeDescendant: `aside-file-mention-option-${mentionIndex}`,
-              } : slashOpen ? {
-                controls: "aside-slash-listbox",
-                activeDescendant: `aside-slash-option-${slashIndex}`,
-              } : undefined}
-              suggestion={draftSuggestion?.suggestion}
-              onAcceptSuggestion={() => {
-                if (!draftSuggestion?.suggestion) return;
-                setDraft(current => `${current}${draftSuggestion.suggestion}`);
-                completion.clear();
-              }}
-              placeholder={placeholder ?? `Ask ${harnessLabel(session.harness)}… / skills & commands · @ files`}
-              working={working}
-              activeAction={activeAction}
-              activeActionNote={activeTurnInput === "steer" && !adapters.find(adapter => adapter.id === session.harness)?.capabilities.includes("steering") ? "Steer interrupts the current turn and continues with your guidance." : undefined}
-              inputRef={inputRef}
-            />
-          </div>
+          <ComposerPill
+            layout="dock"
+            flush
+            popover={
+              mentionOpen ? <FileMentionMenu id="aside-file-mention-listbox" optionIdPrefix="aside-file-mention-option-" files={fileMatches} query={mentionQuery ?? ""} activeIndex={mentionIndex} changes={mentionChanges} triggers={SIDE_CHAT_MENTION_TRIGGERS} listRef={mentionListRef} className="max-h-[min(320px,45vh)]" onActiveIndexChange={setMentionIndex} onPick={applyMention} />
+              : slashOpen ? <div id="aside-slash-listbox" role="listbox" className="u-glass-popover flex max-h-[min(320px,45vh)] flex-col overflow-hidden rounded-float">
+                <div className="flex shrink-0 items-center gap-2 border-b border-border px-3 py-1.5 text-caption text-muted-foreground font-medium">
+                  <span>Commands & skills</span>
+                  <span className="normal-case tracking-normal text-muted-foreground">{slashMatches.length}</span>
+                </div>
+                <div ref={slashListRef} className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
+                  {slashMatches.map((command, index) => <RowButton size="bare" shape="flush" id={`aside-slash-option-${index}`} key={`${command.harness}:${command.kind}:${command.name}`} role="option" aria-selected={index === slashIndex} data-slash-index={index} onMouseEnter={() => setSlashIndex(index)} onMouseDown={e => { e.preventDefault(); applySlash(command); }}><span className="flex w-full min-w-0 items-center gap-2 px-3 py-2">
+                    <span className="whitespace-nowrap font-mono text-meta text-foreground">/{command.name}</span>
+                    <span className="min-w-0 flex-1 overflow-hidden text-ellipsis whitespace-nowrap text-caption text-muted-foreground">{command.description}</span>
+                    <span className="shrink-0 rounded border border-border px-1 py-px text-caption text-muted-foreground font-medium">{slashOwnershipBadge(command.harness)}</span>
+                  </span></RowButton>)}
+                </div>
+              </div> : undefined
+            }
+            value={draft}
+            onChange={value => { setDraft(value); setSlashDismissed(false); setSlashIndex(0); setMentionDismissed(false); setMentionIndex(0); }}
+            onSelectionChange={(start, end) => setSelection([start, end])}
+            onSubmit={() => void send()}
+            onKeyDown={onComposerKeyDown}
+            onPaste={handlePaste}
+            onAttachFiles={attachFiles}
+            onPickFiles={canPickFiles() ? () => void pickDraftFiles() : undefined}
+            attachments={attachments}
+            appshotTarget={appshotTarget}
+            onRemoveAttachment={id => setAttachments(current => current.filter(attachment => attachment.id !== id))}
+            autocomplete={mentionOpen ? {
+              controls: "aside-file-mention-listbox",
+              activeDescendant: `aside-file-mention-option-${mentionIndex}`,
+            } : slashOpen ? {
+              controls: "aside-slash-listbox",
+              activeDescendant: `aside-slash-option-${slashIndex}`,
+            } : undefined}
+            suggestion={draftSuggestion?.suggestion}
+            onAcceptSuggestion={() => {
+              if (!draftSuggestion?.suggestion) return;
+              setDraft(current => `${current}${draftSuggestion.suggestion}`);
+              completion.clear();
+            }}
+            placeholder={placeholder ?? `Ask ${harnessLabel(session.harness)}…`}
+            working={working}
+            activeAction={activeAction}
+            activeActionNote={activeTurnInput === "steer" && !adapters.find(adapter => adapter.id === session.harness)?.capabilities.includes("steering") ? "Steer interrupts the current turn and continues with your guidance." : undefined}
+            inputRef={inputRef}
+            caretRequest={caretRequest}
+            onCaretRequestApplied={clearCaretRequest}
+          />
         </footer>
   </>;
 

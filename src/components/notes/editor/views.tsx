@@ -1,22 +1,31 @@
 // How images, child pages, embedded databases and wiki links draw inside the editor.
 
-import { createContext, useContext, useEffect, useRef, useState, type FocusEvent, type ReactNode } from "react";
+import { createContext, lazy, Suspense, useContext, useEffect, useRef, useState, type FocusEvent, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { RowButton } from "@/components/ui/row";
 import { Skeleton, SkeletonRegion } from "@/components/ui/skeleton";
 import { Tip } from "@/components/ui/tooltip";
 import Image from "@tiptap/extension-image";
-import CodeBlock from "@tiptap/extension-code-block";
+import { FencedCodeBlock } from "./extensions";
 import { NodeViewContent, NodeViewWrapper, ReactNodeViewRenderer, type ReactNodeViewProps } from "@tiptap/react";
 import { ArrowUpRight, FileText, Info, Lightbulb, MessageSquareWarning, OctagonAlert, Table2, TriangleAlert } from "lucide-react";
 // clsx rather than cn: tailwind-merge does not know the text-ui and
 // text-caption sizes, and drops them beside a text color.
 import { clsx } from "clsx";
-import { assetUrl } from "./assets";
+import { assetData, assetUrl } from "./assets";
 import { RichFence, richFenceKind } from "../../Markdown";
+import { useDarkTheme } from "../../../appearance";
+import { InteractiveBlock, type SharedConsent } from "../../interactive/InteractiveBlock";
+import { bridgeStorage } from "../../interactive/bridgeStorage";
+import { editorBlockId, editorHtmlBlockNumber } from "../../interactive/editorBlocks";
+import { PageAppBlock } from "../../interactive/PageAppBlock";
+import { PageMode } from "../../interactive/PageMode";
+import { appFenceBody, blockKindOf, THEME_FENCE } from "../../../artifactBundle";
 import { DrawingBlock, isDrawingFence, readsAsDrawing } from "./drawing";
 import { Callout, CALLOUT_KINDS, DatabaseEmbed, PageLink, WikiLink, type CalloutKind } from "./blocks";
 import { useResetOnChange } from "../../../useResetOnChange";
+
+const SharedTheme = lazy(() => import("../../themes/SharedTheme").then(module => ({ default: module.SharedThemeBlock })));
 
 /** What the views need from the page around the editor. */
 export interface EditorPages {
@@ -28,6 +37,18 @@ export interface EditorPages {
   pages?: () => { id: string; title: string }[];
   /** A database's live table, for a `<database>` block. */
   renderDatabase?: (id: string, view: string | null) => ReactNode;
+  /** Set once Bridge may run HTML blocks (A9): the page their state is kept
+   *  on, and who to ask before a `shared` write. Unset, they stay static. */
+  interactiveBlocks?: {
+    pageId: string;
+    consent: (blockId: string) => SharedConsent | null;
+    /** The page is a copy of one from outside the reader's organization: its
+     *  blocks open paused (A15). Null while that is being worked out. */
+    outside?: boolean | null;
+    /** Sends a block's error to the chat that wrote the page, by the block's
+     *  number; null when there is no such chat. */
+    fix?: { send: (block: number, problem: string) => Promise<string> } | null;
+  };
 }
 export const EditorPagesContext = createContext<EditorPages>({ title: () => undefined, open: () => undefined });
 
@@ -292,15 +313,64 @@ function useCursorInside(editor: ReactNodeViewProps["editor"], getPos: ReactNode
   return inside;
 }
 
+/** Whether the node at `pos` is the page's only block, ignoring empty paragraphs. */
+export function isOnlyBlock(doc: ReactNodeViewProps["editor"]["state"]["doc"], pos: number | undefined): boolean {
+  if (typeof pos !== "number") return false;
+  let only = true;
+  doc.forEach((child, offset) => {
+    if (offset === pos) return;
+    if (child.type.name === "paragraph" && child.content.size === 0) return;
+    only = false;
+  });
+  return only && doc.nodeAt(pos) !== null;
+}
+
+/** Page mode (A15): the page's body is this one block, so it fills the reading area. */
+function useOnlyBlock(editor: ReactNodeViewProps["editor"], getPos: ReactNodeViewProps["getPos"]): boolean {
+  const read = () => isOnlyBlock(editor.state.doc, getPos());
+  const [only, setOnly] = useState(read);
+  useEffect(() => {
+    const update = () => setOnly(read());
+    update();
+    editor.on("update", update);
+    return () => { editor.off("update", update); };
+  }, [editor, getPos]); // eslint-disable-line react-hooks/exhaustive-deps
+  return only;
+}
+
 // A fence chat draws as a figure (Mermaid, diagram, math, HTML) draws the same
 // way here, through the chat's own renderer. The source stays in the document,
 // hidden, and comes back while the cursor is in it.
+/** An HTML block that runs, keeping its state on the page's room. */
+function InteractiveFence({ html, blockId, blockNumber, blocks, page }: { html: string; blockId: string; blockNumber: () => number | null; blocks: NonNullable<EditorPages["interactiveBlocks"]>; page: boolean }) {
+  const dark = useDarkTheme();
+  if (blocks.outside === null) return <div data-block-waiting="" className="my-3 h-24 rounded-md bg-muted/40" />;
+  const chat = blocks.fix;
+  // Counted when Fix is pressed: a block added above since has moved this one.
+  const fix = chat && { send: async (problem: string) => {
+    const number = blockNumber();
+    if (number === null) throw new Error("This block is no longer on the page.");
+    return chat.send(number, problem);
+  } };
+  const block = <InteractiveBlock html={html} blockId={blockId} frame="local" storage={bridgeStorage(blocks.pageId, blockId)} consent={blocks.consent(blockId)} theme={dark ? "dark" : "light"} images={assetData} fill={page} outside={blocks.outside === true} fix={fix} />;
+  return <PageMode on={page}>{block}</PageMode>;
+}
+
+function AppFence({ app, blockId, blocks, onSnapshot }: { app: { appId: string; snapshot: boolean }; blockId: string; blocks: NonNullable<EditorPages["interactiveBlocks"]>; onSnapshot: (snapshot: boolean) => void }) {
+  const dark = useDarkTheme();
+  return <PageAppBlock pageId={blocks.pageId} blockId={blockId} appId={app.appId} snapshot={app.snapshot} consent={blocks.consent(blockId)} theme={dark ? "dark" : "light"} onSnapshot={onSnapshot} />;
+}
+
 function CodeBlockView({ node, editor, getPos }: ReactNodeViewProps) {
   const lang = String(node.attrs.language ?? "");
   const body = node.textContent;
+  const blocks = useContext(EditorPagesContext).interactiveBlocks;
   const inside = useCursorInside(editor, getPos, node.nodeSize);
+  const only = useOnlyBlock(editor, getPos);
   const drawing = isDrawingFence(lang) && readsAsDrawing(body) && !inside;
-  const figure = drawing || (!!richFenceKind(lang) && body.trim() !== "" && !inside);
+  const app = blocks && blockKindOf(lang) === "app" ? appFenceBody(body) : null;
+  const theme = lang.trim().toLowerCase() === THEME_FENCE && !inside;
+  const figure = drawing || theme || ((!!richFenceKind(lang) || app !== null) && body.trim() !== "" && !inside);
   const edit = (event: React.MouseEvent) => {
     // The figure's own buttons (copy, expand) keep their clicks.
     if ((event.target as Element).closest("button, a, iframe")) return;
@@ -321,13 +391,25 @@ function CodeBlockView({ node, editor, getPos }: ReactNodeViewProps) {
   };
   return <NodeViewWrapper data-language={lang || undefined}>
     {drawing && <DrawingBlock body={body} onSave={save} />}
-    {figure && !drawing && <div contentEditable={false} data-rich-fence="" onMouseDown={edit} className="cursor-text font-sans">
-      <RichFence lang={lang} body={body} />
+    {theme && <div contentEditable={false} data-theme-block="" className="font-sans">
+      <Suspense fallback={<SkeletonRegion label="Opening the theme"><Skeleton className="h-56 w-full" /></SkeletonRegion>}><SharedTheme body={body} /></Suspense>
+    </div>}
+    {figure && !drawing && !theme && <div contentEditable={false} data-rich-fence="" onMouseDown={edit} className="cursor-text font-sans">
+      {blocks && app ? <AppFence app={app} blockId={blockIdAt(editor.state.doc, getPos(), "app")} blocks={blocks} onSnapshot={snapshot => save(JSON.stringify(snapshot ? { app: app.appId, snapshot: true } : { app: app.appId }))} />
+        : blocks && richFenceKind(lang) === "html" ? <InteractiveFence html={body} blockId={blockIdAt(editor.state.doc, getPos(), "html")} blockNumber={() => blockNumberAt(editor.state.doc, getPos())} blocks={blocks} page={only} /> : <RichFence lang={lang} body={body} />}
     </div>}
     <pre hidden={figure}><NodeViewContent<"code"> as="code" className={lang ? `language-${lang}` : undefined} /></pre>
   </NodeViewWrapper>;
 }
 
-export const NoteCodeBlock = CodeBlock.extend({
+function blockIdAt(doc: Parameters<typeof editorBlockId>[0], at: number | undefined, kind: "html" | "app"): string {
+  return (typeof at === "number" ? editorBlockId(doc, at) : null) ?? `${kind}-1`;
+}
+
+function blockNumberAt(doc: Parameters<typeof editorBlockId>[0], at: number | undefined): number | null {
+  return typeof at === "number" ? editorHtmlBlockNumber(doc, at) : null;
+}
+
+export const NoteCodeBlock = FencedCodeBlock.extend({
   addNodeView() { return ReactNodeViewRenderer(CodeBlockView); },
 });

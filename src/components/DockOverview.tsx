@@ -73,10 +73,10 @@ export function DockOverview({ panes, onOpenPane, pullRequests = [], onOpenPullR
   });
 
   return (
-    <nav aria-label="Overview" className="flex max-h-full w-72 flex-col overflow-hidden rounded-lg border border-border bg-card shadow-float">
+    <nav aria-label="Overview" className="flex max-h-full w-72 flex-col overflow-hidden rounded-lg border border-border bg-card shadow-float u-picture-glass">
       <div className="flex h-10 shrink-0 items-center justify-between pl-3.5 pr-1.5">
         <h2 className="text-meta font-medium text-muted-foreground">Overview</h2>
-        <Button variant="quiet" size="icon-2xs" onClick={onHide} aria-label="Hide overview" tooltip="Hide overview">
+        <Button variant="ghost" size="icon-compact" onClick={onHide} aria-label="Hide overview" tooltip="Hide overview">
           <X strokeWidth={1.8} aria-hidden="true" />
         </Button>
       </div>

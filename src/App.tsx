@@ -1,17 +1,21 @@
 import { defaultsFromSettings, harnessLaunchOverrides, WORKER_EFFORTS } from "./chatDefaults";
 import { useResolvedChatDraft } from "./useChatDefaults";
+import { createChatWarmup, lastUsedAt, useWarmOpenChat } from "./chatWarmup";
 import { useChatPrewarm, type ChatPrewarmRequest } from "./useChatPrewarm";
 import { ChatOptionsControl } from "./components/ChatOptionsControl";
-import { ChatToolsControl } from "./components/ChatToolsControl";
-import type { ActiveTurnInput, ArrangeChatsParams, ArrangeProjectsParams, ChatDefaults, ChatSearchHit, ChatSessionSettings, ChatToolSelection, CreateProjectGroupParams, ProjectItem, SessionPullRequest } from "./protocol/generated/protocol";
+import type { ActiveTurnInput, AppshotDestination, ArrangeChatsParams, ArrangeProjectsParams, ChatDefaults, ChatSearchHit, ChatSessionSettings, ChatToolSelection, CreateProjectGroupParams, ProjectItem, SessionPullRequest } from "./protocol/generated/protocol";
 import { needsProviderSignIn, providerSignInForEvent, signInLabel, signInRetryPayload, signInTarget, userPromptPayload, type SignInRetry, type SignInTarget } from "./providerLogin";
 import { ManagedAgentsPanel } from "./components/ManagedAgentsPanel";
-import { FIRST_PAGE_ENTRIES, ForestCache, isPartialForest, markPartialForest, pageIsComplete } from "./forestCache";
+import { adoptWarming, createChatPrefetch, type HistoryRead, type WarmingRead } from "./chatPrefetch";
+import { ForestCache } from "./forestCache";
+import { chatFolder, MENTION_MAX_AGE_MS, useWorkspaceFiles, WorkspaceFileCache } from "./workspaceFiles";
+import { decideForestPoll, EMPTY_FOREST_KEYS, SAFETY_NET_POLL_INTERVAL, type ForestDigestPair, type ForestPollKeys } from "./forestPoll";
+import { FIRST_HISTORY_PAGE, HistoryCursors, OLDER_HISTORY_PAGE, RECONNECT_PAGES, detailsMatchHistory, foldHistory, forestFromHistory, historyFromSnapshot, joinsHeld, newestHistorySequence, withDetails } from "./sessionHistory";
 import { useEarlierHistory } from "./earlierHistory";
 import { useSessionStops } from "./sessionStop";
-import { type ClipboardEvent, type ComponentProps, lazy, startTransition, Suspense, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { type ClipboardEvent, type ComponentProps, lazy, Suspense, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { QueryClientProvider } from "@tanstack/react-query";
-import { appendFileMention, applyFileMention as insertFileMention, fileMentionQuery } from "./fileMentions";
+import { appendFileMention, appendFileMentions, applyFileMention as insertFileMention, fileMentionQuery } from "./fileMentions";
 import { useChatChangedFiles } from "./chatChangedFiles";
 import { COMPOSER_MENTION_TRIGGERS, FileMentionMenu } from "./components/FileMentionMenu";
 import { findReferences, insertMention, referenceAlias, removeReferenceToken, type ReferenceChipModel } from "./referenceChip";
@@ -19,40 +23,54 @@ import type { ImportContinuation, ImportJob, ResolveReferenceResult, WorkflowDra
 import { workflowNotification } from "./components/workflows/notify";
 import { agentMentionQuery, agentShortcutCandidates, configuredAgentMention, type AgentShortcutCandidate } from "./agentMention";
 import { closestHarnessShortcut, harnessShortcutQuery, parseHarnessShortcut } from "./harnessShortcut";
-import { Activity, Bot, Braces, Check, Clock3, Code2, FileCode2, FileDiff, FolderGit2, History, Inbox, ListChecks, Monitor, Plus, SquarePen, X } from "lucide-react";
-import { BUILT_IN_HARNESSES } from "./acpRegistry";
-import { MOCK_DEMO_FOLDER, MOCK_OTHER_DEMO_FOLDER, backendMode, bridgeApi, watchDaemonConnection } from "./api";
+import { Activity, Bot, Braces, Bug, Check, Clock3, FileCode2, FileDiff, FolderGit2, FolderTree, History, Inbox, ListChecks, Monitor, Plus, Smartphone, SquarePen, X } from "lucide-react";
+import { BUILT_IN_HARNESSES, registryAgentName } from "./acpRegistry";
+import { asksBeforeWarmStart, mayWarmStart, useWarmStart } from "./warmStart";
+import { WarmStartDialog } from "./components/WarmStartDialog";
+import { FolderTrustToast } from "./components/FolderTrustToast";
+import { useFolderTrust } from "./folderTrust";
+import { watchLinkCards } from "./linkCard";
+import { MOCK_DEMO_FOLDER, MOCK_OTHER_DEMO_FOLDER, backendMode, bridgeApi, isMissingMethod, watchDaemonConnection } from "./api";
 import { continuationNotice, importedChatBadge, importSourceLabel } from "./importSources";
 import { abandonFlight, beginNewChat, beginSend, bindNewChat, markFlight, markSubmitted } from "./sendLatency";
-import { pickPath } from "./pathPicker";
+import { canPickFiles, pickPath } from "./pathPicker";
+import { shownMachine } from "./machines";
+import { PathPrompt } from "./components/PathPrompt";
+import { MachineMenu } from "./components/MachineMenu";
+import { pickAttachments } from "./pickAttachments";
 import { isTransportError } from "./webDaemon";
+import { useVoiceConfig } from "./useVoiceConfig";
 import { useVoiceDictation } from "./useVoiceDictation";
+import { voiceProviderLabel } from "./voiceDictation";
 import { type ComposerAttachment, imageFilesFromClipboard, prepareImage } from "./pasteAttachments";
+import { appshotAttachment, appshotCaret, appshotField, appshotTargetKey, appshotTargetOf, hasPicture, pendingAttachments, resolveAppshotDestination, type AppshotEvent, type AppshotTarget } from "./appshots";
+import { deliverAppshot, useAppshotInbox } from "./appshotInbox";
 import { scrollBehavior } from "./motion";
 import { ComposerDrafts, EMPTY_DRAFT, mergeFailedAttachments, mergeFailedReply, mergeFailedSend, mergeFailedText, restoreFailedTurnAttachments, restoreFailedTurnText, withoutSent, withoutSentAttachments, withoutSentReply, withoutSentText, type ComposerDraft } from "./composerDrafts";
 import { formatReplyPrompt, parseReplyPrompt, replyTargetFor, withReplyEntry, type ReplyTarget } from "./replyTo";
-import { openExternalUrl, openInSystemBrowser, setInternalLinkRouter } from "./externalLinks";
+import { openExternalUrl, openInSystemBrowser, setInternalLinkRouter, type LinkClick } from "./externalLinks";
 import { parseNoteLink } from "./noteLinks";
 import { parseArtifactLink, setPagesOrigin } from "./artifactLinks";
 import { parseInsightLink } from "./insightLinks";
-import { appendAgentEventBatch } from "./agentEvents";
+import { AllEventsFeed, ChatEventsFeed, createLiveEvents, useChatEvents } from "./liveEvents";
 import { createDisplayScheduler } from "./displayScheduler";
 import { createLiveReplay } from "./liveReplay";
-import type { AgentDefinition, AgentEvent, ApprovalDecision, AttentionItem, BridgeState, Harness, HarnessConfig, ModelSetupState, PermissionPolicy, Session, SessionForestSnapshot, SessionStatus, WorkerRepositoryBinding, Workspace, WorkspaceSessionKind } from "./types";
+import type { AgentDefinition, AgentEvent, ApprovalDecision, AttentionItem, AutoSandboxSetup, BridgeState, Harness, HarnessConfig, ModelSetupState, PermissionPolicy, Session, SessionEntry, SessionForestSnapshot, SessionHistoryPage, SessionStatus, WorkerRepositoryBinding, Workspace, WorkspaceSessionKind } from "./types";
 import { addSession, upsertSession } from "./sessionState";
 import { AgentConversation } from "./components/AgentConversation";
-import { appendContinuation, continuesInComposer } from "./components/InterruptedMarker";
-import { BridgeSidebar } from "./components/BridgeSidebar";
+import { appendContinuation, CONTINUATION_TEXT, continuesInComposer } from "./components/InterruptedMarker";
+import { BridgeSidebar, type SidebarTrailGrouping } from "./components/BridgeSidebar";
+import { deriveSidebarSelection } from "./components/sidebarSelection";
 import { HealthWarnings } from "./components/HealthWarnings";
 import { DaemonConnectionBanner } from "./components/DaemonConnectionBanner";
 import { ComposerContextStrip } from "./components/ComposerContextStrip";
-import { ComposerKeyHints } from "./components/ComposerKeyHints";
 import { ProjectsScreen } from "./components/ProjectsScreen";
 import { NewProjectDialog } from "./components/NewProjectDialog";
 import type { GithubRepository, QuestionAction, ReviewJob, SuggestionSettingsSnapshot, WorkFactAction, WorkTask } from "./protocol/generated/protocol";
 import type { WorkActionOutcome } from "./components/WorkView";
 import { taskRoute, type TaskAction } from "./components/workTasks";
-import { byRecency, chatName, importedSubagents, isHiddenSession, isWorkerSession, liveAgentSessions } from "./components/sidebarChats";
+import { byRecency, chatName, importedSubagents, isHiddenSession, isWorkerSession, liveAgentSessions, readChatView } from "./components/sidebarChats";
+import { runningDigest } from "./sidebarRunning";
 import { AppLauncher } from "./components/AppLauncher";
 import { APP_GLYPHS, appById, appForView, appsBadge, badgeText, builtinEntry, isAppId, personalEntry, personalIdOf, personalKey, type AppKey, type LaunchEntry } from "./apps/registry";
 import { setPinned, togglePin } from "./apps/pins";
@@ -63,7 +81,7 @@ import { arrangeProjects, createProjectGroup, deleteProjectGroup, renameProjectG
 import { projectWorld } from "./projectLayoutRules";
 import { isMainCheckout } from "./projectTree";
 import { PersonalAppSurface } from "./components/PersonalAppSurface";
-import { splitDockPanes, useAddedPanes } from "./dockVisibility";
+import { addPaneToChat, splitDockPanes, useAddedPanes } from "./dockVisibility";
 import { SessionToolbar } from "./components/SessionToolbar";
 import { ChatModelControl, modelDisplayName } from "./components/ChatModelControl";
 import { carryEffort, supportedEffortLevelsOf } from "./components/effort/effortLevels";
@@ -71,6 +89,7 @@ import { speedTiersOf } from "./components/effort/SpeedControl";
 export { ChatModelControl };
 import { SessionDock, type DockPaneDescriptor } from "./components/SessionDock";
 import { BrowserPane } from "./components/BrowserPane";
+import { DevicePane } from "./components/DevicePane";
 import { sanitizeBrowserSelection, serializeBrowserSelections, type BrowserSelectionContext } from "./browserSelection";
 import { validateBrowserSelectionPage } from "./browserRuntime";
 import { AsideChat } from "./components/AsideChat";
@@ -80,6 +99,7 @@ import { useRemoteBranch } from "./useRemoteBranch";
 import { GitHubPane } from "./components/GitHubPane";
 import { useChatPullRequests, useSidebarPullRequests } from "./components/ChatPullRequests";
 import { ChatWorkShelf } from "./components/WorkShelf";
+import { MergeRain, useMergeRain } from "./components/MergeRain";
 import { ChatWorkPane, type WorkFocus } from "./components/WorkPane";
 import { ChatOverview } from "./components/ChatOverview";
 import { useBackgroundTaskCount } from "./components/useBackgroundTasks";
@@ -93,11 +113,12 @@ import { reviewNotice } from "./reviewAttention";
 import { useActiveReviews } from "./useActiveReviews";
 import { ImportToast } from "./components/ImportToast";
 import { importNotice } from "./moveToBridge";
-import { TrailToasts, trailToastKey, type TrailToast } from "./components/trails/TrailToasts";
+import { TrailToasts, trailToastsFor, type TrailToast } from "./components/trails/TrailToasts";
+import { rememberTrailHint, TRAIL_HINT_MIN, trailHintSeen } from "./components/trails/TrailGroupingHint";
 import { AddToTrailDialog } from "./components/trails/AddToTrailDialog";
 import { TrailsScreenSkeleton } from "./components/trails/TrailSkeletons";
 import type { TrailStartRequest } from "./components/TrailsScreen";
-import type { TrailMemberRef, TrailSummary } from "./protocol/generated/protocol";
+import type { TrailGroupingPreview, TrailMemberRef, TrailSuggestion, TrailSummary } from "./protocol/generated/protocol";
 import { noteDisplayTitle } from "./notesDraft";
 import { TrailStartError, trailForSession } from "./trails";
 import { AttentionToasts, type AttentionToast } from "./components/AttentionToasts";
@@ -123,14 +144,19 @@ import { TranscriptPane, TRANSCRIPT_PAGE_SIZE } from "./components/TranscriptPan
 import type { TerminalActivity } from "./components/TerminalPane";
 import { requestTerminalRun } from "./terminal/runQueue";
 import type { FleetFocus } from "./components/AgentFleet";
-import { TasksPane, activeAgentRows, type AgentFocus } from "./components/TasksPane";
+import { TasksPane, agentsBadge, type AgentFocus } from "./components/TasksPane";
 import { usePinnedAgents } from "./pinnedAgents";
 import { useAgentSpawns } from "./agentSpawns";
-import { workerStatus } from "./components/workerStatus";
 import type { HunkRange } from "./components/DiffView";
 import { DOCK_PANES, DOCK_SHEET_THRESHOLD, useDockLayout } from "./dockLayout";
 import { SessionRecallSearch } from "./components/SessionRecallSearch";
 import { AppTitleBar } from "./components/AppTitleBar";
+import { ThemeEditorHost } from "./components/themes/ThemeEditorHost";
+import { ThemeBackdrop } from "./components/ThemeBackdrop";
+import { ThemesHint } from "./components/themes/ThemesHint";
+import { LinkedThemeToast } from "./components/themes/LinkedThemeToast";
+import { TrialBar } from "./components/themes/TrialBar";
+import { addFromLink, type LinkedTheme } from "./themes/fromLink";
 import { WindowHistoryChevrons, WindowHomeButton, WindowPanelButton } from "./components/WindowNavButtons";
 // The connector Inbox pane is unmounted until it works end to end. The code
 // stays; flip this to bring the tab and its toasts back.
@@ -142,7 +168,7 @@ import { AccessControl, type AccessMode } from "./components/AccessControl";
 import type { Section as SettingsSection } from "./components/SettingsScreen";
 import { overviewUsage } from "./usageOverview";
 import { SteerComposer } from "./components/SteerComposer";
-import { ComposerHarnessLabel, ComposerPill } from "./components/ComposerPill";
+import { ComposerHarnessLabel, ComposerPill, useCaretRequest } from "./components/ComposerPill";
 import { AutoModeToggle, AutoRunStatePill, SessionModeToggle, chatRunModeDescription, sessionModeDescription } from "./components/SessionModeToggle";
 import { IncognitoBadge, IncognitoIntro, IncognitoNotice } from "./components/IncognitoChat";
 import { useActiveTurnInput } from "./activeTurnSettings";
@@ -150,13 +176,21 @@ import { activeTurnAction, queuedFollowUps } from "./sessionInput";
 import { OrchestratorCreateDialog } from "./components/OrchestratorCreateDialog";
 import { ForkDialog } from "./components/ForkDialog";
 import { RouterSettingsDialog } from "./components/RouterSettingsDialog";
+import { LearnFromChatDialog, learnableChats, type LearnChat } from "./components/LearnFromChat";
 import { MemoryDialog } from "./components/MemoryDialog";
 import { MemoryUsedChip } from "./components/MemoryUsedChip";
 import { ModelSetupWizard } from "./components/ModelSetupWizard";
 import { ProviderSignInDialog } from "./components/ProviderSignInDialog";
 import { ChatUsageDot } from "./components/UsageDot";
+import { LimitsPrompt } from "./components/LimitsPrompt";
 import { ContextRing } from "./components/ContextRing";
 import { ContextLensDialog } from "./components/ContextLensDialog";
+import { DevCaptureOverlay } from "./components/DevCaptureOverlay";
+import { DevCaptureInbox } from "./components/DevCaptureInbox";
+import { DevRecordingControls } from "./components/DevRecordingControls";
+import { getRecentDevErrors } from "./devCapture/errorBuffer";
+import { useDevCapture } from "./devCapture/useDevCapture";
+import { formatShortcut } from "./lib/platform";
 import { harnessLabel, modelLabel, slashCommandsForHarness, slashOwnershipBadge } from "./utils";
 import { accountChoices, type AccountChoice } from "./providerAccounts";
 import { useComposerSuggestion } from "./useComposerSuggestion";
@@ -179,9 +213,8 @@ import { projectGreetingLines, welcomeHeadline } from "./greetings";
 import { StreamingGreeting } from "./components/StreamingGreeting";
 import { useThemePreference } from "./theme";
 import { startAppPreferenceSync } from "./appPreferences";
+import { themes } from "./themes/store";
 import { recordPlace, type AppPlace, type AppView } from "./navigationHistory";
-import { pinsClassicLook, windowLook } from "./classicLook";
-import { LookProvider, WindowLook } from "@/components/ui/look";
 import { NoticeSlot } from "@/components/ui/app-page";
 import { AppScreenLoading, WorkScreenLoading } from "./components/AppScreen";
 import { NoticeTray, useNoticeHost } from "./components/NoticeTray";
@@ -194,8 +227,11 @@ import { resolveDraftHarnessModel as resolveNewChatModel } from "./newChatModel"
 import { readStorageChatHistory, rememberStorageChat, STORAGE_CHAT_PURPOSE, STORAGE_CHAT_TITLE } from "./storageChat";
 import { NOTES_CHAT_PURPOSE, NOTES_CHAT_TITLE, notesPanelChats, readAskOriginChat, readNotesChatId, writeAskOriginChat, writeNotesChatId } from "./notesChat";
 import { NotesCopilot } from "./components/notes/NotesCopilot";
+import { NotePageSkeleton } from "./components/notes/NotesSkeleton";
+import { blockFixMessage, fixChat, type NoteBlockFix } from "./blockFix";
+import { chatOfActor, pageOpenings, pageRequests, readChatPage, rememberChatPage, useChatPage } from "./chatPages";
 import { StorageCopilot, type StorageCopilotHost } from "./components/settings/StorageCopilot";
-import { repoCloneTarget, selectedFolder, workspaceForFolder, workspaceTitleFromFolder } from "./workspaceFolder";
+import { isGitAddress, repoCloneTarget, selectedFolder, typedFolder, workspaceForFolder, workspaceTitleFromFolder } from "./workspaceFolder";
 import { FLUSH_WINDOW_EVENT, isFlushWindowDocument, notifyLayoutFullscreen, setLayoutFullscreenDocument } from "./windowChrome";
 import { isTypingTarget, isWindowLevel, matchShortcut, type CommandId } from "./keymap";
 import { approvalTarget, type LaunchRequest } from "./launch";
@@ -205,13 +241,13 @@ import { installZoom, nudgeZoom, ownsZoom, resetZoom } from "./zoom";
 import { ShortcutsSheet } from "./components/ShortcutsSheet";
 import { cn } from "@/lib/utils";
 import { extractUsageSnapshot, type UsageProvider, type UsageSnapshot } from "./usage";
-import { describeError, errorMessage, friendlyError, unavailableHarnessText } from "./errors";
+import { citesAccountLimits, describeError, errorMessage, friendlyError, unavailableHarnessText } from "./errors";
 import { isCodexVersionError } from "./codexUpdate";
 import { useCodexUpdate } from "./useCodexUpdate";
 import { CodexUpdateDialog } from "./components/CodexUpdateDialog";
-import { mergeForestSnapshot } from "./forest";
-import { useShallowStableArray, useStableCallback } from "./useStableProps";
-import { createCoalescedRefresh, startSerialPoll } from "./polling";
+import { useStableCallback } from "./useStableProps";
+import { startAccountUsagePoll } from "./accountUsagePoll";
+import { createCoalescedRefresh, startSerialPoll, subscribeWindowWake } from "./polling";
 import { withWorkspace } from "./workspaceStats";
 import { reviewBadge, useChatChanges } from "./chatChanges";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
@@ -252,6 +288,7 @@ function isAppView(view: AppView, paradigm: "single" | "grid"): boolean {
 const isDrawerWidth = () => typeof window.matchMedia === "function" && window.matchMedia("(width < 40rem)").matches;
 const SettingsScreen = lazy(() => import("./components/SettingsScreen").then(module => ({ default: module.SettingsScreen })));
 const WorkView = lazy(() => import("./components/WorkView").then(module => ({ default: module.WorkView })));
+const PagePane = lazy(() => import("./components/notes/PagePane").then(module => ({ default: module.PagePane })));
 const TerminalPane = lazy(() => import("./components/TerminalPane").then(module => ({ default: module.TerminalPane })));
 const CodePanel = lazy(() => import("./components/CodePanel").then(module => ({ default: module.CodePanel })));
 // Lazy for the same reason as CodePanel: CodeMirror is a large dependency, and
@@ -301,6 +338,10 @@ type AsideLifecycle = {
   recoveryDraft?: string;
 };
 
+/** A chat's newest history page, settled so it can be started before it is awaited. */
+const readNewestPage = (sessionId: string): HistoryRead =>
+  bridgeApi.sessionHistory(sessionId, FIRST_HISTORY_PAGE).then(page => ({ page }), error => ({ error }));
+
 export function App() {
   const [queryClient] = useState(createBridgeQueryClient);
   return <QueryClientProvider client={queryClient}><AppContent /></QueryClientProvider>;
@@ -319,7 +360,7 @@ function AppContent() {
   } = useBridgeServerState();
   const [state, setState] = useState<BridgeState>(emptyState);
   const [stateLoaded, setStateLoaded] = useState(false);
-  const [agentEvents, setAgentEvents] = useState<AgentEvent[]>([]);
+  const [liveEvents] = useState(createLiveEvents);
   const [selectedSessionId, setSelectedSessionId] = useState<string>();
   const [view, setView] = useState<AppView>("workspace");
   // The terminal the sidebar or Archived chats asked Agent Fleet to show.
@@ -416,7 +457,6 @@ function AppContent() {
   const [composerSelection, setComposerSelection] = useState<[number, number]>();
   const [slashIndex, setSlashIndex] = useState(0);
   const [slashDismissed, setSlashDismissed] = useState(false);
-  const [workspaceFiles, setWorkspaceFiles] = useState<string[]>([]);
   const composerRef = useRef<HTMLTextAreaElement | null>(null);
   const [mentionIndex, setMentionIndex] = useState(0);
   const [mentionDismissed, setMentionDismissed] = useState(false);
@@ -453,7 +493,7 @@ function AppContent() {
   // the user must be able to see and resolve that here — otherwise the session
   // waits forever with no visible cause.
   const [pendingAdoptions, setPendingAdoptions] = useState<WorkerRepositoryBinding[]>([]);
-  const [pending, setPending] = useState<{ key: string; sessionId: string; text: string; after?: number; delivery?: "steered" | "queued"; attachments: string[] }[]>([]);
+  const [pending, setPending] = useState<{ key: string; sessionId: string; text: string; after?: number; delivery?: "steered" | "queued"; attachments: string[]; windows: string[] }[]>([]);
   // Image attachments pasted into the composer, waiting to ride the next send.
   // Cleared on success, restored on failure — a refused send must not eat the
   // user's clipboard work.
@@ -558,6 +598,28 @@ function AppContent() {
   }, []);
   const invalidateBrowserSelection = useCallback((sessionId: string, tabId: string, navigationId?: number) => {
     setBrowserSelections(current => current.filter(item => item.sessionId !== sessionId || item.tabId !== tabId || (navigationId !== undefined && item.navigationId === navigationId)));
+  }, []);
+  // Appshots. The caret is the composer with focus, or the one that had it
+  // when Bridge left the front; a click elsewhere in Bridge clears it.
+  const appshotCaretRef = useRef<AppshotTarget | null>(null);
+  const lastUsedChatRef = useRef<{ sessionId: string; atMs: number } | null>(null);
+  const [appshotNotice, setAppshotNotice] = useState<{ title: string; message: string; tone: "warning" | "error" }>();
+  useEffect(() => {
+    const onFocusIn = (event: FocusEvent) => {
+      const target = appshotTargetOf(event.target);
+      appshotCaretRef.current = target;
+      if (target?.kind === "chat") lastUsedChatRef.current = { sessionId: target.sessionId, atMs: Date.now() };
+    };
+    const onFocusOut = () => window.setTimeout(() => {
+      if (!document.hasFocus()) return;
+      if (!appshotTargetOf(document.activeElement)) appshotCaretRef.current = null;
+    }, 0);
+    document.addEventListener("focusin", onFocusIn);
+    document.addEventListener("focusout", onFocusOut);
+    return () => {
+      document.removeEventListener("focusin", onFocusIn);
+      document.removeEventListener("focusout", onFocusOut);
+    };
   }, []);
   /** A model switch in flight, so the conversation can narrate it honestly. */
   const [modelSwitch, setModelSwitch] = useState<{ sessionId: string; harness: string; label: string } | null>(null);
@@ -671,6 +733,9 @@ function AppContent() {
     }
   };
 
+  // Sidebar "Learn from this chat": the window reads it and shows what it taught.
+  const [learnFrom, setLearnFrom] = useState<LearnChat | null>(null);
+
   // Sidebar "Fork chat…": the dialog needs an entry to fork at, so resolve the
   // chat's head first. A chat with no messages has nothing to fork.
   const forkChatFromSidebar = async (chat: Session) => {
@@ -713,63 +778,90 @@ function AppContent() {
   // the delivery effect can only ever hand it to that chat — never to a session that
   // became active while the create awaited (#350).
   const pendingWelcomeMessageRef = useRef<{ sessionId: string; text: string; attachments: ComposerAttachment[] } | null>(null);
-  const forestKeyRef = useRef("");
+  const forestKeyRef = useRef<ForestPollKeys>(EMPTY_FOREST_KEYS);
   // One entry per session, so switching back to a chat that already loaded its
   // forest shows it immediately instead of flashing to empty while the poll
   // refetches. Never read across sessions.
   const forestCacheRef = useRef(new ForestCache());
-  // Pointing at a chat in the sidebar reads its newest page into the cache, so
-  // the click that usually follows paints from memory. One read per chat at a
-  // time; never over anything already cached, and never for the open chat.
-  const prefetchingRef = useRef(new Set<string>());
+  // Where each chat's history pages back from, as the daemon handed it out.
+  const historyCursorsRef = useRef(new HistoryCursors());
+  // A chat whose history could not be read and has nothing on screen. The
+  // poll keeps trying; Try again starts the open over at once.
+  const [historyFailure, setHistoryFailure] = useState<{ sessionId: string; message: string } | null>(null);
+  const [historyAttempt, setHistoryAttempt] = useState(0);
+  const retryHistory = useCallback(() => setHistoryAttempt(attempt => attempt + 1), []);
+  // A cold chat's first history read, started at the moment it is selected:
+  // the selection commit of an app this size takes tens of milliseconds, and
+  // the read runs beside it rather than after it. The open path takes it once.
+  // `warming` is a hover's read that was still out at the click instead.
+  const earlyHistoryRef = useRef<{ sessionId: string; read?: HistoryRead; warming?: WarmingRead } | null>(null);
+  // Pointing at a chat in the sidebar reads its newest turns into the cache,
+  // so the click that usually follows paints from memory. History alone: no
+  // Git, workspace rows or adoptions, so the open still reads its details.
+  const [chatPrefetch] = useState(() => createChatPrefetch({
+    skip: id => id === selectedSessionIdRef.current || earlyHistoryRef.current?.sessionId === id
+      || forestCacheRef.current.has(id) || !forestCacheRef.current.hasRoomToWarm(),
+    digests: id => bridgeApi.sessionForestDigests(id),
+    history: id => bridgeApi.sessionHistory(id, FIRST_HISTORY_PAGE),
+    store: (id, page, digest) => {
+      historyCursorsRef.current.remember(id, page);
+      forestCacheRef.current.warm(id, forestFromHistory(id, page.entries, page.head ?? null, undefined, page.trimmedPayloads), digest?.historyDigest);
+    },
+  }));
   const prefetchSession = useCallback((sessionId: string) => {
-    if (sessionId === selectedSessionIdRef.current || forestCacheRef.current.has(sessionId) || prefetchingRef.current.has(sessionId)) return;
-    prefetchingRef.current.add(sessionId);
-    void (async () => {
-      try {
-        // The digest first, so a page that turns out complete can be trusted
-        // under it, the same order the open path uses.
-        const digest = await bridgeApi.sessionForestDigest(sessionId).catch(() => undefined);
-        const page = await bridgeApi.sessionForest(sessionId, { limit: FIRST_PAGE_ENTRIES }).catch(() => undefined);
-        if (!page || forestCacheRef.current.has(sessionId) || sessionId === selectedSessionIdRef.current) return;
-        if (pageIsComplete(page)) forestCacheRef.current.set(sessionId, page, digest);
-        else forestCacheRef.current.set(sessionId, markPartialForest(page));
-      } finally {
-        prefetchingRef.current.delete(sessionId);
-      }
-    })();
-  }, []);
+    chatPrefetch.want(sessionId);
+    return () => chatPrefetch.cancel(sessionId);
+  }, [chatPrefetch]);
+  const startHistoryRead = useCallback((sessionId: string) => {
+    const warming = chatPrefetch.take(sessionId);
+    if (sessionId === selectedSessionIdRef.current || forestCacheRef.current.has(sessionId) || earlyHistoryRef.current?.sessionId === sessionId) return;
+    earlyHistoryRef.current = warming ? { sessionId, warming } : { sessionId, read: readNewestPage(sessionId) };
+  }, [chatPrefetch]);
   // Durable frames the live channel dropped, put back from each session's
   // cursor. The forest poll alone was too slow to be the only recovery.
   const [liveReplay] = useState(() => createLiveReplay({
     replay: (sessionId, afterSequence, limit) => bridgeApi.replaySessionEvents(sessionId, afterSequence, limit),
-    deliver: events => startTransition(() => setAgentEvents(current => appendAgentEventBatch(current, events))),
+    deliver: liveEvents.append,
   }));
   const browserSessionRef = useRef<string>();
   const workQueryError = workBoardQueryError ? friendlyError(workBoardQueryError, "Try again.") : undefined;
   const workError = workBoard === undefined ? workQueryError : undefined;
   const workRefreshError = workBoard === undefined ? undefined : workBriefingError ?? workQueryError;
 
-  const reload = useMemo(() => createCoalescedRefresh(async () => {
-    const [nextState, config] = await Promise.all([bridgeApi.state(), bridgeApi.configState()]);
-    setState(nextState);
+  const reloadCoalesced = useMemo(() => createCoalescedRefresh<boolean>(async (withConfig) => {
+    const [, config] = await Promise.all([
+      // Drawn as it lands: held back for a slow config read, it could replace
+      // a newer state that another read drew meanwhile.
+      bridgeApi.state().then(setState),
+      withConfig ? bridgeApi.configState() : Promise.resolve(undefined),
+    ]);
     setStateLoaded(true);
-    // Re-read with the state it was published alongside: `save_permission_policy`
-    // publishes StateChanged precisely so the badge repaints, and another window
-    // flipping the switch has to reach this one too.
-    setPermissionPolicy(config.permissionPolicy);
-    setAgentShortcutTargets(config.agents);
-    const enabledHarnesses = new Set(config.harnesses.filter(harness => harness.enabled).map(harness => harness.id));
-    setConfiguredAgents(config.agents.filter(agent => enabledHarnesses.has(agent.harness)));
-    setProviderAccounts(accountChoices(config.harnesses));
-    setHarnessConfigs(config.harnesses);
-  }, { maxPauseMs: STATE_RELOAD_MAX_PAUSE_MS }), []);
+    if (config) {
+      // Re-read with the state it was published alongside: `save_permission_policy`
+      // publishes StateChanged precisely so the badge repaints, and another window
+      // flipping the switch has to reach this one too.
+      setPermissionPolicy(config.permissionPolicy);
+      setAgentShortcutTargets(config.agents);
+      const enabledHarnesses = new Set(config.harnesses.filter(harness => harness.enabled).map(harness => harness.id));
+      setConfiguredAgents(config.agents.filter(agent => enabledHarnesses.has(agent.harness)));
+      setProviderAccounts(accountChoices(config.harnesses));
+      setHarnessConfigs(config.harnesses);
+    }
+  }, {
+    maxPauseMs: STATE_RELOAD_MAX_PAUSE_MS,
+    merge: (pending, incoming) => Boolean(pending || incoming),
+  }), []);
+  const reload = useCallback((withConfig = true) => reloadCoalesced(withConfig), [reloadCoalesced]);
   // The first reload can fail because a browser tab's daemon was not up yet.
   // When it attaches, load again and drop an error that only said so.
   useEffect(() => bridgeApi.onBackendAttached(() => {
-    void reload()
+    void reload(true)
       .then(() => setError(current => isTransportError(current) ? undefined : current))
       .catch(value => setError(errorMessage(value)));
+  }), [reload]);
+  // Returning to the window catches up state and config at once.
+  useEffect(() => subscribeWindowWake(() => {
+    void reload(true).catch(value => setError(errorMessage(value)));
   }), [reload]);
   useEffect(() => {
     void reload().catch(value => setError(errorMessage(value)));
@@ -781,8 +873,8 @@ function AppContent() {
     let offProviderLogin: (() => void) | undefined;
     let active = true;
     const reloadHealth = invalidateHealth;
-    void bridgeApi.onStateChanged(() => {
-      void reload().catch(value => { if (active) setError(errorMessage(value)); });
+    void bridgeApi.onStateChanged(scope => {
+      void reload(scope !== "sessions").catch(value => { if (active) setError(errorMessage(value)); });
     }).then(fn => {
       if (!active) { fn(); return; }
       offState = fn;
@@ -791,8 +883,11 @@ function AppContent() {
     // pseudo-workspace; when the vendor process exits, re-read health so a
     // completed sign-in populates the widget without a restart.
     void bridgeApi.onTerminalExited(exit => {
-      if (exit.sessionId === "provider-login") reloadHealth();
-    }).then(fn => offProviderLogin = fn);
+      if (active && exit.sessionId === "provider-login") reloadHealth();
+    }).then(fn => {
+      if (!active) { fn(); return; }
+      offProviderLogin = fn;
+    });
     // Adapter availability can change after startup (OpenCode catalog discovery
     // runs in the background) — re-read health when the backend says so.
     void bridgeApi.onAdaptersChanged(reloadHealth).then(fn => {
@@ -806,13 +901,7 @@ function AppContent() {
       setError(errorMessage(value));
       reloadHealth();
     });
-    // Streamed frames draw in a transition. Every chat's frames re-render the
-    // app, and with a long chat or several streaming at once that work filled
-    // the main thread: a keystroke waited behind it. A transition renders in
-    // slices and gives way to the keystroke, then carries on.
-    const display = createDisplayScheduler(batch => {
-      startTransition(() => setAgentEvents(current => appendAgentEventBatch(current, batch)));
-    }, {
+    const display = createDisplayScheduler(liveEvents.append, {
       frame: callback => window.requestAnimationFrame(callback),
       cancelFrame: id => window.cancelAnimationFrame(id),
       timeout: (callback, ms) => window.setTimeout(callback, ms),
@@ -837,13 +926,14 @@ function AppContent() {
     void bridgeApi.onStreamLagged(() => {
       // Frames were dropped: refill them now, and make the next forest poll
       // refetch instead of trusting a digest it may already have seen.
-      forestKeyRef.current = "";
+      forestKeyRef.current = EMPTY_FOREST_KEYS;
       liveReplay.lagged();
     }).then(fn => {
       if (!active) { fn(); return; }
       offLagged = fn;
     });
     void bridgeApi.onAccountUsage(payload => {
+      if (!active) return;
       // Codex quota comes from the versioned shared overview. A legacy
       // rollout tick must not overwrite it with an inferred fresh zero.
       if (payload.provider === "codex") return;
@@ -861,7 +951,10 @@ function AppContent() {
         return;
       }
       setUsageByProvider(current => ({ ...current, [payload.provider]: snapshot }));
-    }).then(fn => offUsage = fn);
+    }).then(fn => {
+      if (!active) { fn(); return; }
+      offUsage = fn;
+    });
     // Native tray (menu-bar meter companion): left-click opens the meter
     // popover, the tray menu's refresh triggers a shared usage refresh. Both
     // route through the same handler as the Usage screen refresh.
@@ -877,7 +970,7 @@ function AppContent() {
       offState?.(); offAgent?.(); offLagged?.(); offUsage?.(); offAdapters?.(); offProviderLogin?.(); offMeter?.();
       display.dispose();
     };
-  }, [invalidateHealth, liveReplay, openMeter, refreshMeter, reload]);
+  }, [invalidateHealth, liveEvents, liveReplay, openMeter, refreshMeter, reload]);
   // A browser notification clicked (web client): open the chat it was about.
   useEffect(() => {
     const open = (event: Event) => {
@@ -954,6 +1047,7 @@ function AppContent() {
   // and default selection disagreeing about what exists is how a briefing run ends up
   // on a grid nobody can focus.
   const visibleSessions = useMemo(() => state.sessions.filter(s => !isHiddenSession(s)), [state.sessions]);
+  const visibleSessionIds = useMemo(() => new Set(visibleSessions.map(s => s.id)), [visibleSessions]);
   // What is still unread: the sidebar dots and the dock badge. Keyed on the
   // visible session ids too, because archiving a chat changes the count without
   // moving the ledger, while background runs must not re-trigger unread polls.
@@ -1018,7 +1112,9 @@ function AppContent() {
     if (onScreenIds.includes(chatId)) heldUnreadRef.current = new Set([...heldUnreadRef.current, chatId]);
     void bridgeApi.markAttentionUnread(chatId).catch(() => undefined);
   }, [onScreenIds]);
-  useThemePreference();
+  const { preference: modePreference, setPreference: setModePreference } = useThemePreference();
+  // The chosen color themes live in the core, and any window can change them.
+  useEffect(() => themes.start(), []);
   useEffect(() => { setNavOpen(false); setRecallOpen(false); setHighlightEntryId(null); }, [view, selectedSessionId]);
   // Navigating away from an unstarted draft discards it silently — nothing was
   // created, so there is nothing to clean up (#350). A draft only lives on the
@@ -1060,11 +1156,12 @@ function AppContent() {
 
   const applyPlace = useCallback((place: AppPlace) => {
     skipNavRecord.current = true;
+    if (place.sessionId) startHistoryRead(place.sessionId);
     setView(place.view);
     if (place.view === "personal-app") setPersonalAppId(place.appId ?? null);
     setSelectedSessionId(place.sessionId ?? undefined);
     setParadigm(place.paradigm);
-  }, []);
+  }, [startHistoryRead]);
 
   const goBack = useCallback(() => {
     if (navPlaces.index <= 0) return;
@@ -1121,7 +1218,9 @@ function AppContent() {
   );
   useEffect(() => {
     if (!registryHarnessIds) return;
-    void Promise.resolve().then(() => bridgeApi.acpRegistry()).catch(() => undefined);
+    void Promise.resolve()
+      .then(() => bridgeApi.acpRegistry())
+      .catch(cause => { console.warn("[bridge] acpRegistry refresh failed", cause); });
   }, [registryHarnessIds]);
   const adaptersReady = adapters.some(adapter => adapter.available);
   const topSessions = useMemo(() => visibleSessions.filter(s => s.harness !== "shell" && !s.parentSessionId), [visibleSessions]);
@@ -1133,8 +1232,12 @@ function AppContent() {
   composerOwnerRef.current = view === "workspace" && paradigm !== "grid" ? session?.id : undefined;
   presenceChatRef.current = view === "workspace" ? session?.id ?? null : null;
   // Selection changes before the history effect runs. Never paint the prior
-  // chat under the new header, even for that first render.
-  const forest = loadedForest?.sessionId === session?.id ? loadedForest : undefined;
+  // chat under the new header, even for that first render: until the effect
+  // adopts it, a chat held in the cache is drawn straight from the cache, on
+  // the very commit that selects it, so a return to a chat shows no skeleton.
+  const forest = loadedForest?.sessionId === session?.id
+    ? loadedForest
+    : session ? forestCacheRef.current.read(session.id) : undefined;
   const workspace = session?.workspaceId ? state.workspaces.find(w => w.id === session.workspaceId) : undefined;
   // The new-thread hero names the project when it can, dotted-underlined.
   const projectName = (workspace?.projectId ? state.projects.find(p => p.id === workspace.projectId)?.name : undefined) ?? workspace?.title ?? undefined;
@@ -1196,15 +1299,10 @@ function AppContent() {
     observer.observe(element);
     dockSectionObserver.current = observer;
   }, []);
-  // Counted from the same rows the pane lists, so the tab's number is the
-  // number of agents you will find behind it.
-  const dockTaskBadge = useMemo(() => {
-    const rows = session ? activeAgentRows(session.id, visibleSessions, forest?.workerRuntimes ?? [], new Set()) : [];
-    const tones = rows.map(row => workerStatus(row.session, row.runtime).tone);
-    const running = tones.filter(tone => tone === "working").length + (terminalActivity?.running ?? 0);
-    const attention = tones.includes("waiting");
-    return { running, attention };
-  }, [session, forest?.workerRuntimes, visibleSessions, terminalActivity?.running]);
+  const dockTaskBadge = useMemo(
+    () => session ? agentsBadge(session.id, visibleSessions, forest?.workerRuntimes ?? []) : { running: 0, attention: false },
+    [session, forest?.workerRuntimes, visibleSessions],
+  );
   // Connector inbox state, declared here because the dock descriptor below
   // reads its unread count. The rest of the glue is further down.
   const [connectorToasts, setConnectorToasts] = useState<ConnectorToast[]>([]);
@@ -1220,7 +1318,8 @@ function AppContent() {
   // The shelf above the composer and the Work pane in the dock say how those
   // PRs and the agent's background work are doing; neither draws in the
   // transcript.
-  const chatPrs = useChatPullRequests(session?.id, workspace?.id);
+  const listPrs = useSidebarPullRequests();
+  const chatPrs = useChatPullRequests(session?.id, workspace?.id, session && listPrs[session.id]);
   // Commit, push and open-pull-request act on a top-level chat's own checkout.
   // One gate for the evidence read and the controls, so no chat shows a row
   // whose evidence was never read.
@@ -1228,15 +1327,31 @@ function AppContent() {
   const { ready: remoteReady, checkout, refresh: refreshRemote, record: recordRemote } = useRemoteBranch(session?.id, workspace?.id, workspace?.branch, chatGitActions);
   // Every chat's PRs for the chat list. The open chat's own read is fresher
   // (it refreshes on open and polls), so it wins for that one row.
-  const listPrs = useSidebarPullRequests();
   const sidebarPrs = useMemo(
     () => (session?.id && chatPrs.loaded ? { ...listPrs, [session.id]: chatPrs.prs } : listPrs),
     [listPrs, session?.id, chatPrs.loaded, chatPrs.prs],
   );
+  const { owed: mergeRainOwed, settle: settleMergeRain } = useMergeRain(sidebarPrs);
+  const openChatId = session?.id;
+  const endMergeRain = useCallback(() => { if (openChatId) settleMergeRain(openChatId); }, [openChatId, settleMergeRain]);
   const backgroundTaskCount = useBackgroundTaskCount(session?.id);
   // What this chat's own turns changed, for the Review badge and the dock's
   // Changes count. The folder's whole uncommitted state is the fallback.
   const chatChanges = useChatChanges(session?.id, hasRepo && !!workspace);
+  // The checkout's files, for `@file` suggestions and the transcript's file
+  // links, shared by every chat in the same folder.
+  const [fileLists] = useState(() => new WorkspaceFileCache(id => bridgeApi.listWorkspaceFiles(id)));
+  const filesFolder = hasRepo ? chatFolder(session, workspace) : undefined;
+  const workspaceFiles = useWorkspaceFiles(fileLists, filesFolder, session?.id);
+  useEffect(() => { fileLists.sync(state.sessions, state.workspaces); }, [fileLists, state.sessions, state.workspaces]);
+  useEffect(() => bridgeApi.onBackendAttached(() => fileLists.expire()), [fileLists]);
+  const gitSignal = workspace && `${workspace.branch ?? ""}:${workspace.dirtyFiles}`;
+  const turnSignal = chatChanges.result && `${chatChanges.result.turns}:${chatChanges.result.changes?.totalFiles ?? chatChanges.result.changes?.files.length ?? 0}`;
+  useEffect(() => {
+    if (filesFolder === undefined) return;
+    if (gitSignal !== undefined) fileLists.observe(filesFolder, `git:${workspace?.id}`, gitSignal);
+    if (turnSignal !== undefined) fileLists.observe(filesFolder, `chat:${session?.id}`, turnSignal);
+  }, [fileLists, filesFolder, workspace?.id, gitSignal, session?.id, turnSignal]);
   const review = workspace ? reviewBadge(chatChanges.result, chatChanges.loaded, workspace) : null;
   // The same count, for the cut-off warning's Review action. Kept stable so
   // the memoized transcript does not redraw on every poll.
@@ -1248,10 +1363,12 @@ function AppContent() {
     // need no repository of their own to be listed.
     { id: "work", label: "Work", icon: ListChecks, available: true, badge: (chatPrs.prs.length + backgroundTaskCount) || undefined, alert: chatPrs.prs.some(pr => ["failing", "conflicts"].includes(chatPrStatus(pr).phase)) || undefined },
     { id: "changes", label: "Changes", icon: FileCode2, available: hasRepo && !!workspace, unavailableReason: "Changes needs a repository. This chat has no worktree to diff.", badge: review?.files || undefined },
-    { id: "code", label: "Code", icon: Code2, available: hasRepo && !!workspace, unavailableReason: "Code needs a repository. This chat has no worktree to read files from." },
-    { id: "terminal", label: "Terminal", icon: APP_GLYPHS.terminals, available: hasRepo && !!workspace, unavailableReason: "The terminal needs a repository. This chat has no worktree to run a shell in.", badge: terminalActivity && terminalActivity.running > 1 ? terminalActivity.running : undefined, alert: terminalActivity?.attention || undefined },
+    { id: "code", label: "Files", icon: FolderTree, available: hasRepo && !!workspace, unavailableReason: "Files needs a repository. This chat has no worktree to read files from." },
+    { id: "terminal", label: "Terminal", icon: APP_GLYPHS.terminals, available: hasRepo && !!workspace, unavailableReason: "The terminal needs a repository. This chat has no worktree to run a shell in.", badge: terminalActivity?.running || undefined, alert: terminalActivity?.attention || undefined },
     // One browser: your own pages.
     { id: "browser", label: "Browser", icon: Monitor, available: true },
+    { id: "device", label: "Device", icon: Smartphone, available: true },
+    { id: "page", label: "Page", icon: APP_GLYPHS.notes, available: true },
     { id: "transcript", label: "Transcript", icon: Braces, available: true },
     { id: "tasks", label: "Agents", icon: Activity, available: true, badge: dockTaskBadge.running || undefined, alert: dockTaskBadge.attention || undefined },
     { id: "github", label: "GitHub", icon: APP_GLYPHS.pulls, available: hasRepo && !!workspace, unavailableReason: "GitHub needs a repository. This chat has no worktree with a remote." },
@@ -1266,6 +1383,41 @@ function AppContent() {
   useEffect(() => {
     if (!INBOX_PANE_ENABLED && dock.open && dock.pane === "inbox") dispatchDock({ type: "open-pane", pane: "transcript" });
   }, [dock.open, dock.pane, dispatchDock]);
+  // The note this chat writes, beside it (A15). A change names the chat that
+  // made it, so the page opens for the chat on screen and waits in its tab for
+  // any other.
+  const [chatPage, setChatPage] = useChatPage(session?.id);
+  const [askForPage] = useState(pageRequests);
+  const showChatPage = useCallback((page: string) => {
+    if (session?.id) askForPage(session.id);
+    setChatPage(page);
+  }, [askForPage, session?.id, setChatPage]);
+  const chatOnScreen = !!session && view === "workspace" && paradigm !== "grid";
+  const [mayOpenPage] = useState(pageOpenings);
+  useEffect(() => watchLinkCards(), []);
+  const pageHost = useLatest({ chat: chatOnScreen ? session?.id : undefined, mayOpen: !fullscreen && !dockSheet, turn: session?.activeTurnId ?? null, browsing: dock.open && dock.pane === "browser", dispatchDock });
+  useEffect(() => {
+    let alive = true;
+    let unlisten: (() => void) | undefined;
+    void bridgeApi.onNotesPageChanged(async ({ pageId, actor }) => {
+      const chat = chatOfActor(actor);
+      if (!chat) return;
+      const newest = askForPage(chat);
+      // A row is shown in its database, not as a page of its own.
+      const page = pageId === readChatPage(chat) ? pageId : await bridgeApi.readNotePage(pageId).then(read => read.databaseId ?? pageId, () => pageId);
+      if (!alive || !newest()) return;
+      const { chat: shown, mayOpen, turn, browsing, dispatchDock: dispatch } = pageHost.current;
+      const inPane = chat === shown && !!document.activeElement?.closest("[data-page-pane]");
+      // The page the person is working in is not swapped under them.
+      if (!inPane || !readChatPage(chat)) rememberChatPage(chat, page);
+      addPaneToChat(chat, "page");
+      // A browser tab is its own webview: typing in it leaves this document
+      // with no focus rather than an element inside the dock.
+      if (chat !== shown || !mayOpen || document.activeElement?.closest("aside[aria-label='Dock']") || (browsing && !document.hasFocus())) return;
+      if (mayOpenPage(chat, turn, page)) dispatch({ type: "open-pane", pane: "page" });
+    }).then(stop => { if (alive) unlisten = stop; else stop(); });
+    return () => { alive = false; unlisten?.(); };
+  }, [pageHost, mayOpenPage, askForPage]);
   const dockExpandedVisible = dock.open && dock.expanded && !fullscreen;
   // The overview card floats over the conversation, whose scroll runs under it.
   const overviewShown = overviewPreferred && !dock.open && !dockSheet && !fullscreen;
@@ -1396,7 +1548,11 @@ function AppContent() {
   // Trails: the list feeds the sidebar badge and a chat's trail chip; the
   // Trails view shows one trail when `trailId` is set.
   const [trailSummaries, setTrailSummaries] = useState<TrailSummary[]>([]);
+  const [trailSuggestions, setTrailSuggestions] = useState<TrailSuggestion[]>([]);
+  // What grouping the sidebar by trail would make, offered once.
+  const [trailOffer, setTrailOffer] = useState<TrailGroupingPreview>();
   const [trailId, setTrailId] = useState<string | null>(null);
+  const [linkedTheme, setLinkedTheme] = useState<LinkedTheme | null>(null);
   const [trailToasts, setTrailToasts] = useState<TrailToast[]>([]);
   // A chat (its menu) or a note (its page's menu) on its way onto a trail.
   const [addToTrail, setAddToTrail] = useState<{ member: TrailMemberRef; title: string; workspaceId: string | null } | null>(null);
@@ -1486,7 +1642,11 @@ function AppContent() {
     openGithubPane(choice.link.view);
   }, [githubLinkChoice, openGithubPane, resolveGithubRepository]);
 
-  const routeInternalLink = useCallback((url: string): boolean | Promise<boolean> => {
+  const openInNotes = useCallback((id: string) => {
+    setView("notes");
+    setNoteOpenRequest(current => ({ id, nonce: (current?.nonce ?? 0) + 1 }));
+  }, []);
+  const routeInternalLink = useCallback((url: string, click?: LinkClick): boolean | Promise<boolean> => {
     // A shared Bridge page opens in Notes: the page itself when this Mac
     // has it, otherwise the reader.
     if (parseArtifactLink(url)) {
@@ -1502,10 +1662,14 @@ function AppContent() {
     }
     const noteId = parseNoteLink(url);
     if (!noteId) return routeGithubLink(url);
-    setView("notes");
-    setNoteOpenRequest(current => ({ id: noteId, nonce: (current?.nonce ?? 0) + 1 }));
+    // A note named in the chat opens beside it; with Command, in Notes.
+    if (chatOnScreen && click && !click.command && click.anchor.closest("[data-conversation-content]")) {
+      showChatPage(noteId);
+      addDockPane("page");
+      dispatchDock({ type: "open-pane", pane: "page" });
+    } else openInNotes(noteId);
     return true;
-  }, [routeGithubLink]);
+  }, [routeGithubLink, chatOnScreen, showChatPage, addDockPane, dispatchDock, openInNotes]);
 
   useEffect(() => {
     setInternalLinkRouter(routeInternalLink);
@@ -1528,7 +1692,12 @@ function AppContent() {
   // in the browser instead of failing in Notes.
   useEffect(() => {
     let live = true;
-    const read = () => { void bridgeApi.accountStatus().then(status => { if (live) setPagesOrigin(status.state === "signed_in" ? status.pagesOrigin : null); }, () => {}); };
+    const read = () => {
+      void bridgeApi.accountStatus().then(
+        status => { if (live) setPagesOrigin(status.state === "signed_in" ? status.pagesOrigin : null); },
+        cause => { console.warn("[bridge] accountStatus refresh failed", cause); },
+      );
+    };
     read();
     const unlisten = bridgeApi.onAccountChanged(read);
     return () => { live = false; void unlisten.then(stop => stop()); };
@@ -1599,7 +1768,10 @@ function AppContent() {
 
   // ── Trails glue ─────────────────────────────────────────────────────────────
   const refreshTrails = useCallback(() => {
-    bridgeApi.listTrails(true).then(result => setTrailSummaries(result.trails)).catch(() => undefined);
+    bridgeApi.listTrails(true).then(result => {
+      setTrailSummaries(result.trails);
+      setTrailSuggestions(result.suggestions ?? []);
+    }).catch(() => undefined);
   }, []);
   useEffect(() => {
     let active = true;
@@ -1610,14 +1782,58 @@ function AppContent() {
       refreshTrails();
       if (!payload.added?.length) return;
       setTrailToasts(current => {
-        const fresh = payload.added
-          .map(added => ({ key: trailToastKey(added), added }))
+        const fresh = trailToastsFor(payload.added)
           .filter(toast => !current.some(item => item.key === toast.key));
         return [...current, ...fresh].slice(-6);
       });
     }).then(unlisten => { if (active) off = unlisten; else unlisten(); });
     return () => { active = false; off?.(); };
   }, [refreshTrails]);
+
+  useEffect(() => {
+    let active = true;
+    const wanted = readChatView().groupBy === "trail";
+    const offerable = !wanted && !trailHintSeen();
+    void bridgeApi.getTrailGrouping(offerable).then(async result => {
+      if (!active) return;
+      // The sidebar's saved view is the person's choice. A daemon with a fresh
+      // data folder has not heard it yet, and one left on would go on reading
+      // chats for a sidebar that shows nothing of it.
+      if (wanted !== result.enabled) {
+        await bridgeApi.setTrailGrouping(wanted);
+        if (active) refreshTrails();
+      }
+      if (active && offerable && result.preview && result.preview.trails >= TRAIL_HINT_MIN) setTrailOffer(result.preview);
+    }).catch(() => undefined);
+    return () => { active = false; };
+  }, [refreshTrails]);
+
+  /** Undo a trail. Its page, when open, goes back to the list first: the trail
+   *  is gone by the time the page would read it again. */
+  const ungroupTrail = useCallback((id: string) => {
+    setTrailId(current => current === id ? null : current);
+    return bridgeApi.dissolveTrail(id);
+  }, []);
+
+  const trailGrouping = useMemo<SidebarTrailGrouping>(() => {
+    // Also after a failure: what was changed here ahead of the answer comes back.
+    const act = (work: Promise<unknown>) => void work.catch(error => setError(errorMessage(error))).then(refreshTrails);
+    const offerDone = () => { rememberTrailHint(); setTrailOffer(undefined); };
+    return {
+      suggestions: trailSuggestions,
+      offer: trailOffer,
+      onOfferDone: offerDone,
+      onChoose: enabled => { offerDone(); act(bridgeApi.setTrailGrouping(enabled)); },
+      onAnswer: (sessionId, accept) => {
+        setTrailSuggestions(current => current.filter(question => question.sessionId !== sessionId));
+        act(bridgeApi.answerTrailSuggestion(sessionId, accept));
+      },
+      onArchive: id => act(bridgeApi.updateTrail(id, { archived: true })),
+      onUngroup: id => act(ungroupTrail(id)),
+      onTakeOff: (id, sessionId) => act(bridgeApi.removeTrailMember(id, { kind: "session", ref: sessionId })),
+      onAddTo: chat => setAddToTrail({ member: { kind: "session", ref: chat.id }, title: chatName(chat), workspaceId: chat.workspaceId ?? null }),
+    };
+  }, [trailSuggestions, trailOffer, refreshTrails, ungroupTrail]);
 
   function openTrail(id: string | null) {
     setTrailId(id);
@@ -1637,6 +1853,7 @@ function AppContent() {
   }
 
   useEffect(() => {
+    if (!INBOX_PANE_ENABLED) return;
     let active = true;
     const stops: Array<() => void> = [];
     const track = (pending: Promise<() => void>) => {
@@ -1727,14 +1944,22 @@ function AppContent() {
     && workerRuntime?.lifecycleState !== "checkpointing"
     && liveStatuses.includes(session?.status ?? "stopped");
   const sessionConnected = !!session && !session.endedAt && liveStatuses.includes(session.status);
-  // Another chat's stream changes `agentEvents` many times a second; keep this
-  // chat's slice when none of those events are its own, so its transcript
-  // does not re-reduce for them.
-  const sessionEvents = useShallowStableArray(useMemo(() => agentEvents.filter(event => event.sessionId === session?.id), [agentEvents, session?.id]));
   const asideSession = useMemo(() => {
     if (!asideLifecycle || asideLifecycle.sourceSessionId !== session?.id) return undefined;
     return state.sessions.find(candidate => candidate.id === asideLifecycle.sessionId);
   }, [asideLifecycle, session?.id, state.sessions]);
+  // A side chat may run in a worktree of its own.
+  const asideWorkspace = asideSession && state.workspaces.find(item => item.id === asideSession.workspaceId);
+  const asideFolder = hasRepo ? chatFolder(asideSession, asideWorkspace) : undefined;
+  const asideFiles = useWorkspaceFiles(fileLists, asideFolder, asideSession?.id);
+  const freshenAsideFiles = useCallback(() => {
+    if (asideFolder !== undefined && asideSession?.id) fileLists.freshen(asideFolder, asideSession.id, MENTION_MAX_AGE_MS);
+  }, [fileLists, asideFolder, asideSession?.id]);
+  // Git and change counts are polled for the open chat alone, so a side chat's
+  // own turns say when its files may have moved.
+  useEffect(() => {
+    if (asideFolder !== undefined && asideSession?.id) fileLists.observe(asideFolder, `turn:${asideSession.id}`, asideSession.activeTurnId ?? "");
+  }, [fileLists, asideFolder, asideSession?.id, asideSession?.activeTurnId]);
   const asidePending = useMemo(
     () => pending.filter(item => item.sessionId === asideLifecycle?.sessionId),
     [pending, asideLifecycle?.sessionId],
@@ -1776,6 +2001,7 @@ function AppContent() {
   // Chats with a send on its way: the sidebar's Running group counts them as
   // a turn in flight, as `turnActive` below does for the open chat.
   const sendingChatIds = useMemo(() => new Set(pending.map(item => item.sessionId)), [pending]);
+  const sidebarDigest = useCallback((events: readonly AgentEvent[]) => runningDigest(topSessions, sendingChatIds, events), [topSessions, sendingChatIds]);
   const conversationStarted = useMemo(() => {
     if (!session) return false;
     if (session.activeTurnId || session.status === "working") return true;
@@ -1829,13 +2055,16 @@ function AppContent() {
     ? newChatDraft.workspaceId
     : resolveNewChatWorkspaceId({ activeWorkspaceId: welcomeWorkspaceId, lastWorkspaceId: readLastWorkspaceId(), workspaces: state.workspaces });
   const draftSettings = useResolvedChatDraft(resolvedWelcomeWorkspaceId, newChatDraft?.overrides ?? {}, adaptersReady && !session && view === "workspace");
-  // Boot the Claude harness while the first message is typed. The draft's own
-  // overrides decide eligibility before the host answers, so a switch to
-  // another harness, Auto mode, a worktree or an agent cancels at once.
+  // Boot the Claude harness, or an ACP agent the person chose to warm, while
+  // the first message is typed. The draft's own overrides decide eligibility
+  // before the host answers, so a switch to another harness, Auto mode, a
+  // worktree or an agent cancels at once.
+  const warmStart = useWarmStart();
   const prewarmOverrides = newChatDraft?.overrides ?? {};
   const prewarmTarget = prewarmOverrides.target ?? draftSettings.settings?.target;
-  const prewarmRequest: ChatPrewarmRequest | null | undefined = !draftSettings.settings ? undefined
-    : (prewarmOverrides.model?.harness ?? draftSettings.settings.model.harness) !== "claude"
+  const prewarmHarness = prewarmOverrides.model?.harness ?? draftSettings.settings?.model.harness;
+  const prewarmRequest: ChatPrewarmRequest | null | undefined = !draftSettings.settings || !prewarmHarness ? undefined
+    : !mayWarmStart(prewarmHarness, warmStart.choices)
       || prewarmTarget?.kind === "agent"
       || (prewarmOverrides.createWorktree ?? draftSettings.settings.createWorktree)
       || newChatDraft?.autoMode || newChatDraft?.incognito || newChatDraft?.carryFromSessionId || newChatDraft?.trailCarry ? null
@@ -1846,7 +2075,19 @@ function AppContent() {
       ...(newChatDraft?.toolSelection ? { toolSelection: newChatDraft.toolSelection } : {}),
       ...(draftSpeed ? { speed: draftSpeed } : {}),
     };
-  const chatPrewarm = useChatPrewarm(adaptersReady && !selectedSessionId && view === "workspace" && paradigm === "single", prewarmRequest);
+  const draftOpen = adaptersReady && !selectedSessionId && view === "workspace" && paradigm === "single";
+  const chatPrewarm = useChatPrewarm(draftOpen, prewarmRequest);
+  const [chatWarmup] = useState(() => createChatWarmup());
+  // The first new chat on an ACP agent asks once whether to warm it. Closing
+  // the dialog saves nothing and keeps it closed until the app restarts.
+  const [warmStartDismissed, setWarmStartDismissed] = useState<ReadonlySet<string>>(() => new Set());
+  const askWarmStart = draftOpen && asksBeforeWarmStart(prewarmHarness) && warmStart.choices !== undefined
+    && warmStart.choices[prewarmHarness] === undefined && !warmStartDismissed.has(prewarmHarness) ? prewarmHarness : undefined;
+  const askWarmStartName = askWarmStart ? adapters.find(adapter => adapter.id === askWarmStart)?.label ?? registryAgentName(askWarmStart) ?? askWarmStart : "";
+  const folderTrust = useFolderTrust(
+    draftOpen && prewarmHarness === "claude" ? resolvedWelcomeWorkspaceId : null,
+    (prewarmOverrides.model ?? draftSettings.settings?.model)?.account,
+  );
   // Every settled resolution is what the next new chat should start on, and it
   // carries the catalog label the pill can show before discovery lands.
   const resolvedDraftHarness = draftSettings.settings?.model.harness as Harness | undefined;
@@ -1872,6 +2113,9 @@ function AppContent() {
   const currentChatConfiguration = chatConfiguration?.sessionId === session?.id ? chatConfiguration?.value : undefined;
   // Re-read when the chat, its model or effort, or its first event changes.
   const configuredSessionId = session && !session.parentSessionId ? session.id : undefined;
+  // A start reopens a chat that has ended and clears its notice of a cut-off turn, so such a chat waits for a keystroke.
+  const warmsOnOpen = windowFocused && view === "workspace" && paradigm === "single" && !session?.endedAt;
+  useWarmOpenChat(chatWarmup, warmsOnOpen ? configuredSessionId : undefined, lastUsedAt(forest?.entries));
   const sessionModel = session?.model;
   const sessionEffort = session?.effort;
   const firstEventId = state.events[0]?.id;
@@ -1913,9 +2157,12 @@ function AppContent() {
   useEffect(() => {
     setAutoRevisionTarget(current => (current && current.sessionId === currentSessionId ? current : null));
   }, [currentSessionId]);
-  const handleApproveAutoPlan = useCallback(async (planId: string) => {
+  const handleLoadAutoSandbox = useCallback((planId: string) => currentSessionId
+    ? bridgeApi.getAutoSandbox(currentSessionId, planId)
+    : Promise.reject(new Error("No chat is open")), [currentSessionId]);
+  const handleApproveAutoPlan = useCallback(async (planId: string, sandbox?: AutoSandboxSetup) => {
     if (!currentSessionId) return;
-    const result = await bridgeApi.approveAutoPlan(currentSessionId, planId);
+    const result = await bridgeApi.approveAutoPlan(currentSessionId, planId, sandbox);
     setState(current => upsertSession(current, result.session));
     setAutoRevisionTarget(current => (current?.sessionId === currentSessionId ? null : current));
   }, [currentSessionId]);
@@ -2017,6 +2264,8 @@ function AppContent() {
   // an opinion: sending someone hunting through Agents for the switch they just
   // clicked "click to change" on is the wrong end of the promise.
   const [settingsSection, setSettingsSection] = useState<SettingsSection>("general");
+  const [settingsRow, setSettingsRow] = useState<{ page: "themes"; row: string }>();
+  useEffect(() => { if (view !== "settings") setSettingsRow(undefined); }, [view]);
   useEffect(() => {
     let active = true;
     let off: (() => void) | undefined;
@@ -2049,10 +2298,13 @@ function AppContent() {
   );
   const activeTurnInput = useActiveTurnInput(currentChatConfiguration);
   const activeAction = activeTurnAction(adapters.find(adapter => adapter.id === session?.harness)?.capabilities, activeTurnInput);
+  const [voiceConfig, refreshVoiceConfig] = useVoiceConfig();
+  const voiceProvider: "local" | "cloud" = voiceConfig?.provider === "cloud" ? "cloud" : "local";
+  const activeVoiceProviderLabel = voiceProviderLabel(voiceConfig);
   const voice = useVoiceDictation({
     ownerKey: composerOwnerRef.current,
     sessionId: session?.id,
-    provider: "local",
+    provider: voiceProvider,
     readDraft: () => {
       const draft = composerDraftRef.current;
       const textarea = composerRef.current;
@@ -2107,7 +2359,8 @@ function AppContent() {
   const mentionOpen = !slashToken && mentionQuery != null && fileMatches.length > 0 && !mentionDismissed;
   const mentionListRef = useRef<HTMLDivElement>(null);
   // Files this chat already wrote, marked M or A in the menu. Read only while it is open.
-  const mentionChanges = useChatChangedFiles({ enabled: mentionOpen, sessionId: session?.id, entries: forest?.entries, activeLeafId: forest?.head?.activeEntryId, events: sessionEvents, roots: [session?.cwd, workspace?.path] });
+  const mentionEvents = useChatEvents(liveEvents, mentionOpen ? session?.id : undefined);
+  const mentionChanges = useChatChangedFiles({ enabled: mentionOpen, sessionId: session?.id, entries: forest?.entries, activeLeafId: forest?.head?.activeEntryId, events: mentionEvents, roots: [session?.cwd, workspace?.path] });
   // #agent shortcut: leading-only, and only while the target token is being
   // typed. The host resolves the selected token again from persisted config;
   // these rows are discovery, never execution authority.
@@ -2204,16 +2457,11 @@ function AppContent() {
     active?.scrollIntoView({ block: "nearest" });
   }, [harnessShortcutOpen, harnessShortcutIndex]);
 
-  // Load the connected workspace's file list for @mention autocomplete.
+  // Typing `@` is when a list a little out of date would show.
+  const mentioning = mentionQuery != null;
   useEffect(() => {
-    if (!session?.id || !hasRepo) { setWorkspaceFiles([]); return; }
-    setWorkspaceFiles([]);
-    let active = true;
-    void bridgeApi.listWorkspaceFiles(session.id)
-      .then(files => { if (active) setWorkspaceFiles(files); })
-      .catch(() => { if (active) setWorkspaceFiles([]); });
-    return () => { active = false; };
-  }, [session?.id, hasRepo]);
+    if (mentioning && filesFolder !== undefined && session?.id) fileLists.freshen(filesFolder, session.id, MENTION_MAX_AGE_MS);
+  }, [fileLists, mentioning, filesFolder, session?.id]);
 
   useEffect(() => {
     if (!mentionOpen) return;
@@ -2230,11 +2478,24 @@ function AppContent() {
 
   // The selected chat's history past its snapshot window, paged in as the
   // reader scrolls up. The first page of a long chat is not a window yet.
-  const earlierHistory = useEarlierHistory(session?.id, forest?.entries, forest?.head?.activeEntryId, !!forest && !isPartialForest(forest));
+  const earlierHistory = useEarlierHistory(session?.id, forest?.entries, forest?.head?.activeEntryId, !!forest, historyCursorsRef.current);
+  const historyError = useMemo(() => historyFailure && historyFailure.sessionId === session?.id
+    ? { message: historyFailure.message, retry: retryHistory }
+    : undefined, [historyFailure, retryHistory, session?.id]);
+  // Pages the reader scrolled back through are cached with the chat, so a
+  // return lands on the row they were reading rather than on the newest page.
+  useEffect(() => {
+    const id = session?.id;
+    const entries = earlierHistory.entries;
+    if (!id || forest?.sessionId !== id || !entries || entries === forest.entries) return;
+    const cached = forestCacheRef.current.peek(id);
+    forestCacheRef.current.set(id, { ...forest, entries }, cached?.digest, cached?.historyDigest);
+  }, [earlierHistory.entries, forest, session?.id]);
   const pendingStopIds = useMemo(() => new Set(pending.map(item => item.sessionId)), [pending]);
   const sessionStops = useSessionStops(state.sessions, pendingStopIds,
     id => bridgeApi.interruptTurn(id),
     (_id, error) => setError(`Couldn't stop the chat. ${friendlyError(error, "")}`.trim()),
+    id => bridgeApi.getSession(id),
   );
   const stopping = sessionStops.has(session?.id);
   const requestStop = useCallback(() => {
@@ -2243,41 +2504,165 @@ function AppContent() {
 
   useEffect(() => {
     const sessionId = session?.id;
-    forestKeyRef.current = "";
+    forestKeyRef.current = EMPTY_FOREST_KEYS;
     setPendingAdoptions([]);
+    setHistoryFailure(null);
     if (!sessionId) { setForest(undefined); return; }
-    // Seed from this session's own cache rather than clearing to empty: a
-    // durable card (including a pending approval) must never vanish and pop
-    // back just because the poll for the freshly-selected session hasn't
-    // resolved yet. A long chat may be cached as only its newest page; that
-    // paints now and the full window follows.
+    // The render already drew this chat from the cache on the commit that
+    // selected it; adopt that same value, so a durable card (a pending
+    // approval among them) never blinks out while the refresh is in flight.
     const cached = forestCacheRef.current.peek(sessionId);
     setForest(cached?.value);
-    // A whole snapshot cached under a known digest needs no refetch while the
-    // digest still matches: reopening an unchanged chat costs one digest read.
-    forestKeyRef.current = cached && !cached.partial ? cached.digest ?? "" : "";
+    // A forest cached with its details under a known digest needs no reread
+    // while the digest holds: reopening an unchanged chat costs one digest read.
+    // One warmed from the sidebar holds its history but no details yet.
+    forestKeyRef.current = cached && !cached.partial
+      ? { digest: cached.digest ?? "", ...(cached.historyDigest !== undefined ? { historyDigest: cached.historyDigest } : {}) }
+      : EMPTY_FOREST_KEYS;
+    if (cached) liveReplay.seed(sessionId, newestHistorySequence(cached.value.entries));
     let active = true;
     let pollsSinceFullFetch = 0;
     let opening = true;
-    const newestSequence = (value: SessionForestSnapshot) => value.entries.reduce((newest, entry) => Math.max(newest, entry.sequence), 0);
-    const accept = (value: SessionForestSnapshot, digest: string | undefined) => {
+    // What this chat last drew, to tell whether newer turns join it, and the
+    // newest details read, for history that lands after them.
+    let shown: SessionForestSnapshot | undefined = cached?.value;
+    let latestDetails: SessionForestSnapshot | undefined;
+    const cursors = historyCursorsRef.current;
+    const readHistory = async (early?: HistoryRead): Promise<{ page: SessionHistoryPage; entries: SessionEntry[]; details?: SessionForestSnapshot }> => {
+      let page: SessionHistoryPage;
+      try {
+        const started = early ? await early : undefined;
+        if (started?.error !== undefined) throw started.error;
+        page = started?.page ?? await bridgeApi.sessionHistory(sessionId, FIRST_HISTORY_PAGE);
+      } catch (error) {
+        // A daemon from before history pages, or a history read that failed:
+        // the snapshot still carries the newest entries, its details with
+        // them. It checks Git, which is why it is the fallback.
+        const snapshot = await bridgeApi.sessionForest(sessionId, { limit: FIRST_HISTORY_PAGE.maxEntries }).catch(() => { throw error; });
+        return { page: historyFromSnapshot(snapshot), entries: snapshot.entries, details: snapshot };
+      }
+      cursors.remember(sessionId, page);
+      let entries = page.entries;
+      let cursor = page.olderCursor ?? undefined;
+      const held = shown?.sessionId === sessionId && shown.entries.length ? shown.entries : undefined;
+      // A chat that ran far ahead since it was drawn: walk back until the new
+      // turns join the ones on screen, or show the newest on their own.
+      for (let walked = 0; held && cursor && !joinsHeld(entries, held) && walked < RECONNECT_PAGES; walked += 1) {
+        const older = await bridgeApi.sessionHistory(sessionId, { cursor, ...OLDER_HISTORY_PAGE });
+        if (!active) break;
+        cursors.remember(sessionId, older);
+        entries = [...older.entries, ...entries];
+        cursor = older.olderCursor ?? undefined;
+      }
+      return { page, entries };
+    };
+    const readDetails = () => Promise.all([
+      // The details read still checks Git; it is never in the way of the paint.
+      bridgeApi.sessionForest(sessionId, { limit: 1 }).catch(() => undefined),
+      bridgeApi.pendingWorkerAdoptions(sessionId).catch(() => []),
+    ]);
+    const showDetails = (details: SessionForestSnapshot) => {
+      latestDetails = details;
+      // History not drawn yet: it picks these details up when it lands.
+      setForest(current => {
+        if (current?.sessionId !== sessionId) return current;
+        const value = withDetails(current, details);
+        shown = value;
+        forestCacheRef.current.set(sessionId, value);
+        return value;
+      });
+    };
+    const showHistory = (history: Awaited<ReturnType<typeof readHistory>>) => {
+      setForest(current => {
+        // Details already drawn stay; history drawn first takes the newest read.
+        const details = current?.sessionId === sessionId ? undefined : history.details ?? latestDetails;
+        const value = foldHistory(current, sessionId, history.entries, history.page.head ?? null, details, history.page.trimmedPayloads);
+        shown = value;
+        forestCacheRef.current.set(sessionId, value);
+        return value;
+      });
+      // The snapshot fallback read the details too.
+      if (history.details) showDetails(history.details);
+      setHistoryFailure(current => current?.sessionId === sessionId ? null : current);
+      liveReplay.seed(sessionId, newestHistorySequence(history.entries));
+    };
+    // Nothing on screen and nothing to draw: say so, rather than leave the
+    // skeleton up. Every poll still tries again.
+    const historyFailed = (error: unknown) => {
+      if (shown?.sessionId === sessionId) return;
+      setHistoryFailure({ sessionId, message: friendlyError(error, "Bridge will keep trying.") });
+    };
+    const trust = (next: ForestDigestPair) => {
+      forestKeyRef.current = next;
+      setForest(current => {
+        if (current?.sessionId === sessionId) forestCacheRef.current.set(sessionId, current, next.digest, next.historyDigest);
+        return current;
+      });
+    };
+    const readDetailsOnly = async (next: ForestDigestPair) => {
+      const [details, adoptions] = await readDetails();
+      if (!active) return;
+      setPendingAdoptions(adoptions);
+      if (details) {
+        showDetails(details);
+        pollsSinceFullFetch = 0;
+        trust(next);
+      }
+    };
+    // The history read is the paint; the details (still Git) and adoptions
+    // run beside it and land whenever they do. `trusted` says whether the pair
+    // may be keyed by `digest`.
+    const readBoth = async (history: Promise<Awaited<ReturnType<typeof readHistory>>>, digest: ForestDigestPair | undefined, trusted: (read: Awaited<ReturnType<typeof readHistory>>, details: SessionForestSnapshot) => boolean) => {
+      const shownHistory = history.then(value => {
+        if (active) showHistory(value);
+        return value;
+      }, error => {
+        if (active) historyFailed(error);
+        return undefined;
+      });
+      const [details, adoptions] = await readDetails();
+      if (!active) return;
+      setPendingAdoptions(adoptions);
+      if (details) showDetails(details);
+      const read = await shownHistory;
+      if (!active) return;
       pollsSinceFullFetch = 0;
-      forestKeyRef.current = digest ?? "";
-      forestCacheRef.current.set(sessionId, value, digest);
-      setForest(current => mergeForestSnapshot(current, value));
-      liveReplay.seed(sessionId, newestSequence(value));
+      const both = read && (read.details ?? details);
+      if (read && both && digest !== undefined && trusted(read, both)) trust(digest);
+      else forestKeyRef.current = EMPTY_FOREST_KEYS;
+    };
+    // First open with nothing cached. The history read starts at once and is
+    // the paint; the digest and the details follow beside it. The pair is
+    // trusted under the digest only when the details, read after it, saw the
+    // very history drawn; otherwise the next poll reads both again.
+    const openFresh = async () => {
+      const early = earlyHistoryRef.current?.sessionId === sessionId ? earlyHistoryRef.current : undefined;
+      earlyHistoryRef.current = null;
+      const warming = early?.warming;
+      const started = warming ? undefined : readHistory(early?.read);
+      // Settled here as well, so a failure is never an unhandled rejection
+      // while the digest is read.
+      void started?.catch(() => undefined);
+      const digest = await bridgeApi.sessionForestDigests(sessionId).catch(() => undefined);
+      if (!active) return;
+      const history = started ?? readHistory(warming && adoptWarming(warming, digest, () => readNewestPage(sessionId), isMissingMethod));
+      await readBoth(history, digest, (read, details) => detailsMatchHistory(details, read.page));
     };
     const refresh = async () => {
-      // Read the digest before the snapshot. If state changes between the two,
-      // the snapshot is newer than its key and the next poll safely refetches.
-      // Reading the key afterwards can acknowledge state the snapshot never
-      // saw, leaving the UI stale until the periodic forced fetch.
-      const digest = await bridgeApi.sessionForestDigest(sessionId).catch(() => undefined);
-      const force = pollsSinceFullFetch >= 9 || digest === undefined;
-      if (!active) return;
       const firstPoll = opening;
       opening = false;
-      if (!force && digest === forestKeyRef.current) {
+      if (firstPoll && !cached) return openFresh();
+      // Read the digest before the history and details. If state changes in
+      // between, they are newer than their key and the next poll safely
+      // reads again; reading the key afterwards could acknowledge state they
+      // never saw.
+      const digest = await bridgeApi.sessionForestDigests(sessionId).catch(() => undefined);
+      if (!active) return;
+      const action = decideForestPoll(forestKeyRef.current, digest, pollsSinceFullFetch);
+      if (action === "none") {
+        if (digest?.historyDigest !== undefined && forestKeyRef.current.historyDigest === undefined) {
+          trust(digest);
+        }
         pollsSinceFullFetch += 1;
         // Adoptions are not cached: a reopen served from the cache still
         // needs them once.
@@ -2287,39 +2672,23 @@ function AppContent() {
         }
         return;
       }
-      // Nothing on screen yet: paint the newest page first. For a long chat it
-      // arrives in a fraction of the full window's time, and the full window
-      // is fetched right behind it rather than on the next poll.
-      if (firstPoll && !cached) {
-        const page = await bridgeApi.sessionForest(sessionId, { limit: FIRST_PAGE_ENTRIES }).catch(() => undefined);
-        if (!active) return;
-        if (page && pageIsComplete(page)) {
-          const adoptions = await bridgeApi.pendingWorkerAdoptions(sessionId).catch(() => []);
-          if (!active) return;
-          setPendingAdoptions(adoptions);
-          accept(page, digest);
-          return;
-        }
-        if (page) {
-          const partial = markPartialForest(page);
-          forestCacheRef.current.set(sessionId, partial);
-          setForest(current => current && !isPartialForest(current) ? current : partial);
-          liveReplay.seed(sessionId, newestSequence(partial));
-        }
+      if (action === "details" && digest) {
+        await readDetailsOnly(digest);
+        return;
       }
-      const [value, adoptions] = await Promise.all([
-        bridgeApi.sessionForest(sessionId).catch(() => undefined),
-        bridgeApi.pendingWorkerAdoptions(sessionId).catch(() => []),
-      ]);
-      if (!active) return;
-      pollsSinceFullFetch = 0;
-      setPendingAdoptions(adoptions);
-      if (!value) return;
-      accept(value, digest);
+      // Both reads start after the digest, so the pair may carry its key.
+      await readBoth(readHistory(), digest, () => true);
     };
-    const stop = startSerialPoll(refresh, 3000);
+    const stop = startSerialPoll(refresh, 3000, {
+      hiddenIntervalMs: 15_000,
+      wakeOnFocus: true,
+      onWake: wake => bridgeApi.onBackendAttached(() => {
+        pollsSinceFullFetch = SAFETY_NET_POLL_INTERVAL;
+        wake();
+      }),
+    });
     return () => { active = false; stop(); };
-  }, [liveReplay, session?.id]);
+  }, [liveReplay, session?.id, historyAttempt]);
 
   // Keep git stats fresh for the selected chat's connected workspace.
   useEffect(() => {
@@ -2329,7 +2698,11 @@ function AppContent() {
     const stop = startSerialPoll(async () => {
       const next = await bridgeApi.refreshWorkspaceStats(workspaceId).catch(() => undefined);
       if (active && next) setState(current => withWorkspace(current, next));
-    }, 5000);
+    }, 5000, {
+      hiddenIntervalMs: 30_000,
+      wakeOnFocus: true,
+      onWake: wake => bridgeApi.onBackendAttached(wake),
+    });
     return () => { active = false; stop(); };
   }, [workspace?.id, hasRepo]);
 
@@ -2354,27 +2727,40 @@ function AppContent() {
   // Poll real subscription usage for every provider, independent of the chat on screen.
   useEffect(() => {
     if (backendMode() === "mock") return;
-    return startSerialPoll(() => Promise.all([
-      bridgeApi.refreshAccountUsage().catch(() => undefined),
+    return startSerialPoll(async () => {
       // Preserve the main window's usage updates on every platform, including
       // when the native menu or its provider is disabled. Hidden windows leave
       // collection cadence to the menu's own saved preferences.
-      document.visibilityState === "hidden" ? Promise.resolve() : bridgeApi.refreshUsageOverview().catch(() => undefined),
-    ]).then(() => undefined), 30_000);
+      if (document.visibilityState !== "hidden") await bridgeApi.refreshUsageOverview();
+    }, 30_000);
   }, [adaptersReady]);
+  useEffect(() => {
+    if (backendMode() === "mock") return;
+    return startAccountUsagePoll(() => bridgeApi.refreshAccountUsage());
+  }, [adaptersReady]);
+  // A message about a limit cites the account's windows, so read them now.
+  const limitError = citesAccountLimits(error);
+  useEffect(() => {
+    if (limitError) void bridgeApi.refreshAccountUsage().catch(() => undefined);
+  }, [limitError]);
 
   // Drop an optimistic message once its real user turn arrives from the
   // backend. Judged per row in the row's own session and re-run on the global
   // stream: an aside's pending rows used to be checked against the *selected*
   // session's slice, so they never reconciled and the aside's startup row
   // counted forever under an already-answered reply.
+  // Follows the stream only while a message is on its way.
+  const sendsOnTheWay = pending.length > 0;
   useEffect(() => {
-    setPending(current => {
+    if (!sendsOnTheWay) return;
+    const reconcile = () => setPending(current => {
       if (!current.length) return current;
       const durableRows = forest?.entries?.length ? projectSessionConversationCached(forest.entries, forest.head?.activeEntryId ?? null) : [];
-      return undeliveredPending(current, agentEvents, { sessionId: session?.id, durableRows });
+      return undeliveredPending(current, liveEvents.current(), { sessionId: session?.id, durableRows });
     });
-  }, [agentEvents, forest, session?.id]);
+    reconcile();
+    return liveEvents.subscribe(reconcile);
+  }, [liveEvents, sendsOnTheWay, forest, session?.id]);
 
   // Load available slash commands + skills from signed-in providers. Guarded
   // against staleness: switching sessions while a slower scan is still in
@@ -2410,6 +2796,7 @@ function AppContent() {
   // worker from Agent Fleet) must reveal its conversation and approval card,
   // not whatever tab — Changes/Terminal — happened to be open before.
   function openSession(id: string) {
+    startHistoryRead(id);
     void bridgeApi.markAttentionSeen(id).catch(() => undefined);
     setView("workspace");
     setParadigm("single");
@@ -2430,6 +2817,10 @@ function AppContent() {
     try {
       await bridgeApi.activateSessionEntry(sessionId, entryId);
       setState(await bridgeApi.state());
+      // The branch moved: what was cached and every cursor page the old one.
+      forestCacheRef.current.delete(sessionId);
+      historyCursorsRef.current.forget(sessionId);
+      forestKeyRef.current = EMPTY_FOREST_KEYS;
       setForest(undefined);
     } catch (reason) {
       setError(friendlyError(reason, "Couldn't rewind to that message."));
@@ -2736,7 +3127,8 @@ function AppContent() {
       try {
         const overrides = draft.overrides ?? {};
         const reviewed = draftSettings.settings?.workspaceId === draft.workspaceId ? draftSettings.settings : undefined;
-        const settings = await bridgeApi.resolveChatSettings({workspaceId:draft.workspaceId,overrides,expectedRevision:reviewed?.revision});
+        const settings = draftSettings.settingsFor(draft.workspaceId, overrides)
+          ?? await bridgeApi.resolveChatSettings({workspaceId:draft.workspaceId,overrides,expectedRevision:reviewed?.revision});
         markFlight(latency, "resolve_chat_settings");
         const agent = settings.target.kind === "agent" ? settings.target : undefined;
         const mention = configuredAgentMention(text, agentShortcutTargets);
@@ -2907,13 +3299,13 @@ function AppContent() {
       recent={storageRecent}
       onOpenRecent={setStorageChatId}
       onAsk={question => void askStorage(brief(question)).catch(e => setError(errorMessage(e)))}
-      chat={storageSession && <AsideChat
+      chat={storageSession && <ChatEventsFeed store={liveEvents} sessionId={storageSession.id}>{events => <AsideChat
         docked
         tag="storage"
         placeholder="Ask about your storage…"
         headerActions={<Button
-          variant="quiet"
-          size="icon-xs"
+          variant="ghost"
+          size="icon"
           onClick={() => setStorageChatId(null)}
           disabled={storageWorking}
           tooltip="New chat"
@@ -2922,7 +3314,7 @@ function AppContent() {
         session={storageSession}
         adapters={adapters}
         accounts={providerAccounts}
-        events={agentEvents}
+        events={events}
         pendingMessages={storagePending}
         queuedFollowUpCount={queuedFollowUps(storageSession.id, state.events).length}
         working={storageWorking}
@@ -2949,7 +3341,7 @@ function AppContent() {
         }}
         onRetryCompaction={() => retryCompaction(storageSession.id)}
         onPromote={() => openSession(storageSession.id)}
-      />}
+      />}</ChatEventsFeed>}
     />,
   };
 
@@ -2981,12 +3373,12 @@ function AppContent() {
     }
   }
   // Ask a chat from the Notes panel: deliver to it, folding the page on.
-  const notesPanelChat = (chatSession: Session, send: (text: string, deliver: (message: string) => Promise<unknown>) => Promise<void>) => <AsideChat
+  const notesPanelChat = (chatSession: Session, send: (text: string, deliver: (message: string) => Promise<unknown>) => Promise<void>) => <ChatEventsFeed store={liveEvents} sessionId={chatSession.id}>{events => <AsideChat
         docked
         tag={chatSession.id === notesSession?.id ? "notes" : "chat"}
         session={chatSession}
         adapters={adapters}
-        events={agentEvents}
+        events={events}
         pendingMessages={pending.filter(item => item.sessionId === chatSession.id)}
         queuedFollowUpCount={queuedFollowUps(chatSession.id, state.events).length}
         working={!!chatSession.activeTurnId || chatSession.status === "working"}
@@ -3013,7 +3405,7 @@ function AppContent() {
         }}
         onRetryCompaction={() => retryCompaction(chatSession.id)}
         onPromote={() => openSession(chatSession.id)}
-      />;
+      />}</ChatEventsFeed>;
   const notesCopilot: NotesCopilotHost = {
     render: (page, onClose) => {
       // An agent wrote this page from a chat that is still here: ask that chat
@@ -3035,6 +3427,16 @@ function AppContent() {
         onAsk={message => (target ? deliverPrompt(target, message).then(() => true) : askNotes(message)).catch(e => { setError(errorMessage(e)); return false; })}
         renderChat={target ? (send => notesPanelChat(target, send)) : notesSession && (send => notesPanelChat(notesSession, send))}
       />;
+    },
+  };
+
+  const blockFix: NoteBlockFix = {
+    available: note => !!fixChat(note, state.sessions, notesSession?.id),
+    send: async (note, block, problem) => {
+      const chat = fixChat(note, state.sessions, notesSession?.id);
+      if (!chat) throw new Error("The chat that wrote this note is gone.");
+      await deliverPrompt(chat, blockFixMessage({ id: note.id, title: noteDisplayTitle(note), block, problem }));
+      return chatName(chat);
     },
   };
 
@@ -3377,6 +3779,7 @@ function AppContent() {
   }
   async function connectNewWorkspaceFolder(value: string) {
     setBusy(true); setError(undefined);
+    let unconnected: string | undefined;
     try {
 
       const existing = workspaceForFolder(state.workspaces, value);
@@ -3407,7 +3810,9 @@ function AppContent() {
       const createdState = await bridgeApi.createWorkspace(workspaceTitleFromFolder(value));
       const created = createdState.workspaces.find(item => !state.workspaces.some(workspace => workspace.id === item.id));
       if (!created) throw new Error("Bridge could not create the selected project.");
+      unconnected = created.id;
       const next = await bridgeApi.connectWorkspaceFolder(created.id, value);
+      unconnected = undefined;
       setState(next);
       writeLastWorkspaceId(created.id);
       setWelcomeWorkspaceId(created.id);
@@ -3415,13 +3820,29 @@ function AppContent() {
       setSelectedSessionId(undefined);
       setView("workspace");
       setParadigm("single");
-    } catch (e) { setError(errorMessage(e)); }
+    } catch (e) {
+      setError(errorMessage(e));
+      // A folder that could not be opened leaves no project without one.
+      if (unconnected) await bridgeApi.archiveProject(unconnected).then(() => reload()).catch(() => undefined);
+    }
     finally { setBusy(false); }
   }
   /** `demoPath` is what mock mode's picker answers with; the real picker ignores it. */
   async function createWorkspaceFromFolder(demoPath = MOCK_DEMO_FOLDER) {
-    const value = selectedFolder(await pickPath({ directory: true, title: "Choose a project folder" }, demoPath));
-    if (value) await connectNewWorkspaceFolder(value);
+    const value = selectedFolder(await pickPath({ directory: true, title: "Choose a project folder", cloneable: true }, demoPath));
+    if (!value) return;
+    const machine = shownMachine();
+    if (!machine) return connectNewWorkspaceFolder(value);
+    const cloneTarget = repoCloneTarget(value);
+    if (!cloneTarget) {
+      if (!isGitAddress(value)) return connectNewWorkspaceFolder(typedFolder(value, health?.database));
+      setError(`Bridge can clone from GitHub only. Clone this repository on ${machine.name} yourself, then add its folder.`);
+      return;
+    }
+    setBusy(true); setError(undefined);
+    try { acceptOnboardedProject(await bridgeApi.cloneWorkspaceRepo(cloneTarget)); }
+    catch (e) { setError(errorMessage(e)); }
+    finally { setBusy(false); }
   }
   function acceptOnboardedProject(next: BridgeState) {
     const created = next.workspaces.find(item => !state.workspaces.some(workspace => workspace.id === item.id));
@@ -3473,6 +3894,15 @@ function AppContent() {
     composerRef.current?.focus();
   };
 
+  const pickComposerFiles = async () => {
+    try {
+      const { images, paths } = await pickAttachments();
+      setAttachments(current => [...current, ...images]);
+      setComposer(current => appendFileMentions(current, paths));
+    } catch (error) { setError(errorMessage(error)); }
+    composerRef.current?.focus();
+  };
+
   /// The newest user turn with `text` this chat already has, from what the app
   /// holds for it: the live stream always, and the forest when it is the open
   /// chat's. The pending bubble for a new send waits for a turn newer than
@@ -3483,7 +3913,7 @@ function AppContent() {
       ? projectSessionConversationCached(forest.entries, forest.head?.activeEntryId ?? null) : [];
   }
   function sendWatermark(sessionId: string, text: string): number | undefined {
-    const live = reduceConversation(agentEvents.filter(event => event.sessionId === sessionId));
+    const live = reduceConversation(liveEvents.current().filter(event => event.sessionId === sessionId));
     return userTurnWatermark(text, live, durableConversation(sessionId));
   }
   /// The delivery core both composers share: prepare, cold-start if needed,
@@ -3508,7 +3938,9 @@ function AppContent() {
     // should see their words the instant they press Send, and the daemon may
     // take a while to prepare the turn. If preparation rewrites the text, the
     // same row is updated in place.
-    setPending(current => [...current, { key, sessionId: target.id, text: submittedText, after: sendWatermark(target.id, submittedText), attachments: (sentAttachments ?? []).map(item => item.dataUri) }]);
+    // Read now: an updater can run after this send's own turn is in the stream.
+    const after = sendWatermark(target.id, submittedText);
+    setPending(current => [...current, { key, sessionId: target.id, text: submittedText, after, ...pendingAttachments(sentAttachments ?? []) }]);
     try {
       if (flight.ready) await flight.ready;
       if (flight.cancelled) return;
@@ -3516,7 +3948,10 @@ function AppContent() {
       markFlight(latency, "prepare_turn");
       if (flight.cancelled) return;
       const text = prepared.text;
-      if (text !== submittedText) setPending(current => current.map(item => item.key === key ? { ...item, text, after: sendWatermark(target.id, text) } : item));
+      if (text !== submittedText) {
+        const rewrittenAfter = sendWatermark(target.id, text);
+        setPending(current => current.map(item => item.key === key ? { ...item, text, after: rewrittenAfter } : item));
+      }
       const isAutoPlanGate = target.autoMode === true && target.autoRunState === "awaiting_plan_approval";
       if (!isAutoPlanGate && !liveStatuses.includes(target.status)) {
         flight.starting();
@@ -3727,6 +4162,7 @@ function AppContent() {
     }
     // Stop before submission means the words never left. Their bubble goes
     // and they are back in the composer, as if Send had not been pressed.
+    const latency = beginSend(target.id);
     const flight = sessionStops.beginSend(target.id, () => {
       setPending(current => current.filter(item => item.key !== key));
       restoreFailedSend(origin ?? session.id, failedDraft(promptBody));
@@ -3749,7 +4185,9 @@ function AppContent() {
     // durable row the backend persists carries the same attachment data, so a
     // reload replays it identically. If preparation rewrites the text, the
     // same row is updated in place rather than re-added.
-    setPending(current => [...current, { key, sessionId: target.id, text: promptBody, after: sendWatermark(target.id, promptBody), attachments: sentAttachments.map(item => item.dataUri) }]);
+    // Read now: an updater can run after this send's own turn is in the stream.
+    const after = sendWatermark(target.id, promptBody);
+    setPending(current => [...current, { key, sessionId: target.id, text: promptBody, after, ...pendingAttachments(sentAttachments) }]);
     let localOnly = false;
     const validateSelectedPage = async () => {
       const valid = await Promise.all(selectedBrowserContexts.map(context => validateBrowserSelectionPage(context.sessionId, context.tabId, context.navigationId)));
@@ -3764,10 +4202,14 @@ function AppContent() {
       if (selectedBrowserContexts.length) await validateSelectedPage();
       if (flight.cancelled) return;
       const prepared = await bridgeApi.prepareTurn(target.id, serializeBrowserSelections(promptBody, selectedBrowserContexts, target.id));
+      markFlight(latency, "prepare_turn");
       if (flight.cancelled) return;
       const text = prepared.text;
       retryText = selectedBrowserContexts.length ? promptBody : text;
-      if (text !== promptBody) setPending(current => current.map(item => item.key === key ? { ...item, text, after: sendWatermark(target.id, text) } : item));
+      if (text !== promptBody) {
+        const rewrittenAfter = sendWatermark(target.id, text);
+        setPending(current => current.map(item => item.key === key ? { ...item, text, after: rewrittenAfter } : item));
+      }
       const resolved = text.startsWith("/") ? await bridgeApi.resolveSlashCommand(target.id, text).catch(() => null) : null;
       if (flight.cancelled) return;
       if (resolved?.switchHarness && target.kind === "direct") {
@@ -3784,6 +4226,7 @@ function AppContent() {
         startedRef.current.add(target.id);
         const started = await bridgeApi.startChatSession(target.id);
         setState(current => upsertSession(current, started.session));
+        markFlight(latency, "start_chat");
         if (flight.cancelled) { flight.stopIfCancelled(); return; }
       }
       // One call whatever the session is doing. The backend decides between
@@ -3795,7 +4238,11 @@ function AppContent() {
       if (stillSelected.length !== selectedBrowserContexts.length) throw new Error("The selected browser page changed before sending. Select the element again and retry.");
       const promptText = text;
       flight.submitted();
+      markSubmitted(latency);
       const outcome = await bridgeApi.submitInput(target.id, promptText, sentAttachments, activeTurnInput);
+      markFlight(latency, "submit_input");
+      // A local command, steered or queued input has no first output of its own.
+      if (localOnly || outcome.disposition !== "startedNewTurn") abandonFlight(latency);
       if (flight.cancelled) { flight.stopIfCancelled(); return; }
       if (stillSelected.length) {
         setBrowserSelections(current => current.filter(context => !stillSelected.some(sent => sent.id === context.id)));
@@ -3830,6 +4277,8 @@ function AppContent() {
       setError(message);
       return;
     } finally {
+      // A send that never reached submit has no first output to time.
+      if (!latency.submitted) abandonFlight(latency);
       flight.finish();
     }
     // A local command has run once it is submitted. Its refresh failing is an
@@ -3853,6 +4302,7 @@ function AppContent() {
     const { text, attachments } = userPromptPayload(prompt);
     return sendPromptRef.current(text, attachments);
   }, []);
+  const continueCutOffChat = useCallback(() => sendPromptRef.current(CONTINUATION_TEXT, []), []);
   const editFailedTurn = useCallback((prompt: ConversationItem) => {
     const failed = userPromptPayload(prompt);
     // A failed reply comes back as its words and its target, not the raw quote.
@@ -3990,7 +4440,7 @@ function AppContent() {
     }
     await bridgeApi.compactSession(sessionId);
     if (selectedSessionId === sessionId) {
-      forestKeyRef.current = "";
+      forestKeyRef.current = EMPTY_FOREST_KEYS;
       const next = await bridgeApi.sessionForest(sessionId);
       forestCacheRef.current.set(sessionId, next);
       setForest(next);
@@ -4014,7 +4464,7 @@ function AppContent() {
       bridgeApi.pendingWorkerAdoptions(session.id).catch(() => []),
     ]);
     // Out-of-band fetch: reset the digest so the next poll reconciles.
-    forestKeyRef.current = "";
+    forestKeyRef.current = EMPTY_FOREST_KEYS;
     forestCacheRef.current.set(session.id, next);
     setForest(next);
     setPendingAdoptions(adoptions);
@@ -4028,6 +4478,7 @@ function AppContent() {
     forestCacheRef.current.set(session.id, next);
     setForest(next);
   }, [session]);
+  const [composerCaretRequest, requestComposerCaret, clearComposerCaret] = useCaretRequest();
   async function applySlash(command: import("./types").SlashCommand) {
     if (session?.kind === "direct" && command.harness !== "bridge" && command.harness !== session.harness) {
       const adapter = adapters.find(item => item.id === command.harness);
@@ -4038,12 +4489,9 @@ function AppContent() {
     const inserted = insertComposerSlash(composer, slashToken, command.name);
     setComposer(inserted.text);
     setComposerSelection([inserted.caret, inserted.caret]);
+    requestComposerCaret(inserted.text, inserted.caret);
     setSlashIndex(0);
     setSlashDismissed(true);
-    window.setTimeout(() => {
-      const input = composerRef.current;
-      if (input?.value === inserted.text) { input.focus(); input.setSelectionRange(inserted.caret, inserted.caret); }
-    }, 0);
   }
   // The `+` control: the system file dialog, so any file on the machine can be
   // attached to any chat — including one with no folder connected. The chosen
@@ -4200,6 +4648,16 @@ function AppContent() {
       case "show-shortcuts":
         setShortcutsOpen(open => !open);
         return;
+      case "open-themes":
+        openThemes();
+        return;
+      case "cycle-mode":
+        setModePreference(modePreference === "light" ? "dark" : modePreference === "dark" ? "system" : "light");
+        return;
+      case "default-theme":
+        // Drawn before anything is asked of the core, so it works when little else does.
+        themes.useDefault().catch(error => setError(friendlyError(error, "Couldn't save the default theme.")));
+        return;
     }
   };
 
@@ -4243,6 +4701,9 @@ function AppContent() {
       if (waiting) openSession(waiting);
       else { setView("mission-control"); setParadigm("single"); }
     } else if (launch.kind === "mission-control") { setView("mission-control"); setParadigm("single"); }
+    else if (launch.kind === "theme") {
+      addFromLink(launch.link).then(setLinkedTheme, error => setError(friendlyError(error, "Couldn't add this theme.")));
+    }
     else if (launch.kind === "new-chat" && launch.prompt) void startChatOrShortcut(launch.prompt);
     else commandRef.current("new-chat");
   };
@@ -4343,14 +4804,175 @@ function AppContent() {
     chatPrewarm.arm();
     setAppChatRequest(request + missingConnectionNote(restored.missing));
   };
+  // Another open while Settings is up goes there too: the row is a new object each time.
+  const openThemes = () => { setSettingsSection("themes"); setSettingsRow({ page: "themes", row: "theme" }); setView("settings"); };
   const appNavigationRef = useLatest({ openApp, startAppChat });
   const appNavigation = useMemo<AppNavigation>(() => ({
     openApp: key => appNavigationRef.current.openApp(key),
     startAppChat: (request, connection) => appNavigationRef.current.startAppChat(request, connection),
   }), [appNavigationRef]);
+  const focusAppshotComposer = (target: AppshotTarget, frames = 20) => window.requestAnimationFrame(() => {
+    const field = appshotField(target);
+    if (field) field.focus();
+    else if (frames > 0) focusAppshotComposer(target, frames - 1);
+  });
+  const attachAppshot = (target: AppshotTarget, attachment: ComposerAttachment) => {
+    if (target.kind === "chat") {
+      setView("workspace");
+      setParadigm("single");
+      if (draftOwnerRef.current === target.sessionId) {
+        setAttachments(current => [...current, attachment]);
+      } else {
+        const existing = drafts.peek(target.sessionId);
+        drafts.put(target.sessionId, { ...existing, attachments: [...existing.attachments, attachment] });
+        openSession(target.sessionId);
+      }
+      lastUsedChatRef.current = { sessionId: target.sessionId, atMs: Date.now() };
+    } else {
+      const mounted = !!appshotField(target);
+      deliverAppshot(appshotTargetKey(target), attachment);
+      if (target.kind === "newChat" && !mounted) void openNewChat();
+    }
+    appshotCaretRef.current = target;
+    focusAppshotComposer(target);
+  };
+  const takeAppshot = async (event: AppshotEvent) => {
+    // Where it goes is decided now, before anything waits.
+    const open = state.sessions.find(item => item.id === selectedSessionIdRef.current);
+    const routing = {
+      caret: appshotCaret(appshotCaretRef.current),
+      lastUsed: lastUsedChatRef.current,
+      // A worker or subagent on screen has no composer to attach to.
+      currentChat: open && !isWorkerSession(open) && open.kind !== "harness_subagent" ? open.id : null,
+      liveSessions: new Set(state.sessions.map(item => item.id)),
+      nowMs: Date.now(),
+    };
+    const made = appshotAttachment(event, `appshot-${crypto.randomUUID()}`);
+    if ("refused" in made) {
+      setAppshotNotice({ title: "Nothing attached", message: made.refused, tone: "error" });
+      return;
+    }
+    let destination: AppshotDestination;
+    let attachment = made.attachment;
+    try {
+      destination = (await bridgeApi.getEverywhereSettings()).settings.appshotDestination ?? "automatic";
+      if (hasPicture(attachment)) {
+        const picture = await (await fetch(attachment.dataUri)).blob();
+        attachment = { ...attachment, ...await prepareImage(picture) };
+      }
+    } catch (value) {
+      setAppshotNotice({ title: "Nothing attached", message: friendlyError(errorMessage(value), "Bridge couldn't attach the window."), tone: "error" });
+      return;
+    }
+    const choice = resolveAppshotDestination(destination, routing);
+    if (choice.target.kind === "newChat" && !adaptersReady && !appshotField(choice.target)) {
+      setAppshotNotice({ title: "Nothing attached", message: "Bridge can't open a new chat until a model is available. Sign in to Codex, Claude or OpenCode, then try again.", tone: "error" });
+      return;
+    }
+    attachAppshot(choice.target, attachment);
+    const notice = [choice.notice, made.notice].filter(Boolean).join(" ");
+    setAppshotNotice(notice ? { title: "Appshot attached", message: notice, tone: "warning" } : undefined);
+  };
+  const takeAppshotRef = useLatest(takeAppshot);
+  useEffect(() => {
+    const unlisten = bridgeApi.onAppshot(event => void takeAppshotRef.current(event));
+    return () => { void unlisten.then(stop => stop()); };
+  }, [takeAppshotRef]);
+  const devCaptureWorkspaces = useMemo(() => {
+    const projectNames = new Map(state.projects.map(project => [project.id, project.name]));
+    return state.workspaces.map(item => ({
+      id: item.id,
+      name: item.title,
+      path: item.path ?? "",
+      branch: item.branch ?? null,
+      projectName: item.projectId ? projectNames.get(item.projectId) ?? null : null,
+    }));
+  }, [state.projects, state.workspaces]);
+  const devCaptureSessions = useMemo(() => {
+    const workspaceNames = new Map(state.workspaces.map(item => [item.id, item.title]));
+    return visibleSessions.map(item => ({
+      id: item.id,
+      title: chatName(item),
+      status: item.status,
+      isRunning: !!item.activeTurnId || item.status === "working" || item.status === "starting" || item.status === "resuming",
+      isWaiting: item.status === "waiting",
+      workspaceId: item.workspaceId ?? null,
+      workspaceName: item.workspaceId ? workspaceNames.get(item.workspaceId) ?? null : null,
+      harness: harnessLabel(item.harness),
+      startedAt: item.startedAt ?? null,
+    }));
+  }, [state.workspaces, visibleSessions]);
+  const devCapture = useDevCapture({
+    workspaces: devCaptureWorkspaces,
+    activeWorkspaceId: workspace?.id ?? resolvedWelcomeWorkspaceId ?? null,
+    activeSessionId: session?.id ?? null,
+    snapshotAppState: () => {
+      const currentApp: AppKey | null = view === "personal-app" && personalAppId ? personalKey(personalAppId) : appForView(view, paradigm);
+      const selectionSummary = view === "settings"
+        ? "settings"
+        : currentApp
+          ? `app:${currentApp}`
+          : view === "workspace" && paradigm === "single"
+            ? session?.id
+              ? `session:${session.id}`
+              : !session && newChatDraft?.incognito
+                ? "incognito-draft"
+                : resolvedWelcomeWorkspaceId
+                  ? `workspace-draft:${resolvedWelcomeWorkspaceId}`
+                  : "none"
+            : "none";
+      const dark = typeof document !== "undefined" && document.documentElement.classList.contains("dark");
+      return {
+        view,
+        paradigm,
+        selectionSummary,
+        theme: dark ? "dark" : "light",
+        workspaceName: workspace?.title ?? null,
+        workspaceId: workspace?.id ?? resolvedWelcomeWorkspaceId ?? null,
+        sessionId: session?.id ?? null,
+        harness: session?.harness ?? null,
+        model: session?.model ?? null,
+        windowWidth: typeof window !== "undefined" ? window.innerWidth : 0,
+        windowHeight: typeof window !== "undefined" ? window.innerHeight : 0,
+        recentErrors: getRecentDevErrors(),
+      };
+    },
+    onCreateDiscussionChat: async (targetWorkspaceId, prompt, captureAttachments) => {
+      setView("workspace");
+      setParadigm("single");
+      return submitNewChatDraft(
+        { workspaceId: targetWorkspaceId, overrides: { createWorktree: false } },
+        prompt,
+        false,
+        captureAttachments,
+        false,
+      );
+    },
+    onAttachToSession: (targetSessionId, prompt, captureAttachments) => {
+      if (targetSessionId === selectedSessionIdRef.current) {
+        setView("workspace");
+        setParadigm("single");
+        setAttachments(current => [...current, ...captureAttachments]);
+        setComposer(current => current.trim() ? `${current.trimEnd()}\n\n${prompt}` : prompt);
+      } else {
+        const existing = drafts.peek(targetSessionId);
+        drafts.put(targetSessionId, {
+          ...existing,
+          text: existing.text.trim() ? `${existing.text.trimEnd()}\n\n${prompt}` : prompt,
+          attachments: [...existing.attachments, ...captureAttachments],
+        });
+        openSession(targetSessionId);
+      }
+      window.requestAnimationFrame(() => composerRef.current?.focus());
+    },
+    onError: setError,
+  });
+  // Until the sidebar is there: a machine that stopped answering must not be
+  // the only one this window can show.
+  const machineMenu = <div className="absolute bottom-3 left-3 z-10 w-56"><MachineMenu /></div>;
   if (!health || !modelSetup || !stateLoaded) return startupError
-    ? <div className="relative grid h-[100dvh] place-items-center overflow-hidden bg-background text-muted-foreground">{startupBanner}<div role="alert" className="relative z-10 flex max-w-md items-center gap-2 px-6 text-center text-xs"><X size={14} className="text-destructive" aria-hidden="true" />{friendlyError(startupError, "Bridge couldn't finish starting. Restart Bridge to try again.")}</div></div>
-    : <WindowLook look="chat">{startupBanner}<AppShellSkeleton /></WindowLook>;
+    ? <div className="relative grid h-[100dvh] place-items-center overflow-hidden bg-background text-muted-foreground">{startupBanner}<div role="alert" className="relative z-10 flex max-w-md items-center gap-2 px-6 text-center text-xs"><X size={14} className="text-destructive" aria-hidden="true" />{friendlyError(startupError, "Bridge couldn't finish starting. Restart Bridge to try again.")}</div>{machineMenu}</div>
+    : <>{startupBanner}<AppShellSkeleton />{machineMenu}</>;
   const hasExistingBridgeData = state.projects.length > 0 || state.workspaces.length > 0 || visibleSessions.length > 0;
   if (shouldShowAgentOnboarding(modelSetup, agentOnboardingComplete, hasExistingBridgeData)) return <div className="relative h-[100dvh] overflow-hidden bg-background"><ModelSetupWizard
     adapters={health.adapters}
@@ -4359,7 +4981,7 @@ function AppContent() {
     onError={setError}
     notice={<DaemonConnectionBanner className="mb-4" />}
     onUpdateCodex={codexUpdate.start}
-  />{error && <TransientAlert title="Setup failed" message={friendlyError(error, "Setup didn't finish. Try again.")} variant="error" action={isCodexVersionError(error) ? { label: "Update Codex", onClick: codexUpdate.start } : undefined} onDismiss={() => setError(undefined)} className="z-[60]" />}{codexUpdateOverlays}</div>;
+  />{machineMenu}{error && <TransientAlert title="Setup failed" message={friendlyError(error, "Setup didn't finish. Try again.")} variant="error" action={isCodexVersionError(error) ? { label: "Update Codex", onClick: codexUpdate.start } : undefined} onDismiss={() => setError(undefined)} className="z-[60]" />}{codexUpdateOverlays}</div>;
   // Only the New chat screen still uses the title bar: a chat has its session
   // toolbar, every app draws its own, and Settings has its rail.
   const chromeTitle = session ? chatName(session) : "New Chat";
@@ -4388,16 +5010,31 @@ function AppContent() {
   const accessModeProps = {disabled:busy,policy:effectiveSettings ? {...(permissionPolicy ?? {workerPromptProposalRoles:[],updatedAt:""}),autoApproveProviderPermissions:effectiveSettings.access === "full"} : undefined,onChange:(mode: AccessMode) => void changeChatOptions(mode)};
   const accessModeControl = <AccessControl {...accessModeProps} />;
   const composerHasModelPicker = !session || session.kind === "direct" || session.kind === "orchestrator";
+  const draftAgent = configuredAgents.find(agent => draftSettings.settings?.target.kind === "agent" && agent.id === draftSettings.settings.target.agentId) ?? null;
+  const selectDraftAgent = (agent: AgentDefinition | null) => {
+    // A specialist runs as a worker on the user's own login, so an
+    // account picked earlier in this draft goes with the switch.
+    const model = newChatDraft?.overrides?.model;
+    if (agent?.id) setNewChatDraft(current => current && { ...current, incognito: false });
+    patchDraft({target:agent?.id ? {kind:"agent",agentId:agent.id} : {kind:"orchestrator"}, ...(agent?.id && model?.account ? {model:{harness:model.harness,model:model.model}} : {})});
+  };
+  // An incognito chat runs outside any project, with no agent to pick.
+  const draftAgents = !session && state.workspaces.length > 0 && !newChatDraft?.incognito ? {
+    agents:configuredAgents.filter(item => item.enabled && item.role !== "orchestrator"),
+    selected:draftAgent,
+    onSelect:selectDraftAgent,
+    onCreate:() => setView("saved-setups"),
+  } : undefined;
+  const chatTools = session
+    ? !session.parentSessionId && session.kind !== "worker" ? {sessionId:session.id,harness:session.harness,account:session.account ?? null} : undefined
+    : draftSettings.settings ? {
+      draft:{harness:draftSettings.settings.model.harness,account:draftSettings.settings.model.account ?? null,workspaceId:draftSettings.settings.workspaceId ?? null},
+      choice:newChatDraft?.toolSelection ?? null,
+      disabled:busy,
+      onChoiceChange:setDraftToolSelection,
+    } : undefined;
   const accessControl = <>{!composerHasModelPicker && <AccessControl {...accessModeProps} collapseLabel />}
-    {session
-      ? !session.parentSessionId && session.kind !== "worker" && <ChatToolsControl sessionId={session.id} harness={session.harness} account={session.account ?? null} />
-      : draftSettings.settings && <ChatToolsControl
-        draft={{harness:draftSettings.settings.model.harness,account:draftSettings.settings.model.account ?? null,workspaceId:draftSettings.settings.workspaceId ?? null}}
-        choice={newChatDraft?.toolSelection ?? null}
-        disabled={busy}
-        onChoiceChange={setDraftToolSelection}
-      />}
-    <ChatOptionsControl key={session?.id ?? "new-chat"} settings={effectiveSettings} disabled={busy} onInputChange={input => {if(session) void changeChatOptions(effectiveSettings?.access ?? "ask",input);else patchDraft({activeTurnInput:input});}} onOpenDefaults={() => {setSettingsSection("chatDefaults");setView("settings");}} onContinue={session ? () => {
+    <ChatOptionsControl key={session?.id ?? "new-chat"} settings={effectiveSettings} disabled={busy} tools={chatTools} agents={draftAgents} onNewChat={session && workspace ? () => openWorkspaceDraft(workspace.id) : undefined} onInputChange={input => {if(session) void changeChatOptions(effectiveSettings?.access ?? "ask",input);else patchDraft({activeTurnInput:input});}} onOpenDefaults={() => {setSettingsSection("chatDefaults");setView("settings");}} onContinue={session ? () => {
       const source=session.id;const workspaceId=session.workspaceId;
       setNewChatDraft({workspaceId:workspaceId ?? null,carryFromSessionId:source,overrides:effectiveSettings ? defaultsFromSettings(effectiveSettings) : {}});
       setWelcomeWorkspaceId(workspaceId ?? null);setSelectedSessionId(undefined);setView("workspace");
@@ -4502,20 +5139,50 @@ function AppContent() {
     onDismiss: () => setSearchReturn(undefined),
   } : undefined;
 
+  const sidebarSelection = deriveSidebarSelection({
+    view,
+    paradigm,
+    activeApp,
+    sessionId: session?.id,
+    incognitoDraft: !session && !!newChatDraft?.incognito,
+    draftWorkspaceId: resolvedWelcomeWorkspaceId,
+  });
+
+  const captureShortcut = formatShortcut({ meta: true, shift: true }, "B");
+  const recordShortcut = formatShortcut({ meta: true, shift: true }, "R");
+  const railTrailing = (
+    <div className="flex items-center gap-0.5">
+      {devCapture.enabled && (
+        <Button
+          variant="ghost"
+          size={devCapture.openCount > 0 ? "compact" : "icon-compact"}
+          tooltip={`Dev capture inbox (${captureShortcut} screenshot · ${recordShortcut} record)`}
+          aria-label={devCapture.openCount > 0 ? `Dev capture inbox (${devCapture.openCount} open)` : "Dev capture inbox"}
+          onClick={() => devCapture.setInboxOpen(true)}
+        >
+          <Bug size={14} aria-hidden="true" />
+          {devCapture.openCount > 0 && <span className="tabular-nums">{devCapture.openCount}</span>}
+        </Button>
+      )}
+      {usageDot}
+    </div>
+  );
+
   const sidebar = (
-    <BridgeSidebar
+    <AllEventsFeed store={liveEvents} digest={sidebarDigest}>{events => <BridgeSidebar
       mobileOpen={navOpen}
       onCloseMobile={() => setNavOpen(false)}
       chats={topSessions}
       liveAgents={liveAgents}
       sessions={visibleSessions}
-      liveEvents={agentEvents}
+      liveEvents={events}
       sendingChatIds={sendingChatIds}
       subagents={subagents}
       unread={unread.byChat}
       pullRequests={sidebarPrs}
       trails={trailSummaries}
       onOpenTrail={openTrail}
+      trailGrouping={trailGrouping}
       activeReviews={activeReviews}
       onOpenReview={openReviewJob}
       workspaces={state.workspaces}
@@ -4526,13 +5193,11 @@ function AppContent() {
       onCreateProjectGroup={createSidebarProjectGroup}
       onRenameProjectGroup={renameSidebarProjectGroup}
       onDeleteProjectGroup={deleteSidebarProjectGroup}
-      activeSessionId={session?.id}
-      settingsActive={view === "settings"}
+      selection={sidebarSelection}
       accountName={localAccountName(health.database, workspace?.path)}
       newChatBusy={busy}
       onOpenNewChat={() => void startChatInCurrentRepo()}
       onOpenIncognitoChat={openIncognitoChat}
-      incognitoDraftOpen={!session && !!newChatDraft?.incognito}
       onNewChatInProject={workspaceId => void startChatInWorkspace(workspaceId)}
       onArchiveProject={workspaceId => void archiveProject(workspaceId)}
       onArchiveRepository={projectId => void archiveRepository(projectId)}
@@ -4541,10 +5206,9 @@ function AppContent() {
       appsBadge={appsBadge(appBadges)}
       pinnedApps={pinEntries.map(app => ({ app, badge: isAppId(app.key) ? badgeText(appBadges[app.key]) : undefined }))}
       appChrome={!(view === "workspace" && paradigm !== "grid")}
-      activeApp={activeApp}
       onOpenApp={openApp}
       onUnpinApp={id => void setPinned(id, false).then(result => { if (!result.ok) setError(result.message); })}
-      railTrailing={usageDot}
+      railTrailing={railTrailing}
       onOpenSettings={() => { setSettingsSection("general"); setView("settings"); }}
       onOpenSession={openSession}
       onPrefetchSession={prefetchSession}
@@ -4558,6 +5222,7 @@ function AppContent() {
       onMentionChat={session ? mentionChat : undefined}
       onForkChat={chat => void forkChatFromSidebar(chat)}
       onSaveChatAsWorkflow={chat => void saveChatAsWorkflow(chat)}
+      onLearnFromChat={chat => setLearnFrom({ id: chat.id, title: chatName(chat) })}
       pinnedChatIds={chatLayout.pinned}
       chatOrder={chatLayout.order}
       onArrangeChats={arrangeSidebarChats}
@@ -4568,7 +5233,7 @@ function AppContent() {
       canForward={canForward}
       onBack={goBack}
       onForward={goForward}
-    />
+    />}</AllEventsFeed>
   );
   const welcomeWorkspace = state.workspaces.find(item => item.id === resolvedWelcomeWorkspaceId) ?? null;
   const floatingNotices = !settingsView && !appView;
@@ -4582,11 +5247,12 @@ function AppContent() {
   // Chrome is not text: a double click on empty canvas or a label selects
   // nothing. Content opts back in with `select-text`, and editing surfaces stay
   // selectable through the base layer in index.css.
-  return <AppNavigationContext.Provider value={appNavigation}><WindowLook look={windowLook({ view, paradigm })}><div data-fullscreen={chromeFullscreen ? "" : undefined} className="u-app-shell relative flex h-[100dvh] flex-row select-none overflow-hidden text-foreground">
+  return <AppNavigationContext.Provider value={appNavigation}><div data-fullscreen={chromeFullscreen ? "" : undefined} className="u-app-shell relative flex h-[100dvh] flex-row select-none overflow-hidden text-foreground">
+    <ThemeBackdrop />
     {/* Hidden rather than unmounted, so its search and scroll survive a visit
         to Settings. */}
     <div className={settingsView || (appView && !missionSidebarShown && !(missionView && navOpen)) ? "hidden" : "contents"}>{sidebar}</div>
-    <div data-look={pinsClassicLook({ view, paradigm, hasSession: !!session, settingsView, personalAppId }) ? "classic" : undefined} className="u-vibrancy-canvas relative z-10 flex min-h-0 min-w-0 flex-1 flex-col bg-background">
+    <div data-open-canvas={settingsView || appView ? undefined : ""} className="u-vibrancy-canvas relative z-10 flex min-h-0 min-w-0 flex-1 flex-col bg-background">
     {!isSessionChrome && !settingsView && !appView && <AppTitleBar
       flush
       hideBrand
@@ -4599,8 +5265,8 @@ function AppContent() {
     {/* Over a chat, notices float on glass instead of pushing it down: in the
         title row's empty middle, or under the session's toolbar. An app screen
         and Settings give them a row of their own (NoticeTray). */}
-    {!settingsView && !appView && <div className={cn("pointer-events-none absolute inset-x-0 top-1.5 z-30 mx-auto flex w-full max-w-[min(36rem,calc(100%-18rem))] flex-col gap-1.5 *:pointer-events-auto", isSessionChrome && "top-13 max-w-[min(36rem,calc(100%-2rem))]")}>{windowBanners}</div>}
-    <AppChromeContext.Provider value={appChrome}><main className="@container/main relative z-10 min-w-0 flex-1 overflow-hidden flex flex-col animate-page-mount">
+    {!settingsView && !appView && <div className={cn("pointer-events-none absolute inset-x-0 top-1.5 traffic:top-2.5 z-30 mx-auto flex w-full max-w-[min(36rem,calc(100%-18rem))] flex-col gap-1.5 *:pointer-events-auto", isSessionChrome && "top-13 traffic:top-15 max-w-[min(36rem,calc(100%-2rem))]")}>{windowBanners}</div>}
+    <AppChromeContext.Provider value={appChrome}><main className="@container/main relative z-10 min-w-0 flex-1 overflow-hidden flex flex-col contain-layout animate-page-mount">
       {view === "work" ? <Suspense fallback={<WorkScreenLoading />}><WorkView
         board={workBoard}
         error={workError}
@@ -4635,7 +5301,7 @@ function AppContent() {
         harnesses={adapters.filter(adapter => adapter.available).map(adapter => ({ id: adapter.id, label: adapter.label }))}
         defaultHarness={resolveDraftHarnessModel().harness}
         onOpenSession={openSession}
-        onOpenNote={id => { setView("notes"); setNoteOpenRequest(current => ({ id, nonce: (current?.nonce ?? 0) + 1 })); }}
+        onOpenNote={openInNotes}
         onOpenUrl={url => void openExternalUrl(url)}
         onStart={startChatOnTrail}
       /></Suspense> : view === "notes" ? <Suspense fallback={<NotesScreenSkeleton />}><NotesScreen
@@ -4654,10 +5320,14 @@ function AppContent() {
         onAddToTrail={note => setAddToTrail({ member: { kind: "note", ref: note.id }, title: noteDisplayTitle(note), workspaceId: note.workspaceId ?? null })}
         onError={setError}
         copilot={notesCopilot}
+        blockFix={blockFix}
       /></Suspense> : view === "memory" ? <MemoryDialog
         open
         initialBody={memoryDraft}
         adapters={adapters}
+        chats={learnableChats(state.sessions)}
+        canOpenChat={sessionId => visibleSessionIds.has(sessionId)}
+        onOpenChat={openSession}
         onClose={() => {
           setMemoryDraft(null);
           if (navPlaces.index > 0) goBack();
@@ -4669,7 +5339,7 @@ function AppContent() {
         projects={state.projects}
         onJumpToFile={jumpFromPulls}
         onAddProject={() => setNewProjectOpen(true)}
-      /> : view === "saved-setups" ? <Suspense fallback={<AppScreenLoading app="agents" />}><AgentsScreen adapters={adapters} onOpenSettings={() => { setSettingsSection("codingAgents"); setView("settings"); }} onError={setError} /></Suspense> : settingsView ? <Suspense fallback={<SettingsScreenSkeleton />}><SettingsScreen onOpenWorkBoard={openWorkBoard} onExit={leaveSettings} adapters={adapters} autoApprovals={autoApprovals} key={view} initialSection={view === "archives" ? "archives" : view === "briefing-settings" ? "work" : settingsSection} onModelSetupChange={acceptModelSetup} onSuggestionSettingsChange={setSuggestionSettings} onVoiceChanged={voice.retry} onHealthChange={invalidateHealth} availableUpdate={availableUpdate} onUpdate={setAvailableUpdate} onError={setError} storageCopilot={storageCopilot} onOpenTerminal={openTerminal} archiveRead={archiveRead} /></Suspense> : view === "agent-fleet" ? <Suspense fallback={<AppScreenLoading app="terminals" />}><AgentFleet
+      /> : view === "saved-setups" ? <Suspense fallback={<AppScreenLoading app="agents" />}><AgentsScreen adapters={adapters} onOpenSettings={() => { setSettingsSection("codingAgents"); setView("settings"); }} onError={setError} /></Suspense> : settingsView ? <Suspense fallback={<SettingsScreenSkeleton />}><SettingsScreen onOpenWorkBoard={openWorkBoard} onExit={leaveSettings} adapters={adapters} autoApprovals={autoApprovals} key={view} initialSection={view === "archives" ? "archives" : view === "briefing-settings" ? "work" : settingsSection} onModelSetupChange={acceptModelSetup} onSuggestionSettingsChange={setSuggestionSettings} onVoiceChanged={() => { refreshVoiceConfig(); voice.retry(); }} onHealthChange={invalidateHealth} availableUpdate={availableUpdate} onUpdate={setAvailableUpdate} onError={setError} storageCopilot={storageCopilot} onOpenTerminal={openTerminal} onMakeInChat={startAppChat} archiveRead={archiveRead} showRow={settingsRow} /></Suspense> : view === "agent-fleet" ? <Suspense fallback={<AppScreenLoading app="terminals" />}><AgentFleet
         workspaces={state.workspaces}
         initialWorkspaceId={workspace?.id ?? welcomeWorkspaceId}
         focus={fleetFocus}
@@ -4678,11 +5348,11 @@ function AppContent() {
         onOpenChat={openSession}
         onOpenProjects={() => setView("projects")}
         onError={setError}
-      /></Suspense> : view === "mission-control" || paradigm === "grid" ? <Suspense fallback={<MissionControlSkeleton sessions={visibleSessions} />}><MissionControl
+      /></Suspense> : view === "mission-control" || paradigm === "grid" ? <Suspense fallback={<MissionControlSkeleton sessions={visibleSessions} />}><AllEventsFeed store={liveEvents}>{events => <MissionControl
         sessions={visibleSessions}
         workspaces={state.workspaces}
         projects={state.projects}
-        events={agentEvents}
+        events={events}
         activeSessionId={session?.id}
         onFocusSession={openSession}
         onStopWorker={stopWorker}
@@ -4692,7 +5362,7 @@ function AppContent() {
         workflowNames={workflowNames}
         onOpenWorkflowRun={openWorkflowRun}
         onStageChange={setMissionStage}
-      /></Suspense> : session ? <>
+      />}</AllEventsFeed></Suspense> : session ? <>
         <SessionToolbar
           title={chatName(session)}
           trail={trailForSession(trailSummaries, session.id)}
@@ -4734,7 +5404,6 @@ function AppContent() {
           recallOpen={recallOpen}
           actions={hasRepo && workspace && review ? <Button
             variant="outline"
-            size="xs"
             onClick={() => dispatchDock({ type: "open-pane", pane: "changes" })}
             aria-label={review.scope === "chat"
               ? `Review this chat's changes in ${review.files} ${review.files === 1 ? "file" : "files"}`
@@ -4757,15 +5426,16 @@ function AppContent() {
         <section ref={dockSectionRef} className="flex-1 min-h-0 overflow-hidden flex relative">
           {/* A user-made delegation floats over the chat it was asked from;
               the chat underneath never moves. See `openAside`. */}
-          {asideSession && asideSession.id !== session.id && <AsideChat
+          {asideSession && asideSession.id !== session.id && <ChatEventsFeed store={liveEvents} sessionId={asideSession.id}>{events => <AsideChat
             session={asideSession}
             adapters={adapters}
             accounts={providerAccounts}
-            events={agentEvents}
+            events={events}
             pendingMessages={asidePending}
             queuedFollowUpCount={queuedFollowUps(asideSession.id, state.events).length}
             working={!!asideSession.activeTurnId || asideSession.status === "working"}
-            workspaceFiles={hasRepo ? workspaceFiles : []}
+            workspaceFiles={asideFiles}
+            onMentionStart={freshenAsideFiles}
             slashCommands={asideSlashCommands}
             suggestionSettings={suggestionSettings}
             modelSwitch={modelSwitch?.sessionId === asideSession.id ? modelSwitch : null}
@@ -4815,9 +5485,10 @@ function AppContent() {
             onRetryCompaction={() => retryCompaction(asideSession.id)}
             onPromote={() => { setAsideLifecycle(undefined); openSession(asideSession.id); }}
             onClose={() => setAsideLifecycle(undefined)}
-          />}
-          <div className={cn("flex-1 min-w-0 flex flex-col relative", dockExpandedVisible && "hidden")}>
+          />}</ChatEventsFeed>}
+          <div data-workspace-area="conversation" className={cn("u-picture-column flex-1 min-w-0 flex flex-col relative", dockExpandedVisible && "hidden")}>
             <>
+              {mergeRainOwed.has(session.id) && <MergeRain key={session.id} onDone={endMergeRain} />}
               {session.incognito && <div className="shrink-0 px-4 pt-3"><IncognitoNotice harness={session.harness} onEnd={() => void archiveChat(session)} busy={busy} /></div>}
               {recallOpen && (
                 <SessionRecallSearch
@@ -4839,22 +5510,18 @@ function AppContent() {
                   })}
                 />
               )}
-              {/* A mask, not a painted fade: the canvas can be translucent, and
-                  no opaque color matches it. */}
-              {/* oxlint-disable-next-line shadcn/no-arbitrary-values -- the fade is the last 2rem at any height, which no percentage token expresses */}
-              <div className={cn("flex-1 min-h-0 relative mask-b-from-[calc(100%-2rem)]", overviewShown && "-mr-75")}>
-                <AgentConversation
+              <div className={cn("flex-1 min-h-0 relative", overviewShown && "-mr-75")}>
+                <ChatEventsFeed store={liveEvents} sessionId={session.id}>{events => <AgentConversation
                   besideOverview={overviewShown}
                   session={session}
                   projectName={projectName}
                   onOpenSession={conversationOpenSession}
-                  events={sessionEvents}
+                  events={events}
                   forestEntries={earlierHistory.entries}
                   activeProcessEntries={forest?.activeProcessEntries}
-                  // A first page is not a window onto the chat: the full one is on its way.
-                  entryWindow={isPartialForest(forest) ? undefined : forest?.entryWindow}
-                  olderPending={isPartialForest(forest)}
+                  entryWindow={forest?.entryWindow}
                   earlier={earlierHistory}
+                  historyError={historyError}
                   activeLeafId={forest?.head?.activeEntryId}
                   repositoryDivergence={forest?.repositoryDivergence.status}
                   completion={forest?.completion}
@@ -4878,10 +5545,12 @@ function AppContent() {
                    onResolve={resolveApproval}
                    onAnswerQuestion={resolveQuestion}
                    onApproveAutoPlan={session.autoMode ? handleApproveAutoPlan : undefined}
+                   onLoadAutoSandbox={session.autoMode ? handleLoadAutoSandbox : undefined}
                    onRequestAutoPlanChanges={session.autoMode ? handleRequestAutoPlanChanges : undefined}
                    onRetryAutoPlan={session.autoMode ? handleRetryAutoPlan : undefined}
                    onCancelAutoRun={session.autoMode ? handleCancelAutoRun : undefined}
                    onFollowUp={session.kind === "harness_subagent" ? undefined : followUpToComposer}
+                   onContinueNow={continuesInComposer(session) ? continueCutOffChat : undefined}
                    onContinue={continuesInComposer(session) ? continueToComposer : undefined}
                    onReply={session.kind === "harness_subagent" ? undefined : replyToComposer}
                    onRevealEntry={revealConversationEntry}
@@ -4904,43 +5573,47 @@ function AppContent() {
                   onInterrupt={session ? requestStop : undefined}
                   leading={memoryUsedChip}
                   onBackgroundWork={backgroundWork.publish}
-                />
+                />}</ChatEventsFeed>
+                {/* Soft bottom fade into the composer without a CSS mask-image
+                    on the scroller ancestor, which triggers WKWebView backing-
+                    store flashes when streaming lines grow the scroll height. */}
+                <div aria-hidden="true" className="pointer-events-none absolute inset-x-0 bottom-0 h-8 bg-gradient-to-t from-background to-transparent picture:hidden" />
               </div>
               <div className="relative z-10 flex-none safe-bottom">
                 {/* A follow-up the provider cannot take mid-turn is held, not
                     dropped. Saying so is the difference between a considered
                     queue and an agent that ignored you. */}
-                {queuedFollowUpCount > 0 && <div className="mx-auto mb-2 flex max-w-conversation justify-center px-4 sm:px-6">
+                {queuedFollowUpCount > 0 && <div data-own-look="" className="mx-auto mb-2 flex max-w-conversation justify-center px-4 sm:px-6">
                   <div className="u-glass-soft inline-flex items-center gap-2 h-[30px] px-3.5 rounded-full text-muted-foreground text-xs" role="status">
                     <Clock3 size={12} aria-hidden="true" />
                     <span>{`${queuedFollowUpCount} follow-up${queuedFollowUpCount === 1 ? "" : "s"} queued — sent when this step finishes`}</span>
                   </div>
                 </div>}
                 {!isWorkerView && <LimitRecoveryBanner sessionId={session.id} sessionStatus={session.status} adapters={adapters} onError={message => setError(message)} />}
-                {continuation && <div className="mx-auto mb-2 flex max-w-conversation justify-center px-4 sm:px-6">
+                {continuation && <div data-own-look="" className="mx-auto mb-2 flex max-w-conversation justify-center px-4 sm:px-6">
                   <div data-import-continuation={importContinuation?.plan.mode} className="u-glass-soft flex max-w-full items-start gap-2 rounded-card px-3.5 py-2 text-xs text-muted-foreground" role="status">
                     <History size={12} className="mt-0.5 shrink-0" aria-hidden="true" />
                     <span><span className="font-medium text-foreground">{continuation.headline}</span><span className="block">{continuation.detail}</span></span>
                   </div>
                 </div>}
-                {fallbackNotice && <div className="mx-auto mb-2 flex max-w-conversation justify-center px-4 sm:px-6">
+                {fallbackNotice && <div data-own-look="" className="mx-auto mb-2 flex max-w-conversation justify-center px-4 sm:px-6">
                   <div className="u-glass-soft inline-flex items-center gap-2 h-[30px] px-3.5 rounded-full text-muted-foreground text-xs" role="status">
                     <span>{fallbackNotice}</span>
                   </div>
                 </div>}
-                {agentDispatchNotice && <div className="mx-auto mb-2 flex max-w-conversation justify-center px-4 sm:px-6">
+                {agentDispatchNotice && <div data-own-look="" className="mx-auto mb-2 flex max-w-conversation justify-center px-4 sm:px-6">
                   <div className="u-glass-soft inline-flex items-center gap-2 min-h-[30px] px-3.5 rounded-full text-muted-foreground text-xs" role="status">
                     <Bot size={12} aria-hidden="true" />
                     <span>{agentDispatchNotice}</span>
                   </div>
                 </div>}
-                {autoRevisionTarget?.sessionId === session.id && <div className="mx-auto mb-2 flex max-w-conversation justify-center px-4 sm:px-6">
+                {autoRevisionTarget?.sessionId === session.id && <div data-own-look="" className="mx-auto mb-2 flex max-w-conversation justify-center px-4 sm:px-6">
                   <div className="u-glass-soft inline-flex min-h-[30px] items-center gap-2 rounded-full pl-3.5 pr-1.5 text-xs text-muted-foreground" role="status">
                     <ListChecks size={12} aria-hidden="true" />
                     <span>{`Revising plan v${autoRevisionTarget.revision} : send changes in the composer`}</span>
                     <Button
-                      variant="quiet"
-                      size="icon-xs"
+                      variant="ghost"
+                      size="icon"
                       onClick={() => setAutoRevisionTarget(null)}
                       aria-label="Cancel plan revision"
                     >
@@ -4951,69 +5624,70 @@ function AppContent() {
                 {/* A worker gets a steering composer, not the chat composer: what
                     you type amends the objective its orchestrator gave it, and
                     the orchestrator is told so it does not fight the change. */}
-                {session.kind === "harness_subagent" ? <div className="mx-auto flex max-w-conversation items-center gap-3 px-4 py-3 text-meta text-muted-foreground sm:px-6">
+                {session.kind === "harness_subagent" ? <div data-own-look="" className="mx-auto flex max-w-conversation items-center gap-3 px-4 py-3 text-meta text-muted-foreground sm:px-6">
                   <span className="flex-1">Started by {harnessLabel(session.harness)} in its parent chat. Runs with that chat’s permissions. Not a Bridge worker.</span>
                   {/* A child waiting on an approval has no turn of its own to interrupt. */}
-                  {(turnActive || session.status === "waiting") && <Button variant="outline" size="xs" onClick={() => void stopWorker(session.id).catch(value => setError(errorMessage(value)))}>Stop subagent</Button>}
+                  {(turnActive || session.status === "waiting") && <Button variant="outline" onClick={() => void stopWorker(session.id).catch(value => setError(errorMessage(value)))}>Stop subagent</Button>}
                 </div> : isWorkerView ? <div className="mx-auto max-w-conversation px-4 sm:px-6">
                   <div className="u-glass-soft flex items-center gap-2.5 rounded-card px-4 py-2.5 text-meta text-muted-foreground"><Bot size={14} className="shrink-0 text-muted-foreground" aria-hidden="true" /><span>This is a background worker. It takes its objective from its orchestrator. Steer it here to amend that objective.</span></div>
                   <SteerComposer sessionId={session.id} steerable={!!workerSteerable} onSteer={steerWorker} className="pt-2" trailing={contextRing}/>
-                </div> : <div className="relative mx-auto max-w-conversation-frame">
-                  {agentShortcutOpen && <div id="agent-shortcut-listbox" role="listbox" aria-label="Specialist agents" className="u-glass-popover absolute left-4 right-4 sm:left-6 sm:right-6 bottom-full mb-2 z-20 rounded-float overflow-hidden flex flex-col max-h-[min(420px,55vh)]">
-                    <div className="shrink-0 px-3 py-1.5 text-caption text-muted-foreground/70 border-b border-border flex items-center gap-2 font-medium">
-                      <span>Dispatch a specialist</span>
-                      <span className="normal-case tracking-normal text-muted-foreground/50">{agentShortcutMatches.length}</span>
-                    </div>
-                    <div ref={agentShortcutListRef} className="min-h-0 flex-1 overflow-y-auto overscroll-contain" onWheel={e => e.stopPropagation()}>
-                      {agentShortcutMatches.map((candidate, index) => {
-                        const agent = candidate.agent;
-                        const model = agent.model ?? (agent.harness === "bridge" ? "automatic model" : "default model");
-                        const access = agent.role === "implementation" ? "isolated write" : "read only";
-                        return <RowButton id={`agent-shortcut-option-${index}`} role="option" aria-selected={index === agentShortcutIndex} key={agent.id ?? `${agent.name}:${agent.role}`} size="lg" shape="flush" data-agent-shortcut-index={index} onMouseEnter={() => setAgentShortcutIndex(index)} onMouseDown={e => { e.preventDefault(); applyAgentShortcut(candidate); }} className="items-start">
-                          <Bot size={13} className="mt-0.5 shrink-0 text-muted-foreground" aria-hidden="true" />
-                          <span className="min-w-0 flex-1">
-                            <span className="flex items-baseline gap-2"><b className="font-mono text-meta font-medium text-foreground">#{candidate.token}</b><span className="truncate text-caption text-muted-foreground">{agent.name}</span></span>
-                            <small className="mt-0.5 block truncate text-micro leading-4 text-muted-foreground">{agent.role} · {agent.harness} / {model} · {access} · {agent.effort} effort</small>
-                          </span>
-                        </RowButton>;
-                      })}
-                    </div>
-                  </div>}
-                  {mentionOpen && <FileMentionMenu id="file-mention-listbox" optionIdPrefix="file-mention-option-" files={fileMatches} query={mentionQuery ?? ""} activeIndex={mentionIndex} changes={mentionChanges} triggers={COMPOSER_MENTION_TRIGGERS} listRef={mentionListRef} className="absolute left-4 right-4 sm:left-6 sm:right-6 bottom-full mb-2 max-h-[min(420px,55vh)]" onActiveIndexChange={setMentionIndex} onPick={applyFileMention} />}
-                  {slashOpen && <div id="slash-listbox" role="listbox" aria-label="Commands and skills" className="u-glass-popover absolute left-4 right-4 sm:left-6 sm:right-6 bottom-full mb-2 z-20 rounded-float overflow-hidden flex flex-col max-h-[min(420px,55vh)]">
-                    <div className="shrink-0 px-3 py-1.5 text-caption text-muted-foreground/70 border-b border-border flex items-center gap-2 font-medium">
-                      <span>Commands & skills</span>
-                      <span className="normal-case tracking-normal text-muted-foreground/50">{slashMatches.length}</span>
-                    </div>
-                    <div ref={slashListRef} className="min-h-0 flex-1 overflow-y-auto overscroll-contain" onWheel={e => e.stopPropagation()}>
-                      {slashMatches.map((command, index) => <RowButton id={`slash-option-${index}`} role="option" aria-selected={index === slashIndex} key={`${command.harness}:${command.kind}:${command.name}`} size="lg" shape="flush" data-slash-index={index} onMouseEnter={() => setSlashIndex(index)} onMouseDown={e => { e.preventDefault(); void applySlash(command); }}>
-                        <span className="font-mono text-meta text-foreground whitespace-nowrap">/{command.name}</span>
-                        <span className="flex-1 min-w-0 text-caption text-muted-foreground whitespace-nowrap overflow-hidden text-ellipsis">{command.description}</span>
-                        <Tip label={command.harness === "bridge" ? "Runs locally in Bridge" : "Provider-owned command"}><span className="shrink-0 text-micro text-muted-foreground border border-border rounded-sm px-1 py-px font-medium">{slashOwnershipBadge(command.harness)}</span></Tip>
-                      </RowButton>)}
-                    </div>
-                  </div>}
-                  {harnessShortcutOpen && <div className="u-glass-popover absolute left-4 right-4 sm:left-6 sm:right-6 bottom-full mb-2 z-20 rounded-float overflow-hidden flex flex-col max-h-[min(420px,55vh)]">
-                    <div className="shrink-0 px-3 py-1.5 text-caption text-muted-foreground/70 border-b border-border flex items-center gap-2 font-medium">
-                      <span>Talk to a harness directly</span>
-                      <span className="normal-case tracking-normal text-muted-foreground/50">{harnessShortcutMatches.length}</span>
-                    </div>
-                    <div ref={harnessShortcutListRef} className="min-h-0 flex-1 overflow-y-auto overscroll-contain" onWheel={e => e.stopPropagation()}>
-                      {harnessShortcutMatches.map((adapter, index) => <RowButton key={adapter.id} size="lg" shape="flush" active={index === harnessShortcutIndex} data-harness-shortcut-index={index} onMouseEnter={() => setHarnessShortcutIndex(index)} onMouseDown={e => { e.preventDefault(); applyHarnessShortcut(adapter); }}>
-                        <span className="font-mono text-meta text-foreground whitespace-nowrap">${adapter.id}</span>
-                        <span className="flex-1 min-w-0 text-caption text-muted-foreground whitespace-nowrap overflow-hidden text-ellipsis">Starts a new {adapter.label} chat with what follows</span>
-                      </RowButton>)}
-                    </div>
-                  </div>}
-                  <ComposerPill
+                </div> : <ComposerPill
                     layout="dock"
+                    appshotTarget={appshotTargetKey({ kind: "chat", sessionId: session.id })}
+                    popover={
+                      agentShortcutOpen ? <div id="agent-shortcut-listbox" role="listbox" aria-label="Specialist agents" className="u-glass-popover rounded-float overflow-hidden flex flex-col max-h-[min(420px,55vh)]">
+                        <div className="shrink-0 px-3 py-1.5 text-caption text-muted-foreground/70 border-b border-border flex items-center gap-2 font-medium">
+                          <span>Dispatch a specialist</span>
+                          <span className="normal-case tracking-normal text-muted-foreground/50">{agentShortcutMatches.length}</span>
+                        </div>
+                        <div ref={agentShortcutListRef} className="min-h-0 flex-1 overflow-y-auto overscroll-contain" onWheel={e => e.stopPropagation()}>
+                          {agentShortcutMatches.map((candidate, index) => {
+                            const agent = candidate.agent;
+                            const model = agent.model ?? (agent.harness === "bridge" ? "automatic model" : "default model");
+                            const access = agent.role === "implementation" ? "isolated write" : "read only";
+                            return <RowButton id={`agent-shortcut-option-${index}`} role="option" aria-selected={index === agentShortcutIndex} key={agent.id ?? `${agent.name}:${agent.role}`} size="lg" shape="flush" data-agent-shortcut-index={index} onMouseEnter={() => setAgentShortcutIndex(index)} onMouseDown={e => { e.preventDefault(); applyAgentShortcut(candidate); }} className="items-start">
+                              <Bot size={13} className="mt-0.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+                              <span className="min-w-0 flex-1">
+                                <span className="flex items-baseline gap-2"><b className="font-mono text-meta font-medium text-foreground">#{candidate.token}</b><span className="truncate text-caption text-muted-foreground">{agent.name}</span></span>
+                                <small className="mt-0.5 block truncate text-micro leading-4 text-muted-foreground">{agent.role} · {agent.harness} / {model} · {access} · {agent.effort} effort</small>
+                              </span>
+                            </RowButton>;
+                          })}
+                        </div>
+                      </div> : mentionOpen ? <FileMentionMenu id="file-mention-listbox" optionIdPrefix="file-mention-option-" files={fileMatches} query={mentionQuery ?? ""} activeIndex={mentionIndex} changes={mentionChanges} triggers={COMPOSER_MENTION_TRIGGERS} listRef={mentionListRef} className="max-h-[min(420px,55vh)]" onActiveIndexChange={setMentionIndex} onPick={applyFileMention} />
+                      : slashOpen ? <div id="slash-listbox" role="listbox" aria-label="Commands and skills" className="u-glass-popover rounded-float overflow-hidden flex flex-col max-h-[min(420px,55vh)]">
+                        <div className="shrink-0 px-3 py-1.5 text-caption text-muted-foreground/70 border-b border-border flex items-center gap-2 font-medium">
+                          <span>Commands & skills</span>
+                          <span className="normal-case tracking-normal text-muted-foreground/50">{slashMatches.length}</span>
+                        </div>
+                        <div ref={slashListRef} className="min-h-0 flex-1 overflow-y-auto overscroll-contain" onWheel={e => e.stopPropagation()}>
+                          {slashMatches.map((command, index) => <RowButton id={`slash-option-${index}`} role="option" aria-selected={index === slashIndex} key={`${command.harness}:${command.kind}:${command.name}`} size="lg" shape="flush" data-slash-index={index} onMouseEnter={() => setSlashIndex(index)} onMouseDown={e => { e.preventDefault(); void applySlash(command); }}>
+                            <span className="font-mono text-meta text-foreground whitespace-nowrap">/{command.name}</span>
+                            <span className="flex-1 min-w-0 text-caption text-muted-foreground whitespace-nowrap overflow-hidden text-ellipsis">{command.description}</span>
+                            <Tip label={command.harness === "bridge" ? "Runs locally in Bridge" : "Provider-owned command"}><span className="shrink-0 text-micro text-muted-foreground border border-border rounded-sm px-1 py-px font-medium">{slashOwnershipBadge(command.harness)}</span></Tip>
+                          </RowButton>)}
+                        </div>
+                      </div> : harnessShortcutOpen ? <div className="u-glass-popover rounded-float overflow-hidden flex flex-col max-h-[min(420px,55vh)]">
+                        <div className="shrink-0 px-3 py-1.5 text-caption text-muted-foreground/70 border-b border-border flex items-center gap-2 font-medium">
+                          <span>Talk to a harness directly</span>
+                          <span className="normal-case tracking-normal text-muted-foreground/50">{harnessShortcutMatches.length}</span>
+                        </div>
+                        <div ref={harnessShortcutListRef} className="min-h-0 flex-1 overflow-y-auto overscroll-contain" onWheel={e => e.stopPropagation()}>
+                          {harnessShortcutMatches.map((adapter, index) => <RowButton key={adapter.id} size="lg" shape="flush" active={index === harnessShortcutIndex} data-harness-shortcut-index={index} onMouseEnter={() => setHarnessShortcutIndex(index)} onMouseDown={e => { e.preventDefault(); applyHarnessShortcut(adapter); }}>
+                            <span className="font-mono text-meta text-foreground whitespace-nowrap">${adapter.id}</span>
+                            <span className="flex-1 min-w-0 text-caption text-muted-foreground whitespace-nowrap overflow-hidden text-ellipsis">Starts a new {adapter.label} chat with what follows</span>
+                          </RowButton>)}
+                        </div>
+                      </div> : undefined
+                    }
                     value={composer}
-                    onChange={value => { setComposer(value); setHarnessShortcutFailure(undefined); setSlashDismissed(false); setSlashIndex(0); setMentionDismissed(false); setMentionIndex(0); setAgentShortcutDismissed(false); setAgentShortcutIndex(0); setHarnessShortcutDismissed(false); setHarnessShortcutIndex(0); refreshReferences(value); }}
+                    onChange={value => { setComposer(value); lastUsedChatRef.current = { sessionId: session.id, atMs: Date.now() }; if (value.trim() && !session.parentSessionId) chatWarmup.typed(session.id); setHarnessShortcutFailure(undefined); setSlashDismissed(false); setSlashIndex(0); setMentionDismissed(false); setMentionIndex(0); setAgentShortcutDismissed(false); setAgentShortcutIndex(0); setHarnessShortcutDismissed(false); setHarnessShortcutIndex(0); refreshReferences(value); }}
                     onSelectionChange={(start, end) => setComposerSelection(current => current?.[0] === start && current[1] === end ? current : [start, end])}
-                    onSubmit={() => void sendPrompt()}
+                    onSubmit={() => { lastUsedChatRef.current = { sessionId: session.id, atMs: Date.now() }; void sendPrompt(); }}
                     onKeyDown={onComposerKeyDown}
                     onPaste={handleComposerPaste}
                     onAttachFiles={attachComposerFiles}
+                    onPickFiles={canPickFiles() ? () => void pickComposerFiles() : undefined}
                     attachments={attachments}
                     browserSelections={browserSelections.filter(context => context.sessionId === session.id)}
                     onRemoveBrowserSelection={id => setBrowserSelections(current => current.filter(context => context.id !== id))}
@@ -5046,20 +5720,24 @@ function AppContent() {
                     voiceAvailable={voice.available}
                     voiceState={voice.state}
                     voicePreview={voice.preview}
-      voiceDraftPreview={voice.draftPreview}
-      voiceAudioLevel={voice.audioLevel}
-      voiceStartingPhase={voice.startingPhase}
-      voiceNotice={voice.notice}
+                    voiceDraftPreview={voice.draftPreview}
+                    voiceSegments={voice.segments}
+                    voiceMeter={voice.meter}
+                    voiceStartingPhase={voice.startingPhase}
+                    voiceNotice={voice.notice}
                     voiceError={voice.error}
                     voiceUnavailableReason={voice.unavailableReason}
                     voiceRecovery={voice.recovery}
-                    voiceProviderLabel="Local dictation · audio stays on this Mac"
+                    voiceProviderLabel={activeVoiceProviderLabel}
                     onVoiceStart={() => void beginVoiceDictation()}
                     onVoiceStop={() => void voice.stop()}
                     onVoiceCancel={voice.cancel}
                     onVoiceRetry={voice.retry}
                     onVoiceSetup={() => { setSettingsSection("voice"); setView("settings"); }}
+                    onVoicePrewarm={voice.prewarm}
                     inputRef={composerRef}
+                    caretRequest={composerCaretRequest}
+                    onCaretRequestApplied={clearComposerCaret}
                     header={<ChatWorkShelf sessionId={session.id} harness={session.harness} prs={chatPrs.prs} onOpen={showWorkInDock} onFix={draftPullRequestFix} />}
                     leading={contextRing}
                     modelControl={composerHasModelPicker
@@ -5072,7 +5750,7 @@ function AppContent() {
                       worktree={worktreeOn}
                       locked={conversationStarted || forest === undefined}
                       lockReason={forest === undefined ? "Chat context is loading." : undefined}
-                      onNewChat={workspace ? () => openWorkspaceDraft(workspace.id) : undefined}
+                      mode={session.kind === "orchestrator" || session.kind === "direct" ? session.kind : null}
                       branches={branchWorkspaceId === workspace?.id ? workspaceBranches : []}
                       currentBranch={branchWorkspaceId === workspace?.id ? workspaceBranchCurrent : workspace?.branch ?? null}
                       branchBusy={branchWorkspaceId === workspace?.id && branchBusy}
@@ -5081,12 +5759,12 @@ function AppContent() {
                       onRequestBranches={() => { if (workspace) void requestWorkspaceBranches(workspace.id); }}
                       onSelectBranch={branch => { if (workspace) void switchWorkspaceBranch(workspace.id, branch); }}
                       onToggleWorktree={() => { if (!workspace) return; void retargetWorkspace(workspace.id, !worktreeOn); }}
-                      trailing={<ComposerKeyHints state={shellFolder && shellCommand(composer) !== null ? "shell" : turnActive ? activeAction : "idle"} />}
                     />}
-                  />
-                  <div className="mx-4 sm:mx-6"><ComposerSuggestionStatus error={completion.error} onRetry={completion.retry} /></div>
-                  {harnessShortcutFailure && <p role="alert" className="mx-4 mt-2 text-caption text-destructive sm:mx-6">{harnessShortcutFailure}</p>}
-                </div>}
+                    status={(completion.error || harnessShortcutFailure) ? <>
+                      <ComposerSuggestionStatus error={completion.error} onRetry={completion.retry} />
+                      {harnessShortcutFailure && <p role="alert" className="mt-1 text-caption text-destructive">{harnessShortcutFailure}</p>}
+                    </> : undefined}
+                  />}
               </div>
             </>
           </div>
@@ -5119,25 +5797,22 @@ function AppContent() {
                 onFix={draftPullRequestFix}
                 onOpenGithub={hasRepo && workspace ? (number, tab) => openGithubPane({ kind: "pull", number, tab }) : undefined}
                 onEscape={() => (document.querySelector<HTMLElement>("[data-work-shelf-open]") ?? composerRef.current)?.focus()}
-                overview={<ChatOverview session={session} workspace={hasRepo ? workspace : undefined} projectName={projectName} entries={forest?.entries} activeLeafId={forest?.head?.activeEntryId ?? null} events={sessionEvents} completion={forest?.completion} turnActive={turnActive} visible={dock.open && dock.pane === "work" && !fullscreen} onOpenPane={pane => dispatchDock({ type: "open-pane", pane })} onOpenTurn={revealEntryInConversation} />}
+                overview={<ChatEventsFeed store={liveEvents} sessionId={session.id}>{events => <ChatOverview session={session} workspace={hasRepo ? workspace : undefined} projectName={projectName} entries={forest?.entries} activeLeafId={forest?.head?.activeEntryId ?? null} events={events} completion={forest?.completion} turnActive={turnActive} visible={dock.open && dock.pane === "work" && !fullscreen} onOpenPane={pane => dispatchDock({ type: "open-pane", pane })} onOpenTurn={revealEntryInConversation} />}</ChatEventsFeed>}
               />;
-              if (pane === "tasks") return <TasksPane
-                key={session.id}
+              if (pane === "tasks") return <AllEventsFeed key={session.id} store={liveEvents}>{events => <TasksPane
                 chatSessionId={session.id}
                 sessions={visibleSessions}
                 runtimes={forest?.workerRuntimes}
                 queue={forest?.workerQueue}
-                terminalActivity={terminalActivity}
                 pinned={pinnedAgents}
                 onTogglePin={togglePinnedAgent}
                 focus={agentFocus}
-                liveEvents={agentEvents}
+                liveEvents={events}
                 reasons={forest?.reasons ?? []}
                 onOpenSession={openSession}
                 onSteer={steerWorker}
                 onStopWorker={stopWorker}
-                onOpenTerminal={() => dispatchDock({ type: "open-pane", pane: "terminal" })}
-              />;
+              />}</AllEventsFeed>;
               if (pane === "browser") return <BrowserPane
                 key={session.id}
                 sessionId={session.id}
@@ -5145,10 +5820,10 @@ function AppContent() {
                 onAttachSelection={attachBrowserSelection}
                 onInvalidateSelection={(tabId, navigationId) => invalidateBrowserSelection(session.id, tabId, navigationId)}
               />;
-              if (pane === "transcript") return <TranscriptPane
-                key={session.id}
+              if (pane === "device") return <DevicePane key={session.id} sessionId={session.id} visible={dock.open && dock.pane === "device" && !fullscreen} onAttachPicture={file => attachComposerFiles([file])} />;
+              if (pane === "transcript") return <ChatEventsFeed key={session.id} store={liveEvents} sessionId={session.id}>{events => <TranscriptPane
                 sessionId={session.id}
-                events={sessionEvents}
+                events={events}
                 entries={forest?.entries}
                 head={forest?.head}
                 leaves={forest?.leaves}
@@ -5159,12 +5834,26 @@ function AppContent() {
                   request.tail,
                 )}
                 onRevealEntry={revealEntryInConversation}
-              />;
+              />}</ChatEventsFeed>;
               // Before the workspace guard: an inbox is about an account, not a
               // tree, and the dock advertises it as always available. Left
               // below this line it rendered nothing in exactly the direct-chat
               // case the always-available descriptor exists to support.
               if (pane === "inbox") return <ConnectorPane key="inbox" visible focusItemKey={connectorFocus} onUnreadChange={setConnectorUnread} onClose={() => dispatchDock({ type: "toggle" })} />;
+              if (pane === "page") return <Suspense fallback={<NotePageSkeleton />}><PagePane
+                key={session.id}
+                pageId={chatPage}
+                visible={dock.open && dock.pane === "page" && !fullscreen}
+                adapters={adapters}
+                workspaces={state.workspaces}
+                sessions={visibleSessions}
+                chatTitle={terminalChatTitle}
+                blockFix={blockFix}
+                onShowPage={showChatPage}
+                onOpenInNotes={openInNotes}
+                onOpenChat={openSession}
+                onError={setError}
+              /></Suspense>;
               if (!workspace) return null;
               /* Keyed on the workspace: these panes hold open buffers, shells,
                  and relative paths, and none of that survives a change of tree.
@@ -5178,6 +5867,7 @@ function AppContent() {
           </SessionDock>
         </section>
       </> : <Welcome
+        onOpenThemes={openThemes}
         seed={appChatRequest}
         onSeedTaken={takeAppChatRequest}
         accessControl={accessControl}
@@ -5209,6 +5899,8 @@ function AppContent() {
         onSelectAutoMode={setDraftAutoMode}
         incognito={newChatDraft?.incognito ?? false}
         onLeaveIncognito={leaveIncognito}
+        voiceProvider={voiceProvider}
+        voiceProviderLabel={activeVoiceProviderLabel}
         branches={branchWorkspaceId === welcomeWorkspace?.id ? workspaceBranches : []}
         currentBranch={branchWorkspaceId === welcomeWorkspace?.id ? workspaceBranchCurrent : welcomeWorkspace?.branch ?? null}
         branchBusy={branchWorkspaceId === welcomeWorkspace?.id && branchBusy}
@@ -5216,15 +5908,7 @@ function AppContent() {
         onSelectWorkspace={id => { writeLastWorkspaceId(id); setWelcomeWorkspaceId(id); retargetNewChatDraft(id); }}
         onRequestBranches={() => { if (welcomeWorkspace) void requestWorkspaceBranches(welcomeWorkspace.id); }}
         onSelectBranch={branch => { if (welcomeWorkspace) void switchWorkspaceBranch(welcomeWorkspace.id, branch); }}
-        agents={configuredAgents}
-        selectedAgent={configuredAgents.find(agent => draftSettings.settings?.target.kind === "agent" && agent.id === draftSettings.settings.target.agentId) ?? null}
-        onSelectAgent={agent => {
-          // A specialist runs as a worker on the user's own login, so an
-          // account picked earlier in this draft goes with the switch.
-          const model = newChatDraft?.overrides?.model;
-          if (agent?.id) setNewChatDraft(current => current && { ...current, incognito: false });
-          patchDraft({target:agent?.id ? {kind:"agent",agentId:agent.id} : {kind:"orchestrator"}, ...(agent?.id && model?.account ? {model:{harness:model.harness,model:model.model}} : {})});
-        }}
+        selectedAgent={draftAgent}
         defaultsNotice={draftSettings.error ?? undefined}
         defaultsLoading={draftSettings.loading}
         onToggleWorktree={() => {
@@ -5237,7 +5921,6 @@ function AppContent() {
         harnessShortcutFailure={harnessShortcutFailure}
         onDraftChange={() => { setHarnessShortcutFailure(undefined); chatPrewarm.touch(); }}
         onNewWorkspace={() => void createWorkspaceFromFolder()}
-        onOpenAgents={() => setView("saved-setups")}
         onHealthChange={invalidateHealth}
         firstRun={firstRun ? {
           progress: firstRun,
@@ -5264,6 +5947,12 @@ function AppContent() {
         onDismiss={() => setError(undefined)}
       />;
     })()}
+    {appshotNotice && <TransientAlert
+      title={appshotNotice.title}
+      message={appshotNotice.message}
+      variant={appshotNotice.tone}
+      onDismiss={() => setAppshotNotice(undefined)}
+    />}
     {archiveNotice && <TransientAlert
       title={archiveNotice.title ?? "Chat archived"}
       message={archiveNotice.message}
@@ -5314,10 +6003,29 @@ function AppContent() {
       onOpen={toast => { setTrailToasts(current => current.filter(item => item.key !== toast.key)); openTrail(toast.added.trailId); }}
       onUndo={toast => {
         setTrailToasts(current => current.filter(item => item.key !== toast.key));
-        void bridgeApi.removeTrailMember(toast.added.trailId, toast.added.member).catch(error => setError(errorMessage(error)));
+        const undo = toast.added.newTrail
+          ? ungroupTrail(toast.added.trailId)
+          : bridgeApi.removeTrailMember(toast.added.trailId, toast.added.member);
+        void undo.catch(error => setError(errorMessage(error)));
       }}
       onDismiss={key => setTrailToasts(current => current.filter(item => item.key !== key))}
     />
+    {folderTrust.question && <FolderTrustToast
+      key={folderTrust.question.folder}
+      question={folderTrust.question}
+      onAnswer={folderTrust.answer}
+      onDismiss={folderTrust.dismiss}
+    />}
+    {linkedTheme && <LinkedThemeToast
+      key={linkedTheme.theme.id}
+      added={linkedTheme}
+      onOpen={() => { setLinkedTheme(null); openThemes(); }}
+      onUndo={() => {
+        setLinkedTheme(null);
+        linkedTheme.undo().catch(error => setError(friendlyError(error, "Couldn't put your theme back.")));
+      }}
+      onDismiss={() => setLinkedTheme(null)}
+    />}
     {importToast && <ImportToast
       job={importToast}
       onOpen={() => { setImportToast(null); setSettingsSection("import"); setView("settings"); }}
@@ -5347,6 +6055,9 @@ function AppContent() {
     )}
     </NoticeTray>
 
+    {/* Once per agent: Cursor and Antigravity limits are off by default. */}
+    <LimitsPrompt harness={session?.harness} />
+
     <ProviderSignInDialog
       provider={loginTarget?.provider ?? null}
       account={loginTarget?.account}
@@ -5364,6 +6075,7 @@ function AppContent() {
       onUseCurrentFolder={() => void newWorkspaceSession(false)}
       onClose={() => { if (!busy) { closeModal(); setPendingWorkspaceId(undefined); } }}
     />
+    {learnFrom && <LearnFromChatDialog key={learnFrom.id} chat={learnFrom} onClose={() => setLearnFrom(null)} />}
     {addToTrail && <AddToTrailDialog
       member={addToTrail.member}
       title={addToTrail.title}
@@ -5371,6 +6083,12 @@ function AppContent() {
       trails={trailSummaries}
       onDone={refreshTrails}
       onClose={() => setAddToTrail(null)}
+    />}
+    {askWarmStart && <WarmStartDialog
+      key={askWarmStart}
+      name={askWarmStartName}
+      onChoose={on => warmStart.choose(askWarmStart, on)}
+      onDismiss={() => setWarmStartDismissed(dismissed => new Set(dismissed).add(askWarmStart))}
     />}
     <NewProjectDialog
       open={newProjectOpen}
@@ -5392,8 +6110,7 @@ function AppContent() {
       onClose={() => { if (!forkBusy) { setForkDraft(null); setForkError(null); } }}
     />
     <ShortcutsSheet open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
-    {/* The launcher is an app surface wherever it opens, over a chat too. */}
-    <LookProvider look="app"><AppLauncher
+    <AppLauncher
       open={launcherOpen}
       onClose={() => setLauncherOpen(false)}
       apps={launcherApps}
@@ -5410,9 +6127,56 @@ function AppContent() {
       onRunCommand={(id, index) => commandRef.current(id, index)}
       dockPanes={dockPanes}
       numberedChats={launcherNumberedChats}
-    /></LookProvider>
+    />
     {session && <ContextLensDialog open={contextLensFor === session.id} sessionId={session.id} refreshKey={session.contextPercent} onClose={() => setContextLensFor(null)} onCompact={async id => { await bridgeApi.submitInput(id, "/compact"); }} />}
-  </div></WindowLook></AppNavigationContext.Provider>;
+    {devCapture.enabled && devCapture.activeCapture && (
+      <DevCaptureOverlay
+        snapshotDataUri={devCapture.activeCapture.snapshotDataUri}
+        appState={devCapture.activeCapture.appState}
+        onCancel={devCapture.cancelCapture}
+        onComplete={devCapture.completeCapture}
+      />
+    )}
+    {devCapture.enabled && (devCapture.recording || devCapture.pendingRecording) && (
+      <DevRecordingControls
+        recording={devCapture.recording}
+        recordingBusy={devCapture.recordingBusy}
+        pendingRecording={devCapture.pendingRecording}
+        onStop={devCapture.stopRecording}
+        onCancel={devCapture.cancelRecording}
+        onDiscardPending={devCapture.discardPendingRecording}
+        onCompletePending={devCapture.completeRecording}
+      />
+    )}
+    {devCapture.enabled && (
+      <DevCaptureInbox
+        open={devCapture.inboxOpen}
+        onOpenChange={devCapture.setInboxOpen}
+        records={devCapture.records}
+        workspaces={devCaptureWorkspaces}
+        targetWorkspaceId={devCapture.targetWorkspaceId}
+        onSelectTargetWorkspace={devCapture.selectTargetWorkspace}
+        sessions={devCaptureSessions}
+        activeSessionId={session?.id ?? null}
+        bridgeRepoPath={devCapture.bridgeRepoPath}
+        recordingActive={!!devCapture.recording || !!devCapture.recordingBusy}
+        onStartCapture={() => void devCapture.startCapture()}
+        onStartRecording={fullScreen => void devCapture.startRecording(fullScreen)}
+        onDiscussNewChat={devCapture.discussInNewChat}
+        onAttachToSession={devCapture.attachToSession}
+        onLinkSession={devCapture.linkSession}
+        onUnlinkSession={devCapture.unlinkSession}
+        onOpenSession={openSession}
+        onUpdateStatus={devCapture.updateStatus}
+        onUpdateNote={devCapture.updateNote}
+        onDelete={devCapture.removeCapture}
+        onFileGithubIssue={devCapture.fileGithubIssue}
+      />
+    )}
+    <PathPrompt />
+    <ThemeEditorHost />
+    <TrialBar />
+  </div></AppNavigationContext.Provider>;
 }
 
 function PanelLoading({ label }: { label: string }) {
@@ -5446,13 +6210,11 @@ function localAccountName(...paths: Array<string | null | undefined>): string {
 
 const NEW_CHAT_VOICE_OWNER = "new-chat";
 
-function Welcome({ seed, onSeedTaken, defaultsLoading, adapters, accounts, account, harness, model, knownLabel, loading, slashCommands, suggestionSettings, effort, onSelectEffort, speed, onSelectSpeed, onSelectModel, busy, canStartChat, onStartChat, harnessShortcutFailure, onDraftChange, onNewWorkspace, onHealthChange, workspaces, workspace, projectName, worktree, sessionKind, onSelectSessionKind, autoMode, onSelectAutoMode, incognito, onLeaveIncognito, branches, currentBranch, branchBusy, branchError, onSelectWorkspace, onRequestBranches, onSelectBranch, onToggleWorktree, accessControl, modelAccessControl, agents, selectedAgent, onSelectAgent, defaultsNotice, onOpenAgents, onVoiceSetup, firstRun }: {
+function Welcome({ onOpenThemes, seed, onSeedTaken, defaultsLoading, adapters, accounts, account, harness, model, knownLabel, loading, slashCommands, suggestionSettings, effort, onSelectEffort, speed, onSelectSpeed, onSelectModel, busy, canStartChat, onStartChat, harnessShortcutFailure, onDraftChange, onNewWorkspace, onHealthChange, workspaces, workspace, projectName, worktree, sessionKind, onSelectSessionKind, autoMode, onSelectAutoMode, incognito, onLeaveIncognito, voiceProvider = "local", voiceProviderLabel: welcomeVoiceProviderLabel, branches, currentBranch, branchBusy, branchError, onSelectWorkspace, onRequestBranches, onSelectBranch, onToggleWorktree, accessControl, modelAccessControl, selectedAgent, defaultsNotice, onVoiceSetup, firstRun }: {
+  onOpenThemes: () => void;
   /** The first-run guide, while it is open; the screen supplies the rest. */
   firstRun?: Omit<ComponentProps<typeof FirstRunGuide>, "showAddProject" | "canUseExample" | "onAddProject" | "onUseExample">;
-  onOpenAgents: () => void;
-  agents: AgentDefinition[];
   selectedAgent: AgentDefinition | null;
-  onSelectAgent: (agent:AgentDefinition | null) => void;
   defaultsNotice?: string;
   /** Project defaults still loading: submit waits, and the status line shows a placeholder. */
   defaultsLoading?: boolean;
@@ -5501,6 +6263,8 @@ function Welcome({ seed, onSeedTaken, defaultsLoading, adapters, accounts, accou
   incognito: boolean;
   /** Turns the incognito draft back into an ordinary new chat. */
   onLeaveIncognito: () => void;
+  voiceProvider?: "local" | "cloud";
+  voiceProviderLabel?: string;
   branches: string[];
   currentBranch: string | null;
   branchBusy: boolean;
@@ -5554,7 +6318,7 @@ function Welcome({ seed, onSeedTaken, defaultsLoading, adapters, accounts, accou
   }, [guideAddProject, guidePlainFolder]);
   const voice = useVoiceDictation({
     ownerKey: NEW_CHAT_VOICE_OWNER,
-    provider: "local",
+    provider: voiceProvider,
     readDraft: () => {
       const current = draftRef.current;
       const textarea = inputRef.current;
@@ -5582,18 +6346,17 @@ function Welcome({ seed, onSeedTaken, defaultsLoading, adapters, accounts, accou
   const slashMatches = composerSlashMatches(slashCommandsForHarness(slashCommands, harness), slashToken);
   const slashOpen = !!slashToken && slashMatches.length > 0 && !slashDismissed;
   const completion = useComposerSuggestion(draft, suggestionSettings, `welcome:${harness}`, slashToken !== undefined || /^\s*[$#@]/.test(draft));
+  const [welcomeCaretRequest, requestWelcomeCaret, clearWelcomeCaret] = useCaretRequest();
   const applySlash = (command: import("./types").SlashCommand) => {
     if (!slashToken) return;
     const inserted = insertComposerSlash(draft, slashToken, command.name);
     setDraft(inserted.text);
     setSelection([inserted.caret, inserted.caret]);
+    requestWelcomeCaret(inserted.text, inserted.caret);
     setSlashDismissed(true);
-    window.setTimeout(() => {
-      const input = inputRef.current;
-      if (input?.value === inserted.text) { input.focus(); input.setSelectionRange(inserted.caret, inserted.caret); }
-    }, 0);
   };
   const [attachments, setAttachments] = useState<ComposerAttachment[]>([]);
+  useAppshotInbox(appshotTargetKey({ kind: "newChat" }), arrived => setAttachments(current => [...current, ...arrived]));
   const [composerError, setComposerError] = useState<string>();
   const agent = selectedAgent;
   const submit = () => {
@@ -5623,9 +6386,21 @@ function Welcome({ seed, onSeedTaken, defaultsLoading, adapters, accounts, accou
       .then(pasted => setAttachments(current => [...current, ...pasted]))
       .catch(error => setComposerError(friendlyError(error, "Couldn't attach the image.")));
   };
+  const pickDraftFiles = async () => {
+    setComposerError(undefined);
+    try {
+      const { images, paths } = await pickAttachments();
+      setAttachments(current => [...current, ...images]);
+      if (paths.length > 0) {
+        setDraft(current => appendFileMentions(current, paths));
+        onDraftChange();
+      }
+    } catch (error) { setComposerError(friendlyError(error, "Couldn't attach the file.")); }
+    inputRef.current?.focus();
+  };
   const failure = composerError ?? harnessShortcutFailure;
   const modeToggle = !!workspace && !agent;
-  return <div className="flex min-h-0 flex-1 flex-col overflow-y-auto px-5 py-6 sm:px-10 sm:py-8 animate-page-enter">
+  return <div data-workspace-area="conversation" className="flex min-h-0 flex-1 flex-col overflow-y-auto px-5 py-6 sm:px-10 sm:py-8 animate-page-enter">
     {/* An incognito chat is a plain direct chat, so Auto mode is not offered. */}
     <div className="flex min-h-8 shrink-0 justify-center">
       {!incognito && <AutoModeToggle
@@ -5635,7 +6410,7 @@ function Welcome({ seed, onSeedTaken, defaultsLoading, adapters, accounts, accou
         describedBy={autoModeHintId}
       />}
     </div>
-    <div className="mx-auto my-auto w-full max-w-3xl pb-viewport-lg pt-8">
+    <div className="mx-auto my-auto w-full max-w-3xl pb-viewport-lg pt-8 u-picture-panel picture:pb-8">
     {!adapters.some(adapter => adapter.available && adapter.id !== "bridge") && <div className="mb-10 rounded-xl border border-border bg-card p-4">
       <h2 className="text-sm font-medium">Connect your first agent</h2>
       <p className="mt-1 mb-3 text-ui text-muted-foreground">Install an agent and sign in here. Bridge handles the setup commands.</p>
@@ -5666,6 +6441,8 @@ function Welcome({ seed, onSeedTaken, defaultsLoading, adapters, accounts, accou
       layout="hero"
       value={draft}
       inputRef={inputRef}
+      caretRequest={welcomeCaretRequest}
+      onCaretRequestApplied={clearWelcomeCaret}
       onChange={value => { setDraft(value); setSlashDismissed(false); setSlashIndex(0); onDraftChange(); }}
       onSelectionChange={(start, end) => setSelection([start, end])}
       autocomplete={slashOpen ? { controls: "welcome-slash-listbox", activeDescendant: `welcome-slash-listbox-option-${Math.min(slashIndex, slashMatches.length - 1)}` } : undefined}
@@ -5684,24 +6461,28 @@ function Welcome({ seed, onSeedTaken, defaultsLoading, adapters, accounts, accou
       }}
       onPaste={handlePaste}
       onAttachFiles={attachFiles}
+      onPickFiles={canPickFiles() ? () => void pickDraftFiles() : undefined}
       attachments={attachments}
+      appshotTarget={appshotTargetKey({ kind: "newChat" })}
       onRemoveAttachment={id => setAttachments(current => current.filter(attachment => attachment.id !== id))}
       voiceAvailable={voice.available}
       voiceState={voice.state}
       voicePreview={voice.preview}
       voiceDraftPreview={voice.draftPreview}
-      voiceAudioLevel={voice.audioLevel}
+      voiceSegments={voice.segments}
+      voiceMeter={voice.meter}
       voiceStartingPhase={voice.startingPhase}
       voiceNotice={voice.notice}
       voiceError={voice.error}
       voiceUnavailableReason={voice.unavailableReason}
       voiceRecovery={voice.recovery}
-      voiceProviderLabel="Local dictation · audio stays on this Mac"
+      voiceProviderLabel={welcomeVoiceProviderLabel}
       onVoiceStart={beginVoice}
       onVoiceStop={() => void voice.stop()}
       onVoiceCancel={voice.cancel}
       onVoiceRetry={voice.retry}
       onVoiceSetup={onVoiceSetup}
+      onVoicePrewarm={voice.prewarm}
       placeholder={canStartChat ? (incognito ? "Ask anything. Bridge keeps nothing of this chat once it ends" : autoMode ? "Describe a task — Auto inspects the repo, drafts a plan for approval, then runs unattended" : "Ask Bridge anything, or type / for commands") : "Paste a repo, or install an agent…"}
       // Opening a project (typing a bare repo URL, or the folder `+` below)
       // needs no adapter — only starting an actual chat turn does, and
@@ -5713,16 +6494,16 @@ function Welcome({ seed, onSeedTaken, defaultsLoading, adapters, accounts, accou
       // before the first message, the same picker the session composer uses.
       modelControl={<ChatModelControl adapters={adapters} accounts={agent ? undefined : accounts} account={account} harness={harness} model={model} knownLabel={knownLabel} loading={loading} disabled={busy || !canStartChat} onChange={onSelectModel} effort={effort} allowedEfforts={agent ? WORKER_EFFORTS : undefined} onEffortChange={onSelectEffort} speed={speed} onSpeedChange={agent ? undefined : onSelectSpeed} compact roleLabel="Chat" onRefresh={async () => { await bridgeApi.refreshModelCatalogs(); }} accessControl={modelAccessControl} />}
       accessControl={accessControl}
-      // `pl-1` starts the strip's icons on the project list's column below;
+      // ComposerFrame insets the footer to align with the inner column;
       // the mode toggle stays flush with the composer's right edge.
       // An incognito chat runs outside any project, so there is no project,
       // branch, worktree or agent to pick.
-      footer={workspaces.length > 0 && !incognito ? <div className="flex min-w-0 items-center gap-2 pl-1">
-        <div className="min-w-0 flex-1"><ComposerContextStrip
+      footer={workspaces.length > 0 && !incognito ? <ComposerContextStrip
         workspaces={workspaces}
         workspace={workspace}
         worktree={worktree}
-        locked={busy}
+        locked={false}
+        disabled={busy}
         branches={branches}
         currentBranch={currentBranch}
         branchBusy={branchBusy}
@@ -5731,13 +6512,8 @@ function Welcome({ seed, onSeedTaken, defaultsLoading, adapters, accounts, accou
         onRequestBranches={onRequestBranches}
         onSelectBranch={onSelectBranch}
         onToggleWorktree={() => onToggleWorktree(draft.trim() || undefined)}
-        agents={agents.filter(item => item.enabled && item.role !== "orchestrator")}
-        agent={agent}
-        onCreateAgent={onOpenAgents}
-        onSelectAgent={onSelectAgent}
-        /></div>
-        {modeToggle && <SessionModeToggle value={sessionKind} onChange={onSelectSessionKind} disabled={busy || !canStartChat} describedBy={sessionModeHintId} />}
-      </div> : undefined}
+        trailing={modeToggle && <SessionModeToggle value={sessionKind} onChange={onSelectSessionKind} disabled={busy || !canStartChat} describedBy={sessionModeHintId} />}
+      /> : undefined}
     />
     {/* One reserved line for status, so a notice that comes and goes on
         first load does not shift the centered hero. */}
@@ -5747,14 +6523,15 @@ function Welcome({ seed, onSeedTaken, defaultsLoading, adapters, accounts, accou
       <ComposerSuggestionStatus error={completion.error} onRetry={completion.retry} />
     </div>
     </div>
+    {!incognito && !firstRun && <ThemesHint onOpen={onOpenThemes} />}
     {!incognito && <span id={autoModeHintId} className="sr-only">{chatRunModeDescription(autoMode ? "auto" : "normal")}</span>}
     {modeToggle && <span id={sessionModeHintId} className="sr-only">{sessionModeDescription(sessionKind)}</span>}
     {incognito ? null : workspaces.length === 0 ? !firstRun && <div className="mt-6 flex justify-center">
-      <Button variant="outline" size="sm" onClick={onNewWorkspace}><Plus size={13} aria-hidden="true" />Add project</Button>
+      <Button variant="outline" onClick={onNewWorkspace}><Plus size={13} aria-hidden="true" />Add project</Button>
     </div> : <section aria-label="Choose a project" className="mt-10">
       <div className="mb-1 flex items-center justify-between pl-2.5">
         <h2 className="text-caption font-medium text-faint">Projects</h2>
-        <Button variant="quiet" size="xs" onClick={onNewWorkspace}><Plus size={12} aria-hidden="true" />Add project</Button>
+        <Button variant="ghost" onClick={onNewWorkspace}><Plus size={12} aria-hidden="true" />Add project</Button>
       </div>
       <ul className="flex flex-col">{workspaces.slice(0, 4).map(item => {
         const selected = workspace?.id === item.id;

@@ -2,6 +2,7 @@ import { auditStatement } from "./directory";
 import { badRequest, HttpError, json, notFound } from "./http";
 import type { OtherOrganization, SeatRefusal } from "./org-telemetry";
 import { requireOrgAdminView } from "./orgs";
+import { WINDOW_DAYS } from "./decision-rules";
 import { isSeatHarness } from "./plans";
 import type { Context } from "./routes";
 import { checkSeatFields, CSV_LIMITS, dayInReach, isDay, readSeatCsv, type SeatFields } from "./seat-csv";
@@ -328,6 +329,28 @@ export async function detectedSeatsHandler(ctx: Context): Promise<Response> {
 }
 
 /** GET /v1/organizations/:org_id/seats/cost?from&to */
+/**
+ * Seat ROI (Team Dashboard 17): each open seat's verdict over the last 30 days, the monthly impact of acting on
+ * it, and its value multiple at list API prices. Org owners and admins only, like the rest of the seat ledger.
+ */
+export async function seatRoiHandler(ctx: Context): Promise<Response> {
+  const { orgId, store } = await seatStore(ctx);
+  strictQuery(ctx.url, []);
+  const day = today(ctx);
+  const rows = answered(await store.seatRoi(orgId, day));
+  const names = await namesOf(ctx.env.DB, rows.map((row) => row.person_id));
+  return json(200, {
+    today: day,
+    window_days: WINDOW_DAYS,
+    seats: rows.map((row) => ({ ...row, name: names.get(row.person_id)?.name ?? null, email: names.get(row.person_id)?.email ?? null })),
+    totals: {
+      seats: rows.length,
+      monthly_microusd: rows.reduce((sum, row) => sum + row.monthly_microusd, 0),
+      monthly_impact_microusd: rows.reduce((sum, row) => sum + (row.monthly_impact_microusd ?? 0), 0),
+    },
+  });
+}
+
 export async function seatCostHandler(ctx: Context): Promise<Response> {
   const { orgId, store } = await seatStore(ctx);
   const query = strictQuery(ctx.url, ["from", "to"]);

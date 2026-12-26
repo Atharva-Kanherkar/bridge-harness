@@ -31,6 +31,16 @@ is not everything, the handoff says how many older messages it left out and
 names the `before` to start reading from. Tool output is returned here, and
 only here, because the chat already had it; it goes through the same scrub.
 
+## Why the app does what it does
+
+Asked "why does the app do this?", an agent tends to read the code and its
+commit, which say what changed and not what the person wanted. So a chat that
+has these tools also gets one paragraph in its session context
+(`history_tools::WHY_GUIDANCE`): look for the reason in past chats, answer in
+the person's own terms with the chat and the pull request, and say so when no
+chat has a reason. It is in the session context because Claude and Codex cut
+long MCP server instructions, and what is cut is never read.
+
 ## What a chat can never get
 
 ```mermaid
@@ -101,11 +111,18 @@ time, so none is committed.
   answer exists only in a hidden session. It scores tool calls and tool
   results, not what the agent says it did.
 
+- `live_why` asks why a small project behaves as it does, with no hint that an
+  earlier chat has the answer. The project's commits never give the reason.
+  Three reasons are in chats, one is nowhere, and three questions about how
+  the code works must not cause a lookup. Run it with
+  `BRIDGE_HISTORY_TOOLS_EVAL_ACCESS=full`, and once more with
+  `BRIDGE_HISTORY_TOOLS_EVAL_WHY=off` for the numbers without the paragraph.
+
 ```bash
 cargo build -p bridged
 BRIDGE_HISTORY_TOOLS_EVAL=1 BRIDGE_VISUALIZE_MCP_BIN=<target>/debug/bridged \
   cargo test -p bridge-core --lib history_tools_eval::live -- --ignored --nocapture
 ```
 
-Changes to the tool descriptions, the scrub or the scope rules report both
-evals' numbers in their PR.
+Changes to the tool descriptions, `WHY_GUIDANCE`, the scrub or the scope rules
+report the numbers of `offline` and the live eval they touch in their PR.

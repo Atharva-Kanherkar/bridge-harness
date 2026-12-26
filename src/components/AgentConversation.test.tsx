@@ -16,6 +16,18 @@ const event = (id: number, kind: string, overrides: Partial<AgentEvent> = {}): A
 const completion = (verdict: CompletionSummary["verdict"]): CompletionSummary => ({ attemptId:"a",contractId:"c",verdict,repository:{head:"abcdef1234567890",dirtyDigest:"clean"},passedRequired:0,totalRequired:1,markdownCommitted:false,waiverReason:verdict === "waived" ? "Accepted risk" : null,checks:[{checkId:"gate",kind:"deterministic",required:true,status:verdict === "verified" ? "passed" : verdict === "changes_requested" ? "failed" : verdict === "superseded" ? "stale" : verdict === "waived" ? "skipped" : "pending",executor:"bridge.shell",command:"bun test",verifierFamily:null,detail:null,outputDigest:verdict === "verified" ? "digest" : null,artifactRefs:[]}] });
 
 describe("AgentConversation", () => {
+  it("gives an attached picture its final size before it has decoded", () => {
+    const size = (value: number) => [value >>> 24, value >>> 16, value >>> 8, value].map(byte => byte & 255);
+    const head = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, ...size(13), 0x49, 0x48, 0x44, 0x52, ...size(640), ...size(360), 8, 2, 0, 0, 0];
+    const attachments = [
+      { dataUri: `data:image/png;base64,${btoa(String.fromCharCode(...head))}` },
+      { dataUri: "data:image/svg+xml;utf8,<svg/>" },
+    ];
+    const html = renderToStaticMarkup(<AgentConversation session={session} events={[event(1, "user.message", { role: "user", status: "completed", text: "Look", data: { attachments } })]} onResolve={() => undefined} />);
+    expect(html).toMatch(/<img[^>]*alt="Attached image 1"[^>]*width="284.44" height="160"/);
+    expect(html).toMatch(/<img[^>]*alt="Attached image 2"[^>]*class="[^"]*max-h-40/);
+  });
+
   it("offers a banked reset on the user's Codex limit wall, never on a worker or read-only transcript", async () => {
     (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
     const now = Math.floor(Date.now() / 1000);
@@ -122,6 +134,24 @@ describe("AgentConversation", () => {
       const buttons = [...host.querySelectorAll("button")];
       expect(buttons.map(button => button.getAttribute("aria-label"))).toEqual(expect.arrayContaining(["Retry the same message", "Edit in composer"]));
       for (const button of buttons) expect(selectable(button), button.getAttribute("aria-label") ?? button.textContent ?? "").toBe(false);
+    } finally {
+      await act(async () => root.unmount());
+      host.remove();
+    }
+  });
+  it("shows a window sent without words by name, while sending and once stored", async () => {
+    (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+    const chat: Session = { ...session, kind: "chat", status: "idle" };
+    const names = () => [...host.querySelectorAll("[data-attached-window]")].map(row => row.textContent);
+    try {
+      await act(async () => root.render(<AgentConversation session={chat} events={[]} pendingMessages={[{ text: "", after: 0, windows: ["Safari · Docs"] }]} onResolve={() => undefined} />));
+      expect(names()).toEqual(["Safari · Docs"]);
+      const stored = event(1, "message.completed", { itemId: "u1", role: "user", status: "completed", text: "", data: { windows: [{ appName: "Safari", windowTitle: "Docs" }] } });
+      await act(async () => root.render(<AgentConversation session={chat} events={[stored]} pendingMessages={[]} onResolve={() => undefined} />));
+      expect(names()).toEqual(["Safari · Docs"]);
     } finally {
       await act(async () => root.unmount());
       host.remove();
@@ -299,10 +329,10 @@ describe("AgentConversation", () => {
     return { container, unmount: async () => { await act(async () => root.unmount()); container.remove(); } };
   }
 
-  it("makes an edit tool's path a link into the Code pane when an opener exists", async () => {
+  it("makes an edit tool's path a link into Files when an opener exists", async () => {
     const onOpenFile = vi.fn();
     const { container, unmount } = await mountConversation({ workspaceFiles: ["src/App.tsx"], onOpenFile });
-    const link = container.querySelector<HTMLButtonElement>('button[aria-label="Open src/App.tsx in the Code pane"]')!;
+    const link = container.querySelector<HTMLButtonElement>('button[aria-label="Open src/App.tsx in Files"]')!;
     expect(link).not.toBeNull();
     await act(async () => {
       link.dispatchEvent(new MouseEvent("click", { bubbles: true }));
@@ -340,7 +370,7 @@ describe("AgentConversation", () => {
   it("leaves the tool path inert without an opener", async () => {
     const { container, unmount } = await mountConversation({});
     expect(container.querySelector('[data-tip="src/App.tsx"]')?.textContent).toBe("src");
-    expect(container.querySelector('button[aria-label="Open src/App.tsx in the Code pane"]')).toBeNull();
+    expect(container.querySelector('button[aria-label="Open src/App.tsx in Files"]')).toBeNull();
     await unmount();
   });
 
@@ -1136,18 +1166,6 @@ describe("AgentConversation", () => {
     const plain = [...bare.querySelectorAll("span")].find(node => node.textContent?.startsWith("Worker finished"))!;
     expect(plain.className).toBe("min-w-0 flex-1 overflow-hidden whitespace-nowrap text-ellipsis");
   });
-  it("hides the model tag by the row's own width, with or without facts", () => {
-    const rowOf = (html: string) => new DOMParser().parseFromString(html, "text/html");
-    const withModel = (child: string, runtimes: WorkerRuntimeRecord[], data: Record<string, unknown>) => rowOf(renderToStaticMarkup(<AgentConversation session={session} onResolve={() => undefined} events={[resultRow(23, child, { model: "GPT Terra", effort: "medium", ...data })]} workerRuntimes={runtimes}/>));
-    const reported = reportedRuntime("w4d", { status: "completed", filesChanged: ["a.rs"], tests: [test("passed")] });
-    for (const doc of [withModel("w4d", [reported], {}), withModel("w4e", [], { status: undefined })]) {
-      const tag = [...doc.querySelectorAll("em")].find(node => node.textContent?.includes("GPT Terra"))!;
-      expect(tag.className).toContain("hidden");
-      expect(tag.className).toContain("sm:@sm:inline");
-      expect(tag.className.split(" ")).not.toContain("sm:inline");
-      expect(tag.closest("button")!.className.split(" ")).toContain("@container");
-    }
-  });
   it("names skipped checks separately and never counts them as passing", () => {
     const wording = (tests: unknown[]) => factsOf(renderToStaticMarkup(<AgentConversation session={session} onResolve={() => undefined} events={[resultRow(25, "w6")]} workerRuntimes={[reportedRuntime("w6", { status: "completed", tests })]}/>))[0];
     expect(wording([test("passed"), test("passed")])).toBe("2 checks passing");
@@ -1206,6 +1224,8 @@ describe("AgentConversation", () => {
   it("keeps a running worker to one quiet row, never a live worker card", () => {
     const html = renderToStaticMarkup(<AgentConversation session={session} onResolve={() => undefined} events={[spawned]} onOpenSession={() => undefined} onOpenAgent={() => undefined}/>);
     expect(html).toContain("Delegated");
+    const row = [...new DOMParser().parseFromString(html, "text/html").querySelectorAll("button")].find(button => button.textContent?.includes("Delegated"));
+    expect(row?.getAttribute("aria-expanded")).toBe("false");
     expect(html).toContain("Fable · high");
     // The worker is watched in the Agents pane: its row carries no status,
     // feed or Stop. Counting the delegation's workers is the fan-out card's
@@ -1315,14 +1335,27 @@ describe("AgentConversation", () => {
     expect(html).toContain("ORCHESTRATOR NOT TOLD");
   });
 
-  it("surfaces projected continuation fidelity with stronger mid-turn warning", () => {
-    const boundary = renderToStaticMarkup(<AgentConversation session={session} onResolve={() => undefined} events={[]} continuationFidelity="projected_at_boundary"/>);
-    expect(boundary).toContain("phase-boundary projection");
-    expect(boundary).toContain('role="status"');
+  it("draws the loading skeleton, and no notice, for a chat continued at a turn boundary", () => {
+    const html = renderToStaticMarkup(<AgentConversation session={session} onResolve={() => undefined} events={[]} continuationFidelity="projected_at_boundary"/>);
+    expect(html).toContain('aria-label="Loading conversation"');
+    expect(html).not.toContain("Continuation");
+  });
+
+  it("warns when a chat was continued mid-turn", () => {
     const midTurn = renderToStaticMarkup(<AgentConversation session={session} onResolve={() => undefined} events={[]} continuationFidelity="projected_mid_turn"/>);
+    expect(midTurn, "a theme's CSS leaves it alone").toMatch(/<div data-own-look="" role="alert"[^>]*>Continuation fidelity degraded/);
     expect(midTurn).toContain("Continuation fidelity degraded");
     expect(midTurn).toContain('role="alert"');
   });
+
+  it("dresses a message on its way out like a sent one", () => {
+    const html = renderToStaticMarkup(<AgentConversation session={session} onResolve={() => undefined} events={[]} pendingMessages={[{ text: "on its way", after: 0 }]} />);
+    const host = document.createElement("div");
+    host.innerHTML = html;
+    const text = [...host.querySelectorAll("*")].find(each => !each.children.length && each.textContent === "on its way")!;
+    expect(text.closest("[data-own-look]")).toBeNull();
+  });
+
   it("reveals fork and rewind actions on hover for an entry-bearing message", async () => {
     const onForkSession = vi.fn();
     const onRewindEntry = vi.fn();

@@ -150,6 +150,7 @@ describe("ChatUsageDot", () => {
     failed.providers.push({ schemaVersion: 1, generatedAt: now, provider: "opencode", observedAt: null, coverage: "test", today: empty, month: empty, windows: [],
       error: "OpenCode Go rejected the saved sign-in. Run opencode auth login, or save a new Go API key in Menu Bar settings." });
     vi.mocked(bridgeApi.getProviderUsageOverviews).mockResolvedValue(failed);
+    vi.spyOn(bridgeApi, "getMenuBarSettings").mockResolvedValue({ ...await bridgeApi.getMenuBarSettings(), opencodeEnabled: true });
     let finish!: (value: ProviderUsageOverviews) => void;
     vi.mocked(bridgeApi.refreshProviderUsageOverviews).mockReturnValue(new Promise(resolve => { finish = resolve; }));
     await mount();
@@ -166,6 +167,59 @@ describe("ChatUsageDot", () => {
     expect(inline.getAttribute("aria-busy")).toBe("true");
     await act(async () => { finish(overviews(71, now + 5)); });
     expect(panel().querySelector('section[aria-label="OpenCode usage"]')).toBeNull();
+  });
+
+  it("says a provider's limits are off and turns them on from the card", async () => {
+    const withClaude = overviews(63);
+    const now = withClaude.generatedAt;
+    withClaude.providers.push({ schemaVersion: 1, generatedAt: now, provider: "claude", observedAt: null, coverage: "test", today: empty, month: empty, windows: [], error: null });
+    vi.mocked(bridgeApi.getProviderUsageOverviews).mockResolvedValue(withClaude);
+    const saved = await bridgeApi.getMenuBarSettings();
+    const off = { ...saved, claudeEnabled: false, refreshSeconds: 900 };
+    vi.spyOn(bridgeApi, "getMenuBarSettings").mockResolvedValue(off);
+    const save = vi.spyOn(bridgeApi, "saveMenuBarSettings").mockImplementation(async value => value);
+    vi.mocked(bridgeApi.refreshProviderUsageOverviews).mockResolvedValue({ ...withClaude, generatedAt: now + 5 });
+    await mount();
+    await act(async () => { trigger().click(); });
+    const claude = () => panel().querySelector<HTMLElement>('section[aria-label="Claude usage"]')!;
+    expect(claude().textContent).toContain("Limits are off. Turn them on to read them through Claude Code.");
+    expect(claude().textContent).not.toContain("No quota reported yet");
+    // Codex is on: no switch on its row.
+    expect(panel().querySelector('section[aria-label="Codex usage"]')!.textContent).not.toContain("Turn on");
+    const turnOn = [...claude().querySelectorAll("button")].find(button => button.textContent === "Turn on")!;
+    await act(async () => { turnOn.click(); });
+    await act(async () => { await Promise.resolve(); });
+    // Only the switch changes; the person's other choices are kept.
+    expect(save).toHaveBeenCalledWith({ ...off, claudeEnabled: true });
+    expect(bridgeApi.refreshProviderUsageOverviews).toHaveBeenCalledTimes(1);
+    expect(claude().textContent).not.toContain("Limits are off");
+    expect(claude().textContent).toContain("No quota reported yet");
+  });
+
+  it("offers Turn on in an Antigravity row whose limits are off", async () => {
+    const rows = overviews(63);
+    rows.providers.push({ schemaVersion: 1, generatedAt: rows.generatedAt, provider: "antigravity", observedAt: null, coverage: "test", today: empty, month: empty, windows: [], error: null });
+    vi.mocked(bridgeApi.getProviderUsageOverviews).mockResolvedValue(rows);
+    const save = vi.spyOn(bridgeApi, "saveMenuBarSettings").mockImplementation(async value => value);
+    await mount();
+    await act(async () => { trigger().click(); });
+    const row = panel().querySelector<HTMLElement>('section[aria-label="Antigravity usage"]')!;
+    expect(row.textContent).toContain("at most every 15 minutes");
+    await act(async () => { [...row.querySelectorAll("button")].find(button => button.textContent === "Turn on")!.click(); });
+    await act(async () => { await Promise.resolve(); });
+    expect(save).toHaveBeenCalledWith(expect.objectContaining({ antigravityEnabled: true }));
+  });
+
+  it("never claims limits are off when the settings cannot be read", async () => {
+    const withClaude = overviews(63);
+    withClaude.providers.push({ schemaVersion: 1, generatedAt: withClaude.generatedAt, provider: "claude", observedAt: null, coverage: "test", today: empty, month: empty, windows: [], error: null });
+    vi.mocked(bridgeApi.getProviderUsageOverviews).mockResolvedValue(withClaude);
+    vi.spyOn(bridgeApi, "getMenuBarSettings").mockRejectedValue(new Error("daemon starting"));
+    await mount();
+    await act(async () => { trigger().click(); });
+    const claude = panel().querySelector<HTMLElement>('section[aria-label="Claude usage"]')!;
+    expect(claude.textContent).toContain("No quota reported yet");
+    expect(claude.textContent).not.toContain("Limits are off");
   });
 
   it("drops an older push instead of letting it overwrite a newer reading", async () => {

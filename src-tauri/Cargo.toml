@@ -51,7 +51,10 @@ workspace = true
 
 [lib]
 name = "bridge_deck_lib"
-crate-type = ["staticlib", "cdylib", "rlib"]
+# Tauri's template adds "staticlib" and "cdylib" for iOS and Android builds.
+# Bridge has no Tauri mobile target, and they wrote an unused 736 MB archive
+# for every build hash.
+crate-type = ["rlib"]
 
 [build-dependencies]
 tauri-build = { version = "2.7.0", features = [] }
@@ -73,11 +76,14 @@ tauri-plugin-notification = "2"
 serde = { workspace = true }
 serde_json = { workspace = true }
 rusqlite = { workspace = true }
+# Include patterns in a person's SSH config.
+glob = "0.3"
 portable-pty = { workspace = true }
 uuid = { workspace = true }
 chrono = { workspace = true }
 libc = "0.2"
 toml = "0.9"
+base64 = "0.22"
 
 [dev-dependencies]
 tempfile = { workspace = true }
@@ -126,8 +132,9 @@ notify-rust = "4"
 [target.'cfg(target_os = "macos")'.dependencies]
 bridge-menu-bar = { path = "bridge-menu-bar" }
 dispatch2 = "0.3"
+tempfile = { workspace = true }
 objc2 = { version = "0.6", features = ["exception"] }
-objc2-app-kit = { version = "0.3", features = ["NSWindow", "NSButton", "NSView", "NSResponder", "NSColor", "NSVisualEffectView", "NSUserInterfaceItemIdentification", "objc2-quartz-core"] }
+objc2-app-kit = { version = "0.3", features = ["NSWindow", "NSButton", "NSView", "NSResponder", "NSColor", "NSVisualEffectView", "NSToolbar", "NSUserInterfaceItemIdentification", "objc2-quartz-core"] }
 objc2-foundation = "0.3"
 objc2-quartz-core = { version = "0.3", features = ["CALayer"] }
 

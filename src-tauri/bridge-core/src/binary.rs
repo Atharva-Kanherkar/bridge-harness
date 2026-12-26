@@ -6,8 +6,8 @@ use std::{
     fs,
     path::{Path, PathBuf},
     process::Command,
-    sync::{Mutex, OnceLock},
-    time::SystemTime,
+    sync::{Condvar, Mutex, MutexGuard, OnceLock, PoisonError},
+    time::{Instant, SystemTime},
 };
 
 /// Where a person's tools live, as far as lookup needs to know. Read from the
@@ -300,8 +300,8 @@ impl LoginShellRead {
 #[cfg(all(unix, any(target_os = "macos", test)))]
 mod login_shell;
 
-/// A build identity for an executable: FNV-1a-64 over the file's bytes,
-/// hex-encoded.
+/// A build identity for an executable: an FNV-style 64-bit hash over the
+/// file, eight bytes a step, hex-encoded.
 ///
 /// Exists because `ServerInfo.version` cannot tell two dev builds apart — the
 /// workspace version is a constant — and a desktop app attaching to a daemon
@@ -309,24 +309,39 @@ mod login_shell;
 /// FNV rather than `DefaultHasher` because the comparison crosses process and
 /// toolchain boundaries, and `DefaultHasher` guarantees stability across
 /// neither. Not cryptographic on purpose: this distinguishes builds, it does
-/// not authenticate them (the socket token does that).
+/// not authenticate them (the socket token does that). Every launch waits for
+/// it twice, on a file of about 60 MB, so it reads words and not bytes.
 pub fn file_identity(path: &Path) -> std::io::Result<String> {
     use std::io::Read;
     const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
     const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
     let mut hash = FNV_OFFSET;
+    // The rotation carries a word's high bits back down; multiplying alone
+    // only ever moves them up.
+    let mut mix = |value: u64| hash = (hash.rotate_left(5) ^ value).wrapping_mul(FNV_PRIME);
     let mut file = fs::File::open(path)?;
-    let mut buffer = [0u8; 64 * 1024];
+    let mut buffer = vec![0u8; 256 * 1024];
+    let mut length = 0u64;
     loop {
-        let read = file.read(&mut buffer)?;
-        if read == 0 {
+        // Fill the buffer, so where a read happens to stop never changes the id.
+        let mut filled = 0;
+        while filled < buffer.len() {
+            match file.read(&mut buffer[filled..])? {
+                0 => break,
+                read => filled += read,
+            }
+        }
+        let mut words = buffer[..filled].chunks_exact(8);
+        for word in &mut words {
+            mix(word.iter().rev().fold(0, |word, byte| word << 8 | u64::from(*byte)));
+        }
+        words.remainder().iter().for_each(|byte| mix(u64::from(*byte)));
+        length += filled as u64;
+        if filled < buffer.len() {
             break;
         }
-        for byte in &buffer[..read] {
-            hash ^= u64::from(*byte);
-            hash = hash.wrapping_mul(FNV_PRIME);
-        }
     }
+    mix(length);
     Ok(format!("{hash:016x}"))
 }
 
@@ -380,42 +395,57 @@ struct VersionCacheState {
 
 /// Shared by agent and Node probes. No process runs under the cache lock, and
 /// a probe begun before a refresh cannot overwrite the refreshed observation.
+/// Callers that meet a probe in flight wait for its answer.
 #[derive(Default)]
-pub(crate) struct VersionCache(Mutex<VersionCacheState>);
+pub(crate) struct VersionCache {
+    state: Mutex<VersionCacheState>,
+    changed: Condvar,
+}
 
 impl VersionCache {
     pub(crate) fn read_with(&self, binary: &Path, probe: impl FnOnce(&Path) -> Option<String>) -> Option<String> {
         let fingerprint = file_fingerprint(binary)?;
-        let generation = {
-            let mut state = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            if let Some(cached) = state.probes.get(binary).filter(|cached| cached.fingerprint == fingerprint) {
-                if let Some(version) = &cached.version {
-                    return version.clone();
-                }
-                cached.generation
-            } else {
+        let waiting_since = Instant::now();
+        let mut state = self.lock();
+        let generation = loop {
+            let Some(cached) = state.probes.get(binary).filter(|cached| cached.fingerprint == fingerprint) else {
                 state.generation = state.generation.wrapping_add(1);
                 let generation = state.generation;
                 state.probes.insert(binary.to_path_buf(), VersionProbe { fingerprint, generation, version: None });
-                generation
+                break generation;
+            };
+            if let Some(version) = &cached.version {
+                return version.clone();
             }
+            let left = VERSION_PROBE_TIMEOUT.saturating_sub(waiting_since.elapsed());
+            if left.is_zero() {
+                break cached.generation;
+            }
+            state = self.changed.wait_timeout(state, left).unwrap_or_else(PoisonError::into_inner).0;
         };
+        drop(state);
         let version = probe(binary);
-        let mut state = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut state = self.lock();
         if let Some(cached) = state.probes.get_mut(binary).filter(|cached| cached.generation == generation) {
             cached.version = Some(version.clone());
         }
+        drop(state);
+        self.changed.notify_all();
         version
     }
 
+    fn lock(&self) -> MutexGuard<'_, VersionCacheState> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     pub(crate) fn forget(&self, binary: &Path) {
-        let mut state = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        state.probes.remove(binary);
+        self.lock().probes.remove(binary);
+        self.changed.notify_all();
     }
 
     pub(crate) fn clear(&self) {
-        let mut state = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        state.probes.clear();
+        self.lock().probes.clear();
+        self.changed.notify_all();
     }
 }
 
@@ -610,6 +640,52 @@ mod tests {
     }
 
     #[test]
+    fn callers_that_meet_a_probe_in_flight_share_its_answer() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let cache = VersionCache::default();
+        let probes = std::sync::atomic::AtomicUsize::new(0);
+        let started = std::sync::Barrier::new(8);
+        std::thread::scope(|scope| {
+            for _ in 0..8 {
+                scope.spawn(|| {
+                    started.wait();
+                    let version = cache.read_with(file.path(), |_| {
+                        probes.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        std::thread::sleep(std::time::Duration::from_millis(100));
+                        Some("1.0.0".into())
+                    });
+                    assert_eq!(version.as_deref(), Some("1.0.0"));
+                });
+            }
+        });
+        assert_eq!(probes.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn a_refresh_sends_a_waiting_caller_to_a_probe_of_its_own() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let cache = VersionCache::default();
+        std::thread::scope(|scope| {
+            let (inside, reached) = std::sync::mpsc::channel();
+            let (finish, may_finish) = std::sync::mpsc::channel::<()>();
+            let cache = &cache;
+            let path = file.path();
+            let old = scope.spawn(move || cache.read_with(path, |_| {
+                inside.send(()).unwrap();
+                may_finish.recv().unwrap();
+                Some("old".into())
+            }));
+            reached.recv().unwrap();
+            let waiting = scope.spawn(move || cache.read_with(path, |_| Some("new".into())));
+            cache.forget(path);
+            assert_eq!(waiting.join().unwrap().as_deref(), Some("new"), "answered while the old probe still runs");
+            finish.send(()).unwrap();
+            assert_eq!(old.join().unwrap().as_deref(), Some("old"));
+        });
+        assert_eq!(cache.read_with(file.path(), |_| panic!("the newer answer stays")).as_deref(), Some("new"));
+    }
+
+    #[test]
     fn a_probe_started_before_refresh_cannot_repopulate_the_cache() {
         let file = tempfile::NamedTempFile::new().unwrap();
         let cache = VersionCache::default();
@@ -693,6 +769,26 @@ mod tests {
         assert_eq!(first, file_identity(&b).unwrap(), "a function of content, not path");
         fs::write(&b, b"the same bytez").unwrap();
         assert_ne!(first, file_identity(&b).unwrap(), "one byte, one id");
+    }
+
+    #[test]
+    fn file_identity_covers_every_byte_and_the_length() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("daemon");
+        // Longer than one buffer, and no multiple of eight.
+        let original: Vec<u8> = (0..300_003u32).map(|index| (index % 251) as u8).collect();
+        let identity = |bytes: &[u8]| {
+            fs::write(&path, bytes).unwrap();
+            file_identity(&path).unwrap()
+        };
+        let mut seen = std::collections::HashSet::from([identity(&original)]);
+        for index in [0, 7, 8, 150_000, 262_143, 262_144, 299_999, 300_000, 300_002] {
+            let mut changed = original.clone();
+            changed[index] ^= 0x80;
+            assert!(seen.insert(identity(&changed)), "byte {index} is part of the id");
+        }
+        assert!(seen.insert(identity(&original[..300_002])), "one byte shorter");
+        assert!(seen.insert(identity(&[&original[..], &[0]].concat())), "one zero byte longer");
     }
 
     #[cfg(unix)]

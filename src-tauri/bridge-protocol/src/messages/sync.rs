@@ -166,6 +166,129 @@ pub struct ShareTasteRuleResult {
     pub team_name: String,
 }
 
+/// A team playbook (#1440) as the person sees it: one they proposed, or a
+/// live one that reaches them. Read from Bridge Cloud; fields it adds later
+/// are ignored.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Playbook {
+    pub playbook_id: String,
+    /// `rule`, `mcp_setup` or `model_default`.
+    pub kind: String,
+    /// `candidate`, `active`, `flagged`, `dismissed`, `withdrawn` or `retired`.
+    pub status: String,
+    pub target_owner_id: String,
+    /// `org` or `team`.
+    pub target_kind: String,
+    pub title: String,
+    pub text: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rule_kind: Option<String>,
+    pub path_globs: Vec<String>,
+    pub required: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// What the admin said when deciding it, which its author sees.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub comment: Option<String>,
+    pub created_at: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub decided_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub published_at: Option<String>,
+}
+
+/// Propose a rule to a team or the organization for an admin to decide.
+/// Sent to Bridge Cloud as the signed-in person, marked as from Bridge.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ProposePlaybookParams {
+    pub org_id: String,
+    pub target_owner_id: String,
+    pub title: String,
+    pub text: String,
+    /// `code_prefer` (the default), `review_prefer` or `review_avoid`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rule_kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub path_globs: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ListMyPlaybooksParams {
+    pub org_id: String,
+}
+
+/// The person's proposals in one organization and the live playbooks that
+/// reach them.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct MyPlaybooks {
+    pub proposals: Vec<Playbook>,
+    pub active: Vec<Playbook>,
+    /// How many proposals may wait at once.
+    pub max_open_proposals: u32,
+}
+
+/// A proposal a chat wrote down (`playbook_propose`). It stays on this Mac
+/// until the person sends or discards it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PlaybookDraft {
+    pub draft_id: String,
+    pub org_id: String,
+    pub org_name: String,
+    /// The team the chat named, when it named one the person belongs to.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub target_owner_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub target_name: Option<String>,
+    pub title: String,
+    pub text: String,
+    pub rule_kind: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// The chat it came from.
+    pub session_id: String,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PlaybookDrafts {
+    pub drafts: Vec<PlaybookDraft>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum PlaybookDraftAction {
+    Send,
+    Discard,
+}
+
+/// Send a chat's draft to Bridge Cloud as a proposal, or discard it.
+/// `targetOwnerId` picks the team when the draft has none, or another one.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ResolvePlaybookDraftParams {
+    pub draft_id: String,
+    pub action: PlaybookDraftAction,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_owner_id: Option<String>,
+}
+
+/// The drafts left, and the proposal when one was sent.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ResolvePlaybookDraftResult {
+    pub drafts: Vec<PlaybookDraft>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub proposed: Option<Playbook>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -270,4 +393,87 @@ mod tests {
         assert!(serde_json::from_value::<ShareTasteRuleParams>(json!({ "recordId": "mem_1", "teamOwnerId": "own_team", "locked": true })).is_err());
         assert!(serde_json::from_value::<ShareTasteRuleParams>(json!({ "recordId": "mem_1" })).is_err());
     }
+
+    #[test]
+    fn playbook_params_round_trip_and_refuse_unknown_keys() {
+        let propose: ProposePlaybookParams = serde_json::from_value(json!({
+            "orgId": "org_1", "targetOwnerId": "own_team", "title": "Lint", "text": "Run the linter.", "ruleKind": "code_prefer"
+        }))
+        .unwrap();
+        assert_eq!(
+            serde_json::to_value(&propose).unwrap(),
+            json!({ "orgId": "org_1", "targetOwnerId": "own_team", "title": "Lint", "text": "Run the linter.", "ruleKind": "code_prefer" })
+        );
+        assert!(serde_json::from_value::<ProposePlaybookParams>(json!({
+            "orgId": "org_1", "targetOwnerId": "own_team", "title": "Lint", "text": "x", "required": true
+        }))
+        .is_err());
+        assert!(serde_json::from_value::<ListMyPlaybooksParams>(json!({ "orgId": "org_1", "extra": 1 })).is_err());
+
+        let resolve: ResolvePlaybookDraftParams = serde_json::from_value(json!({ "draftId": "pd_1", "action": "send", "targetOwnerId": "own_team" })).unwrap();
+        assert_eq!(resolve.action, PlaybookDraftAction::Send);
+        assert!(serde_json::from_value::<ResolvePlaybookDraftParams>(json!({ "draftId": "pd_1", "action": "publish" })).is_err());
+        assert!(serde_json::from_value::<ResolvePlaybookDraftParams>(json!({ "draftId": "pd_1", "action": "discard", "via": "chat" })).is_err());
+
+        // A playbook from the cloud keeps what it knows and ignores the rest.
+        let playbook: Playbook = serde_json::from_value(json!({
+            "playbookId": "pb_1", "kind": "rule", "status": "dismissed", "title": "Lint", "comment": "Covered by CI", "future": true
+        }))
+        .unwrap();
+        assert_eq!((playbook.status.as_str(), playbook.comment.as_deref()), ("dismissed", Some("Covered by CI")));
+        assert!(serde_json::to_value(&playbook).unwrap().get("ruleKind").is_none());
+    }
+}
+
+/// One value an agent's organization change sets: what it is now and what it
+/// becomes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct OrgChangeRow {
+    pub label: String,
+    pub before: String,
+    pub after: String,
+}
+
+/// A change to the organization an agent asked for through a `bridge-org`
+/// write tool. Nothing reached Bridge Cloud: only the person's
+/// Approve in Bridge sends it, with their own token, to the route the
+/// console uses. Held in memory for 10 minutes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct OrgChange {
+    pub id: String,
+    /// The chat that asked.
+    pub session_id: String,
+    pub org_id: String,
+    pub org_name: String,
+    /// The `bridge-org` tool, such as `policy_change`.
+    pub tool: String,
+    /// The change in a few words ("Create the team Payments").
+    pub title: String,
+    /// The agent's harness, for "Claude asks to change Acme".
+    pub harness: String,
+    /// Each value before and after, read from Bridge Cloud when the agent asked.
+    pub rows: Vec<OrgChangeRow>,
+    /// `pending`, `approved`, `declined`, `expired`, `moved` (the value
+    /// changed since the card was shown, so nothing was sent) or `failed`.
+    pub status: String,
+    pub error: Option<String>,
+    pub created_at: String,
+    pub expires_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct GetOrgChangeParams {
+    pub id: String,
+}
+
+/// The person's answer to an [`OrgChange`]. Approve sends it once; deny
+/// drops it. A decided change cannot be decided again.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DecideOrgChangeParams {
+    pub id: String,
+    pub decision: super::ArtifactAccessDecision,
 }

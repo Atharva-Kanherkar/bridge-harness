@@ -2,13 +2,17 @@ import { briefingOptions, isBriefing, wireServerName, workflowDeniedServers } fr
 import { readOnlyOptions } from "./read-only.mjs";
 
 /** The `bridge` server's tools that only read or display. */
-export const BRIDGE_READ_TOOLS = ["mcp__bridge__html_preview", "mcp__bridge__html_render", "mcp__bridge__notes_search", "mcp__bridge__notes_read", "mcp__bridge__memory_search", "mcp__bridge__settings_read", "mcp__bridge__chats_search", "mcp__bridge__chats_read", "mcp__bridge__chats_history", "mcp__bridge__artifacts_list", "mcp__bridge__artifacts_open", "mcp__bridge__notes_comments_read"];
+export const BRIDGE_READ_TOOLS = ["mcp__bridge__html_preview", "mcp__bridge__html_render", "mcp__bridge__notes_search", "mcp__bridge__notes_read", "mcp__bridge__memory_search", "mcp__bridge__settings_read", "mcp__bridge__themes_read", "mcp__bridge__chats_search", "mcp__bridge__chats_read", "mcp__bridge__chats_history", "mcp__bridge__artifacts_list", "mcp__bridge__artifacts_open", "mcp__bridge__notes_comments_read", "mcp__bridge__device_list", "mcp__bridge__device_screenshot", "mcp__bridge__device_ui", "mcp__bridge__device_logs"];
 /** The `bridge-org` server's read-only tools: scoped by Bridge Cloud to the signed-in person. */
 export const BRIDGE_ORG_READ_TOOLS = ["mcp__bridge-org__org_overview", "mcp__bridge-org__list_people", "mcp__bridge-org__person_usage", "mcp__bridge-org__team_usage", "mcp__bridge-org__repository_usage", "mcp__bridge-org__plan_pressure", "mcp__bridge-org__seats", "mcp__bridge-org__decisions", "mcp__bridge-org__sessions", "mcp__bridge-org__search_prompts", "mcp__bridge-org__sql_select"];
 /** The `bridge` server's tools whose only effect waits for the person's review:
- *  a memory proposal changes nothing until they approve it in Bridge, and a
- *  drafted message is a card the person edits and sends themselves. */
-export const BRIDGE_REVIEWED_TOOLS = ["mcp__bridge__memory_propose", "mcp__bridge__outgoing_draft", "mcp__bridge__apps_draft", "mcp__bridge__apps_open"];
+ *  a memory proposal changes nothing until they approve it in Bridge, a
+ *  drafted message is a card the person edits and sends themselves, and a
+ *  drafted theme is a card they try and save. */
+/** bridge-org tools that only leave a draft the person sends or discards in Bridge. */
+/** bridge-org write tools only propose: Bridge shows the person a card and sends nothing until they approve it. */
+export const BRIDGE_ORG_REVIEWED_TOOLS = ["mcp__bridge-org__playbook_propose", "mcp__bridge-org__policy_change", "mcp__bridge-org__team_create", "mcp__bridge-org__team_member_add", "mcp__bridge-org__member_invite", "mcp__bridge-org__budget_create", "mcp__bridge-org__decision_approve"];
+export const BRIDGE_REVIEWED_TOOLS = ["mcp__bridge__memory_propose", "mcp__bridge__outgoing_draft", "mcp__bridge__apps_draft", "mcp__bridge__apps_open", "mcp__bridge__themes_draft"];
 /** Bridge's own settings, changed at the person's request: the theme, how
  *  chats show thinking, what a new chat starts on. The catalog cannot widen
  *  what an agent may do (no access, permissions, keys or budgets), every
@@ -19,7 +23,7 @@ export const BRIDGE_PREFERENCE_TOOLS = ["mcp__bridge__settings_change"];
 /** Bridge tools only the chat itself may call. A Claude-native subagent
  *  inherits the parent's MCP tools and the root chat's token, so the core
  *  cannot tell its calls apart; the sidecar can, by the hook input's agent_id. */
-export const BRIDGE_TOP_LEVEL_TOOLS = ["mcp__bridge__apps_draft", "mcp__bridge__apps_open", "mcp__bridge__settings_read", "mcp__bridge__settings_change", "mcp__bridge__chats_search", "mcp__bridge__chats_read", "mcp__bridge__chats_history", "mcp__bridge__notes_publish", "mcp__bridge__notes_share"];
+export const BRIDGE_TOP_LEVEL_TOOLS = ["mcp__bridge__apps_draft", "mcp__bridge__apps_open", "mcp__bridge__settings_read", "mcp__bridge__settings_change", "mcp__bridge__themes_read", "mcp__bridge__themes_draft", "mcp__bridge__chats_search", "mcp__bridge__chats_read", "mcp__bridge__chats_history", "mcp__bridge__notes_publish", "mcp__bridge__notes_share"];
 
 /** Why a subagent is refused each top-level-only tool. */
 const TOP_LEVEL_REASONS = {
@@ -27,6 +31,8 @@ const TOP_LEVEL_REASONS = {
   mcp__bridge__apps_open: "Only the chat itself opens a personal app for the person; report back to it instead.",
   mcp__bridge__settings_read: "Only the chat itself changes Bridge's settings; report back to it instead.",
   mcp__bridge__settings_change: "Only the chat itself changes Bridge's settings; report back to it instead.",
+  mcp__bridge__themes_read: "Only the chat itself proposes themes for Bridge; report back to it instead.",
+  mcp__bridge__themes_draft: "Only the chat itself proposes themes for Bridge; report back to it instead.",
   mcp__bridge__chats_search: "Only the chat itself reads the person's other chats; ask it for what you need from them.",
   mcp__bridge__chats_read: "Only the chat itself reads the person's other chats; ask it for what you need from them.",
   mcp__bridge__chats_history: "Only the chat itself reads its own earlier history; ask it for what you need from it.",
@@ -95,7 +101,7 @@ export function permissionOptions(mode, networkAllowed = false, mcpServers = {},
       // stay refused until Bridge asks for them.
       const allowedTools = [
         ...(mcpServers.bridge ? [...BRIDGE_READ_TOOLS, ...BRIDGE_REVIEWED_TOOLS, ...BRIDGE_PREFERENCE_TOOLS] : []),
-        ...(mcpServers["bridge-org"] ? BRIDGE_ORG_READ_TOOLS : []),
+        ...(mcpServers["bridge-org"] ? [...BRIDGE_ORG_READ_TOOLS, ...BRIDGE_ORG_REVIEWED_TOOLS] : []),
       ];
       return allowedTools.length
         ? { permissionMode: "acceptEdits", allowedTools }
@@ -229,7 +235,7 @@ function connectorsOffOptions() {
   };
 }
 
-export function buildOptions({ sessionId, model, cwd, resume, instructions, writeMode, networkAllowed = false, outputDir = null, plugins = [], mcpServers = {}, briefing = null, effort = null, speed = null, projectTrusted = false, toolSelection = null, incognito = false }, ask = null) {
+export function buildOptions({ sessionId, model, cwd, resume, instructions, writeMode, networkAllowed = false, outputDir = null, plugins = [], mcpServers = {}, briefing = null, effort = null, speed = null, projectTrusted = false, toolSelection = null, incognito = false }, ask = null, commitRules = null) {
   // Only a chat applies its tool choice. A briefing or a workflow keeps the
   // authority that Bridge compiled for it.
   const selection = isBriefing({ briefing }) ? null : chatToolSelection(toolSelection);
@@ -263,6 +269,13 @@ export function buildOptions({ sessionId, model, cwd, resume, instructions, writ
   if (!isBriefing({ briefing }) && (mcpServers.bridge || mcpServers["bridge-org"])) {
     const existing = authority.hooks ?? {};
     authority.hooks = { ...existing, PreToolUse: [...(existing.PreToolUse ?? []), { hooks: [makeTopLevelOnlyHook()] }] };
+  }
+  // A chat's team rules, checked again at `git commit` and `gh pr create`
+  // (commit-rules.mjs): the first commit a rule covers is denied once with
+  // the rules, so the agent checks before it commits; the retry runs.
+  if (!isBriefing({ briefing }) && commitRules?.hook) {
+    const existing = authority.hooks ?? {};
+    authority.hooks = { ...existing, PreToolUse: [...(existing.PreToolUse ?? []), { matcher: "Bash", hooks: [commitRules.hook] }] };
   }
   // Reasoning effort is handled natively by the SDK; low/medium are honoured
   // rather than dropped the way the old thinking-budget mapping dropped them.

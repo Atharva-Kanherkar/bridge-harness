@@ -238,11 +238,12 @@ pub struct ReviewMemoryRecordsResult {
 /// Extraction has three account-local modes. `propose` is the safe default and
 /// queues every gated candidate for review. `remember` stops future extraction;
 /// new memory is then saved only explicitly, while existing active extracted
-/// records remain active. `auto_apply` runs the same extractor but promotes
-/// only candidates at or above 90% confidence grounded in a cited, visible user
-/// message and cleared by the deterministic stability, tombstone, and conflict
-/// guards. Other validated candidates that fit the scope budget remain proposed
-/// for review; invalid, unsafe, duplicate, or over-budget output is refused.
+/// records remain active. `auto_apply` runs the same extractor and lets the
+/// nightly dream approve waiting candidates that cite a user message from their
+/// own chat and clear the deterministic stability, tombstone, and conflict
+/// guards. A candidate at or above 90% confidence that restates its message is
+/// promoted at once. The rest that fit the scope budget remain proposed for
+/// review; invalid, unsafe, duplicate, or over-budget output is refused.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct UpdateExtractionSettingsParams {
@@ -629,12 +630,100 @@ pub struct MemoryDreamOperation {
     /// A rejection's reason or a group's subject.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+    /// `owner/repo` for a change to project knowledge. Absent for a change to
+    /// what Bridge knows about the person.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
     /// The records it changed, as they were.
     pub before: Vec<MemoryDreamRecord>,
     /// The records it changed or created, as it left them.
     pub after: Vec<MemoryDreamRecord>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub undone_at: Option<String>,
+}
+
+/// A repository memory can be about, and what it holds.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct MemoryProject {
+    /// `project:<owner>/<repo>`, the scope its records list under.
+    pub scope_key: String,
+    /// `owner/repo`.
+    pub name: String,
+    pub active: i64,
+    pub waiting: i64,
+    /// Records that stopped applying and can be restored.
+    pub retired: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ListMemoryProjectsResult {
+    /// The fullest first. A repository Bridge knows but holds nothing about
+    /// is listed with zeroes, so a memory can move there.
+    pub projects: Vec<MemoryProject>,
+}
+
+/// Move a saved or waiting memory to `account:local` or to a project scope.
+/// The answer is the record there, which has a new id.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MoveMemoryRecordParams {
+    pub record_id: String,
+    pub scope_key: String,
+}
+
+/// Read one chat for memory and taste now, instead of when it goes quiet. The
+/// answer comes at once; `memory/get_chat_learning` tells what it learned.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct LearnFromChatParams {
+    pub session_id: String,
+    /// A finished reading of this chat to go on from, by its `runId`. Without
+    /// it the latest part of the chat is read, again if it was read before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rest_of: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct GetChatLearningParams {
+    pub run_id: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum ChatLearningStatus {
+    Reading,
+    Done,
+    Failed,
+}
+
+/// One reading of one chat, and what it learned that is still kept.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatLearning {
+    pub run_id: String,
+    pub session_id: String,
+    pub status: ChatLearningStatus,
+    /// Why a failed reading failed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure: Option<String>,
+    pub rules: Vec<LearnedRule>,
+    pub memories: Vec<MemoryRecord>,
+    /// Found in the chat, and known before.
+    pub already_known: i64,
+    /// The chat goes on past what this reading reached.
+    pub more: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct LearnedRule {
+    pub record: MemoryRecord,
+    /// What the person said that taught it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub said: Option<String>,
 }
 
 /// Everything one dream did.
@@ -749,6 +838,64 @@ pub struct MemoryTopics {
     /// When a dream last placed anything. Absent before the first time.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sorted_at: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct GetMemoryStoryParams {
+    pub record_id: String,
+}
+
+/// A chat a memory's story names.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct MemoryStoryChat {
+    pub session_id: String,
+    pub title: String,
+    /// When the memory was saved there, or when that chat was last given it.
+    pub at: String,
+}
+
+/// The chats the person's memories and rules came from, newest first. A chat
+/// that was deleted is not in it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct MemorySources {
+    pub chats: Vec<MemoryStoryChat>,
+}
+
+/// Where a memory came from, and which chats have been given it since.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct MemoryStory {
+    pub record_id: String,
+    /// The chat it came from. Absent when it was typed on the Memory screen,
+    /// or that chat is gone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<MemoryStoryChat>,
+    /// The person's own message behind it, shortened when long. Absent when
+    /// none is cited, or when the message holds a secret.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub said: Option<String>,
+    /// Chats started with this memory, or with a version it replaced, newest
+    /// first. Workers and the source chat are not listed.
+    pub chats: Vec<MemoryStoryChat>,
+    /// How many such chats there are; `chats` names only the newest.
+    pub chat_count: i64,
+}
+
+/// What a chat started now, in no repository, would be told.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct NewChatMemories {
+    /// Whether new chats are given memory at all.
+    pub enabled: bool,
+    /// In the order the chat reads them.
+    pub items: Vec<MemoryPacketItem>,
+    /// Memories and rules that did not fit.
+    pub left_out: i64,
+    pub chars_used: i64,
+    pub chars_max: i64,
 }
 
 /// Settled runs, newest first.
@@ -1018,6 +1165,7 @@ mod tests {
                 before: vec![MemoryDreamRecord { id: "a".into(), body: "b".into(), kind: "fact".into(), status: "active".into(), pin: false, expires_at: None }],
                 after: vec![],
                 undone_at: None,
+                project: None,
             }],
             kept: 1,
             refused: 0,
@@ -1027,6 +1175,7 @@ mod tests {
         assert_eq!(wire["report"]["runId"], json!("r"));
         assert_eq!(wire["report"]["spendMicrousd"], json!(1));
         assert!(wire["report"]["operations"][0].get("undoneAt").is_none());
+        assert!(wire["report"]["operations"][0].get("project").is_none(), "an account change has no project");
         assert!(wire["report"]["operations"][0]["before"][0].get("expiresAt").is_none());
         assert_eq!(wire["skipped"][0]["index"], json!(0));
         let started = serde_json::to_value(MemoryDreamStarted { run_id: "r".into(), already_open: true }).unwrap();

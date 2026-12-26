@@ -150,14 +150,20 @@ pub fn held_proposals(db: &Connection, scope_key: &str) -> Result<i64, BridgeErr
 /// Whether one more proposal would be refused. Extraction asks this before it
 /// spends anything; active space does not matter, since a run only proposes.
 pub fn proposals_full(db: &Connection, scope_key: &str) -> Result<bool, BridgeError> {
-    if scope_key != ACCOUNT_MEMORY_SCOPE {
+    if !has_queue(scope_key) {
         return Ok(false);
     }
     Ok(held_proposals(db, scope_key)? >= settings(db)?.max_proposals)
 }
 
+/// Account memory and each project keep a queue of their own, under the one
+/// cap the person sets.
+fn has_queue(scope_key: &str) -> bool {
+    scope_key == ACCOUNT_MEMORY_SCOPE || crate::knowledge::project_name(scope_key).is_some()
+}
+
 pub(crate) fn enforce_proposal_cap(db: &Connection, scope_key: &str) -> Result<(), BridgeError> {
-    if scope_key != ACCOUNT_MEMORY_SCOPE {
+    if !has_queue(scope_key) {
         return Ok(());
     }
     let cap = settings(db)?.max_proposals;
@@ -216,7 +222,9 @@ pub fn sweep_stale_proposals(db: &Connection, now: DateTime<Utc>) -> Result<Vec<
 /// Retire active memories nothing has used for the configured number of days.
 /// A pin a person saved on purpose never retires, and memories pulled from
 /// another Mac are left to their origin Mac so a quiet device cannot retire a
-/// memory another Mac uses daily. The interval closes now, so an as-of read
+/// memory another Mac uses daily. Project knowledge never retires for being
+/// unused: a decision nobody asked about for months is still why the code is
+/// the way it is. The interval closes now, so an as-of read
 /// before this instant still finds the memory.
 pub fn sweep_unused(db: &Connection, now: DateTime<Utc>) -> Result<Vec<String>, BridgeError> {
     let Some(days) = settings(db)?.retire_unused_after_days else {

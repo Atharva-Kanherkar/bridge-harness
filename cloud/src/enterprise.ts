@@ -1,4 +1,5 @@
 import type { AuditAction } from "./audit";
+import type { OffboardTarget } from "./offboard-artifacts";
 import {
   addMembershipStatements,
   auditStatement,
@@ -28,6 +29,8 @@ export interface EventPlan {
   wipeOwnerIds?: string[];
   /** People whose paired phones go with their data. */
   wipePersonIds?: string[];
+  /** Someone who left: their shared pages are settled before any wipe. */
+  offboard?: OffboardTarget;
 }
 
 const WORKOS_ORG = /^org_[A-Za-z0-9_]{1,100}$/;
@@ -335,6 +338,7 @@ async function planOffboard(
     detail,
     wipeOwnerIds: ownOwners,
     wipePersonIds: managed ? [personId] : [],
+    offboard: { orgId: org.id, personId, managed, ownerIds: ownOwners, at: now },
   };
 }
 

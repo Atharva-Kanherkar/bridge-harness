@@ -20,8 +20,13 @@
 //   ledger.rpc.<method>            the daemon: per send-path request, plus response bytes
 //   ledger.rpc_window.<method>     the daemon: state reads and slow requests, per minute
 //   ledger.launch.<step>           start_chat: resolve, prompt, context, spawn, ...
-//   ledger.submit.<step>           submit_input: gates, resume, route, prepare, deliver
+//   ledger.submit.<step>           submit_input: gates, resume, route, prepare,
+//                                  repo_stamp, team_rules, provider_write, persist
 //   ledger.harness.<mark>          Claude Code, from the message on stdin
+//   ledger.turn.<mark>             every harness, from the input handed over
+//
+// Rows are labelled with the harness that ran them. A chat can switch harness,
+// so the session row only says which one it uses now.
 
 import { DatabaseSync } from "node:sqlite";
 import { existsSync, readFileSync } from "node:fs";
@@ -183,10 +188,20 @@ for (const session of sessions) {
 
 // The latency ledger: every hop the forest cannot show.
 const sessionHarness = new Map(db.prepare("SELECT id, harness FROM sessions").all().map((row) => [row.id, row.harness]));
-for (const row of db.prepare("SELECT kind, entity_id, body FROM events WHERE source='latency' AND created_at >= ?").iterate(since)) {
+const launchesOf = new Map();
+for (const row of db.prepare("SELECT entity_id, created_at, json_extract(body,'$.harness') AS harness FROM events WHERE kind='latency.launch' ORDER BY id").iterate()) {
+  if (!launchesOf.has(row.entity_id)) launchesOf.set(row.entity_id, []);
+  launchesOf.get(row.entity_id).push({ at: ms(row.created_at), harness: row.harness });
+}
+/** The harness a chat last launched at or before `at`, or the one it has now. */
+function harnessAt(sessionId, at) {
+  const launch = launchesOf.get(sessionId)?.findLast((entry) => entry.at <= at);
+  return launch?.harness ?? sessionHarness.get(sessionId);
+}
+for (const row of db.prepare("SELECT kind, entity_id, body, created_at FROM events WHERE source='latency' AND created_at >= ?").iterate(since)) {
   let body;
   try { body = JSON.parse(row.body); } catch { continue; }
-  const harness = body.harness ?? sessionHarness.get(row.entity_id) ?? "-";
+  const harness = body.harness ?? harnessAt(row.entity_id, ms(row.created_at)) ?? "-";
   const kind = row.kind.replace(/^latency\./, "");
   if (kind === "client") {
     for (const [name, at] of body.steps ?? []) add(`ledger.client.${body.flow}.${name}`, harness, at);
@@ -201,6 +216,8 @@ for (const row of db.prepare("SELECT kind, entity_id, body FROM events WHERE sou
     add(`ledger.rpc_response_kb.${body.method}`, harness, (body.bytes / 1024) * 1000);
   } else if (kind === "harness") {
     for (const [name, at] of Object.entries(body.turn ?? {})) if (name.endsWith("Ms")) add(`ledger.harness.${name}`, harness, at);
+  } else if (kind === "turn") {
+    for (const [name, at] of Object.entries(body)) if (name.endsWith("Ms")) add(`ledger.turn.${name}`, harness, at);
   } else {
     add(`ledger.${kind}.total`, harness, body.totalMs);
     for (const [name, , took] of body.steps ?? []) add(`ledger.${kind}.${name}`, harness, took);

@@ -66,10 +66,13 @@ describe("api.ts over a web daemon", () => {
     const changed = vi.fn();
     const off = await bridgeApi.onStateChanged(changed);
     daemon.publish("state-changed", null);
-    expect(changed).toHaveBeenCalledTimes(1);
+    daemon.publish("state-changed", { scope: "sessions" });
+    daemon.publish("state-changed", { scope: "config" });
+    daemon.publish("state-changed", { scope: "future-scope" });
+    expect(changed.mock.calls).toEqual([[undefined], ["sessions"], ["config"], [undefined]]);
     off();
     daemon.publish("state-changed", null);
-    expect(changed).toHaveBeenCalledTimes(1);
+    expect(changed).toHaveBeenCalledTimes(4);
     expect(listen).not.toHaveBeenCalled();
   });
 

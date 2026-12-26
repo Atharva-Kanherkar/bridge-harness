@@ -84,10 +84,7 @@ impl RunningDaemon {
     }
 
     fn stop(mut self) -> TestResult {
-        self.daemon
-            .state
-            .shutting_down
-            .store(true, std::sync::atomic::Ordering::SeqCst);
+        self.daemon.state.shutting_down.request();
         if let Some(handle) = self.accept_loop.take() {
             match handle.join() {
                 Ok(result) => result?,
@@ -168,12 +165,20 @@ fn session_ids(reply: &Value) -> TestResult<Vec<String>> {
         .collect()
 }
 
+/// The oldest client the daemon still pairs with.
+fn oldest_minor() -> u32 {
+    let now = bridge_protocol::PROTOCOL_VERSION;
+    (0..=now.minor)
+        .find(|minor| now.accepts(bridge_protocol::ProtocolVersion { minor: *minor, ..now }))
+        .unwrap_or(now.minor)
+}
+
 #[test]
 fn app_state_omits_all_hidden_kinds_while_get_state_keeps_them() -> TestResult {
     let running = RunningDaemon::start()?;
 
-    // A 1.66 client still pairs and receives every session on state/get_state.
-    let mut legacy = running.connect(66)?;
+    // The oldest client that pairs receives every session on state/get_state.
+    let mut legacy = running.connect(oldest_minor())?;
     let legacy_ids = session_ids(&legacy.call("state/get_state", None)?)?;
     for kind in bridge_protocol::HIDDEN_SESSION_KINDS {
         assert!(
@@ -184,7 +189,7 @@ fn app_state_omits_all_hidden_kinds_while_get_state_keeps_them() -> TestResult {
     assert!(legacy_ids.contains(&"chat-worker".into()));
     assert!(legacy_ids.contains(&"chat-subagent".into()));
 
-    // A 1.67 client reads state/get_app_state without any hidden kinds, keeping
+    // A current client reads state/get_app_state without any hidden kinds, keeping
     // workers and harness subagents.
     let mut client = running.connect(bridge_protocol::PROTOCOL_VERSION.minor)?;
     let app_ids = session_ids(&client.call("state/get_app_state", None)?)?;

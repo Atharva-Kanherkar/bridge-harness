@@ -8,7 +8,8 @@ export interface TreeNode {
 }
 
 /**
- * Build a nested tree from `git ls-files` output.
+ * Build a nested tree from `git ls-files` output. A path ending in `/` is a
+ * folder whose contents are not listed (an ignored folder).
  *
  * Directories sort before files and both sort case-insensitively, which is the
  * order every file explorer uses and the only one that reads as alphabetical
@@ -19,9 +20,12 @@ export function buildFileTree(paths: string[]): TreeNode[] {
   for (const path of paths) {
     const segments = path.split("/").filter(Boolean);
     if (!segments.length) continue;
+    // `target/` is a folder Git lists once instead of its contents: a
+    // directory with nothing known inside it, never a file named `target`.
+    const folderOnly = path.endsWith("/");
     let node = root;
     segments.forEach((segment, index) => {
-      const isLeaf = index === segments.length - 1;
+      const isLeaf = index === segments.length - 1 && !folderOnly;
       const childPath = segments.slice(0, index + 1).join("/");
       const children = node.children ?? (node.children = []);
       let next = children.find(child => child.name === segment && !child.children === isLeaf);

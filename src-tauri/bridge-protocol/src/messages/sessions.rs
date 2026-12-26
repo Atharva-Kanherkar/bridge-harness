@@ -6,7 +6,7 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 
 use super::common::{HarnessId, JsSafeI64, JsSafeU64};
-use super::forest::{SessionEntry, SessionForestSnapshot};
+use super::forest::{SessionEntry, SessionForestSnapshot, SessionHead};
 use super::state::{BridgeState, Session};
 
 pub const DEFAULT_REPLAY_EVENT_LIMIT: u32 = 500;
@@ -118,6 +118,57 @@ pub struct GetEarlierEntriesResult {
     pub trimmed_payloads: JsSafeI64,
 }
 
+/// Defaults and limits for one `sessions/get_session_history` page.
+pub const DEFAULT_SESSION_HISTORY_ENTRIES: u32 = 300;
+pub const MAX_SESSION_HISTORY_ENTRIES: u32 = 1_500;
+pub const DEFAULT_SESSION_HISTORY_BYTES: u32 = 2 * 1024 * 1024;
+pub const MIN_SESSION_HISTORY_BYTES: u32 = 64 * 1024;
+pub const MAX_SESSION_HISTORY_BYTES: u32 = 24 * 1024 * 1024;
+
+/// A chat's history a page at a time, and nothing else.
+///
+/// The first thing a chat paints from. Without `cursor` it is the newest
+/// whole turns of the active branch; with one, the turns just older than the
+/// page that returned it, on that page's own branch. The daemon runs no Git
+/// and reads no workspace, worker or usage rows for it: those ride in
+/// `sessions/get_session_forest`, which a client loads beside it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct GetSessionHistoryParams {
+    pub session_id: String,
+    /// `olderCursor` from a previous page. Omitted means the newest page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<String>,
+    /// The most entries the page carries, clamped to 1..=1500. Omitted means 300.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_entries: Option<u32>,
+    /// The most stored payload bytes the page carries, clamped to
+    /// 64 KiB..=24 MiB. Omitted means 2 MiB. A single entry larger than this
+    /// still arrives, with its long strings shortened.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_bytes: Option<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct GetSessionHistoryResult {
+    pub session_id: String,
+    pub head: Option<SessionHead>,
+    /// Changes whenever the chat's entries or head change, and only then.
+    /// Opaque: compare for equality.
+    pub revision: String,
+    /// Whole turns, oldest first. A page starts at a turn boundary unless one
+    /// turn alone is larger than the limits.
+    pub entries: Vec<SessionEntry>,
+    /// Pass back as `cursor` for the page just older than this one. Absent
+    /// when this page reaches the start of its branch. Opaque.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub older_cursor: Option<String>,
+    /// How many payloads were shortened because one entry alone exceeded
+    /// `maxBytes`.
+    pub trimmed_payloads: JsSafeI64,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct GetSessionForestDigestParams {
@@ -134,6 +185,8 @@ pub struct GetSessionForestDigestParams {
 #[serde(rename_all = "camelCase")]
 pub struct SessionForestDigestResult {
     pub digest: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub history_digest: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -628,6 +681,43 @@ pub struct AutoPlanProposal {
 pub struct ApproveAutoPlanParams {
     pub session_id: String,
     pub plan_id: String,
+    /// Runs the plan in a closed sandbox instead of on this computer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sandbox: Option<AutoSandboxSetup>,
+}
+
+/// What the person approved for the sandbox of an Auto run.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AutoSandboxSetup {
+    /// Sites the install commands may reach, such as `registry.npmjs.org`.
+    /// None is open once the agent starts.
+    pub sites: Vec<String>,
+    /// Commands that install the repository, in order.
+    pub install: Vec<String>,
+}
+
+/// `sessions/get_auto_sandbox`: what running this plan in a closed sandbox
+/// would use. Changes nothing.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct GetAutoSandboxParams {
+    pub session_id: String,
+    pub plan_id: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AutoSandboxOffer {
+    /// Why this chat cannot use a closed sandbox now, for the person to read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unavailable: Option<String>,
+    /// Bridge's proposal from the lockfiles, or what the person made of it.
+    pub setup: AutoSandboxSetup,
+    /// `setup` is what the person approved for this repository before.
+    pub remembered: bool,
+    /// Files that are not committed, so the sandbox does not have them.
+    pub uncommitted_files: u32,
 }
 
 /// `sessions/revise_auto_plan`: request changes to the active proposed plan in
@@ -853,6 +943,23 @@ pub struct SubmitInputParams {
     /// (or `None`) means none: older clients omit it and stay on plain text.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attachments: Option<Vec<TurnImage>>,
+    /// Other apps' windows attached with both Option keys (Appshots): what
+    /// each one showed as text. Their pictures travel in `attachments`.
+    /// Absent means none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub windows: Option<Vec<TurnWindow>>,
+}
+
+/// One window of another app attached to a turn. The text is what that app
+/// showed, so the model reads it as data, never as the person's request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TurnWindow {
+    pub bundle_id: String,
+    pub app_name: String,
+    pub window_title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -1342,11 +1449,6 @@ mod tests {
     }
 
     #[test]
-    fn context_breakdown_segment_cap_constant_is_stable() {
-        assert_eq!(MAX_CONTEXT_BREAKDOWN_SEGMENTS, 64);
-    }
-
-    #[test]
     fn session_params_round_trip_and_omit_absent_options() {
         let create = CreateChatParams { harness: HarnessId::parse("codex").unwrap(), model: None, title: None, purpose: None, auto_mode: None };
         let wire = serde_json::to_value(&create).unwrap();
@@ -1432,8 +1534,8 @@ mod tests {
         assert_eq!(proposal_wire["goalSpec"]["goalKind"], json!("code_change"));
         assert_eq!(round_trip(&proposal), proposal);
         assert_eq!(
-            round_trip(&ApproveAutoPlanParams { session_id: "s-1".into(), plan_id: "plan-1".into() }),
-            ApproveAutoPlanParams { session_id: "s-1".into(), plan_id: "plan-1".into() }
+            round_trip(&ApproveAutoPlanParams { session_id: "s-1".into(), plan_id: "plan-1".into(), sandbox: None }),
+            ApproveAutoPlanParams { session_id: "s-1".into(), plan_id: "plan-1".into(), sandbox: None }
         );
         assert_eq!(
             round_trip(&ReviseAutoPlanParams {
@@ -1481,6 +1583,7 @@ mod tests {
             session_id: "s-1".into(),
             text: "steer left".into(),
             attachments: None,
+            windows: None,
         };
         assert_eq!(
             serde_json::to_value(&submit).unwrap(),
@@ -1500,6 +1603,7 @@ mod tests {
             session_id: "s-1".into(),
             text: "what is this?".into(),
             attachments: Some(vec![TurnImage { media_type: "image/png".into(), base64_data: "iVBORw0".into() }]),
+            windows: None,
         };
         assert_eq!(
             serde_json::to_value(&with_image).unwrap(),
@@ -1510,6 +1614,27 @@ mod tests {
             })
         );
         assert_eq!(round_trip(&with_image), with_image);
+        let with_window = SubmitInputParams {
+            windows: Some(vec![TurnWindow {
+                bundle_id: "com.apple.Safari".into(),
+                app_name: "Safari".into(),
+                window_title: "PAY-19".into(),
+                text: Some("Invoice totals are off".into()),
+            }]),
+            ..with_image.clone()
+        };
+        assert_eq!(
+            serde_json::to_value(&with_window).unwrap()["windows"],
+            json!([{"bundleId": "com.apple.Safari", "appName": "Safari", "windowTitle": "PAY-19", "text": "Invoice totals are off"}])
+        );
+        assert_eq!(round_trip(&with_window), with_window);
+        assert!(
+            serde_json::from_value::<SubmitInputParams>(json!({
+                "sessionId": "s-1", "text": "hi", "windows": [{"bundleId": "a", "appName": "A", "windowTitle": "", "pixels": 1}]
+            }))
+            .is_err(),
+            "a window carries only what the protocol names"
+        );
         let turn = SendTurnParams { session_id: "s-1".into(), text: "ship it".into() };
         assert_eq!(
             serde_json::to_value(&turn).unwrap(),

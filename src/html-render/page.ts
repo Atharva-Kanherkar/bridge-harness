@@ -4,14 +4,16 @@
  * The head (CSP, theme, base sheet, bootstrap) comes from the same files the
  * Rust preview reads, so the page the agent checked with `html_preview` and
  * the page the reader sees are built alike. The theme here is read live from
- * Bridge's tokens where the frame sits, so a skin or the classic look carry
- * into the page; the preview uses the stock values from `src/index.css`.
+ * Bridge's tokens where the frame sits, so a skin carries into
+ * the page; the preview uses the stock values from `src/index.css`.
  */
 
 import csp from "./page-csp.txt?raw";
 import baseCss from "./page-base-css.txt?raw";
 import bootstrap from "./page-bootstrap.txt?raw";
-import themeMap from "./theme-map.json";
+import { safeValue, themeVariables } from "./themeVariables";
+
+export { safeValue };
 
 export const MIN_HEIGHT = 80;
 export const MAX_HEIGHT = 2000;
@@ -27,27 +29,9 @@ export interface RenderTheme {
   variables: Record<string, string>;
 }
 
-/** A value that cannot leave the declaration it is written into. */
-export function safeValue(value: string): boolean {
-  return value.length > 0 && !/[;{}<>\\]/.test(value);
-}
-
 /** The page's theme, from Bridge's tokens as computed at `anchor`. */
 export function renderTheme(appearance: Appearance, anchor?: Element | null): RenderTheme {
-  const variables: Record<string, string> = {};
-  if (typeof document === "undefined") return { appearance, variables };
-  const css = getComputedStyle(anchor ?? document.documentElement);
-  const token = (name: string) => css.getPropertyValue(name).trim();
-  for (const [name, source] of Object.entries(themeMap as Record<string, string>)) {
-    let value: string;
-    if (source.startsWith("=")) value = source.slice(1);
-    else if (source.startsWith("mix:")) {
-      const base = token(source.slice(4));
-      value = base ? `color-mix(in srgb, ${base} 14%, transparent)` : "";
-    } else value = token(source);
-    if (safeValue(value)) variables[name] = value;
-  }
-  return { appearance, variables };
+  return { appearance, variables: themeVariables(anchor) };
 }
 
 export function themeRule(theme: RenderTheme): string {

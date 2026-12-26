@@ -23,7 +23,7 @@ export function ComposerReplyBanner({ target, onCancel, onReveal }: {
         <span className="min-w-0 truncate text-meta">{preview}</span>
       </RowButton>
       : <span className="min-w-0 flex-1 truncate">{preview}</span>}
-    {onCancel && <Button variant="quiet" size="icon-2xs" aria-label="Cancel reply" tooltip="Cancel reply" onClick={onCancel}><X aria-hidden="true" /></Button>}
+    {onCancel && <Button variant="ghost" size="icon-compact" aria-label="Cancel reply" tooltip="Cancel reply" onClick={onCancel}><X aria-hidden="true" /></Button>}
   </div>;
 }
 

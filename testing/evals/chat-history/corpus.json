@@ -170,6 +170,36 @@
       ]
     },
     {
+      "id": "csv-export",
+      "title": "Invoice CSV download",
+      "harness": "claude",
+      "daysAgo": 9,
+      "entries": [
+        {"kind": "user.message", "text": "Customers press Export again while it is still running, and then accounting imports the same invoices twice. Make the button go grey after the first click."},
+        {"kind": "assistant.message", "text": "Export now turns grey on the first click and comes back when the file is ready."}
+      ]
+    },
+    {
+      "id": "welcome-mail",
+      "title": "Welcome email timing",
+      "harness": "codex",
+      "daysAgo": 14,
+      "entries": [
+        {"kind": "user.message", "text": "New customers say the welcome email gets buried under the receipt. Send it one day after they sign up."},
+        {"kind": "assistant.message", "text": "Done. The welcome email now goes out 24 hours after sign-up."}
+      ]
+    },
+    {
+      "id": "sign-out",
+      "title": "Sign-out timer",
+      "harness": "claude",
+      "daysAgo": 25,
+      "entries": [
+        {"kind": "user.message", "text": "Clinics share one tablet at the front desk and the next patient could see the last one's bills. Sign people out after 10 minutes without a touch."},
+        {"kind": "assistant.message", "text": "People are signed out after 10 idle minutes, with a warning 30 seconds before."}
+      ]
+    },
+    {
       "id": "caller",
       "title": "Where is that port",
       "harness": "claude",

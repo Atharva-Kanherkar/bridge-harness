@@ -72,7 +72,7 @@ export async function orgOwnerOf(db: D1Database, orgId: string): Promise<{ id: s
 }
 
 async function audit(ctx: Context, orgOwnerId: string, action: "budget.create" | "budget.update" | "budget.archive", detail: Record<string, unknown>) {
-  await auditStatement(ctx.env.DB, { action, targetId: orgOwnerId, detail }, { personId: ctx.caller.personId, deviceId: ctx.deviceId }, nowIso(ctx), "1 = 1").run();
+  await auditStatement(ctx.env.DB, { action, targetId: orgOwnerId, detail }, { personId: ctx.caller.personId, deviceId: ctx.deviceId, agent: ctx.agent ?? null }, nowIso(ctx), "1 = 1").run();
 }
 
 /** What an audit row says about a budget: never a URL, hint or secret. */

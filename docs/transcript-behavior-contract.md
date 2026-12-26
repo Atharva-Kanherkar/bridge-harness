@@ -28,30 +28,35 @@ Transcript-level thinking is drawn by exactly one component (`Reasoning` in
 `src/components/AgentConversation.tsx`), and it reads exactly one input: the
 item's `status`. It has two states, and no third.
 
-**`streaming`.** The thought is still arriving. It draws `ThinkingRow`: the
-harness mark and the word `Thinking`, pulsing on the `thinking-word` keyframe
-from `src/index.css`, with the text so far beneath it in faint ink and no card
-border. The pulse is achromatic, opacity-only, and says one thing, "there is
-more of this coming". It is the only animation the transcript uses to mean that,
-and every row that means it draws this same component rather than a copy of the
-markup. An assistant reply whose first token has not landed is that same
-statement, so it draws the same row. Under reduced motion the word is static.
+**`streaming`.** The thought is still arriving. It draws the same borderless
+collapsible `<details>` shell as a completed thought, collapsed by default to
+one fixed-height summary row (`Brain` icon, `Thinking`, the thought's latest
+non-empty line truncated to one line beside it, and a chevron once text has
+arrived). Opening it keeps the title row fixed above a bounded scrollable body
+(`max-h-48`) that follows the tail as new text arrives, stops auto-scrolling as
+soon as the reader scrolls up, and resumes following when the reader scrolls
+back to the bottom. The live harness mark and pulsing status word live on the
+single persistent turn-status tail row (`TurnStatusRow` via `ThinkingRow`,
+pulsing on the `thinking-word` keyframe from `src/index.css`) so the transcript
+never draws two live harness marks at once or flashes across gaps between steps.
+Under reduced motion the word is static.
 
-**`completed`.** The thought is finished. It collapses to a single borderless
-summary line (`Thought for …`, plus the thought's last line as a preview).
-Collapsed is the default, always: a settled thought is evidence a reader can go
-and look at, not something the transcript should keep spending vertical space
-on.
+**`completed`.** The thought is finished. The same `<details>` shell swaps its
+summary label to `Thought for …` (plus the thought's last line as a preview
+when collapsed) without jumping the layout. Collapsed is the default, always: a
+thought is secondary evidence a reader can go and look at, not something the
+transcript should keep spending vertical space on.
 
-**Expanding is a user action.** Nothing expands a settled thought on the
-reader's behalf, and nothing re-collapses one they opened.
+**Expanding is a user action.** Nothing expands a thought on the reader's
+behalf, and nothing re-collapses one they opened — including when a live
+thought settles from `streaming` to `completed`.
 
 **Turning it off is a preference, not a third state.** `Appearance ›
-Transcript › Show thinking` hides the reasoning text: a streaming thought keeps
-the pulsing row and drops the thought beneath it, and a settled thought draws
-nothing at all. The item, its status and its durability are unchanged — the
-preference hides a transcript, it does not change what a thought is — so
-turning it back on draws the thoughts already stored.
+Transcript › Show thinking` hides the reasoning rows: neither streaming nor
+settled thoughts draw a row or gap, while the persistent tail row continues to
+show `Thinking` for the active turn. The item, its status and its durability
+are unchanged — the preference hides a transcript, it does not change what a
+thought is — so turning it back on draws the thoughts already stored.
 
 ### What settles a thought
 
@@ -83,15 +88,15 @@ folded into the above:
 - **`PulseDot`** means *this item is in progress*: a live run of tool work, a
   plan step being executed, a worker still going. It is a state of an item, not
   a statement about the model's attention.
-- **The startup narration row** (`StartupStatusRow`, driven by
-  `src/startupNarration.ts`) is session-level, not item-level. It says what
-  Bridge itself is waiting on before any item exists: spawning the harness,
-  waiting on a handshake, opening a session, switching models. It is driven by
-  session phase rather than by a `ConversationItem`, and it unmounts as the
-  first item starts streaming, handing off to the thinking presentation above.
-  It draws the same `ThinkingRow`, so the handoff is seamless. Its labels never
-  name a model or harness (`Starting…`, `Connecting…`, `Opening session…`,
-  `Thinking`); the mark already says who.
+- **The turn-status tail row** (`TurnStatusRow`, driven by
+  `computeTurnLiveState` in `src/startupNarration.ts`) is turn-level and
+  persistent. It mounts once when a turn, model switch, or compaction begins
+  and stays mounted in the same DOM slot until the turn settles or waits on a
+  user card, swapping its label in place (`Thinking`, `Working`, `Compacting
+  context`, `Switching to …`, `Stopping…`, or quiet mark-only while visible
+  prose is streaming). It draws `ThinkingRow` and is the sole owner of the live
+  harness mark in the transcript. Its labels never name a model or harness for
+  cold-start phases; the mark already says who.
   A surface outside the transcript (the composer, the sidebar, the worker
   roster) may have its own indicator for its own state; those are not the
   transcript's thinking presentation and are not governed by this section.

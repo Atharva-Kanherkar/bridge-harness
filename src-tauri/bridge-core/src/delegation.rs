@@ -971,7 +971,7 @@ fn infer_role_from_task(task: &str) -> WorkerRole {
     WorkerRole::Implementation
 }
 
-fn parse_write_mode(value: &str) -> Option<WriteMode> {
+pub(crate) fn parse_write_mode(value: &str) -> Option<WriteMode> {
     let normalized = value
         .trim()
         .to_ascii_lowercase()
@@ -1721,17 +1721,7 @@ Always report the work you already completed in the same result. Asking for help
     }
     let protocol_head = r#"## Delegating work (Bridge typed protocol v1)
 
-Delegate only focused, non-trivial work. Emit one fenced `bridge-delegate` JSON object using this schema:
-
-```bridge-delegate
-{"schemaVersion":1,"role":"implementation","objective":"Add refresh-token rotation","acceptanceCriteria":["Old refresh tokens become invalid","Existing auth tests remain green"],"knownFacts":[],"decisions":["Use the existing SQLite token store"],"evidenceIds":[],"relevantFiles":["src/auth/store.rs"],"ownedPaths":["src/auth/**"],"writeMode":"isolated","capabilityTier":"standard","effort":"medium","verification":["cargo test auth"],"outputContract":"implementation-result","harness":"codex"}
-```
-
-After emitting a request, stop and wait. Default topology is flat: the worker cannot directly spawn another worker. Do trivial work in the parent.
-
-`harness` and `model`, shown above, are optional pins against your routing inventory; `capabilityTier` alone is always a complete, valid request and the fallback an unusable pin degrades to. See "Pinning a harness or model" for when and how to use them.
-
-Optional capability fields: `networkAccess` (boolean, default `false`; request `true` for online research, subject to host policy) and `writableOutputPaths` (relative artifact paths under `BRIDGE_WORKER_OUTPUT_DIR`, default `[]`). They do not authorize workspace writes. A read-only worker may lack shell tools; use its exposed read tools or gather command-based evidence in the parent, not by widening its write mode.
+Delegate only focused, non-trivial work, as one fenced `bridge-delegate` JSON object with `"schemaVersion":1` and the fields your role describes. After emitting a request, stop and wait. Default topology is flat: the worker cannot directly spawn another worker. Do trivial work in the parent.
 
 ## Checking on your workers (bridge-peek)
 

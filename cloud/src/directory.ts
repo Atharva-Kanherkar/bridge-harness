@@ -1,4 +1,5 @@
 import type { AuditAction } from "./audit";
+import { badRequest } from "./http";
 import {
   effectiveTelemetry,
   publicPolicy,
@@ -62,7 +63,8 @@ const LAST_SEEN_INTERVAL_MS = 5 * 60 * 1000;
  * Rule 3: an owner inside an organization is visible only to a person who is
  * also a member of that organization's own owner. `?1` is the person.
  */
-const VISIBLE_OWNER = `
+/** Owner `o` is live and, when it sits in an organization, `person` is still one of that organization's members. */
+const visibleOwner = (person: string) => `
   o.deleted_at IS NULL
   AND (
     o.org_id IS NULL
@@ -70,10 +72,11 @@ const VISIBLE_OWNER = `
       SELECT 1 FROM memberships om
       JOIN owners oo ON oo.id = om.owner_id
       JOIN organizations org ON org.id = oo.org_id
-      WHERE om.person_id = ?1 AND oo.kind = 'org' AND oo.org_id = o.org_id
+      WHERE om.person_id = ${person} AND oo.kind = 'org' AND oo.org_id = o.org_id
         AND oo.deleted_at IS NULL AND org.deleted_at IS NULL
     )
   )`;
+const VISIBLE_OWNER = visibleOwner("?1");
 
 export function newOwnerId(): string {
   return `own_${crypto.randomUUID().replace(/-/g, "")}`;
@@ -257,6 +260,61 @@ export async function telemetrySource(db: D1Database, personId: string): Promise
   return { orgId: org.org_id, policy: parsePolicy(org.policy), teamIds: [...teamIds].toSorted() };
 }
 
+/** People one `telemetrySources` query pair takes, so its JSON parameter stays small. */
+const SOURCES_AT_ONCE = 500;
+
+/**
+ * `telemetrySource` for many people at once: one D1 batch per 500 people
+ * however many there are, so a request naming a thousand people stays far
+ * under the Worker's limit on D1 queries. People with no source are absent.
+ */
+export async function telemetrySources(db: D1Database, personIds: readonly string[]): Promise<Map<string, TelemetrySource>> {
+  const sources = new Map<string, TelemetrySource>();
+  const unique = [...new Set(personIds)];
+  for (let start = 0; start < unique.length; start += SOURCES_AT_ONCE) {
+    const ids = JSON.stringify(unique.slice(start, start + SOURCES_AT_ONCE));
+    const [orgs, teams] = await db.batch([
+      db
+        .prepare(
+          `SELECT p.id AS person_id, p.managed_org_id AS org_id, org.policy
+           FROM persons p
+           JOIN organizations org ON org.id = p.managed_org_id AND org.deleted_at IS NULL
+           JOIN owners o ON o.org_id = org.id AND o.kind = 'org'
+           JOIN memberships m ON m.owner_id = o.id AND m.person_id = p.id
+           WHERE p.id IN (SELECT value FROM json_each(?1)) AND ${visibleOwner("p.id")}`,
+        )
+        .bind(ids),
+      db
+        .prepare(
+          `SELECT m.person_id, o.id, o.parent_owner_id,
+                  (SELECT parent.kind FROM owners parent
+                   WHERE parent.id = o.parent_owner_id AND parent.deleted_at IS NULL) AS parent_kind
+           FROM memberships m
+           JOIN persons p ON p.id = m.person_id
+           JOIN owners o ON o.id = m.owner_id
+           WHERE m.person_id IN (SELECT value FROM json_each(?1)) AND o.org_id = p.managed_org_id AND o.kind = 'team'
+             AND ${visibleOwner("m.person_id")}`,
+        )
+        .bind(ids),
+    ]);
+    const teamIds = new Map<string, Set<string>>();
+    for (const row of (teams?.results ?? []) as { person_id: string; id: string; parent_owner_id: string | null; parent_kind: string | null }[]) {
+      const mine = teamIds.get(row.person_id) ?? new Set<string>();
+      mine.add(row.id);
+      if (row.parent_owner_id && row.parent_kind === "team") mine.add(row.parent_owner_id);
+      teamIds.set(row.person_id, mine);
+    }
+    for (const row of (orgs?.results ?? []) as { person_id: string; org_id: string; policy: string | null }[]) {
+      sources.set(row.person_id, {
+        orgId: row.org_id,
+        policy: parsePolicy(row.policy),
+        teamIds: [...(teamIds.get(row.person_id) ?? [])].toSorted(),
+      });
+    }
+  }
+  return sources;
+}
+
 export type Role = OwnerView["role"];
 const ORG_ADMIN_ROLES: readonly Role[] = ["org_owner", "org_admin"];
 
@@ -335,15 +393,47 @@ export async function ownerAccess(
 // ---------------------------------------------------------------- org mode
 
 /** Who made a change, for its audit row. */
+/**
+ * A change an agent proposed in a Bridge chat and the person approved there.
+ * The person is still the actor; this only says where it came from.
+ */
+export interface AgentStamp {
+  via: "bridge-org";
+  chatId: string;
+}
+
 export interface Actor {
   personId: string;
   deviceId: string | null;
+  agent?: AgentStamp | null;
 }
 
 /** An actor as an audit row holds it: no person for a change the directory made. */
 export interface AuditActor {
   personId: string | null;
   deviceId: string | null;
+  agent?: AgentStamp | null;
+}
+
+const CHAT_ID = /^[A-Za-z0-9_.:-]{1,128}$/;
+
+/**
+ * The agent stamp a request carries (`x-bridge-via: bridge-org` and
+ * `x-bridge-chat`), or null for a person's own change. A malformed stamp is
+ * refused rather than dropped, so an audit row never claims less than was sent.
+ */
+export function agentStampOf(request: Request): AgentStamp | null {
+  const via = request.headers.get("x-bridge-via");
+  const chat = request.headers.get("x-bridge-chat");
+  if (via === null && chat === null) return null;
+  if (via !== "bridge-org") throw badRequest("x-bridge-via: bridge-org");
+  if (chat === null || !CHAT_ID.test(chat)) throw badRequest("x-bridge-chat: a chat id");
+  return { via, chatId: chat };
+}
+
+/** An audit row's detail with the agent stamp, when the change came through one. */
+export function stampedDetail(detail: Record<string, unknown>, actor: AuditActor): Record<string, unknown> {
+  return actor.agent ? { ...detail, via: actor.agent.via, chat_id: actor.agent.chatId } : detail;
 }
 
 export function newAuditId(): string {
@@ -374,7 +464,7 @@ export function auditStatement(
       actor.personId,
       actor.deviceId,
       event.action,
-      JSON.stringify(event.detail),
+      JSON.stringify(stampedDetail(event.detail, actor)),
       now,
       event.targetId,
     );
@@ -724,7 +814,7 @@ export async function createOrganization(
         orgId,
         actor.personId,
         actor.deviceId,
-        JSON.stringify({ owner_id: orgOwnerId }),
+        JSON.stringify(stampedDetail({ owner_id: orgOwnerId }, actor)),
         now,
       ),
   ]);
@@ -1014,7 +1104,7 @@ export async function markTeamsDeleted(
         actor.personId,
         actor.deviceId,
         input.teamOwnerId,
-        JSON.stringify({ cascade: input.cascade, deleted_owner_ids: input.deletedOwnerIds }),
+        JSON.stringify(stampedDetail({ cascade: input.cascade, deleted_owner_ids: input.deletedOwnerIds }, actor)),
         now,
       ),
   );
@@ -1204,12 +1294,17 @@ export async function recordPendingInvite(
         input.orgId,
         actor.personId,
         actor.deviceId,
-        JSON.stringify({
-          invitation_id: input.invite.invitation_id,
-          role: input.invite.role,
-          team_owner_id: input.invite.team_owner_id,
-          team_role: input.invite.team_owner_id ? input.invite.team_role : null,
-        }),
+        JSON.stringify(
+          stampedDetail(
+            {
+              invitation_id: input.invite.invitation_id,
+              role: input.invite.role,
+              team_owner_id: input.invite.team_owner_id,
+              team_role: input.invite.team_owner_id ? input.invite.team_role : null,
+            },
+            actor,
+          ),
+        ),
         now,
       ),
   ]);
@@ -1232,7 +1327,15 @@ function orgAuditStatement(
          (id, org_id, actor_person_id, actor_device_id, action, target_kind, target_id, detail, at)
        SELECT ?1, ?2, ?3, ?4, ?5, 'organization', ?2, ?6, ?7 WHERE ${onlyIf}`,
     )
-    .bind(newAuditId(), event.orgId, actor.personId, actor.deviceId, event.action, JSON.stringify(event.detail), now);
+    .bind(
+      newAuditId(),
+      event.orgId,
+      actor.personId,
+      actor.deviceId,
+      event.action,
+      JSON.stringify(stampedDetail(event.detail, actor)),
+      now,
+    );
 }
 
 /**

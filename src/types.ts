@@ -17,6 +17,7 @@ import type {
   SessionEntry as WireSessionEntry,
   SessionForestSnapshot as WireSessionForestSnapshot,
   GetEarlierEntriesResult as WireGetEarlierEntriesResult,
+  GetSessionHistoryResult as WireGetSessionHistoryResult,
   WorkerLease as WireWorkerLease,
   WorkerRuntimeRecord as WireWorkerRuntimeRecord,
   ExternalLearningTriggerKind,
@@ -51,6 +52,7 @@ export type {
   NoteHistory,
   NoteJob,
   NotePage,
+  NotePageExport,
   NoteDatabase,
   NoteDatabaseView,
   NoteProperty,
@@ -151,6 +153,12 @@ export type {
   MemoryInjectionSettings,
   MemoryPacketAudit,
   MemoryPacketItem,
+  MemorySources,
+  MemoryStory,
+  MemoryStoryChat,
+  MemoryTopic,
+  MemoryTopics,
+  NewChatMemories,
   MemoryRecallStat,
   MemoryRecallStats,
   MemoryKindUse,
@@ -160,6 +168,8 @@ export type {
   MemoryCleanUpResult,
   MemoryCleanupSuggestion,
   MemoryCleanupSuggestions,
+  MemoryProject,
+  ListMemoryProjectsResult,
   MemoryDreamOperation,
   MemoryDreamRecord,
   MemoryDreamReport,
@@ -234,6 +244,12 @@ export type {
   SessionChangesResult,
   SessionChangesUnavailable,
   WorkspaceFileChange,
+  WorkspaceSourceControlResult,
+  WorkspaceFileDiffResult,
+  SourceControlArea,
+  SourceControlStatus,
+  SourceControlEntry,
+  SourceControlCompare,
   WorkspaceSessionKind,
   AutoRunState,
   AutoPlanProposal,
@@ -249,6 +265,8 @@ export type {
   SandboxCapabilities,
   AutoRunActionResult,
   ApproveAutoPlanParams,
+  AutoSandboxOffer,
+  AutoSandboxSetup,
   ReviseAutoPlanParams,
   CancelAutoRunParams,
   RiskTier,
@@ -325,6 +343,8 @@ export type {
   ShareArtifactParams,
   AgentArtifactChange,
   DecideArtifactAccessRequestParams,
+  OrgChange,
+  OrgChangeRow,
 } from "./protocol/generated/protocol";
 
 export type {
@@ -365,6 +385,9 @@ export type WorkerLease = Omit<WireWorkerLease, "ownedPaths"> & { ownedPaths: st
 export type WorkerRuntimeRecord = Omit<WireWorkerRuntimeRecord, "lastResult"> & { lastResult: Record<string, unknown> | null };
 /** A page of a chat older than an entry the client holds. */
 export type EarlierEntries = Omit<WireGetEarlierEntriesResult, "entries"> & { entries: SessionEntry[] };
+/** A turn-aligned page of a chat's history, read without Git or workspace
+ * rows: what a chat paints first and pages back through. */
+export type SessionHistoryPage = Omit<WireGetSessionHistoryResult, "entries"> & { entries: SessionEntry[] };
 export type SessionForestSnapshot = Omit<WireSessionForestSnapshot, "entries" | "activeProcessEntries" | "leaves" | "workerLeases" | "workerRuntimes" | "workerQueue"> & {
   entries: SessionEntry[];
   activeProcessEntries?: SessionEntry[];
@@ -494,9 +517,17 @@ export interface CapabilitySuggestion {
   id: string; name: string; command: string; relevance: string; source: string; providers: SkillProvider[];
   permissions: string[]; risk: string; installed: boolean;
 }
+/** A shared skill's install preview: who wrote it and every file it writes.
+ *  Core's `SharedSkillDetail`; preview results are not contracted yet. */
+export interface SharedSkillDetail {
+  ownerId: string; recordId: string; authorName?: string | null; version: number; rev: number;
+  files: { path: string; text: string }[];
+}
 export interface SkillPreview {
   confirmationId: string; expiresAt: string; action: SkillAction; skill: CommunitySkill;
   targets: SkillProvider[]; changes: string[]; installer: string;
+  /** Present for a team's or organization's skill. */
+  shared?: SharedSkillDetail;
 }
 export interface SkillActionResult {
   provider: SkillProvider; action: SkillAction; success: boolean; message: string; error: string | null;

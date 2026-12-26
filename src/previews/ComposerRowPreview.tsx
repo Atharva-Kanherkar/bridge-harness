@@ -2,14 +2,17 @@ import { useState, type ReactNode } from "react";
 import { AccessControl } from "../components/AccessControl";
 import { ChatModelControl } from "../components/ChatModelControl";
 import { ChatOptionsControl } from "../components/ChatOptionsControl";
-import { ChatToolsControl } from "../components/ChatToolsControl";
+import { ComposerContextStrip } from "../components/ComposerContextStrip";
 import { ComposerHarnessLabel, ComposerPill } from "../components/ComposerPill";
 import { ContextRing } from "../components/ContextRing";
-import type { AdapterDescriptor } from "../types";
+import { SessionModeToggle } from "../components/SessionModeToggle";
+import type { AdapterDescriptor, AgentDefinition, Workspace } from "../types";
 
 // Development-only layout fixture for the composer's controls row (#1565):
 // the real composer, as a chat with the model picker and a chat without one
-// (an imported chat) draw it, side by side at one width. Open
+// (an imported chat) draw it, side by side at one width, each with the row
+// below it: a new chat's project menu and mode switch, or a started chat's
+// labels. Open
 // `/?preview=composer-row&width=428` and change `width` to see the row give
 // way. scripts/check-composer-row.mjs drives this page and fails when two
 // controls in the row overlap.
@@ -18,27 +21,42 @@ const ADAPTERS: AdapterDescriptor[] = [{
   models: [{ id: "opus", label: "Claude Opus", tier: "strong", defaultForTier: true, supportedEffortLevels: ["low", "medium", "high", "xhigh", "max"] }], defaultModel: "opus",
 }];
 const noop = () => {};
+const REVIEWER = { id: "reviewer", name: "Reviewer", role: "review", enabled: true } as AgentDefinition;
+const WORKSPACE = { id: "preview", title: "bridge-harness", branch: "feat/composer-calmer-controls", projectId: "preview", status: "ready", dirtyFiles: 0 } as Workspace;
 
-function chatControls(access?: ReactNode) {
+function chatControls({ access, agent }: { access?: ReactNode; agent?: AgentDefinition | null } = {}) {
   return <>
     {access}
-    <ChatToolsControl sessionId="composer-row-preview" harness="claude" account={null} />
-    <ChatOptionsControl onInputChange={noop} onOpenDefaults={noop} onContinue={noop} />
+    <ChatOptionsControl
+      onInputChange={noop} onOpenDefaults={noop} onContinue={noop}
+      tools={{ draft: { harness: "claude", account: null, workspaceId: null }, choice: null, onChoiceChange: noop }}
+      agents={agent === undefined ? undefined : { agents: [REVIEWER], selected: agent, onSelect: noop, onCreate: noop }}
+    />
   </>;
 }
 
-const CASES: { id: string; title: string; modelControl: ReactNode; accessControl: ReactNode }[] = [
+function strip(started: boolean) {
+  return <ComposerContextStrip
+    workspaces={[WORKSPACE]} workspace={WORKSPACE} worktree locked={started} mode={started ? "direct" : undefined}
+    branches={[]} onSelectWorkspace={noop} onRequestBranches={noop} onSelectBranch={noop} onToggleWorktree={noop}
+    trailing={started ? undefined : <SessionModeToggle value="orchestrator" onChange={noop} />}
+  />;
+}
+
+const CASES: { id: string; title: string; modelControl: ReactNode; accessControl: ReactNode; footer: ReactNode }[] = [
   {
     id: "picker",
-    title: "Chat with the model picker",
+    title: "New chat with an agent chosen",
     modelControl: <ChatModelControl adapters={ADAPTERS} harness="claude" model="opus" account={null} compact roleLabel="Chat" effort="high" onEffortChange={noop} onChange={noop} />,
-    accessControl: chatControls(),
+    accessControl: chatControls({ agent: REVIEWER }),
+    footer: strip(false),
   },
   {
     id: "no-picker",
     title: "Imported chat (no model picker)",
     modelControl: <ComposerHarnessLabel harness="claude" />,
-    accessControl: chatControls(<AccessControl policy={{ autoApproveProviderPermissions: true }} onChange={noop} collapseLabel />),
+    accessControl: chatControls({ access: <AccessControl policy={{ autoApproveProviderPermissions: true }} onChange={noop} collapseLabel /> }),
+    footer: strip(true),
   },
 ];
 
@@ -54,15 +72,17 @@ export function ComposerRowPreview() {
         <div data-composer-width style={{ width }}>
           <ComposerPill
             layout="dock"
-            className="px-0 pb-0 pt-0 sm:px-0 sm:pb-0"
+            flush
             value={value}
             onChange={setValue}
             onSubmit={noop}
             placeholder="Your message opens a new chat that resumes it"
             onAttachFiles={noop}
+            onPickFiles={noop}
             leading={<ContextRing percent={38} model="Claude Opus" onOpen={noop} />}
             modelControl={item.modelControl}
             accessControl={item.accessControl}
+            footer={item.footer}
             voiceAvailable={false}
             voiceState="idle"
             voiceRecovery="setup"

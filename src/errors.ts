@@ -273,6 +273,11 @@ export function usageHeadroomHint(snapshot: UsageSnapshot | null | undefined): s
   return `Its ${pressed.label} window is ${Math.round(pressed.usedPercent)}% used, so there is usage left.`;
 }
 
+/** Whether the message for this error cites the account's limits. */
+export function citesAccountLimits(raw: string | undefined | null): boolean {
+  return ["usage-limit", "rate-limit"].includes(classifyErrorKind((raw ?? "").trim()));
+}
+
 export interface DescribeOptions {
   /** Human provider label, e.g. "Claude". Falls back to sniffing the text. */
   provider?: string;
@@ -633,7 +638,9 @@ export function friendlyError(value: unknown, fallback: string = GENERIC_FAILURE
   // A sentence the backend already wrote for people ("OpenCode Go rejected the
   // saved sign-in. Run opencode auth login…") says more than a canned one; a
   // status code or an error name does not.
-  if (plain && !CODED.test(raw)) return plain;
+  // Bridge Cloud's sentence stands even with a status code: no model provider
+  // is involved.
+  if (plain && (!CODED.test(raw) || /\bBridge Cloud\b/.test(raw))) return plain;
   if (kind === "network") return "Couldn't connect. Check your network connection and try again.";
   return describeError(raw).message;
 }

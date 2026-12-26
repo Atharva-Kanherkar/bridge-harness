@@ -20,7 +20,7 @@ If a design need seems to require stepping outside Tailwind, that is a signal to
 
 **Feature code decides what is on screen and where. `src/components/ui/` decides what a control looks like.** The full rules, and what to reach for, are in [`docs/design/ui-rules.md`](docs/design/ui-rules.md). `bun run lint` enforces them.
 
-- **Outside chat every button is one standard**: 29px tall, 4px corners, a 13px label, one of seven `variant`s and five `size`s. `bridge/button-standard` fails CI on anything else. Read [`docs/design/design-system.md`](docs/design/design-system.md) before building or changing a screen; it has the parts, where actions go, and a live gallery at `?preview=design-system`.
+- **Every button is one standard**: 29px tall, 4px corners, a 13px label, one of seven `variant`s and five `size`s. `bridge/button-standard` fails CI on anything else. Read [`docs/design/design-system.md`](docs/design/design-system.md) before building or changing a screen; it has the parts, where actions go, and a live gallery at `?preview=design-system`.
 - **Build screens from the parts**: `AppScreen`, `AppTabs`, `ListRow`, `DataGrid`, `MoreMenu`, `FilterMenu`, `SearchReveal`, `PaneState`. Lists sit on hairlines, not in cards.
 - **Pick a `variant` and `size`; never restyle a primitive with `className`.** Layout classes (width, flex, margin, position) are fine. Padding, colour, type, radius and shadow belong to the primitive.
 - **No raw `<button>`, `<input>`, `<select>` or `<textarea>` in feature code.** Use `Button`, `RowButton`, `Input`, `Textarea`, `Select`, `Switch`, `Checkbox`, `Segmented`.
@@ -28,6 +28,20 @@ If a design need seems to require stepping outside Tailwind, that is a signal to
 - **Missing a primitive or a variant? Add it to `src/components/ui/` first**, in its own commit, then use it. Never work around the gap with a hand-styled element.
 - **After any UI change run `bun run lint` and fix every error it prints.** Each error names the fix. The baseline in `lint-baseline.json` only goes down: never raise a count, and run `bun run lint:update` when you lower one.
 - **UI changes need before and after screenshots** in the PR, dark and light.
+
+## Comments and no sneaky workarounds
+
+**Never paper over bugs, races, or lint/type errors with sneaky workarounds or misleading comments.** Fix the root cause. Do not add blind sleeps, silent `.catch(() => {})` fallbacks, dead shims, or unexplained suppressions that confuse future contributors and agents.
+
+- **Only keep load-bearing comments.** Write a comment only when it captures information the code cannot express on its own: `// SAFETY:` invariants on `unsafe` blocks, concurrency/ordering/deadlock constraints, security checks, OS/WebKit/SQLite quirks, external spec URLs, and public API or protocol doc comments (`///`, `//!`, JSDoc).
+- **Never add useless, workaround, or futile comments.** CI runs `scripts/comment-audit.mjs` as part of `bun run lint` and fails if any file gains a violation of:
+  - `comment/workaround` — `TODO`, `FIXME`, `XXX`, `HACK`, `KLUDGE`, `workaround`, `band-aid`, `monkey-patch`, `paper over`, temporary/quick/dirty hack/fix markers, or `for now`.
+  - `comment/unexplained-suppression` — `@ts-ignore`, `@ts-nocheck`, bare `@ts-expect-error`, bare `eslint-disable*`/`oxlint-disable*` (missing `-- <why>`), bare Python `type: ignore`/`noqa`, or bare `shellcheck disable=`.
+  - `comment/commented-out-code` — dead code left in comments.
+  - `comment/divider` — decorative ASCII/Unicode section rules and banners.
+  - `comment/issue-reference` — PR, issue, or review numbers (`#1234`, `PR #123`) in code comments; state the invariant itself instead.
+  - `comment/futile-narration` — empty comments, closing-brace labels (`// end if`), generic labels (`// Helpers`, `// Imports`), and inline comments that merely restate the next line.
+- **Ratchet discipline.** Existing violations are tracked in `comment-baseline.json` and may only go down. Never raise a count; after auditing and removing existing bad comments, lock in the drop with `bun run lint:comments:update`.
 
 ## UI copy
 
@@ -41,7 +55,7 @@ bun run dev          # vite dev server on http://127.0.0.1:1420
 bun run tauri dev    # full desktop app (Rust + webview)
 bun run build        # tsc -b && vite build
 bun run check        # tsc -b + cargo check
-bun run lint         # oxlint design and correctness rules, against the ratchet
+bun run lint         # oxlint and comment-audit ratchets (lint-baseline.json + comment-baseline.json)
 bun run test         # vitest run + cargo test
 ```
 
@@ -52,6 +66,13 @@ The Rust adapter finds the sidecar via `BRIDGE_CLAUDE_SIDECAR`, then a copy next
 to the executable, then the in-repo path.
 
 Always run `bun run build`, `bun run lint` and `bun run test` before opening or merging a PR; all three must be green.
+
+**Share the machine.** Several agents often work on one 15-core, 24 GB Mac. Full runs started together pushed the load to 35, took `bridge-core` tests from about 12 to 44 minutes, and made Vitest files fail only under load, so the reruns added more load.
+
+- While you iterate, run the narrowest test that covers your change (see "Narrower runs" in `CLAUDE.md`). Run the full `bun run test` once, when the change is done.
+- Before a full `bun run test` or `cargo test --workspace`, run `pgrep -fl 'cargo test|node \(vitest\)'` (Vitest renames its process to `node (vitest)`). If another full run is going, run your narrow tests and wait for it.
+- Do not set a new `CARGO_TARGET_DIR` for a scratch build. Bridge already gives each repository one shared target dir, and a new one is a cold build of about 12 GB.
+- When a test fails only in the full run, rerun that file alone before you change code. A pass alone under high `uptime` load is a load flake. Report it; do not loop the suite.
 
 ## Pre-PR testing: mutation testing and fuzzing only where they pay off
 

@@ -44,7 +44,7 @@ pub struct SandboxService {
     instance: String,
     detect: DetectEngine,
     read_env: ReadEnv,
-    microsandbox: MicrosandboxProvider,
+    microsandbox: Arc<MicrosandboxProvider>,
     e2b: E2bSandboxProvider,
     local: LocalWorktreeSandboxProvider,
     state: Mutex<State>,
@@ -56,6 +56,8 @@ pub struct SandboxService {
 #[derive(Default)]
 struct State {
     proxy: Option<Arc<EgressProxy>>,
+    /// Serves the doors of closed microVMs, on this computer's loopback only.
+    door_proxy: Option<Arc<EgressProxy>>,
     proxy_error: Option<String>,
     container: Option<Arc<ContainerSandboxProvider>>,
 }
@@ -109,7 +111,7 @@ impl SandboxService {
             instance,
             detect,
             read_env,
-            microsandbox: providers.microsandbox,
+            microsandbox: Arc::new(providers.microsandbox),
             e2b: providers.e2b,
             local: LocalWorktreeSandboxProvider::new(local_root.join("local")),
             state: Mutex::default(),
@@ -140,8 +142,20 @@ impl SandboxService {
         &self.e2b
     }
 
-    pub fn microsandbox(&self) -> &MicrosandboxProvider {
+    pub fn microsandbox(&self) -> &Arc<MicrosandboxProvider> {
         &self.microsandbox
+    }
+
+    /// The proxy with the doors of closed sandboxes, started on first use.
+    pub fn door_proxy(&self) -> Result<Arc<EgressProxy>, SandboxError> {
+        let mut state = self.state();
+        if let Some(proxy) = &state.door_proxy {
+            return Ok(proxy.clone());
+        }
+        let bind = (std::net::Ipv4Addr::LOCALHOST, 0).into();
+        let proxy = EgressProxy::start(bind, Box::new(SystemResolver), Box::new(SystemDialer), ProxyConfig::default())
+            .map_err(|error| SandboxError::Runtime(format!("the doors for closed sandboxes could not start: {error}")))?;
+        Ok(state.door_proxy.insert(Arc::new(proxy)).clone())
     }
 
     /// The provider of `kind`. The container provider is built (and the
@@ -149,7 +163,7 @@ impl SandboxService {
     pub fn provider(&self, kind: SandboxProviderKind) -> Result<Arc<dyn SandboxProvider + '_>, SandboxError> {
         Ok(match kind {
             SandboxProviderKind::Container => self.container().map_err(|unavailable| SandboxError::Unavailable { provider: "container", reason: unavailable.check.detail })?,
-            SandboxProviderKind::Microsandbox => Arc::new(Borrowed(&self.microsandbox)),
+            SandboxProviderKind::Microsandbox => self.microsandbox.clone(),
             SandboxProviderKind::E2b => Arc::new(Borrowed(&self.e2b)),
             SandboxProviderKind::LocalWorktree => Arc::new(Borrowed(&self.local)),
         })

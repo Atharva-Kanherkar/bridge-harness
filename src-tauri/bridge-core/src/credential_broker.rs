@@ -467,7 +467,14 @@ impl CredentialBroker {
         let Some(endpoint) = self.endpoint() else {
             return format!("{protection} Bridge's key proxy is not running in this session, so keys cannot be used to call APIs.");
         };
+        let chat_has_key =
+            self.chat_keys.lock().unwrap_or_else(PoisonError::into_inner).values().any(|key| key.session_id == session_id);
         let saved = self.saved.lock().unwrap_or_else(PoisonError::into_inner);
+        // Nothing to call with yet. The turn that brings a key brings the rest
+        // of these rules with it, see `turn_context`.
+        if saved.is_empty() && !chat_has_key {
+            return format!("{protection} The user has no saved keys yet. A key they paste into this chat becomes a placeholder, and Bridge then tells you how to call an API with it.");
+        }
         let mut names: Vec<(&String, &SavedKey)> = saved.iter().collect();
         names.sort_by(|left, right| left.0.cmp(right.0));
         let listing = if names.is_empty() {
@@ -483,7 +490,7 @@ impl CredentialBroker {
             format!("Saved keys: {}.", entries.join("; "))
         };
         format!(
-            "{protection} To call an API with a key, send the request through Bridge with your shell and put the placeholder in the request header where the API expects the key, for example:\ncurl -sS \"http://{endpoint}{PROXY_PREFIX}{session_id}/<host>/<path>\" -H \"{PROXY_AUTH_HEADER}: ${PROXY_PASS_ENV}\" -H \"Authorization: Bearer [secret:NAME]\"\nBridge sends it to https://<host>/<path> and replaces the placeholder with the real key, in headers only and only on sites the user allowed for that key. For Basic auth, curl -u \"user:[secret:NAME]\" works the same way. Any method works; responses are not streamed. Bridge also turns the key back into its placeholder in every response, so a site that echoes your request shows the placeholder even though it received the real key; such a response carries an x-bridge-redacted header. Keep the quotes so the shell leaves the brackets alone, and always write ${PROXY_PASS_ENV} as a variable: never print or copy its value. If Bridge says a key is not allowed on a site, ask the user to allow that site for the key in Bridge under Settings, Permissions, API keys. {listing}"
+            "{protection} To call an API with a key, send the request through Bridge with your shell and put the placeholder in the request header where the API expects the key, for example:\ncurl -sS \"http://{endpoint}{PROXY_PREFIX}{session_id}/<host>/<path>\" -H \"{PROXY_AUTH_HEADER}: ${{{PROXY_PASS_ENV}}}\" -H \"Authorization: Bearer [secret:NAME]\"\nBridge sends it to https://<host>/<path> and replaces the placeholder with the real key, in headers only and only on sites the user allowed for that key. For Basic auth, curl -u \"user:[secret:NAME]\" works the same way. Any method works; responses are not streamed. Bridge also turns the key back into its placeholder in every response, so a site that echoes your request shows the placeholder even though it received the real key; such a response carries an x-bridge-redacted header. Keep the quotes so the shell leaves the brackets alone, and always write ${{{PROXY_PASS_ENV}}} as a variable: never print or copy its value. If Bridge says a key is not allowed on a site, ask the user to allow that site for the key in Bridge under Settings, Permissions, API keys. {listing}"
         )
     }
 
@@ -1103,7 +1110,25 @@ mod tests {
         broker.set_endpoint("127.0.0.1:4317".parse().unwrap());
         let contract = broker.instructions("chat");
         assert!(!contract.contains(proxy_pass()), "the pass is never in a prompt");
-        assert!(contract.contains(&format!("${PROXY_PASS_ENV}")));
+        assert!(contract.contains(&format!("${{{PROXY_PASS_ENV}}}")));
+    }
+
+    /// Codex reads `$name` in user input as an app or skill mention and looks
+    /// it up before the model request (~0.8 s with apps on). The contract is
+    /// user input there, so the variable is braced: a shell reads it the same.
+    #[test]
+    fn the_contract_never_reads_as_a_codex_mention() {
+        let (broker, reference) = broker_with_github("chat");
+        broker.set_endpoint("127.0.0.1:4317".parse().unwrap());
+        let no_sites = broker.instructions("chat");
+        allow(&broker, &reference, &["api.github.com"]);
+        for contract in [no_sites, broker.instructions("chat")] {
+            let mention = contract
+                .match_indices('$')
+                .find(|(at, _)| contract[at + 1..].chars().next().is_some_and(|next| next.is_alphanumeric() || next == '_'));
+            assert_eq!(mention, None, "a $name reads as a Codex mention: {contract}");
+            assert!(contract.contains("${BRIDGE_PROXY_PASS}"), "{contract}");
+        }
     }
 
     #[test]
@@ -1248,6 +1273,31 @@ mod tests {
         let refreshed = broker.turn_context("owner", "ordinary prompt").unwrap();
         assert!(refreshed.contains("[secret:TURN_CONTEXT_KEY] (api.openai.com)"));
         assert!(broker.turn_context("owner", "ordinary prompt").is_none(), "told once per change");
+    }
+
+    #[test]
+    fn a_chat_with_no_key_gets_the_calling_rules_with_its_first_one() {
+        let broker = CredentialBroker::with_scheme("http").unwrap();
+        broker.set_endpoint("127.0.0.1:4317".parse().unwrap());
+        let before = broker.instructions("chat");
+        assert!(before.contains("You never see a key's value") && before.contains("no saved keys yet"), "{before}");
+        assert!(!before.contains(PROXY_PREFIX) && !before.contains(PROXY_AUTH_HEADER), "{before}");
+        assert!(broker.turn_context("chat", "ordinary prompt").is_none());
+        // Pasted: the turn that carries the placeholder carries the rules.
+        let intercepted = secret_interception::intercept(&format!("use {GITHUB}"));
+        let reference = intercepted.sanitized.interceptions[0].reference.clone();
+        broker.register("chat", intercepted.captured);
+        let turn = broker.turn_context("chat", &format!("use [secret:{reference}]")).unwrap();
+        assert!(turn.contains(PROXY_PREFIX) && turn.contains(PROXY_AUTH_HEADER), "{turn}");
+        assert!(broker.instructions("chat").contains(PROXY_PREFIX), "and so does the chat's next launch");
+        // Another chat still has none, until one is saved for every chat.
+        assert!(!broker.instructions("other").contains(PROXY_PREFIX));
+        broker.put_saved(
+            "FIRST_KEY",
+            api_keys::Metadata { kind: "openai".into(), hosts: vec!["api.openai.com".into()], aliases: vec![] },
+            None,
+        );
+        assert!(broker.turn_context("other", "ordinary prompt").unwrap().contains(PROXY_PREFIX));
     }
 
     #[test]

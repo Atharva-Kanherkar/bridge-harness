@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { createCoalescedRefresh, startSerialPoll } from "./polling";
+import { createCoalescedRefresh, startSerialPoll, subscribeWindowWake } from "./polling";
 
 describe("createCoalescedRefresh", () => {
   it("rests after a slow read as long as it took, up to maxPauseMs, and answers everything asked meanwhile with one read", async () => {
@@ -127,6 +127,58 @@ describe("createCoalescedRefresh", () => {
     await expect(refresh()).resolves.toBeUndefined();
     expect(task).toHaveBeenCalledTimes(3);
   });
+
+  it("carries a with-config request through a burst of sessions-only hints", async () => {
+    const finish: Array<() => void> = [];
+    const seen: boolean[] = [];
+    const task = vi.fn((withConfig: boolean) => {
+      seen.push(withConfig);
+      return new Promise<void>(resolve => finish.push(resolve));
+    });
+    const refresh = createCoalescedRefresh<boolean>(task, {
+      merge: (pending, incoming) => Boolean(pending || incoming),
+    });
+
+    const first = refresh(false);
+    await Promise.resolve();
+    expect(seen).toEqual([false]);
+
+    // A config save lands mid-flight, followed by several sessions-only hints.
+    const burst = [refresh(false), refresh(true), refresh(false), refresh(false)];
+    finish.shift()!();
+    await Promise.resolve();
+    expect(seen).toEqual([false, true]);
+    finish.shift()!();
+    await Promise.all([first, ...burst]);
+
+    // The next sessions-only hint after the burst no longer carries config.
+    const after = refresh(false);
+    await Promise.resolve();
+    expect(seen).toEqual([false, true, false]);
+    finish.shift()!();
+    await after;
+  });
+
+  it("preserves a failed with-config request when a sessions-only hint triggers the follow-up", async () => {
+    let rejectFirst!: (error: Error) => void;
+    const seen: boolean[] = [];
+    const task = vi.fn()
+      .mockImplementationOnce((withConfig: boolean) => {
+        seen.push(withConfig);
+        return new Promise<void>((_, reject) => { rejectFirst = reject; });
+      })
+      .mockImplementationOnce(async (withConfig: boolean) => { seen.push(withConfig); });
+    const refresh = createCoalescedRefresh<boolean>(task, {
+      merge: (pending, incoming) => Boolean(pending || incoming),
+    });
+
+    const first = refresh(true);
+    await Promise.resolve();
+    const followUp = refresh(false);
+    rejectFirst(new Error("transient"));
+    await Promise.all([first, followUp]);
+    expect(seen).toEqual([true, true]);
+  });
 });
 
 describe("startSerialPoll", () => {
@@ -187,5 +239,168 @@ describe("startSerialPoll", () => {
     await Promise.resolve();
     expect(task).toHaveBeenCalledTimes(2);
     stop();
+  });
+
+  it("slows down while hidden, catches up once on visible or focus, and never overlaps", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(10_000);
+      const docListeners = new Map<string, Set<() => void>>();
+      const winListeners = new Map<string, Set<() => void>>();
+      let visibilityState: DocumentVisibilityState = "visible";
+      const doc = {
+        get visibilityState() { return visibilityState; },
+        addEventListener: (type: string, fn: () => void) => {
+          if (!docListeners.has(type)) docListeners.set(type, new Set());
+          docListeners.get(type)!.add(fn);
+        },
+        removeEventListener: (type: string, fn: () => void) => {
+          docListeners.get(type)?.delete(fn);
+        },
+      };
+      const win = {
+        addEventListener: (type: string, fn: () => void) => {
+          if (!winListeners.has(type)) winListeners.set(type, new Set());
+          winListeners.get(type)!.add(fn);
+        },
+        removeEventListener: (type: string, fn: () => void) => {
+          winListeners.get(type)?.delete(fn);
+        },
+      };
+      const setVisibility = (next: DocumentVisibilityState) => {
+        visibilityState = next;
+        for (const fn of docListeners.get("visibilitychange") ?? []) fn();
+      };
+      const fireFocus = () => {
+        for (const fn of winListeners.get("focus") ?? []) fn();
+      };
+
+      let externalWake: (() => void) | undefined;
+      let active = 0;
+      let peakActive = 0;
+      let holdNext: (() => void) | undefined;
+      let shouldHold = false;
+      const task = vi.fn(() => {
+        active += 1;
+        peakActive = Math.max(peakActive, active);
+        if (!shouldHold) {
+          active -= 1;
+          return Promise.resolve();
+        }
+        return new Promise<void>(resolve => {
+          holdNext = () => {
+            active -= 1;
+            resolve();
+          };
+        });
+      });
+
+      const stop = startSerialPoll(task, 3_000, {
+        hiddenIntervalMs: 15_000,
+        wakeOnFocus: true,
+        onWake: wake => { externalWake = wake; return () => { externalWake = undefined; }; },
+        doc,
+        win,
+      });
+
+      // Immediate first poll while visible.
+      await vi.advanceTimersByTimeAsync(0);
+      expect(task).toHaveBeenCalledTimes(1);
+
+      // Visible cadence: 3 s.
+      await vi.advanceTimersByTimeAsync(3_000);
+      expect(task).toHaveBeenCalledTimes(2);
+
+      // Hide window mid-interval: backs off to 15 s immediately.
+      await vi.advanceTimersByTimeAsync(1_000);
+      setVisibility("hidden");
+      await vi.advanceTimersByTimeAsync(14_999);
+      expect(task).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(task).toHaveBeenCalledTimes(3);
+
+      // Become visible + immediate focus: exactly one catch-up poll.
+      await vi.advanceTimersByTimeAsync(2_000);
+      setVisibility("visible");
+      await vi.advanceTimersByTimeAsync(10);
+      fireFocus();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(task).toHaveBeenCalledTimes(4);
+
+      // Later window focus after dedupe window wakes immediately.
+      await vi.advanceTimersByTimeAsync(1_000);
+      fireFocus();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(task).toHaveBeenCalledTimes(5);
+
+      // Wake arriving while a poll is in flight never overlaps; runs once on settle.
+      shouldHold = true;
+      await vi.advanceTimersByTimeAsync(3_000);
+      expect(task).toHaveBeenCalledTimes(6);
+      expect(active).toBe(1);
+      externalWake?.();
+      fireFocus();
+      await vi.advanceTimersByTimeAsync(500);
+      expect(task).toHaveBeenCalledTimes(6);
+      shouldHold = false;
+      holdNext?.();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(task).toHaveBeenCalledTimes(7);
+      expect(peakActive).toBe(1);
+
+      // Cancellation removes listeners and stops further runs.
+      stop();
+      setVisibility("hidden");
+      setVisibility("visible");
+      fireFocus();
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(task).toHaveBeenCalledTimes(7);
+      expect(docListeners.get("visibilitychange")?.size ?? 0).toBe(0);
+      expect(winListeners.get("focus")?.size ?? 0).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe("subscribeWindowWake", () => {
+  it("ignores focus while hidden and deduplicates visibilitychange + focus", () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(1_000);
+      const docListeners = new Set<() => void>();
+      const winListeners = new Set<() => void>();
+      let visibilityState: DocumentVisibilityState = "hidden";
+      const doc = {
+        get visibilityState() { return visibilityState; },
+        addEventListener: (_: string, fn: () => void) => { docListeners.add(fn); },
+        removeEventListener: (_: string, fn: () => void) => { docListeners.delete(fn); },
+      };
+      const win = {
+        addEventListener: (_: string, fn: () => void) => { winListeners.add(fn); },
+        removeEventListener: (_: string, fn: () => void) => { winListeners.delete(fn); },
+      };
+      const onWake = vi.fn();
+      const off = subscribeWindowWake(onWake, { doc, win });
+
+      for (const fn of winListeners) fn();
+      expect(onWake).not.toHaveBeenCalled();
+
+      visibilityState = "visible";
+      for (const fn of docListeners) fn();
+      vi.advanceTimersByTime(50);
+      for (const fn of winListeners) fn();
+      expect(onWake).toHaveBeenCalledTimes(1);
+
+      vi.advanceTimersByTime(300);
+      for (const fn of winListeners) fn();
+      expect(onWake).toHaveBeenCalledTimes(2);
+
+      off();
+      expect(docListeners.size).toBe(0);
+      expect(winListeners.size).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

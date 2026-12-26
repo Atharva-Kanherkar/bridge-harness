@@ -1,6 +1,6 @@
 import { act } from "react";
 
-/** Reach the things the app look folds away: a More menu's actions and a
+/** Reach the things a screen folds away: a More menu's actions and a
  *  collapsed search. Menus portal to the body, so they are found there. */
 
 const tick = () => act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
