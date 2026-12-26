@@ -1151,3 +1151,45 @@ describe("ChatModelControl with an agent that cannot start", () => {
     expect(panel().querySelector('[data-rail="codex"]')!.getAttribute("title")).toBeNull();
   });
 });
+
+describe("ChatModelControl benchmark entry", () => {
+  const entry = () => [...document.querySelectorAll<HTMLButtonElement>("button")].find(item => item.textContent === "Benchmark this model");
+
+  it("passes the model on show, the default when none is chosen, and its effort", async () => {
+    const onBenchmark = vi.fn();
+    await act(async () => root.render(<ChatModelControl adapters={effortAwareAdapters} harness="claude" model={null} effort="high" onEffortChange={vi.fn()} onChange={vi.fn()} onBenchmark={onBenchmark} />));
+    expect(entry()).toBeUndefined();
+    await act(async () => trigger().click());
+    await act(async () => entry()!.click());
+    expect(onBenchmark).toHaveBeenCalledWith("claude", "sonnet", "high");
+    // It leaves for another screen, so the picker closes behind it.
+    expect(panel()).toBeNull();
+  });
+
+  it("drops an effort the model does not have", async () => {
+    const onBenchmark = vi.fn();
+    await act(async () => root.render(<ChatModelControl adapters={effortAwareAdapters} harness="claude" model="haiku" effort="high" onEffortChange={vi.fn()} onChange={vi.fn()} onBenchmark={onBenchmark} />));
+    await act(async () => trigger().click());
+    await act(async () => entry()!.click());
+    expect(onBenchmark).toHaveBeenCalledWith("claude", "haiku", null);
+  });
+
+  it("is absent for a harness Bridge cannot isolate, one that is unavailable, and a surface without it", async () => {
+    const show = async (props: Partial<Parameters<typeof ChatModelControl>[0]>) => {
+      await act(async () => root.render(<ChatModelControl key={JSON.stringify(props)} adapters={adapters} harness="codex" model="gpt-balanced" onChange={vi.fn()} {...props} />));
+      await act(async () => trigger().click());
+      expect(panel()).not.toBeNull();
+      return entry();
+    };
+    expect(await show({ onBenchmark: vi.fn() })).toBeTruthy();
+    expect(await show({ harness: "cursor", model: "cursor/default", onBenchmark: vi.fn() })).toBeUndefined();
+    expect(await show({ adapters: [{ ...adapters[0], available: false, unavailableReason: "Signed out" }], onBenchmark: vi.fn() })).toBeUndefined();
+    expect(await show({})).toBeUndefined();
+  });
+
+  it("says nothing about a chat where there is none", async () => {
+    await act(async () => root.render(<ChatModelControl adapters={adapters} harness="codex" model="gpt-balanced" onChange={vi.fn()} switchNote={null} />));
+    await act(async () => trigger().click());
+    expect(panel().textContent).not.toContain("Switching restarts");
+  });
+});

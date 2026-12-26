@@ -1,6 +1,6 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
-import { Archive, ArrowUpToLine, AtSign, Bot, Check, CheckCheck, ChevronRight, CircleDot, Copy, CornerUpLeft, EyeOff, Folder, FolderPlus, FolderTree, GitFork, MoreHorizontal, Search, Settings2, SquarePen, type LucideIcon } from "lucide-react";
+import { Archive, ArrowUpToLine, AtSign, Bot, Check, CheckCheck, ChevronRight, CircleDot, Copy, CornerUpLeft, EyeOff, Folder, FolderPlus, FolderTree, GitFork, MoreHorizontal, Search, Settings2, Square, SquareCheck, SquarePen, type LucideIcon } from "lucide-react";
 import { Pin, PinOff, Pinned } from "./pinIcons";
 import { WindowNavButtons } from "./WindowNavButtons";
 import { APP_GLYPHS, APPS_GLYPH, type AppKey, type BadgeText, type LaunchEntry } from "../apps/registry";
@@ -151,6 +151,9 @@ type ChatRowActions = {
   fork?: (chat: Session) => void;
   saveAsWorkflow?: (chat: Session) => void;
   learnFrom?: (chat: Session) => void;
+  /** Pick the chat for a benchmark, or put it back. The first pick starts
+   *  select mode, where a click on a row toggles it instead of opening it. */
+  pickForBench?: (chatId: string) => void;
   openTrail?: (trailId: string) => void;
   /** Take the chat off the trail it is listed under. */
   leaveTrail?: (chatId: string) => void;
@@ -192,6 +195,7 @@ const ChatRow = memo(function ChatRow({
   first = false,
   treeLevel,
   treeParent,
+  picked,
 }: {
   chat: Session;
   active: boolean;
@@ -221,11 +225,15 @@ const ChatRow = memo(function ChatRow({
   treeLevel?: number;
   /** The tree row it sits under, for Left to go back to. */
   treeParent?: string;
+  /** Chats are being picked for a benchmark, and whether this one is. */
+  picked?: boolean;
 }) {
   // An incognito chat's conversation never reaches another chat.
   const forkable = chat.kind !== "worker" && !chat.incognito;
-  const onClick = () => actions.open(chat.id);
-  const onPrefetch = actions.prefetch && (() => actions.prefetch?.(chat.id));
+  const picking = picked !== undefined;
+  const onClick = () => picking ? actions.pickForBench?.(chat.id) : actions.open(chat.id);
+  const onPickForBench = actions.pickForBench && forkable ? () => actions.pickForBench?.(chat.id) : undefined;
+  const onPrefetch = !picking && actions.prefetch && (() => actions.prefetch?.(chat.id));
   const onArchive = actions.archive && (() => actions.archive?.(chat));
   const onMention = actions.mention && !chat.incognito ? () => actions.mention?.(chat) : undefined;
   const onFork = actions.fork && forkable ? () => actions.fork?.(chat) : undefined;
@@ -247,7 +255,7 @@ const ChatRow = memo(function ChatRow({
   const detail = `${full} — ${harnessLabel(chat.harness)}${chat.model ? ` · ${chat.model}` : ""}${interrupted ? `. ${INTERRUPTED_EXPLANATION}` : ""}`;
   const status = rowStatus(chat.status, liveAgents, unread, interrupted, chat.backgroundTasks ?? 0);
   const pr = sidebarPrChip(pullRequests);
-  const intent = usePrefetchIntent(active ? undefined : onPrefetch);
+  const intent = usePrefetchIntent(active || !onPrefetch ? undefined : onPrefetch);
   return (
     <span className={cn(
       "group/row relative flex items-center rounded-md transition-colors",
@@ -256,11 +264,12 @@ const ChatRow = memo(function ChatRow({
     <Tip label={detail} side="right"><RowButton
       size="bare"
       tone="plain"
-      role={treeLevel ? "treeitem" : undefined}
+      role={treeLevel ? "treeitem" : picking ? "checkbox" : undefined}
+      aria-checked={picked}
       aria-level={treeLevel}
       data-tree-key={treeLevel ? `chat:${chat.id}` : undefined}
       data-tree-parent={treeLevel ? treeParent : undefined}
-      draggable
+      draggable={!picking}
       onDragStart={event => {
         event.dataTransfer.setData(SIDEBAR_CHAT_DRAG, chat.id);
         // Copy into Mission Control's grid; move within this list, when it can be arranged.
@@ -278,12 +287,15 @@ const ChatRow = memo(function ChatRow({
       onPointerLeave={intent.leave}
       onFocus={intent.rest}
       onBlur={intent.leave}
-      aria-description={movable ? DRAG_TO_ARRANGE : DRAG_TO_MISSION_CONTROL}
+      aria-description={picking ? undefined : movable ? DRAG_TO_ARRANGE : DRAG_TO_MISSION_CONTROL}
       aria-keyshortcuts={movable && actions.moveBy ? "Alt+ArrowUp Alt+ArrowDown" : undefined}
       aria-current={active ? "page" : undefined}
       className="h-11 flex-1"
     >
-      <span className={cn("flex min-w-0 flex-1 flex-col justify-center gap-0.5", indented ? "pl-7" : "pl-2")}>
+      {picking && (picked
+        ? <SquareCheck size={14} strokeWidth={1.7} className={cn("shrink-0", indented ? "ml-7" : "ml-2")} aria-hidden="true" />
+        : <Square size={14} strokeWidth={1.7} className={cn("shrink-0 text-muted-foreground", indented ? "ml-7" : "ml-2")} aria-hidden="true" />)}
+      <span className={cn("flex min-w-0 flex-1 flex-col justify-center gap-0.5", indented && !picking ? "pl-7" : "pl-2")}>
         {unread && <span className="sr-only">Unread: </span>}
         <span className="flex min-w-0 items-center gap-1.5">
           {unread && <span className="size-1.5 shrink-0 rounded-full bg-foreground" aria-hidden="true" />}
@@ -331,8 +343,8 @@ const ChatRow = memo(function ChatRow({
         composer recognizes — and the mention action drops the same alias
         straight into the open chat's draft. Sibling of the row button, never
         a descendant of it: a <button> inside a <button> is invalid HTML. */}
-    {trail && onOpenTrail && <SidebarTrailButton trail={trail} onOpenTrail={onOpenTrail} />}
-    <ChatRowMenu
+    {!picking && trail && onOpenTrail && <SidebarTrailButton trail={trail} onOpenTrail={onOpenTrail} />}
+    {!picking && <ChatRowMenu
       chat={chat}
       name={name}
       pinned={pinned}
@@ -342,6 +354,7 @@ const ChatRow = memo(function ChatRow({
       onFork={onFork}
       onSaveAsWorkflow={onSaveAsWorkflow}
       onLearnFrom={onLearnFrom}
+      onPickForBench={onPickForBench}
       onArchive={onArchive}
       forkLabel={forkLabel}
       onJumpToParent={onJumpToParent}
@@ -349,7 +362,7 @@ const ChatRow = memo(function ChatRow({
       onMarkUnread={unread ? undefined : onMarkUnread}
       onLeaveTrail={onLeaveTrail}
       onJoinTrail={onJoinTrail}
-    />
+    />}
     <HarnessMark harness={chat.harness} size={13} className={cn("mr-2 shrink-0", !active && "text-muted-foreground")} />
     </span>
   );
@@ -409,7 +422,7 @@ function SubagentList({ chatName: parentName, rows, open, indented, activeSessio
 }
 
 const ROW_MENU_WIDTH = 224;
-const ROW_MENU_HEIGHT_ESTIMATE = 400;
+const ROW_MENU_HEIGHT_ESTIMATE = 430;
 
 function ChatRowMenu({
   chat,
@@ -421,6 +434,7 @@ function ChatRowMenu({
   onFork,
   onSaveAsWorkflow,
   onLearnFrom,
+  onPickForBench,
   onArchive,
   forkLabel,
   onJumpToParent,
@@ -440,6 +454,8 @@ function ChatRowMenu({
   onSaveAsWorkflow?: () => void;
   /** Read this chat for rules and memories now. */
   onLearnFrom?: () => void;
+  /** Start picking chats for a benchmark, this one first. */
+  onPickForBench?: () => void;
   onArchive?: () => void;
   forkLabel?: string;
   onJumpToParent?: () => void;
@@ -515,6 +531,9 @@ function ChatRowMenu({
         )}
         {onLearnFrom && (
           <MenuItem label="Learn from this chat" onClick={run(onLearnFrom)} leading={<APP_GLYPHS.memory size={12} strokeWidth={1.7} className="shrink-0 text-muted-foreground" aria-hidden="true" />} />
+        )}
+        {onPickForBench && (
+          <MenuItem label="Select for a benchmark" onClick={run(onPickForBench)} leading={<APP_GLYPHS.bench size={12} strokeWidth={1.7} className="shrink-0 text-muted-foreground" aria-hidden="true" />} />
         )}
         {onJumpToParent && forkLabel && (
           <MenuItem label={`Open parent: ${forkLabel}`} onClick={run(onJumpToParent)} leading={<GitFork size={12} strokeWidth={1.7} className="shrink-0 text-muted-foreground" aria-hidden="true" />} />
@@ -797,6 +816,8 @@ export type BridgeSidebarProps = {
   /** Draft a workflow from this chat and open it in the Workflows page. */
   onSaveChatAsWorkflow?: (chat: Session) => void;
   onLearnFromChat?: (chat: Session) => void;
+  /** Benchmark a model on the chats picked in the list. */
+  onBenchmarkChats?: (chatIds: string[]) => void;
   /** Chats the person pinned, in pin order (`sessions/get_chat_layout`). */
   pinnedChatIds?: readonly string[];
   /** The order the person arranged chats in, first to last. */
@@ -869,6 +890,7 @@ export function BridgeSidebar({
   onForkChat,
   onSaveChatAsWorkflow,
   onLearnFromChat,
+  onBenchmarkChats,
   pinnedChatIds = NO_IDS,
   chatOrder = NO_IDS,
   onArrangeChats,
@@ -1115,11 +1137,20 @@ export function BridgeSidebar({
   const agents = useMemo(() => agentOptions(chats), [chats]);
   const chatsById = useMemo(() => new Map(chats.map(chat => [chat.id, chat])), [chats]);
   const trailBySession = useMemo(() => trailsBySession(trails ?? []), [trails]);
+  // Chats being picked for a benchmark; null when none are. Escape leaves.
+  const [benchPicks, setBenchPicks] = useState<Set<string> | null>(null);
+  const pickingForBench = benchPicks !== null;
+  useEffect(() => {
+    if (!pickingForBench) return;
+    const leave = (event: KeyboardEvent) => { if (event.key === "Escape" && !event.defaultPrevented) setBenchPicks(null); };
+    document.addEventListener("keydown", leave);
+    return () => document.removeEventListener("keydown", leave);
+  }, [pickingForBench]);
   // One actions object for every chat row; see `ChatRowActions`.
-  const rowHandlers = useLatest({ onOpenSession, onPrefetchSession, onArchiveChat, onMarkChatRead, onMarkChatUnread, onMentionChat, onForkChat, onSaveChatAsWorkflow, onLearnFromChat, onOpenTrail, trailGrouping, trailBySession });
+  const rowHandlers = useLatest({ onOpenSession, onPrefetchSession, onArchiveChat, onMarkChatRead, onMarkChatUnread, onMentionChat, onForkChat, onSaveChatAsWorkflow, onLearnFromChat, onBenchmarkChats, onOpenTrail, trailGrouping, trailBySession });
   const canArrange = !!onArrangeChats;
   const canPrefetch = !!onPrefetchSession, canArchive = !!onArchiveChat, canMarkRead = !!onMarkChatRead, canMarkUnread = !!onMarkChatUnread;
-  const canMention = !!onMentionChat, canFork = !!onForkChat, canSaveAsWorkflow = !!onSaveChatAsWorkflow, canLearn = !!onLearnFromChat, canOpenTrail = !!onOpenTrail;
+  const canMention = !!onMentionChat, canFork = !!onForkChat, canSaveAsWorkflow = !!onSaveChatAsWorkflow, canLearn = !!onLearnFromChat, canOpenTrail = !!onOpenTrail, canBenchmark = !!onBenchmarkChats;
   const canGroupByTrail = !!trailGrouping, byTrail = view.groupBy === "trail";
   // The project tree, built from every chat so a filter never reorders it:
   // what was never arranged sits by its newest chat.
@@ -1314,6 +1345,7 @@ export function BridgeSidebar({
     fork: canFork ? chat => rowHandlers.current.onForkChat?.(chat) : undefined,
     saveAsWorkflow: canSaveAsWorkflow ? chat => rowHandlers.current.onSaveChatAsWorkflow?.(chat) : undefined,
     learnFrom: canLearn ? chat => rowHandlers.current.onLearnFromChat?.(chat) : undefined,
+    pickForBench: canBenchmark ? id => setBenchPicks(picks => toggleKey(picks ?? new Set(), id)) : undefined,
     openTrail: canOpenTrail ? id => rowHandlers.current.onOpenTrail?.(id) : undefined,
     leaveTrail: canGroupByTrail ? id => {
       const trail = rowHandlers.current.trailBySession.get(id);
@@ -1325,7 +1357,7 @@ export function BridgeSidebar({
     moveBy: canArrange ? (id, delta) => arrangement.current.moveBy(id, delta) : undefined,
     dragStart: canArrange ? id => arrangement.current.dragStart(id) : undefined,
     dragEnd: canArrange ? () => arrangement.current.dragEnd() : undefined,
-  }), [rowHandlers, arrangement, canPrefetch, canArchive, canMarkRead, canMarkUnread, canMention, canFork, canSaveAsWorkflow, canLearn, canOpenTrail, canArrange, canGroupByTrail]);
+  }), [rowHandlers, arrangement, canPrefetch, canArchive, canMarkRead, canMarkUnread, canMention, canFork, canSaveAsWorkflow, canLearn, canBenchmark, canOpenTrail, canArrange, canGroupByTrail]);
   // Every chat with a turn or a worker in flight, whatever the filters say.
   // The clocks carry from pass to pass, so a run whose start the live buffer
   // has since dropped keeps the time it had rather than starting over.
@@ -1382,6 +1414,7 @@ export function BridgeSidebar({
           first={index === 0}
           treeLevel={tree?.level}
           treeParent={tree?.parent}
+          picked={benchPicks?.has(chat.id)}
         />
         {kids && kids.length > 0 && <SubagentList
           chatName={chatName(chat)}
@@ -1754,6 +1787,11 @@ export function BridgeSidebar({
           )}
         </div>
 
+        {benchPicks && <div role="group" aria-label="Chats for a benchmark" className="mt-1 flex shrink-0 items-center gap-1.5 border-t border-sidebar-border pt-2 pb-1 pl-2">
+          <span role="status" className="min-w-0 flex-1 truncate text-meta text-muted-foreground tabular-nums">{benchPicks.size} picked</span>
+          <Button variant="ghost" size="compact" onClick={() => setBenchPicks(null)}>Cancel</Button>
+          <Button size="compact" disabled={benchPicks.size === 0} onClick={() => { onBenchmarkChats?.([...benchPicks]); setBenchPicks(null); }}>Benchmark</Button>
+        </div>}
         {/* A rail pinned to the bottom: the account's settings entry and the
             usage dot. */}
         <div className="mt-1 shrink-0 border-t border-sidebar-border pt-1.5">

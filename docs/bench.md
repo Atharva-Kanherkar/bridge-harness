@@ -59,6 +59,25 @@ Two runs compare only when `comparisonKey` is equal: the same tasks, start
 commits, grader version, judge and tiers. With an equal `taskSetKey` their test
 results still compare.
 
+## In the app
+
+Bench opens from the launcher, from "Benchmark this model" in the model picker,
+or from "Select for a benchmark" in a chat's menu. The setup shows the estimate,
+and nothing is spent before "Start benchmark". The picker offers it only for the
+harnesses above. From a chat it starts with that project's chats; "All projects"
+widens it.
+
+A model cannot review its own family, so a Claude run and a Codex run never
+share a reviewer. The comparison page puts those side by side on test results
+alone, and says so.
+
+The share card holds the model and the totals. It has no chat title, path, code
+or error text, and nothing is uploaded.
+
+Screens: `src/components/BenchPage.tsx` and `src/components/bench/`. What they
+say and compute: `src/bench.ts`. `scripts/smoke-bridge-bench.mjs` drives them in
+a fresh browser profile on mock data.
+
 ## From a terminal
 
 ```bash
