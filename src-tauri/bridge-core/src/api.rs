@@ -863,6 +863,9 @@ pub fn github_pr(core: &Arc<BridgeCore>, workspace_id: &str, number: u64) -> Res
 
 pub fn github_checks(core: &Arc<BridgeCore>, workspace_id: &str, number: u64) -> Result<wire::GithubChecksResult, BridgeError> {
     let path = locked_workspace_path(core, workspace_id)?;
+    // The pane asks every few seconds: one batched request warms the cache,
+    // where `gh pr checks` alone sends three.
+    core.github_surface.batch_pull_requests(&[(path.clone().into(), number)]);
     let checks = github_wire(core.github_surface.pr_checks(Path::new(&path), number).map_err(github_error)?)?;
     Ok(wire::GithubChecksResult { checks })
 }
