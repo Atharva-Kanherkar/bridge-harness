@@ -411,7 +411,7 @@ fn only_the_dialed_address_passes_as_an_origin() {
 #[test]
 fn the_allowlists_leave_management_out() {
     for method in PHONE_METHODS {
-        for refused in ["phone", "companion", "account", "keys", "sync", "workflows", "settings", "auth"] {
+        for refused in ["phone", "companion", "account", "keys", "sync", "workflows", "settings", "auth", "config"] {
             assert_ne!(method.domain(), refused, "{}", method.as_str());
         }
     }
@@ -420,11 +420,21 @@ fn the_allowlists_leave_management_out() {
         MethodName::GetSessionForest,
         MethodName::ResolveChatSettings,
         MethodName::CreateConfiguredChatSession,
+        MethodName::UpdateChatModel,
+        MethodName::UpdateChatOptions,
+        MethodName::UpdateChatTools,
+        MethodName::GetContextWindows,
+        MethodName::ListChatAgents,
     ] {
         assert!(PHONE_METHODS.contains(&needed), "{}", needed.as_str());
     }
-    // A phone starts a chat with the Mac's defaults; it never writes them.
-    for refused in [MethodName::SaveAppPreferences, MethodName::UpdateChatOptions, MethodName::UpdateChatTools] {
+    // A phone changes one chat's own settings; it never writes the Mac's defaults.
+    for refused in [
+        MethodName::SaveAppPreferences,
+        MethodName::SaveChatDefaults,
+        MethodName::GetConfigState,
+        MethodName::SaveAgentConfig,
+    ] {
         assert!(!PHONE_METHODS.contains(&refused), "{}", refused.as_str());
     }
     let names: Vec<&str> = PHONE_NOTIFICATIONS.iter().map(|name| name.as_str()).collect();

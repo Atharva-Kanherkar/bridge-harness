@@ -202,6 +202,7 @@ methods![
     (CreateConfiguredChat, "sessions", "create_configured_chat"),
     (CreateConfiguredChatSession, "sessions", "create_configured_chat_session"),
     (GetChatSettings, "sessions", "get_chat_settings"),
+    (ListChatAgents, "sessions", "list_chat_agents"),
     (UpdateChatOptions, "sessions", "update_chat_options"),
     (GetChatTools, "sessions", "get_chat_tools"),
     (PrewarmChat, "sessions", "prewarm_chat"),
