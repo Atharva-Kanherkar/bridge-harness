@@ -95,6 +95,7 @@ export const SETTINGS_ROWS: RegistryRow[] = [
   { page: "codingAgents", id: "early-compaction", label: "Early compaction", description: "Smaller context for an idle chat above 300,000 tokens, on by default" },
 
   { page: "models", id: "model-catalog", label: "Available models", description: "Provider model catalogs and their freshness, for chats, background tasks and verification" },
+  { page: "models", id: "bench-search", label: "Search for counterexamples", description: "Benchmarks, experimental, off by default" },
 
   { page: "agents", id: "your-agents", label: "New agent", description: "Create an agent with reusable instructions" },
 

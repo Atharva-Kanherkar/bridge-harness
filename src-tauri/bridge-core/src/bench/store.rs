@@ -93,6 +93,41 @@ pub(crate) fn install_store(transaction: &Transaction<'_>) -> Result<(), BridgeE
     Ok(())
 }
 
+/// Let a result be a counterexample and rest on the search for one. SQLite
+/// cannot change a CHECK, so the table is built again around the same rows.
+pub(crate) fn allow_counterexamples(transaction: &Transaction<'_>) -> Result<(), BridgeError> {
+    transaction.execute_batch(
+        "CREATE TABLE bench_results_v151(
+            run_id TEXT NOT NULL REFERENCES bench_runs(id) ON DELETE CASCADE,
+            task_id TEXT NOT NULL REFERENCES bench_tasks(id) ON DELETE CASCADE,
+            position INTEGER NOT NULL,
+            phase TEXT NOT NULL,
+            verdict TEXT CHECK(verdict IS NULL OR verdict IN ('resolved','unresolved','counterexample','infra_error')),
+            tier TEXT CHECK(tier IS NULL OR tier IN ('checks','hidden_tests','reference_review','proof')),
+            tiers_json TEXT NOT NULL DEFAULT '[]',
+            evidence_json TEXT NOT NULL DEFAULT '[]',
+            transcript_json TEXT NOT NULL DEFAULT '[]',
+            replay_patch BLOB,
+            corrective_turns INTEGER NOT NULL DEFAULT 0,
+            outside_lookups INTEGER NOT NULL DEFAULT 0,
+            tokens_in INTEGER NOT NULL DEFAULT 0,
+            tokens_out INTEGER NOT NULL DEFAULT 0,
+            cost_microusd INTEGER NOT NULL DEFAULT 0,
+            wall_ms INTEGER NOT NULL DEFAULT 0,
+            repository_head TEXT,
+            dirty_digest TEXT,
+            error TEXT,
+            PRIMARY KEY(run_id, task_id),
+            CHECK(verdict IS NOT 'resolved' OR tier IS NOT NULL)
+        );
+        INSERT INTO bench_results_v151 SELECT * FROM bench_results;
+        DROP TABLE bench_results;
+        ALTER TABLE bench_results_v151 RENAME TO bench_results;
+        CREATE INDEX idx_bench_results_task ON bench_results(task_id);",
+    )?;
+    Ok(())
+}
+
 /// Tokens the original chat recorded, as `usage_ledger` splits them.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

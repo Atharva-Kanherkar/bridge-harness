@@ -145,7 +145,7 @@ fn a_run_that_could_not_work_is_refused_before_it_starts() {
     assert!(start(&opencode.core, &unlisted).unwrap_err().to_string().contains("No provider signed in"));
     let good = world.params();
     type Change = fn(&mut wire::StartBenchParams);
-    let refusals: [(&str, Change); 10] = [
+    let refusals: [(&str, Change); 11] = [
         ("at least one chat", |params| params.task_ids.clear()),
         ("at most 50", |params| params.task_ids = (0..51).map(|index| index.to_string()).collect()),
         ("no longer available", |params| params.task_ids.push("nobody".into())),
@@ -153,6 +153,7 @@ fn a_run_that_could_not_work_is_refused_before_it_starts() {
         ("Sign in to OpenCode", |params| params.harness = "opencode".into()),
         ("budget above zero", |params| params.budget_cents = 0),
         ("one way to grade", |params| params.tiers = Some(Vec::new())),
+        ("Turn it on in Settings", |params| params.tiers = Some(vec![BenchTier::Checks, BenchTier::Proof])),
         ("no price", |params| params.model = "gpt-nobody-knows".into()),
         ("another family", |params| params.judge = Some(BenchModel { harness: "codex".into(), model: "gpt-5.1-codex".into() })),
         ("Choose a model", |params| params.model = " ".into()),
@@ -188,6 +189,26 @@ fn a_judge_is_named_by_its_version() {
     let model = BenchModel { harness: "codex".into(), model: "gpt-5.1-codex".into() };
     let judge = choose_judge(&LateCatalog(0.into()), &model).unwrap();
     assert_eq!(judge.model, "claude-sonnet-5-5");
+}
+
+/// The search costs more, so a run has it only once the person turned it on.
+#[test]
+fn a_run_searches_only_when_the_setting_is_on() {
+    if !can_isolate() {
+        return;
+    }
+    let classic = [BenchTier::Checks, BenchTier::HiddenTests, BenchTier::ReferenceReview];
+    for (setting, by_default) in [(None, &classic[..]), (Some(false), &classic[..]), (Some(true), BenchTier::ALL)] {
+        let world = World::new(Scripted::new(fixes, agreeable));
+        crate::app_preferences::save(&world.core.db.lock().unwrap(), &wire::AppPreferenceValues { bench_proof: setting, ..Default::default() }).unwrap();
+        let run = start(&world.core, &world.params()).unwrap();
+        assert_eq!(world.finished(&run.run_id).run.tiers, by_default, "{setting:?}");
+        let asked = start(&world.core, &wire::StartBenchParams { tiers: Some(vec![BenchTier::Proof]), ..world.params() });
+        assert_eq!(asked.is_ok(), setting == Some(true), "{setting:?}");
+        if let Ok(run) = asked {
+            world.finished(&run.run_id);
+        }
+    }
 }
 
 struct AdapterDescriptorOff;
@@ -299,7 +320,7 @@ fn a_bridge_that_stopped_mid_run_says_so_and_deletes_the_copies() {
         model: BenchModel { harness: "codex".into(), model: "gpt-5.1-codex".into() },
         effort: None,
         judge: None,
-        tiers: BenchTier::ALL.to_vec(),
+        tiers: vec![BenchTier::Checks],
         grader_version: grade::GRADER_VERSION,
         budget_cents: 100,
         task_set_key: "k".into(),

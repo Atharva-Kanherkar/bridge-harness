@@ -19,6 +19,7 @@ import {
 import type { AdapterDescriptor, ModelProfileDraft, ProfilePurpose, ReasoningEffort } from "../../types";
 import { HarnessMark } from "../harnessMarks";
 import { friendlyError } from "../../errors";
+import { BenchProofSetting } from "./BenchProofSetting";
 import { PAGES } from "./sections";
 import {
   GhostButton, Segmented, Select, SettingsGroup, SettingsLinks, SettingsPage, SettingsRow, StatusPill, Switch, useSavedFlash,
@@ -115,6 +116,7 @@ export function ModelsPage({ profiles, adapters, version, busy, onSave, onRefres
       })}
       {stale.length === 0 && adapters.every(adapter => !adapter.available) && <SettingsRow label="No coding agent is available yet." />}
     </SettingsGroup>
+    <BenchProofSetting />
     <SettingsLinks pages={["codingAgents", "agents"]} />
   </SettingsPage>;
 }

@@ -1,3 +1,5 @@
+use std::path::Path;
+
 use super::*;
 use crate::bench::fixtures::{seed_chat, task};
 
@@ -198,5 +200,83 @@ fn the_migration_rolls_back_whole_when_one_statement_fails() {
     drop(transaction);
     let left: i64 =
         db.query_row("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name LIKE 'bench_%'", [], |row| row.get(0)).unwrap();
+    assert_eq!(left, 0);
+}
+
+/// A database at 150 whose results table is the one 138 made, with a result
+/// in it.
+fn before_counterexamples(path: &Path) {
+    let db = crate::store::open(path).unwrap();
+    seed_chat(&db, "s");
+    save_tasks(&db, &[task("a", "s"), task("b", "s")], "now").unwrap();
+    db.execute_batch("DROP TABLE bench_results; DROP TABLE bench_runs; DELETE FROM schema_version WHERE version>=151;").unwrap();
+    let transaction = db.unchecked_transaction().unwrap();
+    install_store(&transaction).unwrap();
+    transaction.commit().unwrap();
+    insert_run(&db, &new_run("one", &["b", "a"]), "1").unwrap();
+    add_spend(&db, "one", "a", 700).unwrap();
+    let done = Finished {
+        verdict: Some(BenchVerdict::Resolved),
+        tier: Some(BenchTier::ReferenceReview),
+        replay_patch: b"\xff patch".to_vec(),
+        corrective_turns: 1,
+        outside_lookups: 2,
+        tokens_in: 3,
+        tokens_out: 4,
+        wall_ms: 5,
+        repository_head: Some("head".into()),
+        dirty_digest: Some("dirty".into()),
+        error: Some("cut short".into()),
+        ..Finished::default()
+    };
+    finish_result(&db, "one", "a", &done).unwrap();
+    let found = Finished { verdict: Some(BenchVerdict::Counterexample), tier: Some(BenchTier::Proof), ..Finished::default() };
+    assert!(finish_result(&db, "one", "b", &found).is_err(), "the old table has no such words");
+}
+
+fn rows(db: &Connection) -> Vec<Vec<rusqlite::types::Value>> {
+    let mut statement = db.prepare("SELECT * FROM bench_results ORDER BY position").unwrap();
+    let columns = statement.column_count();
+    statement.query_map([], |row| (0..columns).map(|at| row.get(at)).collect()).unwrap().collect::<Result<_, _>>().unwrap()
+}
+
+fn indexed(db: &Connection) -> bool {
+    db.query_row("SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name='idx_bench_results_task' AND tbl_name='bench_results'", [], |row| row.get::<_, i64>(0)).unwrap() == 1
+}
+
+#[test]
+fn results_keep_every_row_when_counterexamples_are_allowed() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("bridge.db");
+    before_counterexamples(&path);
+    let before = rows(&Connection::open(&path).unwrap());
+    let db = crate::store::open(&path).unwrap();
+    assert_eq!(rows(&db), before);
+    assert_eq!(before.len(), 2);
+    assert!(indexed(&db));
+    let found = Finished { verdict: Some(BenchVerdict::Counterexample), tier: Some(BenchTier::Proof), ..Finished::default() };
+    finish_result(&db, "one", "b", &found).unwrap();
+    let detail = run(&db, "one").unwrap();
+    assert_eq!((detail.results[0].verdict, detail.results[0].tier, detail.results[0].phase), (Some(BenchVerdict::Counterexample), Some(BenchTier::Proof), BenchPhase::Done));
+    assert!(db.execute("UPDATE bench_results SET verdict='proved'", []).is_err());
+    assert!(db.execute("UPDATE bench_results SET verdict='resolved', tier=NULL", []).is_err());
+    db.execute("DELETE FROM sessions WHERE id='s'", []).unwrap();
+    assert!(rows(&db).is_empty(), "results still go with their chat");
+}
+
+#[test]
+fn a_failed_rebuild_leaves_the_old_results() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("bridge.db");
+    before_counterexamples(&path);
+    let mut db = Connection::open(&path).unwrap();
+    // The index is made last, over a name something else now holds.
+    db.execute_batch("DROP INDEX idx_bench_results_task; CREATE INDEX idx_bench_results_task ON bench_tasks(id);").unwrap();
+    let before = rows(&db);
+    let transaction = db.transaction().unwrap();
+    assert!(allow_counterexamples(&transaction).is_err());
+    drop(transaction);
+    assert_eq!(rows(&db), before);
+    let left: i64 = db.query_row("SELECT COUNT(*) FROM sqlite_master WHERE name='bench_results_v151'", [], |row| row.get(0)).unwrap();
     assert_eq!(left, 0);
 }

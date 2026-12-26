@@ -684,9 +684,16 @@ pub const HANDSHAKE_METHOD: &str = "protocol/handshake";
 /// `memory/get_memory_story` and `memory/get_new_chat_memories`. Additive: a
 /// 1.145 client still pairs and never calls them; a 1.145 daemon refuses a
 /// 1.146 client.
+///
+/// **1.147 adds Bridge Bench's search for a counterexample**: the `proof` tier,
+/// the `counterexample` verdict and its count in a report, and `benchProof` in
+/// app preferences. Additive: a 1.146 client still pairs and never asks for the
+/// tier; a 1.146 daemon refuses a 1.147 client. The preference is off by
+/// default, so a 1.146 client meets the new words only after a newer one turned
+/// it on.
 pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {
     major: 1,
-    minor: MEMORY_STORY_MINOR,
+    minor: BENCH_PROOF_MINOR,
 };
 
 /// The minor that added where a memory came from and what a new chat knows.
@@ -700,6 +707,9 @@ pub const FOLDER_TRUST_MINOR: u32 = 144;
 
 /// The minor that added attaching another app's window to a chat.
 pub const APPSHOTS_MINOR: u32 = 143;
+
+/// The minor that added the `proof` tier, `counterexample` and `benchProof`.
+pub const BENCH_PROOF_MINOR: u32 = 147;
 
 /// **1.142 adds `caret` to app preferences**: how the composer draws its
 /// caret.
@@ -2564,5 +2574,14 @@ mod tests {
         for method in ["memory/get_memory_sources", "memory/get_memory_story", "memory/get_new_chat_memories"] {
             assert!(MethodName::parse(method).is_some(), "{method}");
         }
+    }
+
+    #[test]
+    fn the_bench_search_is_additive_over_1_146() {
+        let before = ProtocolVersion { major: 1, minor: MEMORY_STORY_MINOR };
+        let search = ProtocolVersion { major: 1, minor: BENCH_PROOF_MINOR };
+        assert_eq!(BENCH_PROOF_MINOR, MEMORY_STORY_MINOR + 1);
+        assert!(search.accepts(before), "a 1.146 client never asks for the tier");
+        assert!(!before.accepts(search), "a 1.146 daemon would refuse the tier and the preference");
     }
 }

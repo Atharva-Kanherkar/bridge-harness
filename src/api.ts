@@ -83,6 +83,9 @@ import { mockDeletePersonalApp, mockListApps, mockSetAppEnabled, mockSetAppPinne
 import { MOCK_APP_DRAFT_ID, MOCK_APP_HASH, MOCK_APP_OPEN_ID, mockCallPersonalAppTool, mockClosePersonalAppSurface, mockOpenPersonalAppSurface, mockGetPersonalAppDraft, mockGetPersonalAppOpen, mockLockPersonalApp, mockPreviewPersonalAppTool } from "./personalAppMock";
 import type { ClosePersonalAppSurfaceResult, ListPersonalAppsResult, PersonalAppSurfaceOpen, CallPersonalAppToolParams, GetPersonalAppDraftParams, GetPersonalAppOpenParams, LockPersonalAppParams, LockPersonalAppResult, PersonalAppCallResult, PersonalAppDraft, PersonalAppOpen, PreviewPersonalAppToolParams } from "./protocol/generated/protocol";
 import type { ListAppsResult } from "./protocol/generated/protocol";
+import type { BenchProgress } from "./bench";
+import { mockBenchCandidates, mockBenchEstimate, mockBenchResult, mockBenchRun, mockCancelBench, mockListBenchRuns, mockStartBench, onMockBenchProgress } from "./benchMock";
+import type { BenchCandidates, BenchCandidatesParams, BenchEstimate, BenchEstimateParams, BenchResultDetail, BenchRun, BenchRunDetail, StartBenchParams } from "./protocol/generated/protocol";
 import { MOCK_OUTGOING_ID, mockCopyOutgoing, mockDiscardOutgoing, mockListOutgoing, mockReadOutgoingAttachment, mockSendOutgoing, mockUpdateOutgoing, onMockOutgoingChanged } from "./outgoingMock";
 import type { CopyOutgoingResult, DiscardOutgoingResult, ListOutgoingResult, ReadOutgoingAttachmentResult, SendOutgoingResult, UpdateOutgoingResult } from "./protocol/generated/protocol";
 import { BRIDGE_METHODS, type BridgeMethod, type BridgeMethodParams, type BridgeMethodResults, type BridgeNotification, type ContextBreakdownResult, type ContextWindow, type ContextWindowsResult, type ForkSessionResult, type ListSessionsParams, type ListSessionsResult, type ResolveReferenceResult, type Session as WireSession } from "./protocol/generated/protocol";
@@ -3226,6 +3229,24 @@ export const bridgeApi = {
   },
   githubReview: (workspaceId: string, number: number, harness: string, sessionId?: string): Promise<GithubReviewResult> =>
     hasBackend() ? call("github/github_review", { workspaceId, number, harness, sessionId }) : Promise.resolve(mockGithubReview(number, harness)),
+  // Bench: the person's own finished chats replayed against a model. The
+  // preview replays nothing; `benchMock` walks a made-up run through its phases.
+  benchCandidates: async (params: BenchCandidatesParams = {}): Promise<BenchCandidates> =>
+    hasBackend() ? call("bench/bench_candidates", params) : mockBenchCandidates(params),
+  benchEstimate: async (params: BenchEstimateParams): Promise<BenchEstimate> =>
+    hasBackend() ? call("bench/bench_estimate", params) : mockBenchEstimate(params),
+  startBench: async (params: StartBenchParams): Promise<BenchRun> =>
+    (hasBackend() ? await call("bench/start_bench", params) : mockStartBench(params, mockAppPreferences.values.benchProof === true)).run,
+  cancelBench: async (runId: string): Promise<BenchRun> =>
+    (hasBackend() ? await call("bench/cancel_bench", { runId }) : mockCancelBench(runId)).run,
+  benchRun: async (runId: string): Promise<BenchRunDetail> =>
+    hasBackend() ? call("bench/bench_run", { runId }) : mockBenchRun(runId),
+  benchResult: async (runId: string, taskId: string): Promise<BenchResultDetail> =>
+    hasBackend() ? call("bench/bench_result", { runId, taskId }) : mockBenchResult(runId, taskId),
+  listBenchRuns: async (): Promise<BenchRun[]> =>
+    (hasBackend() ? await call("bench/list_bench_runs", {}) : mockListBenchRuns()).runs,
+  onBenchProgress: (handler: (progress: BenchProgress) => void): Promise<UnlistenFn> =>
+    hasBackend() ? subscribe<BenchProgress>("bench/progress", handler) : Promise.resolve(onMockBenchProgress(handler)),
   // Reviews: PR reviews as background jobs on Bridge's own runner. The browser
   // preview has no runner and no GitHub, so it lists nothing and starts nothing
   // rather than inventing a job.

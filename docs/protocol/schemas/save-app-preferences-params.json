@@ -27,6 +27,13 @@
             "null"
           ]
         },
+        "benchProof": {
+          "description": "Let Bridge Bench end its grading with a search for a counterexample. Experimental and off unless the person turns it on: each graded chat costs one more model conversation.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
         "caret": {
           "anyOf": [
             {
