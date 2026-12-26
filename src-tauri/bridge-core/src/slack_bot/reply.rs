@@ -148,6 +148,9 @@ impl<'a> Reply<'a> {
     pub fn finish(mut self, answer: &str, outcome: Outcome) -> Result<(), SlackError> {
         let status = if outcome == Outcome::Done { "complete" } else { "error" };
         if self.open && self.text.close(answer) && self.drain().is_ok() && insist(self.core, || self.stopped(status)).is_ok() {
+            if outcome == Outcome::Done {
+                self.tidy();
+            }
             return Ok(());
         }
         // Slack's Stop button ends the stream and leaves the session in
@@ -158,9 +161,33 @@ impl<'a> Reply<'a> {
         for extra in &self.messages[1..] {
             insist(self.core, || self.call.web.delete(self.call.token, &self.call.ask.channel, extra)).ok();
         }
-        let mut cards = vec![json!({ "type": "task_card", "task_id": CARD, "title": WORKING, "status": status })];
-        cards.extend(self.cards.blocks());
-        deliver(self.core, self.call, self.first(), answer, &cards)
+        let mut cards = Vec::new();
+        if outcome == Outcome::Failed {
+            cards.push(json!({ "type": "task_card", "task_id": CARD, "title": WORKING, "status": status }));
+            cards.extend(self.cards.blocks());
+        }
+        deliver(self.core, self.call, self.first(), answer, Some(&cards))
+    }
+
+    /// Take the steps of an answer that went well away: each message keeps
+    /// only its text, and a later message with none goes. The first one
+    /// stays, as the answer's place in the thread. A failure keeps its steps,
+    /// to show where the work stopped.
+    fn tidy(&self) {
+        let (token, channel) = (self.call.token, self.call.ask.channel.as_str());
+        for (at, (ts, text)) in self.messages.iter().zip(self.text.parts()).enumerate() {
+            let tidied = if !text.trim().is_empty() {
+                let blocks = json!([{ "type": "markdown", "text": text }]).to_string();
+                insist(self.core, || self.call.web.update(token, channel, ts, text, &blocks))
+            } else if at > 0 {
+                insist(self.core, || self.call.web.delete(token, channel, ts))
+            } else {
+                Ok(())
+            };
+            if let Err(error) = tidied {
+                eprintln!("[bridge] the Slack bot could not take the steps off its answer: {}", error.message());
+            }
+        }
     }
 
     /// Send what Slack does not show yet.

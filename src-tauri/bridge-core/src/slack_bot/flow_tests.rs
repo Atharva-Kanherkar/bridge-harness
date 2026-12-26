@@ -202,12 +202,13 @@ fn the_answer_shows_while_it_is_written_and_ends_as_the_stored_answer() {
     let early = streaming(&slack, &ts).unwrap();
     assert!(!early.contains("ghp_"), "a word that may be a secret waits: {early}");
     looked.store(true, std::sync::atomic::Ordering::SeqCst);
-    let end = settled(&slack, &ts, "40.");
-    assert_eq!(end, format!("Let me look.\n\n{}", format::live(&crate::history_tools::scrub("The limit is <@U2> ghp_abcdefghijklmnopqrstuvwxyz0123456789 is the token, and 40."))));
-    assert!(!end.contains("private thought") && !end.contains("abcdefgh"), "{end}");
-    let cards = slack.finished(&ts).unwrap().cards;
-    assert_eq!(cards, [("work".into(), "Working on it".into(), "complete".into())]);
-    assert!(written(&slack, "chat.update").is_empty(), "nothing is edited");
+    settled(&slack, &ts, "40.");
+    eventually("the steps are taken away", || slack.finished(&ts).is_some_and(|message| message.cards.is_empty()));
+    let end = slack.finished(&ts).unwrap();
+    assert_eq!(end.text, format!("Let me look.\n\n{}", format::live(&crate::history_tools::scrub("The limit is <@U2> ghp_abcdefghijklmnopqrstuvwxyz0123456789 is the token, and 40."))));
+    assert!(!end.text.contains("private thought") && !end.text.contains("abcdefgh"), "{}", end.text);
+    assert_eq!(end.ended, [card("work", "Working on it", "complete")]);
+    assert_eq!(serde_json::from_str::<Value>(&end.blocks).unwrap(), json!([{ "type": "markdown", "text": end.text }]), "the edit keeps the text as it streamed");
     core.retire();
 }
 
@@ -276,8 +277,9 @@ fn stop_adds_stopped_to_what_the_agent_wrote() {
     eventually("the text shows", || streaming(&slack, &ts).is_some_and(|text| text.contains("claims")));
     deliver(&mut socket, &dm("Ev2", "1.2", Some("1.1"), "stop"));
     assert_eq!(slack.post()["text"], "Stopping the answer.");
-    assert_eq!(settled(&slack, &ts, "Stopped."), "Looking at the claims \n\nStopped.");
-    assert_eq!(slack.finished(&ts).unwrap().cards[0].2, "complete");
+    settled(&slack, &ts, "Stopped.");
+    assert_eq!(slack.finished(&ts).unwrap().text, "Looking at the claims \n\nStopped.");
+    assert_eq!(slack.finished(&ts).unwrap().ended[0].2, "complete");
     core.retire();
 }
 
@@ -1061,7 +1063,7 @@ fn each_step_shows_as_a_card_with_its_detail_in_the_owners_direct_message() {
     }));
     deliver(&mut socket, &dm("Ev1", "1.1", None, "Where is the limit?"));
     let ts = answered(&slack, "The limit is 40.")["posted"].as_str().unwrap().to_owned();
-    let cards = slack.finished(&ts).unwrap().cards;
+    let cards = slack.finished(&ts).unwrap().ended;
     assert_eq!(cards, [
         card("work", "Working on it", "complete"),
         card("a", "Reading src/a.rs", "complete"),
@@ -1081,13 +1083,33 @@ fn a_channel_sees_what_was_done_and_not_on_what() {
     }));
     deliver(&mut socket, &mention("Ev1", "U1", "5.1", None, "Where is the limit?"));
     let ts = answered(&slack, "The limit is 40.")["posted"].as_str().unwrap().to_owned();
-    let cards = slack.finished(&ts).unwrap().cards;
+    let cards = slack.finished(&ts).unwrap().ended;
     assert_eq!(cards[1..], [card("a", "Reading a file", "complete"), card("b", "Searching the project", "error")]);
     core.retire();
 }
 
 #[test]
-fn a_corrected_answer_keeps_its_cards_above_the_answer() {
+fn a_failed_answer_keeps_its_steps() {
+    let ((_dir, core), slack) = (install(), slack());
+    let mut socket = linked(&core, &slack);
+    agent(&core, Box::new(|core, session, _| {
+        two_steps(core, session);
+        std::thread::sleep(Duration::from_millis(1_500));
+        set_status(core, session, "failed");
+        None
+    }));
+    deliver(&mut socket, &dm("Ev1", "1.1", None, "Where is the limit?"));
+    let ts = slack.post()["posted"].as_str().unwrap().to_owned();
+    settled(&slack, &ts, "Claude stopped before it answered.");
+    std::thread::sleep(Duration::from_millis(500));
+    let cards = slack.finished(&ts).unwrap().cards;
+    assert_eq!(cards, [card("work", "Working on it", "error"), card("a", "Reading src/a.rs", "complete"), card("b", "Searching the project for limit", "error")]);
+    assert!(written(&slack, "chat.update").is_empty(), "nothing is edited");
+    core.retire();
+}
+
+#[test]
+fn a_corrected_answer_goes_in_without_its_steps() {
     let ((_dir, core), slack) = (install(), slack());
     let mut socket = linked(&core, &slack);
     let gate = Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -1105,9 +1127,9 @@ fn a_corrected_answer_keeps_its_cards_above_the_answer() {
     let blocks = settled(&slack, &ts, "The limit is 40.");
     let blocks: Value = serde_json::from_str(&slack.finished(&ts).unwrap().blocks).unwrap_or_else(|_| panic!("{blocks}"));
     let kinds: Vec<_> = blocks.as_array().unwrap().iter().map(|block| (block["type"].as_str().unwrap(), block["task_id"].as_str().unwrap_or_default())).collect();
-    assert_eq!(kinds, [("task_card", "work"), ("task_card", "a"), ("task_card", "b"), ("markdown", "")]);
-    assert_eq!((&blocks[1]["title"], &blocks[2]["status"]), (&json!("Reading src/a.rs"), &json!("error")));
-    assert_eq!(blocks[3]["text"], "The limit is 40.");
+    assert_eq!(kinds, [("markdown", "")]);
+    assert_eq!(blocks[0]["text"], "The limit is 40.");
+    assert!(slack.finished(&ts).unwrap().cards.is_empty());
     core.retire();
 }
 
@@ -1134,12 +1156,14 @@ fn a_new_message_carries_on_the_steps_that_still_run() {
     assert_eq!(next["method"], "chat.startStream");
     let carried: Value = serde_json::from_str(next["chunks"].as_str().unwrap()).unwrap();
     assert!(carried.as_array().unwrap().contains(&json!({ "type": "task_update", "id": "c", "title": "Running cargo test", "status": "in_progress" })), "{carried}");
-    assert!(slack.finished(&first).unwrap().cards.contains(&card("c", "Running cargo test", "complete")), "no card is left running to fail");
+    assert!(slack.finished(&first).unwrap().ended.contains(&card("c", "Running cargo test", "complete")), "no card is left running to fail");
     gate.store(1, std::sync::atomic::Ordering::SeqCst);
     let second = next["posted"].as_str().unwrap().to_owned();
     eventually("the second message ends", || slack.finished(&second).is_some());
-    assert!(slack.finished(&second).unwrap().cards.contains(&card("c", "Running cargo test", "complete")));
-    assert!(long.starts_with(&slack.finished(&first).unwrap().text));
+    assert!(slack.finished(&second).unwrap().ended.contains(&card("c", "Running cargo test", "complete")));
+    eventually("both messages lose their steps", || [&first, &second].iter().all(|ts| slack.finished(ts).is_some_and(|message| message.cards.is_empty())));
+    let (first, second) = (slack.finished(&first).unwrap().text, slack.finished(&second).unwrap().text);
+    assert_eq!(format!("{first}{second}"), long, "each message keeps its own part of the answer");
     core.retire();
 }
 

@@ -53,8 +53,11 @@ that ends complete or failed (`slack_bot::steps`). Steps alike that follow each
 other share a card ("Reading 3 files"), and past 45 cards the rest share the
 last one. Only the owner's direct message names the file, search or command;
 a channel and a teammate see what was done and not on what. A message that
-goes on in a new one carries the steps that still run, and an answer that is
-corrected at the end keeps its cards above the text. Bridge
+goes on in a new one carries the steps that still run. Once an answer is done,
+Bridge edits each of its messages to keep only the text, so the cards go and
+a later message with no text is deleted; a failed answer keeps its cards to
+show where the work stopped, and an answer corrected at the end goes in as
+text alone. Bridge
 sends new text at most every 700 ms, holds back a word, a key block or a code
 span that is not complete, and starts a further message before Slack's limits of 12,000
 characters and 10 minutes. When the turn ends, the stored answer replaces the
