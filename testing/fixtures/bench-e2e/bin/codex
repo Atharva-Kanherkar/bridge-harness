@@ -1,0 +1,55 @@
+#!/usr/bin/env node
+// A stand-in `codex` executable for the Bridge Bench end-to-end tests in
+// src-tauri/bridge-client/tests/bench.rs. What it says is decided in
+// ../model.mjs.
+//
+// Speaks `--version` and `app-server --listen stdio://`, and honours the
+// `-c features.<name>=<bool>` values that turn its connectors off: Bridge
+// refuses to replay on a Codex that does not report them off.
+import { createInterface } from "node:readline";
+import { answer } from "../model.mjs";
+
+const args = process.argv.slice(2);
+if (args[0] === "--version") {
+  process.stdout.write("codex-cli 0.200.0\n");
+  process.exit(0);
+}
+
+const off = new Set(args.filter((arg) => arg.startsWith("features.") && arg.endsWith("=false")).map((arg) => arg.slice("features.".length, -"=false".length)));
+const features = Object.fromEntries(["apps", "plugins", "remote_plugin", "skill_mcp_dependency_install"].map((name) => [name, !off.has(name)]));
+
+const threadId = "bench-e2e-thread";
+const usage = { inputTokens: 1000, outputTokens: 100, totalTokens: 1100 };
+const send = (payload) => process.stdout.write(`${JSON.stringify(payload)}\n`);
+let thread = { cwd: process.cwd(), instructions: "" };
+let turns = 0;
+
+function turn(prompt) {
+  turns += 1;
+  const turnId = `turn-${turns}`;
+  const reply = answer({ ...thread, prompt });
+  const total = { inputTokens: usage.inputTokens * turns, outputTokens: usage.outputTokens * turns, totalTokens: usage.totalTokens * turns };
+  send({ method: "turn/started", params: { threadId, turn: { id: turnId, status: "inProgress" } } });
+  send({ method: "item/completed", params: { threadId, turnId, item: { type: "agentMessage", id: `msg-${turns}`, text: reply ?? "Still working.", status: "completed" } } });
+  send({ method: "thread/tokenUsage/updated", params: { threadId, turnId, tokenUsage: { last: usage, total } } });
+  if (reply !== null) send({ method: "turn/completed", params: { threadId, turn: { id: turnId, status: "completed" } } });
+}
+
+const answers = {
+  initialize: () => ({ userAgent: "codex-fake/0.200.0" }),
+  "model/list": () => ({ data: [{ id: "gpt-5.1-codex", model: "gpt-5.1-codex", displayName: "GPT-5.1 Codex", isDefault: true }] }),
+  "config/read": () => ({ config: { mcp_servers: {}, features }, layers: [] }),
+  "mcpServerStatus/list": () => ({ data: [], nextCursor: null }),
+  "thread/start": (params) => {
+    thread = { cwd: params.cwd, instructions: params.developerInstructions ?? "" };
+    return { thread: { id: threadId } };
+  },
+  "turn/start": () => ({ turn: { id: `turn-${turns + 1}`, status: "inProgress" } }),
+};
+
+createInterface({ input: process.stdin }).on("line", (line) => {
+  const { id, method, params = {} } = JSON.parse(line);
+  if (id === undefined) return;
+  send({ id, result: answers[method]?.(params) ?? {} });
+  if (method === "turn/start") turn(params.input.filter((item) => item.type === "text").map((item) => item.text).join("\n"));
+});
