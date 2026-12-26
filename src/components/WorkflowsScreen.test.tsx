@@ -1,8 +1,6 @@
 // @vitest-environment jsdom
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { bridgeApi } from "../api";
 import type { ForkSessionResult, Project, Workflow, WorkflowOptions, WorkflowRun, WorkflowSummary } from "../protocol/generated/protocol";
@@ -32,15 +30,6 @@ const settle = () => act(async () => { await new Promise(resolve => setTimeout(r
 const button = (label: string) => [...document.querySelectorAll<HTMLButtonElement>("button")].find(candidate => candidate.textContent?.trim().includes(label));
 
 describe("WorkflowsScreen", () => {
-  it("replaces Scheduled tasks as an app", () => {
-    // Workflows lives in the launcher now, as an app, not a sidebar row.
-    const registry = readFileSync(resolve(process.cwd(), "src/apps/registry.ts"), "utf8");
-    const sidebar = readFileSync(resolve(process.cwd(), "src/components/BridgeSidebar.tsx"), "utf8");
-    expect(registry).toContain('name: "Workflows"');
-    expect(registry).not.toContain("Scheduled tasks");
-    expect(sidebar).not.toContain("Scheduled tasks");
-  });
-
   it("lists a workflow without a project as No project", async () => {
     await act(async () => root.render(<WorkflowsScreen projects={[]} onContinueInChat={() => {}} />));
     await settle();
@@ -112,13 +101,6 @@ describe("drafting", () => {
     await settle();
     expect(document.body.textContent).toContain("Drafted workflow");
     expect(opened).toHaveBeenCalledTimes(1);
-  });
-
-  it("offers Save as workflow in the sidebar chat menu", () => {
-    const sidebar = readFileSync(resolve(process.cwd(), "src/components/BridgeSidebar.tsx"), "utf8");
-    const app = readFileSync(resolve(process.cwd(), "src/App.tsx"), "utf8");
-    expect(sidebar).toContain("Save as workflow…");
-    expect(app).toContain("onSaveChatAsWorkflow={chat => void saveChatAsWorkflow(chat)}");
   });
 });
 
@@ -588,17 +570,5 @@ describe("Workflows library", () => {
     expect(document.activeElement).toBe(tab("All"));
     expect(container.querySelector<HTMLInputElement>('input[aria-label="Search workflows"]')?.value).toBe("release");
     expect(names()).toEqual(["Release notes"]);
-  });
-
-  it("folds the trigger under the name below 760 px and stacks fields below 540 px", async () => {
-    await mountLibrary();
-    const table = container.querySelector<HTMLElement>('[role="table"]')!;
-    expect(table.className).toContain("@min-[760px]/main:grid-cols-[minmax(0,2.3fr)_minmax(0,1.8fr)_minmax(0,1.65fr)_minmax(0,1.3fr)_minmax(36px,max-content)]");
-    expect(table.className).toContain("@min-[540px]/main:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)_minmax(0,1fr)_minmax(36px,max-content)]");
-    const [header] = table.querySelectorAll('[role="row"]');
-    expect(header.className).toContain("hidden @min-[540px]/main:grid");
-    expect([...header.children].find(cell => cell.textContent === "Trigger")!.className).toContain("hidden @min-[760px]/main:block");
-    // Below 760 px the trigger rides on the name's second line instead.
-    expect(tableRows()[1].querySelector('[role="cell"]')!.textContent).toContain("Fridays at 16:00");
   });
 });

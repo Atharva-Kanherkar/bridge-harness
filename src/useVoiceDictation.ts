@@ -120,6 +120,7 @@ export function useVoiceDictation(options: Options) {
 
   return {
     ...view,
+    meter: controller.meter,
     available,
     unavailableReason: subscriptionError ?? (!currentCapability ? "Checking dictation availability" : shown.available && !listening ? "Connecting to dictation events" : shown.reason),
     recovery: subscriptionError ? "retry" as const : currentCapability ? shown.recovery : undefined,

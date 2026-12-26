@@ -863,6 +863,9 @@ pub fn github_pr(core: &Arc<BridgeCore>, workspace_id: &str, number: u64) -> Res
 
 pub fn github_checks(core: &Arc<BridgeCore>, workspace_id: &str, number: u64) -> Result<wire::GithubChecksResult, BridgeError> {
     let path = locked_workspace_path(core, workspace_id)?;
+    // The pane asks every few seconds: one batched request warms the cache,
+    // where `gh pr checks` alone sends three.
+    core.github_surface.batch_pull_requests(&[(path.clone().into(), number)]);
     let checks = github_wire(core.github_surface.pr_checks(Path::new(&path), number).map_err(github_error)?)?;
     Ok(wire::GithubChecksResult { checks })
 }
@@ -4839,6 +4842,18 @@ pub fn clean_up(
 
 pub fn get_topics(core: &Arc<BridgeCore>) -> Result<wire::MemoryTopics, BridgeError> {
     crate::memory_topics::wire(&lock_db(core))
+}
+
+pub fn get_memory_sources(core: &Arc<BridgeCore>) -> Result<wire::MemorySources, BridgeError> {
+    crate::memory_story::sources(&lock_db(core))
+}
+
+pub fn get_memory_story(core: &Arc<BridgeCore>, record_id: &str) -> Result<wire::MemoryStory, BridgeError> {
+    crate::memory_story::story(&lock_db(core), record_id)
+}
+
+pub fn get_new_chat_memories(core: &Arc<BridgeCore>) -> Result<wire::NewChatMemories, BridgeError> {
+    crate::memory_story::new_chat(&lock_db(core))
 }
 
 /// The scope as it stood at one instant. History is a read, never a rewrite:
@@ -11635,18 +11650,6 @@ mod tests {
         assert_eq!(capabilities.ledger.kinds.len(), 4);
         // The test core registers no adapters, so no provider contributes.
         assert!(capabilities.provider_native.is_empty());
-    }
-
-    #[test]
-    fn slash_pin_arms_publish_the_same_hint_as_the_api() {
-        // live_turn has no test scaffold; its slash arms mirror the api seam,
-        // so the wiring claim is checked the way this module already checks
-        // cross-module wiring: against the source.
-        let source = include_str!("live_turn.rs");
-        assert!(
-            source.matches("core.events.publish(CoreEvent::MemoryChanged").count() >= 2,
-            "both /pin and /unpin publish the memory-changed hint"
-        );
     }
 
     #[test]

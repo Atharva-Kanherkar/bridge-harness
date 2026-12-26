@@ -57,12 +57,12 @@ export function OrchestratorCreateDialog({
       {!canCreateWorktree && <p role="status" className="mt-3 rounded-panel border border-warning/30 bg-warning/10 px-3 py-2.5 text-ui leading-4 text-warning">An isolated worktree needs a Git repository with at least one commit.</p>}
 
       <div className="mt-5 flex flex-wrap justify-end gap-2 border-t border-border pt-4">
-        <Button variant="quiet" size="sm" className="mr-auto" disabled={busy} onClick={onClose}>Cancel</Button>
-        <Button variant="outline" size="sm" ref={sharedRef} disabled={busy} onClick={onUseCurrentFolder}>
+        <Button variant="ghost" className="mr-auto" disabled={busy} onClick={onClose}>Cancel</Button>
+        <Button variant="outline" ref={sharedRef} disabled={busy} onClick={onUseCurrentFolder}>
           <GitBranch className="h-4 w-4" aria-hidden="true" />
           Use current folder
         </Button>
-        <Button variant="default" size="sm" ref={primaryRef} disabled={busy || !canCreateWorktree} loading={busy} onClick={onCreateWorktree}>
+        <Button variant="default" ref={primaryRef} disabled={busy || !canCreateWorktree} loading={busy} onClick={onCreateWorktree}>
           <GitFork className="h-4 w-4" aria-hidden="true" />
           Create worktree
         </Button>

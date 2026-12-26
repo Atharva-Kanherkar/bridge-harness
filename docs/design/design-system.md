@@ -1,6 +1,6 @@
 # Bridge's design system
 
-One set of parts for every screen outside chat: Workflows, Usage, Notes, Memory,
+One set of parts for every screen: Chat, Workflows, Usage, Notes, Memory,
 Trails, Projects, Pulls, Reviews, Work, Mission Control, Terminals, the Store,
 personal apps, Settings and the Mac menu bar meter.
 
@@ -205,21 +205,10 @@ wrap.
 
 ## Chat
 
-Chat, New chat, and Mission Control use the same `"app"` standard (`4 / 5 / 6 / 8px`
-corners, `29px` / `24px` controls, lifted dark ink) and compose the composer
-through `ComposerFrame` and `ComposerField` (`src/components/ui/composer.tsx`):
-
-- `windowLook` in `src/classicLook.ts` returns `"app"` for every view so chat
-  shares the standard tokens and button table.
-- `src/components/ui/look.tsx` carries the look to menus and dialogs, which land
-  on `<body>`, and marks `<body data-look>` for the corner tokens.
-- `src/components/ui/button-chat.ts` remains only as a legacy bridge while older
-  chat call sites migrate off legacy prop names (`quiet`, `xs`, `icon-sm`); under
-  `"app"` each one resolves through `standardButton()` to a standard button.
-- The remaining files that still use those legacy names are listed one by one in
-  `.oxlintrc.json`. `scripts/test/button-standard.test.mjs` enforces a shrinking
-  ceiling and fails if a listed file is gone or an app screen is added. The list
-  only gets shorter.
+Chat, New chat and Mission Control are drawn from the same tokens and parts as
+every other screen: there is one button table and one set of corners. The
+composer is `ComposerFrame` and `ComposerField`
+(`src/components/ui/composer.tsx`).
 
 ## The Mac meter
 

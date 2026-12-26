@@ -381,7 +381,7 @@ export function MergeBox({ summary, checks, commitCount, baseBranch, headBranch,
           {/* Wraps in a narrow dock rather than pushing the pane sideways. */}
           <div className="flex flex-wrap items-center gap-1.5 px-3.5 py-3">
             <span className="inline-flex shrink-0 overflow-hidden rounded-lg bg-primary text-primary-foreground">
-              <Button variant="default" size="xs"
+              <Button variant="default"
                 data-merge-button
                 onClick={() => dispatch({ type: "open", subject: defaultMergeSubject(summary, state.strategy) })}
                 disabled={busy || !config}
@@ -389,7 +389,7 @@ export function MergeBox({ summary, checks, commitCount, baseBranch, headBranch,
                 <GitMerge size={12} aria-hidden="true" />
                 {config ? MERGE_BUTTON_LABEL[state.strategy] : "Merge"}
               </Button>
-              <Button variant="default" size="icon-xs"
+              <Button variant="default" size="icon"
                 onClick={() => setMenuOpen(value => !value)}
                 disabled={busy || !config}
                 aria-haspopup="menu"
@@ -401,18 +401,18 @@ export function MergeBox({ summary, checks, commitCount, baseBranch, headBranch,
             </span>
             {/* Approve, Review and More wrap as one group: never one alone. */}
             <span className="ml-auto flex shrink-0 items-center gap-1.5">
-            <Button variant="ghost" size="xs" onClick={onApprove} disabled={busy}>
+            <Button variant="ghost" onClick={onApprove} disabled={busy}>
               <ThumbsUp className="size-3" aria-hidden="true" /> Approve
             </Button>
-            <Button variant="ghost" size="xs" onClick={onToggleReview} disabled={busy || reviewBusy} loading={reviewBusy} aria-busy={reviewBusy || reviewing > 0 || undefined} aria-expanded={reviewOpen} data-pressed={reviewOpen ? "" : undefined}>
+            <Button variant="ghost" onClick={onToggleReview} disabled={busy || reviewBusy} loading={reviewBusy} aria-busy={reviewBusy || reviewing > 0 || undefined} aria-expanded={reviewOpen} data-pressed={reviewOpen ? "" : undefined}>
               <Sparkles className="size-3" aria-hidden="true" />
               {reviewing > 0 && !reviewBusy ? "Reviewing" : "Review"}
             </Button>
             {overflow.length > 0 && <>
               <Button
                 ref={more.triggerRef}
-                variant="quiet"
-                size="icon-xs"
+                variant="ghost"
+                size="icon"
                 onClick={more.toggle}
                 disabled={busy}
                 aria-haspopup="menu"
@@ -487,7 +487,7 @@ export function MergeBox({ summary, checks, commitCount, baseBranch, headBranch,
                   <b className="font-semibold">GitHub refused the merge.</b> {state.message}
                   {canBypass && state.refusedByRules && !state.admin && (
                     <span className="mt-2 block">
-                      <Button variant="destructive-outline" size="xs" onClick={() => dispatch({ type: "admin", value: true })}>
+                      <Button variant="destructive-ghost" onClick={() => dispatch({ type: "admin", value: true })}>
                         <ShieldAlert size={12} aria-hidden="true" /> Merge with admin rights
                       </Button>
                     </span>
@@ -496,14 +496,13 @@ export function MergeBox({ summary, checks, commitCount, baseBranch, headBranch,
               </div>
             )}
             <div className="mt-3 flex flex-wrap items-center gap-2">
-              <Button variant="quiet" size="xs" onClick={() => dispatch({ type: "collapse" })} disabled={merging}>Cancel</Button>
+              <Button variant="ghost" onClick={() => dispatch({ type: "collapse" })} disabled={merging}>Cancel</Button>
               <span className="flex items-center gap-1 text-micro text-muted-foreground">
                 <Kbd>{modKey("↵")}</Kbd> to merge
               </span>
               <span className="flex-1" />
               <span className={cn("inline-flex", shaking && "merge-shake")} onAnimationEnd={() => setShaking(false)}>
               <Button
-                size="sm"
                 variant={bypassing ? "destructive" : "default"}
                 data-merge-go
                 onClick={onConfirm}
@@ -549,22 +548,16 @@ export function MergeBox({ summary, checks, commitCount, baseBranch, headBranch,
             </div>
             <div className={cn("mt-3 flex flex-wrap items-center gap-1.5", celebrate && "merge-rise d2")}>
               <Tip label="Revert on GitHub">
-                <a
-                  href={prUrl}
-                  data-system-browser
-                  aria-label="Open the revert flow on GitHub"
-                  className="inline-flex min-h-7 items-center gap-1.5 rounded-md border border-border-card bg-card px-2.5 text-meta font-medium text-foreground transition-colors hover:bg-accent"
-                ><RotateCcw size={12} aria-hidden="true" /> Revert</a>
+                <Button variant="outline" render={<a href={prUrl} data-system-browser aria-label="Open the revert flow on GitHub" />}>
+                  <RotateCcw size={12} aria-hidden="true" /> Revert
+                </Button>
               </Tip>
               <Tip label="View commit on GitHub">
-                <a
-                  href={`${prUrl}/commits`}
-                  data-system-browser
-                  aria-label="View the commit on GitHub"
-                  className="inline-flex min-h-7 items-center gap-1.5 rounded-md border border-border-card bg-card px-2.5 text-meta font-medium text-foreground transition-colors hover:bg-accent"
-                ><Eye size={12} aria-hidden="true" /> View commit</a>
+                <Button variant="outline" render={<a href={`${prUrl}/commits`} data-system-browser aria-label="View the commit on GitHub" />}>
+                  <Eye size={12} aria-hidden="true" /> View commit
+                </Button>
               </Tip>
-              <Button variant="quiet" size="xs" onClick={onRestore} disabled={busy}>Restore branch</Button>
+              <Button variant="ghost" onClick={onRestore} disabled={busy}>Restore branch</Button>
             </div>
           </div>
         </div>

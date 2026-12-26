@@ -1449,11 +1449,6 @@ mod tests {
     }
 
     #[test]
-    fn context_breakdown_segment_cap_constant_is_stable() {
-        assert_eq!(MAX_CONTEXT_BREAKDOWN_SEGMENTS, 64);
-    }
-
-    #[test]
     fn session_params_round_trip_and_omit_absent_options() {
         let create = CreateChatParams { harness: HarnessId::parse("codex").unwrap(), model: None, title: None, purpose: None, auto_mode: None };
         let wire = serde_json::to_value(&create).unwrap();

@@ -463,8 +463,8 @@ function ChatRowMenu({
       >
         <Button
           ref={menu.triggerRef}
-          variant="quiet"
-          size="icon-xs"
+          variant="ghost"
+          size="icon"
           onClick={event => { event.stopPropagation(); menu.toggle(); }}
           tooltip={`Chat actions for ${name}`}
           aria-label={`Chat actions for ${name}`}
@@ -603,7 +603,7 @@ function SectionLabel({ children, action, icon: Icon = Folder }: { children: Rea
 
 function RailIconButton({ label, onClick, children }: { label: string; onClick: () => void; children: React.ReactNode }) {
   return (
-    <Button variant="quiet" size="icon-xs" onClick={onClick} tooltip={label} aria-label={label}>
+    <Button variant="ghost" size="icon" onClick={onClick} tooltip={label} aria-label={label}>
       {children}
     </Button>
   );
@@ -1587,8 +1587,8 @@ export function BridgeSidebar({
                 {row}
                 <span className="absolute right-1 top-1 flex opacity-0 transition-opacity has-focus-visible:opacity-100 group-hover/pin:opacity-100">
                   <Button
-                    variant="quiet"
-                    size="icon-2xs"
+                    variant="ghost"
+                    size="icon-compact"
                     onClick={() => onUnpinApp(app.key)}
                     tooltip={`Unpin ${app.name}`}
                     aria-label={`Unpin ${app.name}`}

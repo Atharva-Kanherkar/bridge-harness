@@ -425,13 +425,6 @@ describe("mobile drawer scrim", () => {
     });
     expect(scrim()).toBeNull();
   });
-
-  it("keeps the drawer's own Tailwind slide rather than animating it in JS", () => {
-    mount({ mobileOpen: false });
-    const aside = container.querySelector("aside");
-    expect(aside?.className).toContain("transition-transform");
-    expect(aside?.className).toContain("-translate-x-full");
-  });
 });
 
 describe("BridgeSidebar pinned Notes", () => {

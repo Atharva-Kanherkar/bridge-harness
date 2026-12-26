@@ -11,8 +11,8 @@ export type AppTab<T extends string> = {
 };
 
 /**
- * An app screen's section switcher: words on a hairline, the current one in
- * medium weight over a 2px rule. The rule slides to the tab chosen next; with
+ * An app screen's section switcher: words on a hairline, the current one
+ * heavier over a 2px rule. No tab changes its width or place when chosen. The rule slides to the tab chosen next; with
  * reduced motion it jumps. Arrow keys, Home and End move between tabs.
  */
 export function AppTabs<T extends string>({ label, tabs, value, onChange, end, className }: {
@@ -80,13 +80,13 @@ export function AppTabs<T extends string>({ label, tabs, value, onChange, end, c
               onClick={() => onChange(tab.value)}
               onKeyDown={event => move(event, index)}
               className={cn(
-                "flex h-full cursor-default items-center whitespace-nowrap outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
-                // The current tab reserves the rule's 2px so its words sit
-                // where they will when the rule arrives under them.
-                selected ? "border-b-2 border-transparent font-medium text-foreground" : "text-foreground/68 hover:text-foreground",
+                // Every tab reserves the rule's 2px, so no words move when it
+                // arrives under them.
+                "flex h-full cursor-default items-center border-b-2 border-transparent whitespace-nowrap outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
+                selected ? "text-foreground" : "text-foreground/68 hover:text-foreground",
               )}
             >
-              {tab.label}
+              <span className="u-emphasis">{tab.label}</span>
               {tab.count !== undefined && <span aria-hidden={tab.countLabel ? true : undefined} className="ml-1.5 text-meta font-normal text-foreground/60 tabular-nums">{tab.count}</span>}
             </button>
           );

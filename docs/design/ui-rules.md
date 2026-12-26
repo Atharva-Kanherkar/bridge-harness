@@ -33,7 +33,7 @@ button, field, row or tooltip looks like.
    not. (`shadcn/no-restyle`)
 2. **No raw `<button>`, `<input>`, `<select>` or `<textarea>` in feature
    code.** Use the primitive. (`bridge/no-raw-controls`)
-3. **Every button outside chat is on the button standard**: the looks and sizes
+3. **Every button is on the button standard**: the looks and sizes
    in [`design-system.md`](design-system.md), no height of its own, a name on
    every icon-only one, one filled button per toolbar.
    (`bridge/button-standard`)

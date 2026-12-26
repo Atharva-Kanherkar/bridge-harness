@@ -231,7 +231,7 @@ export function limitsOff(settings: MenuBarSettings | null | undefined, provider
 function LimitsOff({ provider, busy, onTurnOn }: { provider: UsageProvider; busy: boolean; onTurnOn?: (provider: UsageProvider) => void }) {
   return <div className="mt-1 flex items-start gap-2">
     <p className="min-w-0 flex-1 text-caption leading-relaxed text-muted-foreground">Limits are off. {LIMITS_SOURCE[provider]}</p>
-    {onTurnOn && <Button variant="outline" size="2xs" onClick={() => onTurnOn(provider)} disabled={busy} loading={busy}>Turn on</Button>}
+    {onTurnOn && <Button variant="outline" size="compact" onClick={() => onTurnOn(provider)} disabled={busy} loading={busy}>Turn on</Button>}
   </div>;
 }
 
@@ -240,7 +240,7 @@ function LimitsOff({ provider, busy, onTurnOn }: { provider: UsageProvider; busy
 function ProviderError({ message, refreshing, onRefresh }: { message: string; refreshing: boolean; onRefresh?: () => void }) {
   return <div className="mt-1 flex items-start gap-2">
     <p className="min-w-0 flex-1 text-caption leading-relaxed text-muted-foreground">{message}</p>
-    {onRefresh && <Button variant="outline" size="2xs" onClick={onRefresh} disabled={refreshing} loading={refreshing}>
+    {onRefresh && <Button variant="outline" size="compact" onClick={onRefresh} disabled={refreshing} loading={refreshing}>
       <RefreshCw size={11} aria-hidden="true" />Refresh
     </Button>}
   </div>;
@@ -265,7 +265,7 @@ function ProviderSection({ snapshot, adapter, nowSeconds, refreshing, onSignIn, 
       <span className="min-w-0 truncate font-medium text-foreground">{title}</span>
       <span className="ml-auto min-w-0 truncate text-caption text-muted-foreground">
         {state === "unavailable" ? "Unavailable"
-          : state === "signed_out" ? <Button variant="outline" size="2xs" onClick={() => onSignIn?.(provider)}>Sign in</Button>
+          : state === "signed_out" ? <Button variant="outline" size="compact" onClick={() => onSignIn?.(provider)}>Sign in</Button>
           : meta}
       </span>
     </div>
@@ -403,9 +403,9 @@ export const UsageDot = memo(function UsageDot({ overviews, adapters, refreshing
           <h2 className="font-display text-sm font-semibold text-foreground">Usage</h2>
           <span className="truncate text-caption tabular-nums text-muted-foreground">{worst == null ? "no live limits" : `${percentLabel(worst.used)} · ${worstName} ${worst.window.label}`}</span>
           <span className="ml-auto flex shrink-0 items-center gap-1">
-            {onOpenUsage && <Button variant="quiet" size="xs" onClick={() => { setOpen(false); onOpenUsage(); }}><APP_GLYPHS.usage size={11} aria-hidden="true" />Open Usage</Button>}
-            {onRefresh && <Button variant="quiet" size="icon-xs" onClick={onRefresh} disabled={refreshing} loading={refreshing} aria-label="Refresh usage"><RefreshCw size={13} aria-hidden="true" /></Button>}
-            <Button variant="quiet" size="icon-xs" onClick={() => setOpen(false)} aria-label="Close usage"><X size={13} aria-hidden="true" /></Button>
+            {onOpenUsage && <Button variant="ghost" onClick={() => { setOpen(false); onOpenUsage(); }}><APP_GLYPHS.usage size={11} aria-hidden="true" />Open Usage</Button>}
+            {onRefresh && <Button variant="ghost" size="icon" onClick={onRefresh} disabled={refreshing} loading={refreshing} aria-label="Refresh usage"><RefreshCw size={13} aria-hidden="true" /></Button>}
+            <Button variant="ghost" size="icon" onClick={() => setOpen(false)} aria-label="Close usage"><X size={13} aria-hidden="true" /></Button>
           </span>
         </div>
         <div className="min-h-0 flex-1 overflow-y-auto px-3.5 py-1">
@@ -421,9 +421,8 @@ export const UsageDot = memo(function UsageDot({ overviews, adapters, refreshing
 
   return <div ref={rootRef} className="relative">
     <Button
-      variant={rail || compact ? "quiet" : "outline"}
-      size="icon-sm"
-      shape={rail ? "default" : "round"}
+      variant={rail || compact ? "ghost" : "outline"}
+      size="icon"
       aria-label={`${open ? "Close" : "Open"} usage — ${stateLabel}`}
       aria-expanded={open}
       aria-controls="usage-dot-panel"

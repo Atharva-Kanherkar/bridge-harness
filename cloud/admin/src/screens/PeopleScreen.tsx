@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { memo, useCallback, useDeferredValue, useEffect, useMemo, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -23,6 +23,16 @@ const NO_TEAM = "";
 
 export const DIRECTORY_NOTE = "Your company's directory manages this person. Change their role in your identity provider.";
 export const MANAGED_NOTE = "Your company's sign-in manages this person. Remove them in your identity provider.";
+
+const matches = (needle: string, ...fields: (string | null | undefined)[]) =>
+  fields.some((field) => field?.toLowerCase().includes(needle));
+
+function matchSummary(found: number, total: number, invitations: number, query: string): string {
+  if (found === 0 && invitations === 0) return `Nobody matches “${query}”.`;
+  const people = `${found.toLocaleString("en-US")} of ${total.toLocaleString("en-US")} people`;
+  if (invitations === 0) return people;
+  return `${people}, ${invitations} pending ${invitations === 1 ? "invitation" : "invitations"}`;
+}
 
 function InviteDialog({ api, orgId, teams, onClose, onSent }: {
   api: Api;
@@ -231,6 +241,84 @@ function PendingInvitations({
   );
 }
 
+/** The member rows, apart from the search box so a keystroke does not redraw a thousand of them. */
+const MemberRows = memo(function MemberRows({
+  people,
+  org,
+  selfId,
+  busy,
+  rowError,
+  onRole,
+  onRemove,
+}: {
+  people: PersonRow[];
+  org: ScreenProps["org"];
+  selfId: string;
+  busy: string | null;
+  rowError: { person: string; error: unknown } | null;
+  onRole: (person: PersonRow, role: Role) => Promise<void>;
+  onRemove: (person: PersonRow) => void;
+}) {
+  const roleChoices = org.role === "org_owner" ? ORG_ROLES : ORG_ROLES.filter((role) => role !== "org_owner");
+  return (
+    <ul className="divide-y divide-border rounded-card border border-border" aria-label="People">
+      {people.map((person) => {
+        const label = person.name || person.email || person.person_id;
+        const self = person.person_id === selfId;
+        // Only an owner grants, changes or removes an owner (the API answers 403 otherwise).
+        const ownerOnly = person.role === "org_owner" && org.role !== "org_owner";
+        const roleLocked = self || person.directory_managed || ownerOnly;
+        const removable = !self && !person.directory_managed && !person.managed && !ownerOnly;
+        return (
+          <li key={person.person_id} className="flex flex-wrap items-start gap-3 px-4 py-3">
+            <div className="min-w-0 flex-1 basis-64">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-ui font-medium">{label}</span>
+                {person.directory_managed ? <Badge variant="outline">From your directory</Badge> : null}
+                <AppLink href={`/${org.id}/people/${encodeURIComponent(person.person_id)}`} className="text-meta text-muted-foreground">
+                  Agent usage
+                </AppLink>
+              </div>
+              {person.email && person.email !== label ? (
+                <p className="text-meta text-muted-foreground">{person.email}</p>
+              ) : null}
+              <p className="text-meta text-muted-foreground">
+                {person.teams.length
+                  ? person.teams.map((team) => `${team.name} (${ROLE_LABELS[team.role] ?? team.role})`).join(", ")
+                  : "No team"}
+              </p>
+              {person.directory_managed ? (
+                <p className="text-meta text-muted-foreground">{DIRECTORY_NOTE}</p>
+              ) : person.managed && !self ? (
+                <p className="text-meta text-muted-foreground">{MANAGED_NOTE}</p>
+              ) : null}
+              {rowError?.person === person.person_id ? <Notice error={rowError.error} /> : null}
+            </div>
+            <div className={cn("flex items-center gap-2", pendingClass(busy === person.person_id))}>
+              {roleLocked ? (
+                <span className="text-ui text-muted-foreground">{ROLE_LABELS[person.role] ?? person.role}</span>
+              ) : (
+                <SelectField
+                  label={`Role for ${label}`}
+                  value={person.role}
+                  onChange={(next) => void onRole(person, next as Role)}
+                  options={roleChoices.map((role) => ({ value: role, label: ROLE_LABELS[role] ?? role }))}
+                  size="sm"
+                />
+              )}
+              {removable ? (
+                <Button variant="destructive-ghost" onClick={() => onRemove(person)}>
+                  Remove
+                </Button>
+              ) : null}
+            </div>
+          </li>
+        );
+      })}
+    </ul>
+  );
+});
+
 export function PeopleScreen({ api, org, selfId }: ScreenProps) {
   const [people, setPeople] = useState<PersonRow[] | null>(null);
   const [teams, setTeams] = useState<Team[]>([]);
@@ -241,6 +329,14 @@ export function PeopleScreen({ api, org, selfId }: ScreenProps) {
   const [removing, setRemoving] = useState<PersonRow | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [rowError, setRowError] = useState<{ person: string; error: unknown } | null>(null);
+  const [search, setSearch] = useState("");
+  // Filtering a thousand rows waits behind the keystroke, so the box never lags.
+  const needle = useDeferredValue(search.trim().toLowerCase());
+  const shown = useMemo(
+    () => (needle ? (people ?? []).filter((person) => matches(needle, person.name, person.email)) : (people ?? [])),
+    [people, needle],
+  );
+  const shownInvitations = needle ? invitations.filter((invitation) => matches(needle, invitation.email)) : invitations;
 
   const load = useCallback(async () => {
     try {
@@ -262,9 +358,7 @@ export function PeopleScreen({ api, org, selfId }: ScreenProps) {
     void load();
   }, [load]);
 
-  const roleChoices = org.role === "org_owner" ? ORG_ROLES : ORG_ROLES.filter((role) => role !== "org_owner");
-
-  const changeRole = async (person: PersonRow, role: Role) => {
+  const changeRole = useCallback(async (person: PersonRow, role: Role) => {
     if (role === person.role || busy) return;
     setBusy(person.person_id);
     setRowError(null);
@@ -276,7 +370,7 @@ export function PeopleScreen({ api, org, selfId }: ScreenProps) {
     } finally {
       setBusy(null);
     }
-  };
+  }, [api, busy, org.ownerId]);
 
   return (
     <section aria-labelledby="people-title">
@@ -290,68 +384,33 @@ export function PeopleScreen({ api, org, selfId }: ScreenProps) {
         <Notice error={error} />
         <Notice error={notice} tone="success" />
       </div>
+      {people ? (
+        <div className="mb-4 flex max-w-sm flex-col gap-2" role="search" aria-label="Search members">
+          <Label htmlFor="members-search">Find people</Label>
+          <Input
+            id="members-search"
+            type="search"
+            autoComplete="off"
+            placeholder="Name or email"
+            value={search}
+            onChange={(event) => setSearch(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === "Escape") setSearch("");
+            }}
+          />
+          <p className="text-meta text-muted-foreground" aria-live="polite">
+            {needle ? matchSummary(shown.length, people.length, shownInvitations.length, search.trim()) : null}
+          </p>
+        </div>
+      ) : null}
       {people === null && !error ? (
         <SkeletonRegion label="People">
           <SkeletonRows rows={5} />
         </SkeletonRegion>
-      ) : (
-        <ul className="divide-y divide-border rounded-card border border-border" aria-label="People">
-          {(people ?? []).map((person) => {
-            const label = person.name || person.email || person.person_id;
-            const self = person.person_id === selfId;
-            // Only an owner grants, changes or removes an owner (the API answers 403 otherwise).
-            const ownerOnly = person.role === "org_owner" && org.role !== "org_owner";
-            const roleLocked = self || person.directory_managed || ownerOnly;
-            const removable = !self && !person.directory_managed && !person.managed && !ownerOnly;
-            return (
-              <li key={person.person_id} className="flex flex-wrap items-start gap-3 px-4 py-3">
-                <div className="min-w-0 flex-1 basis-64">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="text-ui font-medium">{label}</span>
-                    {person.directory_managed ? <Badge variant="outline">From your directory</Badge> : null}
-                    <AppLink href={`/${org.id}/people/${encodeURIComponent(person.person_id)}`} className="text-meta text-muted-foreground">
-                      Agent usage
-                    </AppLink>
-                  </div>
-                  {person.email && person.email !== label ? (
-                    <p className="text-meta text-muted-foreground">{person.email}</p>
-                  ) : null}
-                  <p className="text-meta text-muted-foreground">
-                    {person.teams.length
-                      ? person.teams.map((team) => `${team.name} (${ROLE_LABELS[team.role] ?? team.role})`).join(", ")
-                      : "No team"}
-                  </p>
-                  {person.directory_managed ? (
-                    <p className="text-meta text-muted-foreground">{DIRECTORY_NOTE}</p>
-                  ) : person.managed && !self ? (
-                    <p className="text-meta text-muted-foreground">{MANAGED_NOTE}</p>
-                  ) : null}
-                  {rowError?.person === person.person_id ? <Notice error={rowError.error} /> : null}
-                </div>
-                <div className={cn("flex items-center gap-2", pendingClass(busy === person.person_id))}>
-                  {roleLocked ? (
-                    <span className="text-ui text-muted-foreground">{ROLE_LABELS[person.role] ?? person.role}</span>
-                  ) : (
-                    <SelectField
-                      label={`Role for ${label}`}
-                      value={person.role}
-                      onChange={(next) => void changeRole(person, next as Role)}
-                      options={roleChoices.map((role) => ({ value: role, label: ROLE_LABELS[role] ?? role }))}
-                      size="sm"
-                    />
-                  )}
-                  {removable ? (
-                    <Button variant="destructive-ghost" onClick={() => setRemoving(person)}>
-                      Remove
-                    </Button>
-                  ) : null}
-                </div>
-              </li>
-            );
-          })}
-        </ul>
+      ) : needle && shown.length === 0 ? null : (
+        <MemberRows people={shown} org={org} selfId={selfId} busy={busy} rowError={rowError} onRole={changeRole} onRemove={setRemoving} />
       )}
-      <PendingInvitations api={api} orgId={org.id} invitations={invitations} onChanged={load} />
+      <PendingInvitations api={api} orgId={org.id} invitations={shownInvitations} onChanged={load} />
       {inviting ? (
         <InviteDialog
           api={api}

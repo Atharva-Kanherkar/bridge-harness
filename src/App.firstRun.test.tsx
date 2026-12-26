@@ -82,7 +82,11 @@ const byLabel = (label: string) => [...container!.querySelectorAll<HTMLButtonEle
 const guide = () => container!.querySelector<HTMLElement>("[data-first-run-guide]");
 const composerField = () => [...container!.querySelectorAll<HTMLTextAreaElement>("textarea")].find(field => field.placeholder.startsWith("Ask Bridge"));
 const chatField = () => [...container!.querySelectorAll<HTMLTextAreaElement>("textarea")].find(field => field.placeholder.startsWith("Message Bridge") || field.placeholder.startsWith("Send a follow-up"));
-const workMode = () => container!.querySelector<HTMLButtonElement>('[aria-label^="Work mode:"]')?.getAttribute("aria-label");
+const contextMenu = () => container!.querySelector<HTMLButtonElement>('[aria-label^="Project and branch:"]');
+const workMode = () => {
+  const label = contextMenu()?.getAttribute("aria-label");
+  return label == null ? undefined : label.endsWith(", isolated worktree") ? "isolated" : "branch";
+};
 const projectRow = (title: string) => [...container!.querySelectorAll<HTMLButtonElement>('section[aria-label="Choose a project"] li button')].find(row => row.textContent?.includes(title));
 
 async function click(target: HTMLElement | undefined, ms = 40) {
@@ -104,10 +108,12 @@ async function send(field: HTMLTextAreaElement) {
   await settle(120);
 }
 
-async function chooseWorkMode(label: string) {
-  await click(container!.querySelector<HTMLButtonElement>('[aria-label^="Work mode:"]')!);
-  const item = [...document.querySelectorAll<HTMLElement>('[role="menu"][aria-label="Work mode"] [role="menuitemradio"]')].find(row => row.textContent?.includes(label));
+async function chooseWorkMode(mode: "isolated" | "branch") {
+  if (workMode() === mode) return;
+  await click(contextMenu()!);
+  const item = [...document.querySelectorAll<HTMLElement>('[role="menu"][aria-label="Project and branch"] [role="menuitemcheckbox"]')].find(row => row.textContent?.startsWith("Isolated worktree"));
   await click(item);
+  await act(async () => document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" })));
 }
 
 /** Past the setup wizard, with the guide armed the way finishing it arms it. */
@@ -193,7 +199,7 @@ describe("the guide's first step", () => {
     expect(guide()?.textContent).not.toContain("is not a Git repository");
     expect(guide()?.textContent).toContain("Added another-project.");
     expect(document.activeElement).toBe(composerField());
-    expect(workMode()).toBe("Work mode: Isolated worktree");
+    expect(workMode()).toBe("isolated");
     expect(guide()?.textContent).toContain("It runs in its own worktree, a separate checkout of your repository, so its edits go there instead of your own checkout.");
     expect(container!.querySelector('[aria-live="polite"]')?.textContent).toBe("Step 1 done. Added another-project.");
   });
@@ -219,29 +225,29 @@ describe("the first chat's work mode", () => {
   it("comes back on a new draft after leaving the screen", async () => {
     await mount("mockFirstRun", armed);
     await addProject();
-    expect(workMode()).toBe("Work mode: Isolated worktree");
+    expect(workMode()).toBe("isolated");
     await leaveForSettings();
     await newChat();
     expect(guide()?.dataset.firstRunGuide).toBe("task");
-    expect(workMode()).toBe("Work mode: Isolated worktree");
+    expect(workMode()).toBe("isolated");
   });
 
   it("stays off once switched off, across a project switch and a new draft", async () => {
     await mount("mockFirstRun=plain", armed);
     picks = ["/Users/you/Developer/repo-a"];
     await addProject();
-    expect(workMode()).toBe("Work mode: Isolated worktree");
-    await chooseWorkMode("Work on branch");
-    expect(guide()?.textContent).toContain("Work mode is set to Work on branch, so this chat runs in your own checkout.");
+    expect(workMode()).toBe("isolated");
+    await chooseWorkMode("branch");
+    expect(guide()?.textContent).toContain("Isolated worktree is off, so this chat runs in your own checkout.");
 
     picks = ["/Users/you/Developer/repo-b"];
     await addProject();
     expect(guide()?.textContent).toContain("Added repo-b.");
-    expect(workMode()).toBe("Work mode: Work on branch");
+    expect(workMode()).toBe("branch");
 
     await leaveForSettings();
     await newChat();
-    expect(workMode()).toBe("Work mode: Work on branch");
+    expect(workMode()).toBe("branch");
 
     const create = vi.spyOn(api.bridgeApi, "createConfiguredChatSession");
     noTurns();
@@ -256,23 +262,23 @@ describe("the first chat's work mode", () => {
   it("is not set on a second chat once the first chat exists", async () => {
     await mount("mockFirstRun", armed);
     await addProject();
-    expect(workMode()).toBe("Work mode: Isolated worktree");
+    expect(workMode()).toBe("isolated");
     noTurns();
     await type(composerField()!, "tidy the readme");
     await send(composerField()!);
     await newChat();
     expect(guide()?.dataset.firstRunGuide).toBe("review");
     expect(guide()?.textContent).toContain("Your first chat runs in its own worktree, a separate checkout of your repository.");
-    expect(workMode(), "the second chat keeps the stored default").toBe("Work mode: Work on branch");
+    expect(workMode(), "the second chat keeps the stored default").toBe("branch");
   });
 
   it("moves an open draft to a newly connected folder, keeping its text and model and dropping isolation for a plain folder", async () => {
     await mount("mockFirstRun=plain", armed);
     picks = ["/Users/you/Developer/repo-a"];
     await addProject();
-    await chooseWorkMode("Work on branch");
-    await chooseWorkMode("Isolated worktree");
-    expect(workMode()).toBe("Work mode: Isolated worktree");
+    await chooseWorkMode("branch");
+    await chooseWorkMode("isolated");
+    expect(workMode()).toBe("isolated");
 
     const modelButton = [...container!.querySelectorAll<HTMLButtonElement>("button")].find(item => (item.getAttribute("aria-label") ?? "").startsWith("Chat model:"))!;
     await click(modelButton);
@@ -286,7 +292,7 @@ describe("the first chat's work mode", () => {
     expect(guide()?.dataset.firstRunGuide).toBe("project");
     expect(guide()?.textContent).toContain("The folder project is not a Git repository.");
     expect(composerField()!.value).toBe("keep these words");
-    expect(workMode()).toBe("Work mode: Work on branch");
+    expect(workMode()).toBe("branch");
 
     const create = vi.spyOn(api.bridgeApi, "createConfiguredChatSession");
     noTurns();
@@ -347,7 +353,7 @@ describe("the review step", () => {
     expect(guide()?.dataset.firstRunGuide).toBe("done");
     expect(guide()?.textContent).toContain("Your first changes are ready to review");
     expect(guide()?.textContent).not.toMatch(/verified|approv|sandbox|not touched/i);
-    expect(workMode(), "a second chat keeps the stored default").toBe("Work mode: Work on branch");
+    expect(workMode(), "a second chat keeps the stored default").toBe("branch");
 
     await click(button("Open chat"), 80);
     expect(guide()).toBeNull();
