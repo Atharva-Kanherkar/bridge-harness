@@ -51,7 +51,10 @@ workspace = true
 
 [lib]
 name = "bridge_deck_lib"
-crate-type = ["staticlib", "cdylib", "rlib"]
+# Tauri's template adds "staticlib" and "cdylib" for iOS and Android builds.
+# Bridge has no Tauri mobile target, and they wrote an unused 736 MB archive
+# for every build hash.
+crate-type = ["rlib"]
 
 [build-dependencies]
 tauri-build = { version = "2.7.0", features = [] }

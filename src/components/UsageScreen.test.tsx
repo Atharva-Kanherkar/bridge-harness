@@ -10,7 +10,7 @@ import { bridgeApi } from "../api";
 import type { ScanHistoryResult, SummaryParams, UsageBucket, UsageHistorySource, UsageSummaryResult } from "../types";
 import { formatDayShort, USAGE_LAYOUT_OPTIONS, USAGE_PREFERENCES_KEY, type UsageLayout } from "../usageReport";
 import { budgetNotice, clearUsageCacheForTests, UsageScreen } from "./UsageScreen";
-import { chooseMenuItem, menuItems, openMenuItem } from "@/testing/controls";
+import { chooseMenuItem } from "@/testing/controls";
 
 const openInSystemBrowser = vi.hoisted(() => vi.fn(async (_url: string) => {}));
 vi.mock("../externalLinks", async importOriginal => ({ ...await importOriginal<typeof import("../externalLinks")>(), openInSystemBrowser }));
@@ -487,12 +487,6 @@ describe("UsageScreen layouts", () => {
     expect(summarySpy).toHaveBeenCalledTimes(2);
     expect(section("Strip scale")).not.toBeNull();
     expect(JSON.parse(stored.get(USAGE_PREFERENCES_KEY)!)).toMatchObject({ layout: "strips", metric: "cost", windowDays: 30 });
-  });
-
-  it("offers no Classic layout", async () => {
-    await mount();
-    await openMenuItem(container, "Layout", "Ledger");
-    expect(menuItems().map(item => item.textContent)).toEqual(["Ledger", "Strips", "Flow", "Mosaic", "Calendar"]);
   });
 
   it("falls back to Ledger for a stored layout it does not know", async () => {

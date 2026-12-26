@@ -15,6 +15,7 @@ use crate::runtime::BridgeCore;
 use crate::BridgeError;
 use serde_json::json;
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -25,16 +26,11 @@ const PR_TITLE_CHARS: usize = 70;
 /// The plan's message: its text, a line about where it stands, and the buttons
 /// that still do something.
 fn blocks(plan: &Plan, place: &str, state: &str, choices: &[Choice]) -> String {
-    let steps = format::messages(&plan.body).join("\n");
-    let mut steps: String = if steps.chars().count() > SECTION_CHARS { steps.chars().take(SECTION_CHARS - 1).chain(['…']).collect() } else { steps };
-    if steps.is_empty() {
-        steps = " ".into();
-    }
-    let mut blocks = vec![
-        json!({ "type": "section", "text": { "type": "mrkdwn", "text": format!("*{}*", format::escape(&plan.title)) } }),
-        json!({ "type": "section", "text": { "type": "mrkdwn", "text": steps } }),
-        json!({ "type": "context", "elements": [{ "type": "mrkdwn", "text": format!("{place}\n{state}") }] }),
-    ];
+    let section = |text: String| json!({ "type": "section", "text": { "type": "mrkdwn", "text": text } });
+    let mut blocks = vec![section(format!("*{}*", format::escape(&plan.title)))];
+    // The whole plan is shown, because the whole plan is what a click approves.
+    blocks.extend(format::parts(&plan.body, SECTION_CHARS).into_iter().map(section));
+    blocks.push(json!({ "type": "context", "elements": [{ "type": "mrkdwn", "text": format!("{place}\n{state}") }] }));
     if !choices.is_empty() {
         let buttons: Vec<_> = choices
             .iter()
@@ -200,12 +196,17 @@ fn job(core: &Arc<BridgeCore>, call: &Call<'_>, plan: &Plan) -> Result<Finish, B
     redraw(core, call, plan, "Approved. Making a new worktree…", &[]).ok();
     let session = chats::open_job(core, plan)?;
     let folder = folder_of(core, &session)?;
+    let link = std::fs::read(folder.join(".git"))?;
     redraw(core, call, plan, "Approved. Starting…", &[Choice::Stop]).ok();
     let task = format!("Approved plan: {}\n\n{}\n\n{JOB_RULES}", plan.title, plan.body);
     let end = turn::run(core, &session, task, Agent::Own, JOB_LIMIT, None, &mut progress(core, call, plan));
     // The job's chat takes no more turns, so its process has nothing to wait for.
     if core.adapters.lock().unwrap_or_else(std::sync::PoisonError::into_inner).contains_key(&session) {
         turn::halt(core, &session);
+    }
+    // The link names the repository whose settings Git follows.
+    if std::fs::read(folder.join(".git")).ok().as_ref() != Some(&link) {
+        return Ok(failed(format!("The job changed the worktree's link to its repository, so nothing was pushed. Its files are in {}.", folder.display())));
     }
     let kept = format!("What it did so far is in the worktree {} on branch {}.", folder.display(), branch_of(&folder));
     Ok(match end? {
@@ -228,9 +229,17 @@ fn branch_of(folder: &Path) -> String {
     git_stdout(folder, &["rev-parse", "--abbrev-ref", "HEAD"]).unwrap_or_default()
 }
 
+/// Git without the project's hooks. They can run files that the job changed,
+/// and this Git is outside the job's sandbox.
+fn git_without_hooks(folder: &Path, args: &[&str]) -> Command {
+    let mut command = git_command(folder);
+    command.args(["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false"]).args(args).env("GIT_TERMINAL_PROMPT", "0").stdin(Stdio::null());
+    command
+}
+
 /// Run Git and give its own words when it refuses.
 fn git(folder: &Path, args: &[&str]) -> Result<String, String> {
-    let output = git_command(folder).args(args).stdin(std::process::Stdio::null()).output().map_err(|error| error.to_string())?;
+    let output = git_without_hooks(folder, args).output().map_err(|error| error.to_string())?;
     if output.status.success() {
         return Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned());
     }
@@ -261,7 +270,7 @@ fn deliver(core: &Arc<BridgeCore>, plan: &Plan, session: &str, folder: &Path, re
     if let Err(said) = git(folder, &["add", "--all"]) {
         return stuck("Git could not add the changes", &said);
     }
-    let changed = git_command(folder).args(["diff", "--cached", "--quiet"]).status().is_ok_and(|status| !status.success());
+    let changed = git_without_hooks(folder, &["diff", "--cached", "--quiet"]).status().is_ok_and(|status| !status.success());
     if changed {
         if let Err(said) = git(folder, &["commit", "--message", &title]) {
             return stuck("Git refused the commit", &said);
@@ -363,6 +372,31 @@ pub(super) fn recover(core: &Arc<BridgeCore>, bot: &super::tools::Bot) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_whole_plan_is_shown_however_long_slack_makes_it() {
+        let body = format!("{}\nthe last step", "Change `Vec<&str>` to `&[&str]`.\n".repeat(70));
+        let plan = Plan {
+            id: "p".into(),
+            kind: PlanKind::Job,
+            session_id: "s".into(),
+            channel: "D1".into(),
+            thread: String::new(),
+            team: false,
+            target: "p1".into(),
+            title: "Change the types".into(),
+            body,
+            state: "offered".into(),
+            message_ts: None,
+            job_session: None,
+        };
+        let shown: Vec<serde_json::Value> = serde_json::from_str(&blocks(&plan, "Project", "Waiting", &[Choice::Approve])).unwrap();
+        let sections: Vec<&str> = shown.iter().filter(|block| block["type"] == "section").filter_map(|block| block["text"]["text"].as_str()).collect();
+        assert!(sections.len() > 2, "{sections:?}");
+        assert!(sections.iter().all(|text| text.chars().count() <= 3000), "Slack refuses a longer section");
+        assert!(sections.last().unwrap().ends_with("the last step"));
+        assert_eq!(sections.iter().map(|text| text.matches("Change `Vec").count()).sum::<usize>(), 70);
+    }
 
     #[test]
     fn the_pull_request_title_is_the_reports_first_line_or_the_plans() {

@@ -21,9 +21,14 @@ pub(super) fn escape(text: &str) -> String {
 /// What Slack shows for `markdown`, in messages it accepts. Secrets are
 /// blanked first. Never empty.
 pub(super) fn messages(markdown: &str) -> Vec<String> {
+    parts(markdown, MESSAGE_CHARS)
+}
+
+/// The same, in parts of about `limit` characters.
+pub(super) fn parts(markdown: &str, limit: usize) -> Vec<String> {
     let clean = crate::history_tools::scrub(markdown.trim());
     let quoted = escape(&clean).lines().map(unquote).collect::<Vec<_>>().join("\n");
-    split(&link(&render(&quoted, OutgoingFormat::Slack)), MESSAGE_CHARS)
+    split(&link(&render(&quoted, OutgoingFormat::Slack)), limit)
 }
 
 /// `markdown` in pieces that Slack's Markdown takes, as a stream shows it.

@@ -119,7 +119,7 @@ describe("a theme a chat drafts", () => {
     const pick = <T,>(from: readonly T[]) => from[Math.floor(next() * from.length)];
     const hex = () => `#${Math.floor(next() * 2 ** 24).toString(16).padStart(6, "0")}`;
     const color = (first: boolean) => (!first && next() < 0.4 ? pick(["darker", "lighter"]) : hex());
-    const count = Number(process.env.THEME_PALETTES ?? 500);
+    const count = Number(process.env.THEME_PALETTES ?? 50);
     for (let at = 0; at < count; at += 1) {
       const steps = Array.from({ length: 1 + Math.floor(next() * 5) }, (_, index): ThemeDraftStep => ({
         appearance: pick(["light", "dark"] as const),

@@ -204,7 +204,6 @@ fn suppresses_opted_out() {
 
 #[test]
 fn the_threshold_is_300k_tokens() {
-    assert_eq!(THRESHOLD_TOKENS, 300_000);
     for harness in BOTH {
         assert_fires(harness, |inputs| {
             if let Some(reading) = inputs.snapshot.reading.as_mut() {

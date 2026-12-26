@@ -1,5 +1,6 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { mockSessionHistory } from "./api";
+import { READING_BACK, chatViewState } from "./chatViewState";
 import { HistoryCursors, RETAINED_HISTORY_ENTRIES, detailsMatchHistory, foldHistory, forestFromHistory, historyFromSnapshot, joinsHeld, withDetails } from "./sessionHistory";
 import type { SessionEntry, SessionForestSnapshot } from "./types";
 
@@ -55,6 +56,8 @@ describe("forestFromHistory", () => {
 });
 
 describe("foldHistory", () => {
+  afterEach(() => chatViewState.clear());
+
   it("merges newer turns that join what is shown, keeping every row the reader had", () => {
     const all = chain("s", 6, 4);
     const shown = snapshot("s", all.slice(0, 16));
@@ -100,13 +103,17 @@ describe("foldHistory", () => {
     expect(new Set(sequences).size).toBe(sequences.length);
   });
 
-  it("keeps what the reader scrolled back for, without growing past it", () => {
+  it("drops nothing while the reader is scrolled up, and trims once they follow again", () => {
     const all = chain("s", 60, 40);
-    const shown = snapshot("s", all.slice(0, 2000));
-    const value = foldHistory(shown, "s", all.slice(1880, 2040), head("s", all[2039]!.id, "t2"));
-    expect(value.entries.length).toBe(2000);
-    expect(value.entries[0]!.id).toBe(all[40]!.id);
-    expect(value.entries.at(-1)!.id).toBe(all[2039]!.id);
+    const held = snapshot("s", all.slice(0, 2000));
+    chatViewState.set("s", READING_BACK, true);
+    const reading = foldHistory(held, "s", all.slice(1880, 2040), head("s", all[2039]!.id, "t2"));
+    expect(reading.entries).toEqual(all.slice(0, 2040));
+    chatViewState.set("s", READING_BACK, undefined);
+    const following = foldHistory(reading, "s", all.slice(1920, 2080), head("s", all[2079]!.id, "t3"));
+    expect(following.entries.length).toBeLessThanOrEqual(RETAINED_HISTORY_ENTRIES);
+    expect(following.entries[0]!.kind).toBe("user.message");
+    expect(following.entries.at(-1)!.id).toBe(all[2079]!.id);
   });
 
   it("does not join a branch that left the held one further back", () => {

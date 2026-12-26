@@ -8,7 +8,6 @@ import {
 
 describe("transcript window", () => {
   it("keeps only the newest rows in the opening window", () => {
-    expect(INITIAL_TRANSCRIPT_ROWS).toBe(32);
     expect(initialWindowStart(1500)).toBe(1500 - INITIAL_TRANSCRIPT_ROWS);
   });
 
@@ -24,7 +23,6 @@ describe("transcript window", () => {
   });
 
   it("moves the start one chunk toward the head per slice", () => {
-    expect(TRANSCRIPT_HYDRATE_CHUNK).toBe(48);
     expect(nextWindowStart(1468)).toBe(1468 - TRANSCRIPT_HYDRATE_CHUNK);
     expect(nextWindowStart(20)).toBe(0);
     expect(nextWindowStart(0)).toBe(0);

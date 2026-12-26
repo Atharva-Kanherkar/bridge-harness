@@ -673,17 +673,35 @@ pub const HANDSHAKE_METHOD: &str = "protocol/handshake";
 /// Additive: a 1.143 client still pairs and never asks; a 1.143 daemon refuses
 /// a 1.144 client.
 ///
-/// **1.145 connects a Slack bot**: `slack/slack_status`, `slack/connect_slack`,
+/// **1.145 lets the sidebar's trails make themselves**:
+/// `trails/get_trail_grouping`, `trails/set_trail_grouping`,
+/// `trails/answer_trail_suggestion`, `trails/dissolve_trail`, `suggestions` on
+/// `trails/list_trails` and `newTrail` on `trails/changed`. Additive: a 1.144
+/// client still pairs and never turns it on; a 1.144 daemon refuses a 1.145
+/// client.
+///
+/// **1.146 adds the story behind a memory**: `memory/get_memory_sources`,
+/// `memory/get_memory_story` and `memory/get_new_chat_memories`. Additive: a
+/// 1.145 client still pairs and never calls them; a 1.145 daemon refuses a
+/// 1.146 client.
+///
+/// **1.147 connects a Slack bot**: `slack/slack_status`, `slack/connect_slack`,
 /// `slack/disconnect_slack`, `slack/slack_directory`, `slack/set_slack_channel`,
-/// `slack/set_slack_person` and `slack/set_slack_team_key`. Additive: a 1.144 client still pairs and never
-/// calls them; a 1.144 daemon refuses a 1.145 client.
+/// `slack/set_slack_person` and `slack/set_slack_team_key`. Additive: a 1.146 client still pairs and never
+/// calls them; a 1.146 daemon refuses a 1.147 client.
 pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {
     major: 1,
     minor: SLACK_BOT_MINOR,
 };
 
 /// The minor that added the Slack bot's connection.
-pub const SLACK_BOT_MINOR: u32 = 145;
+pub const SLACK_BOT_MINOR: u32 = 147;
+
+/// The minor that added where a memory came from and what a new chat knows.
+pub const MEMORY_STORY_MINOR: u32 = 146;
+
+/// The minor that added trails that make themselves.
+pub const TRAIL_GROUPING_MINOR: u32 = 145;
 
 /// The minor that added asking whether to trust a project folder.
 pub const FOLDER_TRUST_MINOR: u32 = 144;
@@ -1139,7 +1157,6 @@ mod tests {
             ProtocolVersion { major: 1, minor: 19 }.accepts(before_search),
             "chat search is additive: a 1.18 client still pairs with a 1.19 daemon"
         );
-        assert!(ProtocolVersion { major: 1, minor: 19 }.accepts(before_search));
     }
 
     #[test]
@@ -1150,7 +1167,6 @@ mod tests {
             ProtocolVersion { major: 1, minor: 20 }.accepts(before),
             "context windows are additive: a 1.19 client still pairs with a 1.20 daemon"
         );
-        assert!(ProtocolVersion { major: 1, minor: 20 }.accepts(before));
     }
 
     #[test]
@@ -2538,12 +2554,33 @@ mod tests {
     }
 
     #[test]
-    fn the_slack_bot_is_additive_over_1_144() {
+    fn trail_grouping_is_additive_over_1_144() {
         let before = ProtocolVersion { major: 1, minor: FOLDER_TRUST_MINOR };
+        let grouping = ProtocolVersion { major: 1, minor: TRAIL_GROUPING_MINOR };
+        assert_eq!(TRAIL_GROUPING_MINOR, FOLDER_TRUST_MINOR + 1);
+        assert!(grouping.accepts(before), "a 1.144 client never asks for grouping");
+        assert!(!before.accepts(grouping), "a 1.145 client would turn on what a 1.144 daemon lacks");
+    }
+
+    #[test]
+    fn memory_stories_are_additive_over_1_145() {
+        let before = ProtocolVersion { major: 1, minor: TRAIL_GROUPING_MINOR };
+        let stories = ProtocolVersion { major: 1, minor: MEMORY_STORY_MINOR };
+        assert_eq!(MEMORY_STORY_MINOR, TRAIL_GROUPING_MINOR + 1);
+        assert!(stories.accepts(before), "a 1.145 client never asks for a story");
+        assert!(!before.accepts(stories), "a 1.146 client reads memory/get_memory_story");
+        for method in ["memory/get_memory_sources", "memory/get_memory_story", "memory/get_new_chat_memories"] {
+            assert!(MethodName::parse(method).is_some(), "{method}");
+        }
+    }
+
+    #[test]
+    fn the_slack_bot_is_additive_over_1_146() {
+        let before = ProtocolVersion { major: 1, minor: MEMORY_STORY_MINOR };
         let slack = ProtocolVersion { major: 1, minor: SLACK_BOT_MINOR };
-        assert_eq!(SLACK_BOT_MINOR, FOLDER_TRUST_MINOR + 1);
-        assert!(slack.accepts(before), "a 1.144 client never calls the Slack methods");
-        assert!(!before.accepts(slack), "a 1.145 client calls slack/slack_status");
+        assert_eq!(SLACK_BOT_MINOR, MEMORY_STORY_MINOR + 1);
+        assert!(slack.accepts(before), "a 1.146 client never calls the Slack methods");
+        assert!(!before.accepts(slack), "a 1.147 client calls slack/slack_status");
         for method in ["slack/slack_status", "slack/connect_slack", "slack/disconnect_slack", "slack/slack_directory", "slack/set_slack_channel", "slack/set_slack_person", "slack/set_slack_team_key"] {
             assert!(MethodName::parse(method).is_some(), "{method}");
         }
