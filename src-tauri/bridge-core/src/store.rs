@@ -1193,15 +1193,6 @@ fn migration_151_usage_summary_index_and_version(transaction: &Transaction<'_>) 
             version INTEGER NOT NULL DEFAULT 0
          );
          INSERT OR IGNORE INTO usage_summary_version(id, version) VALUES(1, 0);
-         CREATE TRIGGER IF NOT EXISTS trg_usage_ver_ledger_ins
-            AFTER INSERT ON usage_ledger
-            BEGIN UPDATE usage_summary_version SET version = version + 1 WHERE id = 1; END;
-         CREATE TRIGGER IF NOT EXISTS trg_usage_ver_ledger_upd
-            AFTER UPDATE ON usage_ledger
-            BEGIN UPDATE usage_summary_version SET version = version + 1 WHERE id = 1; END;
-         CREATE TRIGGER IF NOT EXISTS trg_usage_ver_ledger_del
-            AFTER DELETE ON usage_ledger
-            BEGIN UPDATE usage_summary_version SET version = version + 1 WHERE id = 1; END;
          CREATE TRIGGER IF NOT EXISTS trg_usage_ver_obs_ins
             AFTER INSERT ON agent_usage_observations
             BEGIN UPDATE usage_summary_version SET version = version + 1 WHERE id = 1; END;
@@ -1257,6 +1248,27 @@ fn migration_151_usage_summary_index_and_version(transaction: &Transaction<'_>) 
             AFTER DELETE ON sessions WHEN OLD.provider_session_id IS NOT NULL
             BEGIN UPDATE usage_summary_version SET version = version + 1 WHERE id = 1; END;",
     )?;
+    // Match fold_live_rows. Gauges and policy records do not affect history.
+    // An update can move a row into or out of the eligible set.
+    let eligible = |row: &str| format!(
+        "({row}.source LIKE 'provider.%' AND (
+            {row}.uncached_input_tokens IS NOT NULL OR {row}.cache_read_tokens IS NOT NULL
+            OR {row}.cache_write_tokens IS NOT NULL OR {row}.output_tokens IS NOT NULL
+            OR ({row}.cost_source = 'provider_reported' AND {row}.cost_microusd IS NOT NULL)))"
+    );
+    let old = eligible("OLD");
+    let new = eligible("NEW");
+    transaction.execute_batch(&format!(
+        "CREATE TRIGGER IF NOT EXISTS trg_usage_ver_ledger_ins
+            AFTER INSERT ON usage_ledger WHEN {new}
+            BEGIN UPDATE usage_summary_version SET version = version + 1 WHERE id = 1; END;
+         CREATE TRIGGER IF NOT EXISTS trg_usage_ver_ledger_upd
+            AFTER UPDATE ON usage_ledger WHEN {old} OR {new}
+            BEGIN UPDATE usage_summary_version SET version = version + 1 WHERE id = 1; END;
+         CREATE TRIGGER IF NOT EXISTS trg_usage_ver_ledger_del
+            AFTER DELETE ON usage_ledger WHEN {old}
+            BEGIN UPDATE usage_summary_version SET version = version + 1 WHERE id = 1; END;"
+    ))?;
     Ok(())
 }
 

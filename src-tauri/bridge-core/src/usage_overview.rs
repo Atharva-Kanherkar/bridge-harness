@@ -30,8 +30,7 @@ pub struct UsageOverviewService {
     history: Mutex<Option<CachedSummary>>,
     /// This service's own read-only connection. The 30-day aggregate used to
     /// run on the primary connection, holding the store mutex for seconds on
-    /// every poll while any chat streamed. One pinned connection keeps
-    /// `PRAGMA data_version` comparable between calls, which a pool would not.
+    /// every poll while any chat streamed.
     reader: Mutex<Option<Connection>>,
 }
 
@@ -1491,6 +1490,26 @@ mod provider_tests {
     }
 
     #[test]
+    fn menu_summary_only_invalidates_for_eligible_ledger_rows() {
+        let db = crate::store::open(std::path::Path::new(":memory:")).unwrap();
+        let service = UsageOverviewService::default();
+        let read = || menu_summary(&service, &db, test_day(), "UTC").unwrap();
+        let initial = read();
+        db.execute_batch(
+            "INSERT INTO usage_ledger(workspace_id,source,created_at,context_percent,output_tokens)
+             VALUES ('w','provider.antigravity-acp','2026-09-12T13:00:00Z',1,NULL),
+                    ('w','policy.spawn.standard','2026-09-12T13:00:00Z',NULL,99);"
+        ).unwrap();
+        assert!(Arc::ptr_eq(&initial, &read()));
+        db.execute("UPDATE usage_ledger SET output_tokens=10 WHERE context_percent=1", []).unwrap();
+        assert_eq!(read().buckets[0].records, 1);
+        db.execute("UPDATE usage_ledger SET output_tokens=NULL WHERE context_percent=1", []).unwrap();
+        assert!(read().buckets.is_empty());
+        db.execute("UPDATE usage_ledger SET cost_source='provider_reported',cost_microusd=42 WHERE context_percent=1", []).unwrap();
+        assert_eq!(read().buckets[0].cost_microusd, 42);
+    }
+
+    #[test]
     fn menu_summary_invalidates_for_other_connections_and_calendar_keys() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("usage-cache.db");
@@ -1951,7 +1970,7 @@ mod provider_tests {
         assert_eq!(fast_windows, full_windows);
         assert_eq!(
             crate::workflow_run::quota_for_cached_provider(&core, "claude", 25),
-            crate::workflow_run::quota_for_provider(Some(&full), "claude", 25)
+            crate::workflow_run::quota_verdict(&full_windows, 25)
         );
         assert!(cached_provider_windows(&core, "unknown-harness").unwrap().is_empty());
     }
@@ -2097,7 +2116,7 @@ mod provider_tests {
             let start = Instant::now();
             let verdict = crate::workflow_run::quota_for_cached_provider(&core, "claude", 25);
             t_wf.push(start.elapsed().as_secs_f64() * 1000.0);
-            drop(verdict);
+            std::hint::black_box(verdict);
         }
         t_wf.sort_by(|a, b| a.total_cmp(b));
         println!("BENCH workflow_quota_check: median={:.2}ms samples={t_wf:.2?}", t_wf[t_wf.len() / 2]);

@@ -181,12 +181,6 @@ pub fn quota_verdict(windows: &[wire::UsageQuotaWindow], reserve: i64) -> QuotaV
     }
 }
 
-/// The verdict for a run whose steps use several agents: it waits while any
-/// of their plans is above the reserve, and is unknown when any is unknown.
-pub(crate) fn quota_for_providers(overviews: Option<&wire::ProviderUsageOverviews>, harnesses: &[String], reserve: i64) -> QuotaVerdict {
-    combined_verdict(harnesses.iter().map(|harness| quota_for_provider(overviews, harness, reserve)))
-}
-
 /// Wait if any waits; otherwise proceed, unknown if any is unknown.
 fn combined_verdict(verdicts: impl IntoIterator<Item = QuotaVerdict>) -> QuotaVerdict {
     let mut unknown = false;
@@ -212,6 +206,10 @@ pub(crate) fn step_harnesses(definition: &wire::WorkflowDefinition) -> Vec<Strin
 
 pub(crate) fn quota_for_cached_providers(core: &BridgeCore, harnesses: &[String], reserve: i64) -> QuotaVerdict {
     let entries = crate::usage_overview::cached_providers_windows(core, harnesses).unwrap_or_default();
+    quota_for_providers(&entries, harnesses, reserve)
+}
+
+pub(crate) fn quota_for_providers(entries: &[(String, Vec<wire::UsageQuotaWindow>)], harnesses: &[String], reserve: i64) -> QuotaVerdict {
     combined_verdict(harnesses.iter().map(|harness| {
         let windows = entries
             .iter()
@@ -224,15 +222,6 @@ pub(crate) fn quota_for_cached_providers(core: &BridgeCore, harnesses: &[String]
 
 pub(crate) fn quota_for_cached_provider(core: &BridgeCore, harness: &str, reserve: i64) -> QuotaVerdict {
     let windows = crate::usage_overview::cached_provider_windows(core, harness).unwrap_or_default();
-    quota_verdict(&windows, reserve)
-}
-
-pub(crate) fn quota_for_provider(overviews: Option<&wire::ProviderUsageOverviews>, harness: &str, reserve: i64) -> QuotaVerdict {
-    let windows = overviews.into_iter()
-        .flat_map(|overviews| &overviews.providers)
-        .filter(|snapshot| snapshot.provider == harness)
-        .flat_map(|snapshot| snapshot.windows.iter().cloned())
-        .collect::<Vec<_>>();
     quota_verdict(&windows, reserve)
 }
 
@@ -2790,7 +2779,7 @@ mod tests {
         assert_eq!(combined_verdict([room(false), QuotaVerdict::Wait, room(true)]), QuotaVerdict::Wait);
         assert_eq!(combined_verdict([room(false), room(false)]), room(false));
         assert_eq!(combined_verdict([room(false), room(true)]), room(true));
-        assert_eq!(quota_for_providers(None, &["claude".to_owned(), "codex".to_owned()], 20), room(true), "no snapshot is unknown, never a wait");
+        assert_eq!(quota_for_providers(&[], &["claude".to_owned(), "codex".to_owned()], 20), room(true), "no snapshot is unknown, never a wait");
         assert_eq!(step_harnesses(&test_support::three_steps()), ["claude", "codex"]);
     }
 
