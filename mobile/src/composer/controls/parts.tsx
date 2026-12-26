@@ -49,11 +49,16 @@ export function Pick(props: {
   on: boolean
   disabled?: boolean
   leading?: ReactNode
-  trailing?: ReactNode
+  /**
+   * A control of its own beside the check, such as a favorite star. It sits
+   * outside the row's Pressable: iOS hides a button nested in an accessible
+   * element from VoiceOver.
+   */
+  action?: ReactNode
   onPress: () => void
 }) {
   const { colors } = useTheme()
-  return (
+  const row = (
     <Pressable
       accessibilityRole="radio"
       accessibilityLabel={props.label}
@@ -76,9 +81,18 @@ export function Pick(props: {
           </AppText>
         ) : null}
       </View>
-      {props.trailing}
+      {props.action ? <View style={styles.actionSpace} /> : null}
       <View style={styles.check}>{props.on ? <Check size={18} color={colors.foreground} /> : null}</View>
     </Pressable>
+  )
+  if (!props.action) {
+    return row
+  }
+  return (
+    <View>
+      {row}
+      <View style={styles.action}>{props.action}</View>
+    </View>
   )
 }
 
@@ -139,5 +153,7 @@ const styles = StyleSheet.create({
   row: { flexDirection: 'row', alignItems: 'center', gap: space.md, paddingHorizontal: space.lg, paddingVertical: space.md, minHeight: 52 },
   text: { flex: 1, gap: 2 },
   check: { width: 18 },
+  actionSpace: { width: 18 },
+  action: { position: 'absolute', top: 0, bottom: 0, right: space.lg + 18 + space.md, justifyContent: 'center' },
   note: { paddingHorizontal: space.lg, paddingVertical: space.md }
 })

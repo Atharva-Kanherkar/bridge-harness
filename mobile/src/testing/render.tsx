@@ -10,7 +10,7 @@ declare global {
 globalThis.IS_REACT_ACT_ENVIRONMENT = true
 
 // A Modal draws outside the host, in document.body.
-function labelled(label: string): HTMLElement {
+export function labelled(label: string): HTMLElement {
   const found = [...document.body.querySelectorAll<HTMLElement>('[role], input, textarea')].find(
     (element) => (element.getAttribute('aria-label') ?? element.textContent) === label
   )

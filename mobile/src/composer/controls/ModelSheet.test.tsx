@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import type { AdapterDescriptor } from '@bridge/shared'
 import { afterEach, expect, it, vi } from 'vitest'
-import { render } from '../../testing/render'
+import { labelled, render } from '../../testing/render'
 import { ModelSheet, type ModelPick } from './ModelSheet'
 
 vi.mock('react-native-safe-area-context', () => ({ useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }) }))
@@ -36,6 +36,7 @@ afterEach(async () => {
 
 async function sheet(onRefresh: () => Promise<void> = async () => {}) {
   const onModel = vi.fn<(pick: ModelPick) => void>()
+  const onToggleFavorite = vi.fn<(pick: ModelPick) => void>()
   const view = await render(
     <ModelSheet
       visible
@@ -46,7 +47,7 @@ async function sheet(onRefresh: () => Promise<void> = async () => {}) {
       speed={null}
       access={undefined}
       favorites={[]}
-      onToggleFavorite={() => {}}
+      onToggleFavorite={onToggleFavorite}
       onModel={onModel}
       onEffort={() => {}}
       onSpeed={() => {}}
@@ -54,7 +55,7 @@ async function sheet(onRefresh: () => Promise<void> = async () => {}) {
     />
   )
   closeView = view.close
-  return { view, onModel }
+  return { view, onModel, onToggleFavorite }
 }
 
 it('keeps a model that cannot run now in the list, but not pickable', async () => {
@@ -73,4 +74,12 @@ it('says when refreshing the models failed', async () => {
   })
   await view.press('Refresh models')
   expect(view.text()).toContain('Could not refresh models. Try again.')
+})
+
+it('keeps the favorite star out of the model row, so VoiceOver can reach it', async () => {
+  const { view, onModel, onToggleFavorite } = await sheet()
+  expect(labelled('Add Opus 5.5 to favorites').closest('[role="radio"]')).toBeNull()
+  await view.press('Add Opus 5.5 to favorites')
+  expect(onToggleFavorite).toHaveBeenCalledWith({ harness: 'claude', model: 'claude-opus-5-5', account: null })
+  expect(onModel).not.toHaveBeenCalled()
 })
