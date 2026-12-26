@@ -2597,6 +2597,12 @@ fn start_chat_claimed(core: &Arc<BridgeCore>, session_id: String) -> Result<(), 
     start_chat_claimed_when(core, session_id, StartWhen::Always).map(|_| ())
 }
 
+/// Follow a cloud chat whose agent worked on while Bridge was closed.
+pub(crate) fn follow_cloud_chat(core: &Arc<BridgeCore>, session_id: &str) -> Result<(), BridgeError> {
+    let _lifecycle = core.claim_session_lifecycle(session_id, "follow a cloud chat")?;
+    start_chat_claimed(core, session_id.to_owned())
+}
+
 /// [`start_chat_claimed`], and whether the start went ahead.
 fn start_chat_claimed_when(core: &Arc<BridgeCore>, session_id: String, when: StartWhen) -> Result<bool, BridgeError> {
     let state = core;
@@ -2694,6 +2700,14 @@ fn start_chat_claimed_when(core: &Arc<BridgeCore>, session_id: String, when: Sta
     }
     let LaunchRow { harness, provider_id, head_mode, purpose, draft, .. } = row;
     let adapter_id: &str = harness.as_str();
+    let (in_cloud, cloud_is_working) = {
+        let db = state.db.lock().unwrap();
+        let status: String = db.query_row("SELECT status FROM sessions WHERE id=?1", params![session_id], |row| row.get(0))?;
+        (crate::cloud_chat::is_cloud(&db, &session_id)?, crate::session_interruption::turn_was_open(&status))
+    };
+    if in_cloud && adapter_id != "claude" {
+        return Err(BridgeError::Invalid(crate::cloud_chat::CLAUDE_ONLY.into()));
+    }
     let process_is_hot = state.adapters.lock().unwrap().contains_key(&session_id);
     if process_is_hot {
         let hot_prompt_compatible = store::latest_prompt_compilation(
@@ -2900,6 +2914,18 @@ fn start_chat_claimed_when(core: &Arc<BridgeCore>, session_id: String, when: Sta
     // boot recovery or the other.
     let mut warm_ledger: Option<crate::process_ledger::LaunchGuard> = None;
     let (mut started, mode, eligibility) = match plan {
+        // The agent of a cloud chat keeps its own conversation, and nothing
+        // starts here.
+        _ if in_cloud => {
+            let launch = crate::cloud_chat::Launch {
+                session_id: &session_id,
+                cwd: &cwd,
+                model: chosen_model.as_deref(),
+                effort: chosen_effort.as_deref(),
+                working: cloud_is_working,
+            };
+            (crate::cloud_chat::start(core, launch)?, RestorationMode::Native, ResumeEligibility::Native)
+        }
         restoration::RestorationPlan::NativeFork => {
             let provider = provider_id
                 .as_deref()
@@ -3235,11 +3261,12 @@ fn start_chat_claimed_when(core: &Arc<BridgeCore>, session_id: String, when: Sta
         if adopted {
             adoption_points::at("before_claim", &db, &session_id);
         }
-        if let Err(error) = session_supervisor::SessionSupervisor::track_adapter_process(
-            &db,
-            &session_id,
-            process_id,
-        ) {
+        let tracked = if in_cloud {
+            Ok(())
+        } else {
+            session_supervisor::SessionSupervisor::track_adapter_process(&db, &session_id, process_id).map(drop)
+        };
+        if let Err(error) = tracked {
             drop(db);
             started.runtime.stop(adapters::ShutdownReason::Failed);
             return Err(error);
@@ -5867,6 +5894,7 @@ pub fn send_internal_checkpoint_turn(
     prompt: &str,
 ) -> Result<(), BridgeError> {
     let state = core.clone();
+    crate::cloud_chat::refuse_checkpoint(&state.db.lock().unwrap(), session_id)?;
     // The status is the maintenance-turn tombstone. Unlike the pending forest
     // entry, it survives timeout/cancellation until the provider emits
     // `turn.completed`, so a late streamed reply cannot become normal chat.

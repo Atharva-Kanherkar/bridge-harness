@@ -270,6 +270,13 @@
         "null"
       ]
     },
+    "cloud": {
+      "description": "The agent works on a cloud computer Bridge runs for the project's GitHub repository, not on this one. Direct Claude chats in a project only. Absent is a chat that runs here.",
+      "type": [
+        "boolean",
+        "null"
+      ]
+    },
     "expectedRevision": {
       "$ref": "#/definitions/ChatDefaultsRevision"
     },

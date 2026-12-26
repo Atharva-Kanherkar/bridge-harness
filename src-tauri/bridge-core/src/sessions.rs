@@ -1133,6 +1133,12 @@ impl BridgeCore {
             adapters::ShutdownReason::AppShutdown,
         );
         let runtime = self.adapters.lock().unwrap().remove(session_id);
+        // Its agent works on without this computer, so the chat stays as it is
+        // for the next start to follow (`crate::cloud_chat`).
+        if crate::cloud_chat::is_cloud(&self.db.lock().unwrap(), session_id)? {
+            self.deactivate_reader_launch(session_id);
+            return Ok(());
+        }
         // Provider shutdown can block and its reader may need the adapter map.
         // Hold neither the map nor the database while waiting for the process.
         if let Some(mut runtime) = runtime {
@@ -2719,6 +2725,9 @@ pub(crate) fn persist_chat_model_selection(
     // account: it takes the place of the cleared id, so the next start resumes
     // it rather than projecting stored history into a new one.
     if previous_harness != adapter_id {
+        if crate::cloud_chat::is_cloud(db, session_id)? {
+            return Err(BridgeError::Invalid(crate::cloud_chat::CLAUDE_ONLY.into()));
+        }
         return Ok(db.execute(
             "UPDATE sessions SET context_usage_after_id=COALESCE((SELECT MAX(id) FROM usage_ledger WHERE session_id=?1),0),context_percent=NULL,harness=?2,model=?3,requested_tier=?4,provider_session_id=?7,backend_id=NULL,backend_version=NULL,backend_installation_id=NULL,status='idle',active_turn_id=NULL,ended_at=NULL WHERE id=?1 AND parent_session_id IS NULL AND kind IN ('direct','orchestrator') AND harness=?5 AND model IS ?6 AND active_turn_id IS NULL",
             params![session_id, adapter_id, model, tier.as_str(), previous_harness, previous_model, returning_to],

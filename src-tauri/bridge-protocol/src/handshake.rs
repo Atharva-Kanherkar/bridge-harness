@@ -685,7 +685,8 @@ pub const HANDSHAKE_METHOD: &str = "protocol/handshake";
 /// 1.145 client still pairs and never calls them; a 1.145 daemon refuses a
 /// 1.146 client.
 ///
-/// **1.147 adds Bridge Cloud projects**: `sync/call_cloud_projects`. Additive:
+/// **1.147 adds Bridge Cloud projects**: `sync/call_cloud_projects`, and
+/// `cloud` on a new chat and on `Session`. Additive:
 /// a 1.146 client still pairs and never calls it; a 1.146 daemon refuses a
 /// 1.147 client.
 pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {

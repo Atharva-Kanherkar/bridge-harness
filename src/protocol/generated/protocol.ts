@@ -5762,6 +5762,7 @@ export interface Session {
   autoNonInteractive?: boolean | null;
   autoRunState?: AutoRunState | null;
   backgroundTasks?: number | null;
+  cloud?: boolean | null;
   contextPercent?: JsSafeI64 | null;
   continuationFidelity: ContinuationFidelity;
   cwd?: string | null;
@@ -10358,6 +10359,7 @@ export interface ResolveChatSettingsParams {
 
 export interface CreateConfiguredChatParams {
   autoMode?: boolean | null;
+  cloud?: boolean | null;
   expectedRevision: ChatDefaultsRevision;
   incognito?: boolean | null;
   overrides: ChatDefaults;
@@ -10374,6 +10376,7 @@ export interface ConfiguredChatResult {
 
 export interface CreateConfiguredChatSessionParams {
   autoMode?: boolean | null;
+  cloud?: boolean | null;
   expectedRevision: ChatDefaultsRevision;
   incognito?: boolean | null;
   overrides: ChatDefaults;

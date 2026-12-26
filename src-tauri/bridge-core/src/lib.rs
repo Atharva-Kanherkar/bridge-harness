@@ -136,6 +136,7 @@ pub mod import_bundle;
 pub mod import_continue;
 pub mod import_flags;
 pub mod incognito;
+pub mod cloud_chat;
 pub mod import_job;
 pub mod import_worktrees;
 pub mod import_sqlite;

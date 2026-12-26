@@ -1,0 +1,390 @@
+//! Chats whose agent works on a cloud computer.
+//!
+//! Such a chat is an ordinary Claude chat in every way but one: no process
+//! runs here. [`CloudRuntime`] stands where the Claude process would, sends
+//! what the person writes to the projects server (`cloud/projects/`), and
+//! hands on what the agent wrote there, which is in Claude's own format. So
+//! history, tool cards, Stop and follow-ups are the ones every chat has.
+//!
+//! The agent does not need this computer. A chat that is busy when Bridge
+//! quits stays busy, and [`start_maintenance`] picks it up at the next start,
+//! from the last line it had read (`sessions.cloud_seen`).
+
+use std::path::Path;
+use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use bridge_protocol::messages as wire;
+use rusqlite::{params, Connection, OptionalExtension};
+use serde::Deserialize;
+use serde_json::{json, Value};
+
+use crate::adapters::{AdapterRuntime, ChannelReader, InterruptRequest, ShutdownReason, StartedAdapter};
+use crate::events::CoreEvent;
+use crate::frame_queue::{bounded_frame_queue, FrameSender, QueueBudget};
+use crate::runtime::BridgeCore;
+use crate::BridgeError;
+
+/// What a chat that cannot run in the cloud is told.
+pub const UNSUPPORTED: &str = "Cloud chats are direct Claude chats in a project, with no Auto mode, incognito or worktree";
+/// What a cloud chat is told when it is moved to another agent.
+pub const CLAUDE_ONLY: &str = "Cloud chats run on Claude for now. Start a new chat to use another agent.";
+const NO_CHECKPOINT: &str = "A cloud chat keeps its own context";
+
+const LOOK_EVERY: Duration = Duration::from_millis(1_500);
+const LONGEST_PAUSE: Duration = Duration::from_secs(20);
+/// How long Stop waits for the cloud, so that the next message comes after it.
+const STOP_WAIT: Duration = Duration::from_secs(5);
+const SEND_TRIES: u32 = 3;
+
+pub(crate) fn install(connection: &mut Connection) -> Result<(), BridgeError> {
+    let transaction = connection.transaction()?;
+    // Null for a chat that runs here; otherwise the last line read.
+    crate::store::add_column_if_missing(&transaction, "sessions", "cloud_seen", "INTEGER")?;
+    transaction.commit()?;
+    Ok(())
+}
+
+pub(crate) fn is_cloud(db: &Connection, session_id: &str) -> Result<bool, BridgeError> {
+    Ok(seen(db, session_id)?.is_some())
+}
+
+fn seen(db: &Connection, session_id: &str) -> Result<Option<i64>, BridgeError> {
+    Ok(db.query_row("SELECT cloud_seen FROM sessions WHERE id=?1", params![session_id], |row| row.get(0)).optional()?.flatten())
+}
+
+/// Refuse the hidden turns Bridge runs to compact a chat it hosts.
+pub(crate) fn refuse_checkpoint(db: &Connection, session_id: &str) -> Result<(), BridgeError> {
+    if is_cloud(db, session_id)? {
+        return Err(BridgeError::Invalid(NO_CHECKPOINT.into()));
+    }
+    Ok(())
+}
+
+/// Follow the cloud chats that were busy when Bridge last closed.
+pub fn start_maintenance(core: Arc<BridgeCore>) {
+    std::thread::spawn(move || {
+        let busy = core.with_read(|db| {
+            let mut statement = db.prepare("SELECT id FROM sessions WHERE cloud_seen IS NOT NULL AND status IN ('working','waiting')")?;
+            let rows = statement.query_map([], |row| row.get::<_, String>(0))?.collect::<Result<Vec<_>, _>>()?;
+            Ok::<_, BridgeError>(rows)
+        });
+        for session_id in busy.unwrap_or_default() {
+            if let Err(error) = crate::live_turn::follow_cloud_chat(&core, &session_id) {
+                eprintln!("[cloud-chat] could not follow {session_id}: {error}");
+            }
+        }
+    });
+}
+
+/// The part of the server's answer about a chat that is read here.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct ChatView {
+    working: bool,
+    active: bool,
+    project: ProjectView,
+    lines: Vec<ChatLine>,
+    /// The last line written before a message started new work.
+    from: Option<i64>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct ProjectView {
+    phase: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct ChatLine {
+    seq: i64,
+    line: String,
+}
+
+/// The server's answers, so tests can stand in for it.
+trait Cloud: Send {
+    fn call(&self, verb: wire::CloudProjectsVerb, path: String, body: Option<Value>) -> Result<(u16, Value), String>;
+}
+
+struct Projects(Arc<BridgeCore>);
+
+impl Cloud for Projects {
+    fn call(&self, verb: wire::CloudProjectsVerb, path: String, body: Option<Value>) -> Result<(u16, Value), String> {
+        crate::cloud_sync::projects::call(&self.0, &wire::CallCloudProjectsParams { verb, path, body })
+            .map(|answer| (answer.status, answer.body))
+            .map_err(|error| error.to_string())
+    }
+}
+
+enum Command {
+    Send(String),
+    Stop(Option<Sender<()>>),
+}
+
+struct CloudRuntime {
+    session_id: String,
+    commands: Sender<Command>,
+    current_turn: Arc<Mutex<Option<String>>>,
+}
+
+pub(crate) struct Launch<'a> {
+    pub session_id: &'a str,
+    pub cwd: &'a str,
+    pub model: Option<&'a str>,
+    pub effort: Option<&'a str>,
+    /// Whether the agent is already at work, from before Bridge closed.
+    pub working: bool,
+}
+
+pub(crate) fn start(core: &Arc<BridgeCore>, launch: Launch<'_>) -> Result<StartedAdapter, BridgeError> {
+    let seen = seen(&core.db.lock().unwrap(), launch.session_id)?.unwrap_or(0);
+    let repo = crate::github_surface::github_repository_name(Path::new(launch.cwd));
+    let (frames, receiver, _metrics) = bounded_frame_queue(QueueBudget::default());
+    let (commands, inbox) = channel();
+    let mut follower = Follower {
+        cloud: Projects(core.clone()),
+        note: CoreNote(core.clone(), launch.session_id.to_owned()),
+        session_id: launch.session_id.to_owned(),
+        repo,
+        model: launch.model.map(str::to_owned),
+        effort: launch.effort.map(str::to_owned),
+        frames,
+        seen,
+        working: false,
+        ended: true,
+    };
+    if launch.working {
+        follower.begin();
+    }
+    std::thread::spawn(move || follower.run(&inbox, LOOK_EVERY));
+    Ok(StartedAdapter {
+        runtime: Box::new(CloudRuntime { session_id: launch.session_id.to_owned(), commands, current_turn: Arc::default() }),
+        reader: Box::new(ChannelReader::new(receiver)),
+        startup_messages: Vec::new(),
+        skills_dropped: false,
+    })
+}
+
+impl CloudRuntime {
+    fn tell(&self, command: Command) -> Result<(), BridgeError> {
+        self.commands.send(command).map_err(|_| BridgeError::Adapter("This cloud chat is no longer followed".into()))
+    }
+}
+
+impl AdapterRuntime for CloudRuntime {
+    /// There is none here, and the launch keeps no process claim for a cloud chat.
+    fn process_id(&self) -> u32 {
+        0
+    }
+    fn provider_session_id(&self) -> &str {
+        &self.session_id
+    }
+    fn current_turn(&self) -> Arc<Mutex<Option<String>>> {
+        self.current_turn.clone()
+    }
+    /// What Bridge knows about this computer means nothing on the other one.
+    fn supports_trusted_turn_context(&self) -> bool {
+        false
+    }
+    fn send_turn(&self, text: &str) -> Result<(), BridgeError> {
+        self.tell(Command::Send(text.to_owned()))
+    }
+    fn interrupt(&self) -> Result<(), BridgeError> {
+        self.tell(Command::Stop(None))
+    }
+    fn interrupt_request(&self) -> Option<InterruptRequest> {
+        let commands = self.commands.clone();
+        Some(Box::new(move || commands.send(Command::Stop(None)).map_err(|_| BridgeError::Adapter("This cloud chat is no longer followed".into()))))
+    }
+    fn respond(&self, _request_id: Value, _decision: &str) -> Result<(), BridgeError> {
+        Err(BridgeError::Invalid("A cloud chat asks in its own cards".into()))
+    }
+    /// Only a person's Stop reaches the agent. Everything else is this
+    /// computer letting go of a chat that goes on without it.
+    fn stop(&mut self, reason: ShutdownReason) {
+        if matches!(reason, ShutdownReason::UserStopped | ShutdownReason::UserCancelled) {
+            let (done, stopped) = channel();
+            if self.tell(Command::Stop(Some(done))).is_ok() {
+                let _ = stopped.recv_timeout(STOP_WAIT);
+            }
+        }
+        self.commands = channel().0;
+    }
+}
+
+/// What the follower tells Bridge besides the chat's lines.
+trait Note: Send {
+    fn seen(&self, seq: i64);
+    fn waiting(&self, waiting: bool);
+}
+
+struct CoreNote(Arc<BridgeCore>, String);
+
+impl Note for CoreNote {
+    fn seen(&self, seq: i64) {
+        if let Ok(db) = self.0.db.lock() {
+            let _ = db.execute("UPDATE sessions SET cloud_seen=?2 WHERE id=?1 AND cloud_seen<?2", params![self.1, seq]);
+        }
+    }
+    /// The agent waits for the person, so the chat says so in every list.
+    fn waiting(&self, waiting: bool) {
+        let (from, to) = if waiting { ("working", "waiting") } else { ("waiting", "working") };
+        let changed = self.0.db.lock().is_ok_and(|db| {
+            db.execute("UPDATE sessions SET status=?3 WHERE id=?1 AND status=?2", params![self.1, from, to]).is_ok_and(|rows| rows > 0)
+        });
+        if changed {
+            self.0.events.publish(CoreEvent::StateChanged);
+        }
+    }
+}
+
+struct Follower<C, N> {
+    cloud: C,
+    note: N,
+    session_id: String,
+    /// `owner/name` on GitHub, when the project has one.
+    repo: Option<String>,
+    model: Option<String>,
+    effort: Option<String>,
+    frames: FrameSender,
+    seen: i64,
+    working: bool,
+    /// Whether the end of the last message's work was handed on.
+    ended: bool,
+}
+
+impl<C: Cloud, N: Note> Follower<C, N> {
+    /// Ends when the runtime lets go, or nobody reads any more.
+    fn run(&mut self, inbox: &Receiver<Command>, look_every: Duration) {
+        let mut pause = look_every;
+        loop {
+            let command = if self.working { inbox.recv_timeout(pause) } else { inbox.recv().map_err(|_| RecvTimeoutError::Disconnected) };
+            let alive = match command {
+                Err(RecvTimeoutError::Disconnected) => return,
+                Ok(Command::Send(text)) => self.send(&text),
+                Ok(Command::Stop(done)) => {
+                    let _ = self.post("/stop", None);
+                    if let Some(done) = done {
+                        let _ = done.send(());
+                        return;
+                    }
+                    self.look().unwrap_or(true)
+                }
+                Err(RecvTimeoutError::Timeout) => match self.look() {
+                    Ok(alive) => {
+                        pause = look_every;
+                        alive
+                    }
+                    // Out of reach is not over: the agent works on.
+                    Err(_) => {
+                        pause = (pause * 2).min(LONGEST_PAUSE);
+                        true
+                    }
+                },
+            };
+            if !alive {
+                return;
+            }
+        }
+    }
+
+    fn post(&self, action: &str, body: Option<Value>) -> Result<(u16, Value), String> {
+        self.cloud.call(wire::CloudProjectsVerb::Post, format!("/v1/chats/{}{action}", self.session_id), body)
+    }
+
+    fn hand_on(&self, line: &str) -> bool {
+        self.frames.send_durable(format!("{line}\n")).is_ok()
+    }
+
+    fn begin(&mut self) -> bool {
+        self.working = true;
+        self.ended = false;
+        self.hand_on(&json!({"type": "system", "subtype": "status", "status": "requesting", "uuid": uuid::Uuid::new_v4().to_string()}).to_string())
+    }
+
+    fn fail(&mut self, problem: &str) -> bool {
+        self.working = false;
+        self.ended = true;
+        self.hand_on(&json!({"type": "result", "subtype": "error", "is_error": true, "result": problem}).to_string())
+    }
+
+    fn send(&mut self, text: &str) -> bool {
+        if !self.begin() {
+            return false;
+        }
+        let Some(repo) = self.repo.clone() else {
+            return self.fail("Cloud chats need a project whose repository is on GitHub.");
+        };
+        // The same id on every try: the server takes a message once.
+        let body = json!({"repo": repo, "message": uuid::Uuid::new_v4().to_string(), "text": text, "model": self.model, "effort": self.effort});
+        let mut problem = String::new();
+        for attempt in 0..SEND_TRIES {
+            match self.post("", Some(body.clone())) {
+                Ok((200, answer)) => {
+                    let view: ChatView = serde_json::from_value(answer).unwrap_or_default();
+                    // What the last work left unread, such as the end of a turn the person stopped, is not this message's.
+                    self.seen = self.seen.max(view.from.unwrap_or(0));
+                    return self.look().unwrap_or(true);
+                }
+                Ok((status, answer)) => {
+                    problem = refusal(status, &answer, &repo);
+                    if status < 500 {
+                        break;
+                    }
+                }
+                Err(error) => problem = error,
+            }
+            std::thread::sleep(Duration::from_secs(u64::from(attempt)));
+        }
+        self.fail(&problem)
+    }
+
+    /// Hand on what is new. `Ok(false)` when nobody reads any more.
+    fn look(&mut self) -> Result<bool, String> {
+        loop {
+            let (status, answer) = self.cloud.call(wire::CloudProjectsVerb::Get, format!("/v1/chats/{}?after={}", self.session_id, self.seen), None)?;
+            if status == 404 {
+                return Ok(self.fail("This project was removed from Bridge Cloud."));
+            }
+            if status != 200 {
+                return Err(format!("status {status}"));
+            }
+            let view: ChatView = serde_json::from_value(answer).map_err(|error| error.to_string())?;
+            for ChatLine { seq, line } in &view.lines {
+                if !self.hand_on(line) {
+                    return Ok(false);
+                }
+                self.ended = serde_json::from_str::<Value>(line).is_ok_and(|event| event["type"] == "result");
+                self.seen = *seq;
+            }
+            if !view.lines.is_empty() {
+                self.note.seen(self.seen);
+                continue;
+            }
+            self.working = view.working;
+            if !view.working && !self.ended {
+                self.ended = true;
+                return Ok(self.hand_on(&json!({"type": "result", "subtype": "success", "result": ""}).to_string()));
+            }
+            if view.working {
+                self.note.waiting(view.active && matches!(view.project.phase.as_str(), "signin" | "waiting"));
+            }
+            return Ok(true);
+        }
+    }
+}
+
+/// Why the server did not take a message, in words that say what to do.
+fn refusal(status: u16, answer: &Value, repo: &str) -> String {
+    match answer["error"].as_str().unwrap_or_default() {
+        "github_not_connected" => "Bridge Cloud is not connected to GitHub yet. Connect it in Settings, under Cloud, then send this again.".into(),
+        "repo_not_connected" => format!("Bridge Cloud has no access to {repo}. Add it in Settings, under Cloud, then send this again."),
+        "not_open_yet" => "Bridge Cloud is not open for your account yet.".into(),
+        "too_many_projects" => "You have as many cloud projects as Bridge allows. Remove one in Settings, under Cloud.".into(),
+        code => format!("Bridge Cloud did not take this message ({}). Send it again.", if code.is_empty() { status.to_string() } else { code.replace('_', " ") }),
+    }
+}
+
+#[cfg(test)]
+mod tests;

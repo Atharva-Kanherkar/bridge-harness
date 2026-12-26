@@ -538,6 +538,7 @@ pub(crate) mod fake {
             tool_selection: draft.tools.clone().map(|tools| serde_json::from_value(tools).unwrap()),
             auto_mode: None,
             incognito: None,
+            cloud: None,
             reserved_id: reserved.map(str::to_owned),
         };
         let id = crate::api::create_configured_chat_session_reserved(&world.core, params).unwrap().session.id;
@@ -1095,6 +1096,7 @@ fn reserved_ids_are_honoured_only_when_issued() {
             tool_selection: None,
             auto_mode: None,
             incognito: None,
+            cloud: None,
             reserved_id: Some(id.clone()),
         },
     );
@@ -1245,6 +1247,7 @@ fn a_create_failing_after_its_claim_gives_the_id_back() {
             tool_selection: None,
             auto_mode: None,
             incognito: None,
+            cloud: None,
             reserved_id: Some(id.clone()),
         },
     );

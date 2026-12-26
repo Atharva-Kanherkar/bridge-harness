@@ -488,6 +488,7 @@ impl Daemon {
         bridge_core::companion::start_companion_relay(core.clone());
         bridge_core::notes::live::start_note_maintenance(core.clone());
         bridge_core::live_turn::start_queued_input_maintenance(core.clone());
+        bridge_core::cloud_chat::start_maintenance(core.clone());
         bridge_core::live_turn::start_worktree_maintenance(core.clone());
         bridge_core::live_turn::start_history_snapshot_maintenance(core.clone());
 
