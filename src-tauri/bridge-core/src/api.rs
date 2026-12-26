@@ -12991,7 +12991,8 @@ pub fn get_chat_settings(core: &Arc<BridgeCore>, session_id: &str) -> Result<wir
 }
 /// The agents a new chat may run as, the set the composer's Options lists.
 pub fn list_chat_agents(core: &Arc<BridgeCore>) -> Result<wire::ChatAgentsResult, BridgeError> {
-    let config = agent_config::state(&core.db.lock().unwrap())?;
+    let db = core.try_db()?;
+    let config = agent_config::state(&db)?;
     Ok(chat_agents(&config))
 }
 fn chat_agents(config: &agent_config::ConfigState) -> wire::ChatAgentsResult {
