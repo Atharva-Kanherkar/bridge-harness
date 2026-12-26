@@ -7,6 +7,7 @@ import { createElement } from 'react'
 const Icon = (props: { accessibilityLabel?: string }) =>
   props.accessibilityLabel ? createElement('span', { 'aria-label': props.accessibilityLabel }) : null
 
+export const AppWindow = Icon
 export const ArrowDown = Icon
 export const ArrowUp = Icon
 export const Check = Icon
@@ -21,6 +22,7 @@ export const ImagePlus = Icon
 export const Laptop = Icon
 export const Plus = Icon
 export const RefreshCw = Icon
+export const Reply = Icon
 export const ScanLine = Icon
 export const ScrollText = Icon
 export const Settings = Icon

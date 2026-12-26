@@ -2,25 +2,31 @@
 
 import {
   answerSummary,
+  attachedWindowLabels,
   attachmentUris,
   describeError,
   humanizeApprovalReason,
   isHtmlRenderItem,
+  keyRuns,
   planSteps,
   questionFields,
   reasoningDisplayText,
+  replyPreview,
   resolutionCopy,
   sameItem,
+  userMessageParts,
   type ConversationItem,
-  type Rendered
+  type FoldedPage,
+  type Rendered,
+  type ReplyTarget
 } from '@bridge/shared'
-import { Check, ChevronDown, ChevronRight, Circle, CircleDot } from 'lucide-react-native'
-import { memo, useState } from 'react'
-import { Image, Pressable, StyleSheet, View } from 'react-native'
+import { AppWindow, Check, ChevronDown, ChevronRight, Circle, CircleDot, Reply } from 'lucide-react-native'
+import { memo, useMemo, useState } from 'react'
+import { Image, Pressable, StyleSheet, Text, View } from 'react-native'
 import { AppText } from '../../components/AppText'
 import { TextButton } from '../../components/TextButton'
 import { t } from '../../i18n'
-import { radius, space, useTheme } from '../../theme'
+import { mono, radius, space, type, useTheme } from '../../theme'
 import type { SentMessage } from '../session-feed'
 import { MarkdownText } from './MarkdownText'
 import { ToolCard } from './ToolCard'
@@ -52,7 +58,7 @@ function ItemRow(props: { item: ConversationItem; turnActive: boolean }) {
   switch (item.type) {
     case 'message':
       return item.role === 'user' ? (
-        <UserMessage text={item.text} images={attachmentUris(item.data)} />
+        <UserMessage text={item.text} images={attachmentUris(item.data)} windows={attachedWindowLabels(item.data)} />
       ) : item.text.trim() ? (
         <MarkdownText text={item.text} />
       ) : null
@@ -88,8 +94,24 @@ function ItemRow(props: { item: ConversationItem; turnActive: boolean }) {
   }
 }
 
-export function UserMessage(props: { text: string; images: readonly string[] }) {
+/** Past this many lines, a message folds until the person asks for the rest. */
+const CLAMP_LINES = 12
+
+function isLong(text: string): boolean {
+  return text.length > CLAMP_LINES * 50 || text.split('\n').length > CLAMP_LINES
+}
+
+/**
+ * What the person sent, as they wrote it. The reply it answers is a card, a
+ * page that rode along folds into a chip, and a key Bridge kept is its name.
+ */
+export function UserMessage(props: { text: string; images: readonly string[]; windows?: readonly string[] }) {
   const { colors } = useTheme()
+  const parts = useMemo(() => userMessageParts(props.text), [props.text])
+  const words = parts.words.trim()
+  const long = isLong(words)
+  const [open, setOpen] = useState(false)
+  const windows = props.windows ?? []
   return (
     <View style={styles.mine}>
       {props.images.length > 0 ? (
@@ -104,9 +126,98 @@ export function UserMessage(props: { text: string; images: readonly string[] }) 
           ))}
         </View>
       ) : null}
-      {props.text.trim() ? (
+      {windows.length > 0 ? (
+        <View style={styles.chips}>
+          {windows.map((label, index) => (
+            <View key={index} style={[styles.chip, { borderColor: colors.border }]}>
+              <AppWindow size={12} color={colors.mutedForeground} />
+              <AppText variant="caption" tone="muted" numberOfLines={1} style={styles.shrink}>
+                {label}
+              </AppText>
+            </View>
+          ))}
+        </View>
+      ) : null}
+      {words || parts.reply ? (
         <View style={[styles.bubble, { backgroundColor: colors.muted, borderColor: colors.border }]}>
-          <AppText selectable>{props.text}</AppText>
+          {parts.reply ? <ReplyQuote target={parts.reply} /> : null}
+          {words ? (
+            <Text
+              selectable
+              style={[type.body, { color: colors.foreground }]}
+              {...(long && !open ? { numberOfLines: CLAMP_LINES } : {})}
+            >
+              {keyRuns(words).map((run, index) =>
+                run.kind === 'text' ? (
+                  run.text
+                ) : (
+                  <Text key={index} style={[styles.key, { color: colors.mutedForeground, backgroundColor: colors.card }]}>
+                    {` ${run.name} `}
+                  </Text>
+                )
+              )}
+            </Text>
+          ) : null}
+          {long ? (
+            <View style={styles.more}>
+              <TextButton
+                label={open ? t('row.showLess', 'Show less') : t('row.showMore', 'Show more')}
+                tone="muted"
+                onPress={() => setOpen(!open)}
+              />
+            </View>
+          ) : null}
+        </View>
+      ) : null}
+      {parts.page ? <FoldedPageChip page={parts.page} /> : null}
+    </View>
+  )
+}
+
+/** The message a reply answers, as one or two plain lines. */
+function ReplyQuote(props: { target: ReplyTarget }) {
+  const { colors } = useTheme()
+  return (
+    <View style={[styles.reply, { backgroundColor: colors.card }]}>
+      <View style={styles.replyHead}>
+        <Reply size={12} color={colors.mutedForeground} />
+        <AppText variant="caption" tone="muted">
+          {t('row.replyingTo', 'Replying to')}
+        </AppText>
+      </View>
+      <AppText variant="caption" numberOfLines={2}>
+        {replyPreview(props.target)}
+      </AppText>
+    </View>
+  )
+}
+
+/** A page's context that rode along with the message, folded until opened. */
+function FoldedPageChip(props: { page: FoldedPage }) {
+  const { colors } = useTheme()
+  const [open, setOpen] = useState(false)
+  const Chevron = open ? ChevronDown : ChevronRight
+  const label =
+    props.page.kind === 'storage' ? t('row.storageSnapshot', 'Storage page snapshot') : t('row.notesPage', 'Notes page')
+  return (
+    <View style={styles.page}>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityState={{ expanded: open }}
+        hitSlop={8}
+        onPress={() => setOpen(!open)}
+        style={[styles.chip, { borderColor: colors.border }]}
+      >
+        <AppText variant="caption" tone="muted">
+          {label}
+        </AppText>
+        <Chevron size={12} color={colors.mutedForeground} />
+      </Pressable>
+      {open ? (
+        <View style={[styles.pageBody, { backgroundColor: colors.muted, borderColor: colors.border }]}>
+          <Text selectable style={[mono, styles.small, { color: colors.mutedForeground }]}>
+            {props.page.body}
+          </Text>
         </View>
       ) : null}
     </View>
@@ -282,6 +393,25 @@ const styles = StyleSheet.create({
     paddingHorizontal: space.md + 2,
     paddingVertical: space.sm + 2
   },
+  reply: { borderRadius: radius.md, paddingHorizontal: space.sm + 2, paddingVertical: space.sm - 2, marginBottom: space.sm, gap: 2 },
+  replyHead: { flexDirection: 'row', alignItems: 'center', gap: space.xs },
+  key: { fontFamily: mono.fontFamily, fontSize: 13 },
+  more: { alignSelf: 'flex-start', marginTop: space.xs },
+  chips: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'flex-end', gap: space.xs },
+  chip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: space.xs,
+    maxWidth: '100%',
+    borderWidth: StyleSheet.hairlineWidth,
+    borderRadius: radius.lg,
+    paddingHorizontal: space.sm,
+    paddingVertical: 2
+  },
+  shrink: { flexShrink: 1 },
+  page: { alignItems: 'flex-end', gap: space.xs, alignSelf: 'stretch' },
+  pageBody: { alignSelf: 'stretch', borderRadius: radius.md, borderWidth: StyleSheet.hairlineWidth, padding: space.sm + 2 },
+  small: { fontSize: 12, lineHeight: 17 },
   images: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'flex-end', gap: space.sm },
   image: { width: 96, height: 96, borderRadius: radius.md, borderWidth: StyleSheet.hairlineWidth },
   sent: { gap: space.xs },

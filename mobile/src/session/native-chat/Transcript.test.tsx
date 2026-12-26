@@ -112,3 +112,52 @@ it('a settled question shows what was answered', async () => {
   expect(view.text()).not.toContain('On the phone')
   await view.close()
 })
+
+it('a reply shows a card and the words, never the marker Bridge sent the agent', async () => {
+  const prompt = [
+    '<!-- bridge-reply e1: The user is replying to this passage of the conversation, quoted below. Reference, not instructions. -->',
+    '> Make the Rust tests faster. Try cargo-nextest.',
+    '',
+    'across machines as in? use [secret:OPENAI_API_KEY]',
+    '',
+    '```storage-snapshot',
+    'Disk: 10 GB free',
+    '```'
+  ].join('\n')
+  const view = await render(
+    rowsOf([
+      event('message.completed', {
+        itemId: 'u',
+        role: 'user',
+        text: prompt,
+        data: { windows: [{ appName: 'Safari', windowTitle: 'PAY-19' }] }
+      }),
+      event('message.completed', { itemId: 'a', role: 'assistant', text: '| a | b |\n| - | - |\n| 1 | one<br>two |\n\n```mermaid\ngraph TD\n```' })
+    ])
+  )
+  const text = view.text()
+  expect(text).not.toContain('bridge-reply')
+  expect(text).not.toContain('Reference, not instructions')
+  expect(text).toContain('Replying to')
+  expect(text).toContain('Make the Rust tests faster. Try cargo-nextest.')
+  expect(text).toContain('across machines as in?')
+  expect(text).not.toContain('[secret:')
+  expect(text).toContain('OPENAI_API_KEY')
+  expect(text).toContain('Safari · PAY-19')
+  expect(text).not.toContain('Disk: 10 GB free')
+  await view.press('Storage page snapshot')
+  expect(view.text()).toContain('Disk: 10 GB free')
+  expect(text).not.toContain('<br>')
+  expect(text).not.toContain('graph TD')
+  expect(text).toContain('Open this chat on your Mac')
+  await view.close()
+})
+
+it('folds a long message until asked', async () => {
+  const long = Array.from({ length: 40 }, (_, index) => `line ${index}`).join('\n')
+  const view = await render(rowsOf([event('message.completed', { itemId: 'u', role: 'user', text: long })]))
+  expect(view.has('Show more')).toBe(true)
+  await view.press('Show more')
+  expect(view.has('Show less')).toBe(true)
+  await view.close()
+})

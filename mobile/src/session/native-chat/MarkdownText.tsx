@@ -1,7 +1,10 @@
 // Markdown drawn with native text: selectable, and sized like the app.
 
-import { memo, useMemo } from 'react'
-import { Linking, ScrollView, StyleSheet, Text, View, type TextStyle } from 'react-native'
+import { ChevronDown, ChevronRight } from 'lucide-react-native'
+import { memo, useMemo, useState } from 'react'
+import { Linking, Pressable, ScrollView, StyleSheet, Text, View, type TextStyle } from 'react-native'
+import { AppText } from '../../components/AppText'
+import { t } from '../../i18n'
 import { mono, radius, space, type, useTheme } from '../../theme'
 import { parseMarkdown, type Block, type Run } from './markdown'
 
@@ -34,7 +37,7 @@ function BlockView(props: { block: Block; muted: boolean }) {
     case 'heading':
       return <Runs runs={block.runs} muted={muted} style={HEADINGS[block.level] ?? type.heading} heading />
     case 'code':
-      return <CodeBlock text={block.text} />
+      return DRAWN.has(block.language.toLowerCase()) ? <Drawn text={block.text} /> : <CodeBlock text={block.text} />
     case 'rule':
       return <View style={[styles.rule, { backgroundColor: colors.border }]} />
     case 'quote':
@@ -70,6 +73,35 @@ function BlockView(props: { block: Block; muted: boolean }) {
         </ScrollView>
       )
   }
+}
+
+/** Fences the Mac draws as a picture or a page. The phone names them and keeps the source a tap away. */
+const DRAWN = new Set(['mermaid', 'diagram', 'html'])
+
+function Drawn(props: { text: string }) {
+  const { colors } = useTheme()
+  const [open, setOpen] = useState(false)
+  const Chevron = open ? ChevronDown : ChevronRight
+  return (
+    <View style={[styles.drawn, { backgroundColor: colors.card, borderColor: colors.border }]}>
+      <AppText variant="caption" tone="muted">
+        {t('row.drawn', 'A diagram. Open this chat on your Mac to see it.')}
+      </AppText>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityState={{ expanded: open }}
+        hitSlop={8}
+        onPress={() => setOpen(!open)}
+        style={styles.drawnToggle}
+      >
+        <AppText variant="label" tone="muted">
+          {t('row.source', 'Source')}
+        </AppText>
+        <Chevron size={14} color={colors.mutedForeground} />
+      </Pressable>
+      {open ? <CodeBlock text={props.text} /> : null}
+    </View>
+  )
 }
 
 function TableRow(props: { cells: Run[][]; head?: boolean }) {
@@ -141,6 +173,8 @@ const styles = StyleSheet.create({
   table: { borderWidth: StyleSheet.hairlineWidth, borderRadius: radius.sm, flexGrow: 0 },
   row: { flexDirection: 'row', borderBottomWidth: StyleSheet.hairlineWidth },
   cell: { width: 140, paddingHorizontal: space.sm + 2, paddingVertical: space.sm },
+  drawn: { borderWidth: StyleSheet.hairlineWidth, borderRadius: radius.md, padding: space.md, gap: space.sm },
+  drawnToggle: { flexDirection: 'row', alignItems: 'center', gap: space.xs, alignSelf: 'flex-start' },
   code: { borderWidth: StyleSheet.hairlineWidth, borderRadius: radius.sm, flexGrow: 0 },
   codeBody: { padding: space.md },
   bold: { fontWeight: '600' },

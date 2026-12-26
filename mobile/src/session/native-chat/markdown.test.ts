@@ -40,6 +40,15 @@ describe('markdown', () => {
     ])
   })
 
+  it('breaks a line at <br> and hides an HTML comment, but not in code', () => {
+    expect(parseMarkdown('| step | note |\n| - | - |\n| 1 | one<br>two<br/>three |')).toEqual([
+      { kind: 'table', head: [[{ text: 'step' }], [{ text: 'note' }]], rows: [[[{ text: '1' }], [{ text: 'one\ntwo\nthree' }]]] }
+    ])
+    expect(parseMarkdown('<!-- hidden\nfrom view -->\n\nShown <!-- not this --> here, `<br>` too')).toEqual([
+      { kind: 'paragraph', runs: [{ text: 'Shown  here, ' }, { text: '<br>', code: true }, { text: ' too' }] }
+    ])
+  })
+
   it('opens web and mail links only', () => {
     expect(openableLink('https://example.com')).toBe('https://example.com')
     expect(openableLink('mailto:a@example.com')).toBe('mailto:a@example.com')

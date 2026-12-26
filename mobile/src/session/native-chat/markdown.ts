@@ -1,7 +1,8 @@
 // Markdown as plain data the screen can draw with native text.
 //
 // markdown-it parses; this folds its tokens into blocks and styled runs. Raw
-// HTML stays text, an image is its description and is never fetched, and
+// HTML stays text, except a line break, which breaks the line, and a comment,
+// which is hidden as a web page hides it. An image is its description and is never fetched, and
 // only a web or mail link can be opened.
 
 import MarkdownIt, { type Token } from 'markdown-it'
@@ -101,8 +102,17 @@ function inline(token: Token | undefined): Run[] {
         push(child.content)
     }
   }
-  return runs
+  return runs.flatMap((run) => {
+    if (run.code) {
+      return [run]
+    }
+    const text = run.text.replace(HTML_COMMENT, '').replace(HTML_BREAK, '\n')
+    return text ? [{ ...run, text }] : []
+  })
 }
+
+const HTML_COMMENT = /<!--[\s\S]*?-->/g
+const HTML_BREAK = /<br\s*\/?>/gi
 
 /** Reads tokens from `at` until `close`, which it steps over. */
 function blocksUntil(tokens: readonly Token[], cursor: { at: number }, close: string | null): Block[] {
@@ -113,10 +123,14 @@ function blocksUntil(tokens: readonly Token[], cursor: { at: number }, close: st
       break
     }
     switch (token.type) {
-      case 'paragraph_open':
-        blocks.push({ kind: 'paragraph', runs: inline(tokens[cursor.at]) })
+      case 'paragraph_open': {
+        const runs = inline(tokens[cursor.at])
+        if (runs.some((run) => run.text.trim() !== '')) {
+          blocks.push({ kind: 'paragraph', runs })
+        }
         cursor.at += 2
         break
+      }
       case 'heading_open':
         blocks.push({ kind: 'heading', level: Number(token.tag.slice(1)), runs: inline(tokens[cursor.at]) })
         cursor.at += 2
