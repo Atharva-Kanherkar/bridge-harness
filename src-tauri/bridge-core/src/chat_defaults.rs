@@ -2032,6 +2032,10 @@ mod tests {
             None
         )
         .is_err());
+        // The same choice stands when the agent runs on another computer.
+        db.execute("UPDATE sessions SET cloud_seen=0 WHERE id=?1", [&chat.session_id]).unwrap();
+        assert!(validate_launch(&db, &[], &chat.session_id, "codex", Some("removed"), None).unwrap());
+        db.execute("UPDATE sessions SET cloud_seen=NULL WHERE id=?1", [&chat.session_id]).unwrap();
         assert!(validate_model_switch(
             &db,
             &core.adapter_registry,
@@ -2590,6 +2594,11 @@ pub fn validate_launch(
     let Some(settings) = snapshot(db, session_id)? else {
         return Ok(false);
     };
+    // The agent runs on another computer: what is installed or known here,
+    // such as a model list that is still loading at start, says nothing about it.
+    if crate::cloud_chat::is_cloud(db, session_id)? {
+        return Ok(true);
+    }
     validate_scoped_launch(db, descriptors, harness, model, effort, settings.settings.access)
 }
 
