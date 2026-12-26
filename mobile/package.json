@@ -9,7 +9,7 @@
     "ios": "expo run:ios",
     "android": "expo run:android",
     "web": "expo start --web",
-    "mock-server": "bun scripts/mock-server.ts",
+    "mock-server": "bun --tsconfig-override tsconfig.bun.json scripts/mock-server.ts",
     "test": "vitest run",
     "typecheck": "tsc -p tsconfig.shared.json && tsc --noEmit",
     "lint": "oxlint -c .oxlintrc.json src app scripts",
