@@ -5,12 +5,21 @@
 // name and field here against the Mac's published protocol.
 
 import type {
+  ActiveTurnInput,
   ApprovalDecision,
   AppStateDelta,
+  ChatAccess,
+  ChatAgent,
+  ChatLaunchTarget,
   ChatModelChoice,
+  ChatTools,
+  ChatToolSelection,
+  ContextWindowsResult,
   QuestionAction,
+  ResolvedChatSettings,
   SessionEntry,
   SessionForestSnapshot,
+  SessionPullRequest,
   Session,
   TurnImage
 } from '@bridge/shared'
@@ -35,7 +44,15 @@ const SessionShape = z.looseObject({
   activeTurnId: maybeText,
   backgroundTasks: count.nullish(),
   startedAt: maybeText,
-  endedAt: maybeText
+  endedAt: maybeText,
+  account: maybeText,
+  effort: maybeText,
+  speed: maybeText,
+  cwd: maybeText,
+  contextPercent: z.number().nullish(),
+  autoMode: z.boolean().nullish(),
+  autoRunState: maybeText,
+  incognito: z.boolean().nullish()
 })
 const BridgeStateShape = z.looseObject({
   projects: z.array(ProjectShape),
@@ -71,18 +88,130 @@ const SubmitShape = z.looseObject({
   disposition: z.enum(['startedNewTurn', 'steeredActiveTurn', 'queuedForPhaseBoundary'])
 })
 const ResolutionShape = z.looseObject({ disposition: z.enum(['resolved', 'alreadyResolved']), status: text })
-const ModelChoiceShape = z.looseObject({ harness: text, model: maybeText })
+const ModelChoiceShape = z.looseObject({ harness: text, model: maybeText, account: maybeText })
 const RevisionShape = z.looseObject({ application: count, project: count })
-const SettingsShape = z.looseObject({ model: ModelChoiceShape, revision: RevisionShape })
+// The protocol writes the target as a union, which has no fields to hold to it.
+const TargetShape = z.custom<ChatLaunchTarget>(
+  (value) => typeof value === 'object' && value !== null && typeof (value as { kind?: unknown }).kind === 'string'
+)
+const SettingsShape = z.looseObject({
+  access: z.enum(['ask', 'full']),
+  activeTurnInput: z.enum(['steer', 'queue']),
+  createWorktree: z.boolean(),
+  effort: maybeText,
+  model: ModelChoiceShape,
+  projectId: maybeText,
+  revision: RevisionShape,
+  sources: z.record(z.string(), z.string()),
+  target: TargetShape,
+  workspaceId: maybeText
+})
+const SessionSettingsShape = z.looseObject({ revision: count, settings: SettingsShape })
 const CreatedShape = z.looseObject({ session: SessionShape })
+const AgentsShape = z.looseObject({
+  agents: z.array(z.looseObject({ id: text, name: text, harness: text, description: maybeText }))
+})
 
+const ToolItemShape = z.looseObject({
+  id: text,
+  label: text,
+  group: text,
+  kind: text,
+  seen: z.boolean(),
+  state: z.enum(['on', 'off', 'fixed']),
+  fixedReason: maybeText,
+  tokens: z.looseObject({ value: count, source: text, at: maybeText }).nullish()
+})
+const ToolsShape = z.looseObject({
+  harness: text,
+  account: maybeText,
+  choice: z.looseObject({ harness: text }).nullish(),
+  items: z.array(ToolItemShape),
+  selection: z.looseObject({
+    applies: z.boolean(),
+    harness: text,
+    revision: count,
+    account: maybeText,
+    notAppliedReason: maybeText
+  }),
+  sources: z.array(z.looseObject({ kind: text, label: text, available: z.boolean(), note: maybeText, at: maybeText }))
+})
+const ToolsSavedShape = z.looseObject({ refusal: maybeText, revision: count.nullish() })
+
+const ReadingShape = z.looseObject({
+  percent: z.number(),
+  usedTokens: z.number(),
+  windowTokens: z.number(),
+  observedAt: text,
+  source: text,
+  state: text,
+  compactionOwner: z.enum(['harness', 'bridge']),
+  segments: z.array(z.looseObject({ kind: text, name: text, tokens: z.number() })),
+  consumers: z.array(z.looseObject({ label: text, detail: maybeText, tokens: z.number() })),
+  forecast: z.looseObject({ turnsRemaining: z.number(), growthPerTurn: z.number(), samples: count }).nullish(),
+  autoCompactTokens: z.number().nullish()
+})
+const WindowShape = z.looseObject({
+  sessionId: text,
+  harness: text,
+  kind: text,
+  label: text,
+  model: maybeText,
+  role: z.enum(['chat', 'orchestrator', 'worker']),
+  depth: count,
+  status: text,
+  unavailableReason: maybeText,
+  current: ReadingShape.nullish()
+})
+const WindowsShape = z.looseObject({ sessionId: text, windows: z.array(WindowShape), earlier: z.array(z.unknown()) })
+
+const PullRequestShape = z.looseObject({
+  number: count,
+  title: text,
+  url: text,
+  state: z.enum(['open', 'closed', 'merged']),
+  isDraft: z.boolean(),
+  stale: z.boolean(),
+  headBranch: text,
+  headSha: text,
+  attachedAt: text,
+  attribution: text,
+  checks: z.looseObject({
+    cancelled: count,
+    failed: count,
+    inProgress: count,
+    passed: count,
+    queued: count,
+    skipped: count,
+    total: count
+  }),
+  checkDetails: z.array(z.unknown()),
+  mergeability: maybeText,
+  error: maybeText,
+  fetchedAt: maybeText
+})
+const PullRequestsShape = z.looseObject({ pullRequests: z.array(PullRequestShape) })
+const BranchesShape = z.looseObject({ branches: z.array(text), current: maybeText })
+
+const SpeedTierShape = z.looseObject({ id: text, label: text, description: maybeText })
 const ModelShape = z.looseObject({
   id: text,
   label: text,
   available: z.boolean().optional(),
-  compatible: z.boolean().optional()
+  compatible: z.boolean().optional(),
+  tier: text,
+  defaultForTier: z.boolean(),
+  speedTiers: z.array(SpeedTierShape).optional(),
+  supportedEffortLevels: z.array(text).optional()
 })
-const AdapterShape = z.looseObject({ id: text, label: text, available: z.boolean(), models: z.array(ModelShape) })
+const AdapterShape = z.looseObject({
+  id: text,
+  label: text,
+  available: z.boolean(),
+  capabilities: z.array(text),
+  defaultModel: maybeText,
+  models: z.array(ModelShape)
+})
 const HealthShape = z.looseObject({ version: text, adapters: z.array(AdapterShape).optional() })
 
 const anything = z.unknown()
@@ -108,15 +237,54 @@ export const METHODS = {
   chatSettings: { method: 'sessions/resolve_chat_settings', params: ['workspaceId', 'overrides'], reply: SettingsShape },
   createChat: {
     method: 'sessions/create_configured_chat_session',
-    params: ['workspaceId', 'overrides', 'expectedRevision'],
+    params: ['workspaceId', 'overrides', 'expectedRevision', 'autoMode', 'toolSelection'],
     reply: CreatedShape
   },
-  health: { method: 'health/health', params: [], reply: HealthShape }
+  sessionSettings: { method: 'sessions/get_chat_settings', params: ['sessionId'], reply: SessionSettingsShape },
+  chatAgents: { method: 'sessions/list_chat_agents', params: [], reply: AgentsShape },
+  updateChatModel: {
+    method: 'sessions/update_chat_model',
+    params: ['sessionId', 'harness', 'model', 'effort', 'speed', 'account'],
+    reply: anything
+  },
+  updateChatOptions: {
+    method: 'sessions/update_chat_options',
+    params: ['sessionId', 'expectedRevision', 'access', 'activeTurnInput'],
+    reply: SessionSettingsShape
+  },
+  chatTools: { method: 'sessions/get_chat_tools', params: ['sessionId', 'draft'], reply: ToolsShape },
+  updateChatTools: {
+    method: 'sessions/update_chat_tools',
+    params: ['sessionId', 'expectedRevision', 'selection'],
+    reply: ToolsSavedShape
+  },
+  contextWindows: { method: 'sessions/get_context_windows', params: ['sessionId'], reply: WindowsShape },
+  pullRequests: { method: 'github/github_session_prs', params: ['sessionId', 'refresh'], reply: PullRequestsShape },
+  branches: { method: 'workspaces/list_workspace_branches', params: ['workspaceId'], reply: BranchesShape },
+  checkoutBranch: { method: 'workspaces/checkout_workspace_branch', params: ['workspaceId', 'branch'], reply: anything },
+  health: { method: 'health/health', params: [], reply: HealthShape },
+  refreshModels: { method: 'health/refresh_model_catalogs', params: [], reply: HealthShape }
 } as const satisfies Record<string, { method: string; params: readonly string[]; reply: z.ZodType }>
 
 export type Adapter = z.infer<typeof AdapterShape>
 export type Health = z.infer<typeof HealthShape>
-export type ChatSettings = z.infer<typeof SettingsShape>
+export type ChatSettings = ResolvedChatSettings
+export type SessionSettings = { revision: number; settings: ResolvedChatSettings }
+export type Branches = z.infer<typeof BranchesShape>
+export type ToolsSaved = z.infer<typeof ToolsSavedShape>
+
+/** What the person picked for a new chat. Absent is the Mac's own default. */
+export type NewChatChoice = {
+  model: ChatModelChoice | null
+  /** Null is the provider's own default. */
+  effort?: string | null
+  access?: ChatAccess
+  activeTurnInput?: ActiveTurnInput
+  createWorktree?: boolean
+  target?: ChatLaunchTarget
+  autoMode?: boolean
+  toolSelection?: ChatToolSelection | null
+}
 export type SubmitReply = z.infer<typeof SubmitShape>
 export type Forest = Pick<SessionForestSnapshot, 'sessionId' | 'entries' | 'head'>
 export type EarlierPage = { entries: SessionEntry[]; hasMore: boolean }
@@ -207,28 +375,90 @@ export class MacApi {
     })
   }
 
-  chatSettings(workspaceId: string | null, model: ChatModelChoice | null): Promise<ChatSettings> {
-    return this.call('chatSettings', { workspaceId: workspaceId ?? undefined, overrides: overridesFor(workspaceId, model) })
+  async chatSettings(workspaceId: string | null, choice: NewChatChoice): Promise<ChatSettings> {
+    const resolved = await this.call('chatSettings', { workspaceId: workspaceId ?? undefined, overrides: overridesFor(workspaceId, choice) })
+    return resolved as unknown as ChatSettings
   }
 
-  /** A chat with the Mac's own defaults, and the model if one was picked. */
-  async createChat(workspaceId: string | null, model: ChatModelChoice | null): Promise<Session> {
-    const settings = await this.chatSettings(workspaceId, model)
+  /** A chat with the Mac's own defaults, and what the person picked over them. */
+  async createChat(workspaceId: string | null, choice: NewChatChoice): Promise<Session> {
+    const settings = await this.chatSettings(workspaceId, choice)
     const created = await this.call('createChat', {
       workspaceId: workspaceId ?? undefined,
-      overrides: overridesFor(workspaceId, model),
-      expectedRevision: settings.revision
+      overrides: overridesFor(workspaceId, choice),
+      expectedRevision: settings.revision,
+      autoMode: choice.autoMode || undefined,
+      toolSelection: choice.toolSelection ?? undefined
     })
     return created.session as unknown as Session
   }
+
+  async sessionSettings(sessionId: string): Promise<SessionSettings> {
+    return (await this.call('sessionSettings', { sessionId })) as unknown as SessionSettings
+  }
+
+  async chatAgents(): Promise<ChatAgent[]> {
+    return (await this.call('chatAgents')).agents as ChatAgent[]
+  }
+
+  /** Effort, speed and account left out keep what the chat has. */
+  async updateChatModel(
+    sessionId: string,
+    change: { harness: string; model: string | null; effort?: string; speed?: string; account?: string | null }
+  ): Promise<void> {
+    await this.call('updateChatModel', { sessionId, ...change, model: change.model ?? undefined })
+  }
+
+  async updateChatOptions(
+    sessionId: string,
+    expectedRevision: number,
+    options: { access: ChatAccess; activeTurnInput: ActiveTurnInput }
+  ): Promise<SessionSettings> {
+    return (await this.call('updateChatOptions', { sessionId, expectedRevision, ...options })) as unknown as SessionSettings
+  }
+
+  async chatTools(
+    target: { sessionId: string } | { draft: { harness: string; account?: string | null; workspaceId?: string | null } }
+  ): Promise<ChatTools> {
+    return (await this.call('chatTools', target)) as unknown as ChatTools
+  }
+
+  updateChatTools(sessionId: string, expectedRevision: number, selection: ChatToolSelection): Promise<ToolsSaved> {
+    return this.call('updateChatTools', { sessionId, expectedRevision, selection })
+  }
+
+  async contextWindows(sessionId: string): Promise<ContextWindowsResult> {
+    return (await this.call('contextWindows', { sessionId })) as unknown as ContextWindowsResult
+  }
+
+  async pullRequests(sessionId: string, refresh = false): Promise<SessionPullRequest[]> {
+    const reply = await this.call('pullRequests', { sessionId, refresh: refresh || undefined })
+    return reply.pullRequests as unknown as SessionPullRequest[]
+  }
+
+  branches(workspaceId: string): Promise<Branches> {
+    return this.call('branches', { workspaceId })
+  }
+
+  async checkoutBranch(workspaceId: string, branch: string): Promise<void> {
+    await this.call('checkoutBranch', { workspaceId, branch })
+  }
+
+  refreshModels(): Promise<Health> {
+    return this.call('refreshModels')
+  }
 }
 
-/** A chat with no project is a direct one, as on the Mac; nothing else is said. */
-function overridesFor(workspaceId: string | null, model: ChatModelChoice | null): Record<string, unknown> {
+/** A chat with no project is a direct one in place, as on the Mac. A picked
+ *  model starts at the provider's own effort unless an effort was picked too. */
+function overridesFor(workspaceId: string | null, choice: NewChatChoice): Record<string, unknown> {
+  const effort = choice.effort !== undefined ? choice.effort : choice.model ? null : undefined
   return compact({
-    target: { kind: 'direct' },
-    createWorktree: workspaceId === null ? false : undefined,
-    model: model ?? undefined,
-    effort: model ? { value: null } : undefined
+    target: choice.target ?? { kind: 'direct' },
+    createWorktree: workspaceId === null ? false : choice.createWorktree,
+    model: choice.model ?? undefined,
+    effort: effort === undefined ? undefined : { value: effort },
+    access: choice.access,
+    activeTurnInput: choice.activeTurnInput
   })
 }
