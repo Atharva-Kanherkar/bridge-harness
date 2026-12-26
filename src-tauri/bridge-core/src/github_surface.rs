@@ -16,12 +16,16 @@ use std::{
 use thiserror::Error;
 use zeroize::Zeroizing;
 
+pub(crate) mod budget;
+use budget::{graphql_errors, latest_checks, GraphqlBudget, GraphqlErrors, ReportedCheck};
+
 pub const AUTH_REMEDIATION: &str = "gh auth login";
 pub const DEFAULT_CACHE_TTL: Duration = Duration::from_secs(15);
 const GRAPHQL_PR_BATCH_SIZE: usize = 25;
 const AUTH_TOKEN_TTL: Duration = Duration::from_secs(300);
 const AUTH_TOKEN_NEGATIVE_TTL: Duration = Duration::from_secs(30);
 const AUTH_TOKEN_TIMEOUT: Duration = Duration::from_secs(10);
+const GRAPHQL_TIMEOUT: Duration = Duration::from_secs(20);
 
 /// Hard ceiling on any single `gh` invocation. A hung `gh` (credential
 /// prompt, stuck network read) otherwise blocks a daemon connection forever —
@@ -46,7 +50,7 @@ const PR_POLL_LIMIT: &str = "25";
 const PR_LIST_BASE_FIELDS: &str = "number,title,state,isDraft,author,headRefName,url";
 const PR_LIST_FIELDS: &str = "number,title,state,isDraft,author,headRefName,reviewDecision,mergeable,mergeStateStatus,statusCheckRollup,url";
 const PR_DETAIL_FIELDS: &str = "number,title,body,state,isDraft,author,headRefName,baseRefName,reviewDecision,mergeable,mergeStateStatus,statusCheckRollup,url,comments,labels,commits,additions,deletions,changedFiles";
-const PR_CHECK_FIELDS: &str = "name,state,bucket,link,workflow";
+const PR_CHECK_FIELDS: &str = "name,state,bucket,link,workflow,startedAt";
 const PR_BRIEF_FIELDS: &str = "number,title,state,isDraft,headRefName,headRefOid,url,mergeable";
 const PR_HEAD_FIELDS: &str = "headRefOid";
 /// What auto-review reads of each open pull request.
@@ -823,6 +827,8 @@ pub struct GithubSurface {
     /// over a pooled HTTPS connection. Cleared on `refresh_availability` or 401.
     tokens: Mutex<HashMap<String, CachedAuthToken>>,
     http: OnceLock<Option<reqwest::blocking::Client>>,
+    /// Hosts whose GraphQL budget is spent, and until when. See [`budget`].
+    graphql_paused: Mutex<HashMap<String, Instant>>,
     command_timeout: Duration,
     #[cfg(test)]
     graphql_endpoint_override: Option<String>,
@@ -885,6 +891,7 @@ impl GithubSurface {
             resolutions: Mutex::new(ResolutionCache::default()),
             tokens: Mutex::new(HashMap::new()),
             http: OnceLock::new(),
+            graphql_paused: Mutex::new(HashMap::new()),
             command_timeout: GH_COMMAND_TIMEOUT,
             #[cfg(test)]
             graphql_endpoint_override: None,
@@ -1582,13 +1589,39 @@ impl GithubSurface {
     ) -> Result<PullRequestBrief, GithubSurfaceError> {
         self.require_binary()?;
         let repository = self.resolve_repository(workspace)?;
+        self.pr_brief_in(workspace, &repository, number)
+    }
+
+    fn pr_brief_in(
+        &self,
+        workspace: &Path,
+        repository: &GithubRepository,
+        number: u64,
+    ) -> Result<PullRequestBrief, GithubSurfaceError> {
+        if let Some(CachedResource::PullRequestBrief(brief)) =
+            self.cached_pull_request(repository, Resource::PullRequestBrief(number))
+        {
+            return Ok(*brief);
+        }
+        let brief = self.graphql_or_rest(
+            repository,
+            || self.pr_brief_over_gh(workspace, repository, number),
+            || self.pr_brief_over_rest(workspace, repository, number),
+        )?;
         let key = CacheKey {
             repository: repository.selector(),
             resource: Resource::PullRequestBrief(number),
         };
-        if let Some(CachedResource::PullRequestBrief(brief)) = self.cached(&key) {
-            return Ok(*brief);
-        }
+        self.store(key, CachedResource::PullRequestBrief(Box::new(brief.clone())));
+        Ok(brief)
+    }
+
+    fn pr_brief_over_gh(
+        &self,
+        workspace: &Path,
+        repository: &GithubRepository,
+        number: u64,
+    ) -> Result<PullRequestBrief, GithubSurfaceError> {
         let bytes = self.run_gh(
             workspace,
             "pr brief",
@@ -1607,7 +1640,7 @@ impl GithubSurface {
         if raw.number == 0 {
             return Err(malformed("pull-request brief", "number was missing"));
         }
-        let brief = PullRequestBrief {
+        Ok(PullRequestBrief {
             number: raw.number,
             title: raw.title,
             state: parse_pull_request_state(&raw.state)?,
@@ -1617,10 +1650,8 @@ impl GithubSurface {
             url: raw.url,
             // A value this build does not know is not a conflict either.
             mergeability: raw.mergeable.as_deref().and_then(|value| parse_mergeability(value).ok()).unwrap_or(Mergeability::Unknown),
-            repository,
-        };
-        self.store(key, CachedResource::PullRequestBrief(Box::new(brief.clone())));
-        Ok(brief)
+            repository: repository.clone(),
+        })
     }
 
     pub fn invalidate_brief(&self, workspace: &Path, number: u64) {
@@ -1638,13 +1669,30 @@ impl GithubSurface {
     ) -> Result<Vec<PullRequestCheck>, GithubSurfaceError> {
         self.require_binary()?;
         let repository = self.resolve_repository(workspace)?;
+        if let Some(CachedResource::Checks(checks)) =
+            self.cached_pull_request(&repository, Resource::Checks(number))
+        {
+            return Ok(checks);
+        }
+        let checks = self.graphql_or_rest(
+            &repository,
+            || self.pr_checks_over_gh(workspace, &repository, number),
+            || self.pr_checks_over_rest(workspace, &repository, number),
+        )?;
         let key = CacheKey {
             repository: repository.selector(),
             resource: Resource::Checks(number),
         };
-        if let Some(CachedResource::Checks(checks)) = self.cached(&key) {
-            return Ok(checks);
-        }
+        self.store(key, CachedResource::Checks(checks.clone()));
+        Ok(checks)
+    }
+
+    fn pr_checks_over_gh(
+        &self,
+        workspace: &Path,
+        repository: &GithubRepository,
+        number: u64,
+    ) -> Result<Vec<PullRequestCheck>, GithubSurfaceError> {
         // `gh pr checks` intentionally exits nonzero when checks are pending or
         // failing. A nonempty JSON document is still a successful read, and a
         // branch with no checks at all is an empty result, not an error.
@@ -1666,18 +1714,22 @@ impl GithubSurface {
             Err(GithubSurfaceError::CommandFailed { stderr, .. })
                 if stderr.starts_with("no checks reported") =>
             {
-                self.store(key, CachedResource::Checks(Vec::new()));
                 return Ok(Vec::new());
             }
             Err(error) => return Err(error),
         };
         let raw: Vec<RawPullRequestCheck> = parse_json("pull-request checks", &bytes)?;
-        let checks = raw
+        // `gh` already dropped superseded runs; the index keeps it from
+        // happening twice, for a check it kept because its event differs.
+        let reported = raw
             .into_iter()
-            .map(PullRequestCheck::try_from)
-            .collect::<Result<Vec<_>, _>>()?;
-        self.store(key, CachedResource::Checks(checks.clone()));
-        Ok(checks)
+            .enumerate()
+            .map(|(index, mut raw)| {
+                let started_at = raw.started_at.take().unwrap_or_default();
+                Ok(ReportedCheck { check: raw.try_into()?, started_at, event: index.to_string(), is_status: false })
+            })
+            .collect::<Result<Vec<_>, GithubSurfaceError>>()?;
+        Ok(latest_checks(reported))
     }
 
     pub fn invalidate_checks(&self, workspace: &Path, number: u64) {
@@ -1696,26 +1748,20 @@ impl GithubSurface {
     pub fn pr_briefs_and_checks(
         &self,
         workspace: &Path,
+        repository: &GithubRepository,
         numbers: &[u64],
     ) -> Result<HashMap<u64, (PullRequestBrief, Vec<PullRequestCheck>)>, GithubSurfaceError> {
         self.require_binary()?;
         if numbers.is_empty() {
             return Ok(HashMap::new());
         }
-        let repository = self.resolve_repository(workspace)?;
         let unique: Vec<u64> = numbers.iter().copied().collect::<BTreeSet<_>>().into_iter().collect();
         let selector = repository.selector();
         let mut results = HashMap::with_capacity(unique.len());
         let mut missing = Vec::new();
         for number in unique {
-            let brief = self.cached(&CacheKey {
-                repository: selector.clone(),
-                resource: Resource::PullRequestBrief(number),
-            });
-            let checks = self.cached(&CacheKey {
-                repository: selector.clone(),
-                resource: Resource::Checks(number),
-            });
+            let brief = self.cached_pull_request(repository, Resource::PullRequestBrief(number));
+            let checks = self.cached_pull_request(repository, Resource::Checks(number));
             if let (
                 Some(CachedResource::PullRequestBrief(brief)),
                 Some(CachedResource::Checks(checks)),
@@ -1730,7 +1776,7 @@ impl GithubSurface {
             return Ok(results);
         }
         for chunk in missing.chunks(GRAPHQL_PR_BATCH_SIZE) {
-            let Some(batch) = self.fetch_pr_batch_graphql(workspace, &repository, chunk) else {
+            let Some(batch) = self.fetch_pr_batch_graphql(workspace, repository, chunk) else {
                 break;
             };
             for (number, (brief, checks)) in batch {
@@ -1758,23 +1804,25 @@ impl GithubSurface {
         self.http
             .get_or_init(|| {
                 reqwest::blocking::Client::builder()
-                    .timeout(self.command_timeout)
+                    .timeout(self.command_timeout.min(GRAPHQL_TIMEOUT))
+                    // The API answers directly; the token follows no redirect.
+                    .redirect(reqwest::redirect::Policy::none())
                     .build()
                     .ok()
             })
             .as_ref()
     }
 
-    fn graphql_endpoint(&self, host: &str) -> String {
+    /// Where GraphQL is served, the way `gh` works it out. `None` in a test
+    /// that names no endpoint, so no test reaches GitHub.
+    fn graphql_endpoint(&self, host: &str) -> Option<String> {
         #[cfg(test)]
-        if let Some(url) = &self.graphql_endpoint_override {
-            return url.clone();
+        {
+            let _ = host;
+            self.graphql_endpoint_override.clone()
         }
-        if host.eq_ignore_ascii_case("github.com") {
-            "https://api.github.com/graphql".into()
-        } else {
-            format!("https://{host}/api/graphql")
-        }
+        #[cfg(not(test))]
+        Some(graphql_url(host))
     }
 
     fn auth_token(&self, workspace: &Path, host: &str) -> Option<(Zeroizing<String>, bool)> {
@@ -1844,8 +1892,11 @@ impl GithubSurface {
         repository: &GithubRepository,
         numbers: &[u64],
     ) -> Option<HashMap<u64, (PullRequestBrief, Vec<PullRequestCheck>)>> {
+        if self.graphql_limited(&repository.host) {
+            return None;
+        }
         let client = self.http_client()?;
-        let endpoint = self.graphql_endpoint(&repository.host);
+        let endpoint = self.graphql_endpoint(&repository.host)?;
         let payload = serde_json::json!({
             "query": build_pr_batch_query(numbers),
             "variables": {
@@ -1865,17 +1916,40 @@ impl GithubSurface {
         } else {
             response
         };
-        if !response.status().is_success() {
+        let budget = GraphqlBudget::of(response.headers());
+        let status = response.status();
+        let now = u64::try_from(chrono::Utc::now().timestamp()).unwrap_or_default();
+        if !status.is_success() {
+            let refused = matches!(status.as_u16(), 403 | 429);
+            if refused && (budget.explains_refusal() || response.text().is_ok_and(|text| text.to_ascii_lowercase().contains("rate limit"))) {
+                self.pause_graphql(&repository.host, budget.pause(now));
+            }
             return None;
         }
         let body: serde_json::Value = response.json().ok()?;
+        // GitHub answers a spent budget with 200 and an error.
+        let incomplete = match graphql_errors(&body) {
+            GraphqlErrors::RateLimited => {
+                self.pause_graphql(&repository.host, budget.pause(now));
+                return None;
+            }
+            GraphqlErrors::Whole => return None,
+            GraphqlErrors::Aliases(aliases) => aliases,
+        };
+        if budget.nearly_spent() {
+            self.pause_graphql(&repository.host, budget.pause(now));
+        }
         let repo_obj = body
             .get("data")
             .and_then(|data| data.get("repository"))
             .and_then(serde_json::Value::as_object)?;
         let mut parsed = HashMap::with_capacity(numbers.len());
         for &number in numbers {
-            let Some(node) = repo_obj.get(&format!("pr_{number}")) else {
+            let alias = format!("pr_{number}");
+            if incomplete.contains(&alias) {
+                continue;
+            }
+            let Some(node) = repo_obj.get(&alias) else {
                 continue;
             };
             if let Some(entry) = parse_graphql_pr_brief_and_checks(node, number, repository) {
@@ -2944,12 +3018,16 @@ impl GithubSurface {
     }
 
     fn cached(&self, key: &CacheKey) -> Option<CachedResource> {
+        self.cached_within(key, self.cache_ttl)
+    }
+
+    fn cached_within(&self, key: &CacheKey, ttl: Duration) -> Option<CachedResource> {
         let mut cache = self
             .cache
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let entry = cache.get(key)?;
-        if entry.stored_at.elapsed() < self.cache_ttl {
+        if entry.stored_at.elapsed() < ttl {
             return Some(entry.resource.clone());
         }
         cache.remove(key);
@@ -3073,6 +3151,18 @@ impl GithubSurface {
     }
 }
 
+/// GitHub.com and `*.ghe.com` serve the API from an `api.` host, Enterprise
+/// Server from a path.
+#[cfg_attr(test, allow(dead_code))]
+fn graphql_url(host: &str) -> String {
+    let host = host.to_ascii_lowercase();
+    if host == "github.com" || host.ends_with(".ghe.com") {
+        format!("https://api.{host}/graphql")
+    } else {
+        format!("https://{host}/api/graphql")
+    }
+}
+
 fn post_graphql(
     client: &reqwest::blocking::Client,
     endpoint: &str,
@@ -3095,7 +3185,7 @@ fn build_pr_batch_query(numbers: &[u64]) -> String {
     for &number in numbers {
         write!(
             fields,
-            "pr_{number}:pullRequest(number:{number}){{number title state isDraft headRefName headRefOid url mergeable commits(last:1){{nodes{{commit{{statusCheckRollup{{contexts(first:100){{pageInfo{{hasNextPage}} nodes{{__typename ... on CheckRun{{name status conclusion detailsUrl checkSuite{{workflowRun{{workflow{{name}}}}}}}} ... on StatusContext{{context state targetUrl}}}}}}}}}}}}}}}} "
+            "pr_{number}:pullRequest(number:{number}){{number title state isDraft headRefName headRefOid url mergeable commits(last:1){{nodes{{commit{{statusCheckRollup{{contexts(first:100){{pageInfo{{hasNextPage}} nodes{{__typename ... on CheckRun{{name status conclusion startedAt detailsUrl checkSuite{{workflowRun{{event workflow{{name}}}}}}}} ... on StatusContext{{context state targetUrl}}}}}}}}}}}}}}}} "
         )
         .ok();
     }
@@ -3171,6 +3261,8 @@ struct RawGraphqlCheckContext {
     #[serde(default)]
     conclusion: Option<String>,
     #[serde(default)]
+    started_at: Option<String>,
+    #[serde(default)]
     details_url: Option<String>,
     #[serde(default)]
     check_suite: Option<RawGraphqlCheckSuite>,
@@ -3190,6 +3282,8 @@ struct RawGraphqlCheckSuite {
 
 #[derive(Debug, Deserialize)]
 struct RawGraphqlWorkflowRun {
+    #[serde(default)]
+    event: Option<String>,
     workflow: Option<RawGraphqlWorkflow>,
 }
 
@@ -3247,40 +3341,48 @@ fn parse_graphql_checks(commits: Option<RawGraphqlCommitConnection>) -> Option<V
     for node in contexts.nodes {
         checks.push(parse_graphql_check_node(node)?);
     }
-    Some(checks)
+    Some(latest_checks(checks))
 }
 
-fn parse_graphql_check_node(node: RawGraphqlCheckContext) -> Option<PullRequestCheck> {
+fn parse_graphql_check_node(node: RawGraphqlCheckContext) -> Option<ReportedCheck> {
     match node.typename.as_str() {
         "CheckRun" => {
             let name = node.name?;
             let status_raw = node.status?;
             let (status, conclusion) =
                 normalize_status_and_conclusion(&status_raw, node.conclusion.as_deref()).ok()?;
-            let workflow = node
-                .check_suite
-                .and_then(|suite| suite.workflow_run)
-                .and_then(|run| run.workflow)
-                .and_then(|wf| wf.name)
-                .unwrap_or_default();
-            Some(PullRequestCheck {
-                name,
-                status,
-                conclusion,
-                log_url: node.details_url.unwrap_or_default(),
-                workflow,
+            let run = node.check_suite.and_then(|suite| suite.workflow_run);
+            let (workflow, event) = run.map_or_else(Default::default, |run| {
+                (run.workflow.and_then(|workflow| workflow.name).unwrap_or_default(), run.event.unwrap_or_default())
+            });
+            Some(ReportedCheck {
+                check: PullRequestCheck {
+                    name,
+                    status,
+                    conclusion,
+                    log_url: node.details_url.unwrap_or_default(),
+                    workflow,
+                },
+                started_at: node.started_at.unwrap_or_default(),
+                event,
+                is_status: false,
             })
         }
         "StatusContext" => {
             let name = node.context?;
             let state_raw = node.state?;
             let (status, conclusion) = normalize_check_state(&state_raw, "").ok()?;
-            Some(PullRequestCheck {
-                name,
-                status,
-                conclusion,
-                log_url: node.target_url.unwrap_or_default(),
-                workflow: String::new(),
+            Some(ReportedCheck {
+                check: PullRequestCheck {
+                    name,
+                    status,
+                    conclusion,
+                    log_url: node.target_url.unwrap_or_default(),
+                    workflow: String::new(),
+                },
+                started_at: String::new(),
+                event: String::new(),
+                is_status: true,
             })
         }
         _ => None,
@@ -3551,6 +3653,8 @@ struct RawPullRequestCheck {
     bucket: String,
     link: String,
     workflow: String,
+    #[serde(default)]
+    started_at: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -5125,12 +5229,11 @@ mod tests {
         let surface = GithubSurface::discover_on_path(fake.path());
         let checks = surface.pr_checks(repository.path(), 103).unwrap();
         assert_eq!(checks.len(), 3);
-        assert_eq!(checks[0].status, CheckStatus::Queued);
-        assert_eq!(checks[0].conclusion, None);
-        assert_eq!(checks[1].conclusion, Some(CheckConclusion::Success));
-        assert_eq!(checks[2].conclusion, Some(CheckConclusion::Failure));
+        let with = |conclusion| checks.iter().find(|check| check.conclusion == conclusion).unwrap();
+        assert_eq!(with(None).status, CheckStatus::Queued);
+        assert_eq!(with(Some(CheckConclusion::Success)).status, CheckStatus::Completed);
         assert_eq!(
-            checks[2].log_url,
+            with(Some(CheckConclusion::Failure)).log_url,
             "https://github.com/fixture/project/actions/runs/3"
         );
         assert_eq!(

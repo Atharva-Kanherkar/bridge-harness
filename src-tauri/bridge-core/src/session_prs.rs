@@ -12,7 +12,7 @@ use chrono::Utc;
 use regex::Regex;
 use rusqlite::{params, Connection, Transaction};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{
     atomic::{AtomicUsize, Ordering},
@@ -531,8 +531,8 @@ fn read_checks(
 }
 
 const MAX_CONCURRENT_PR_FALLBACKS: usize = 6;
-const MAX_CONCURRENT_WORKSPACE_BATCHES: usize = 4;
 
+#[derive(Clone)]
 enum LivePrFetch {
     Ready {
         brief: PullRequestBrief,
@@ -637,46 +637,37 @@ fn fetch_live_views(
     rows: &[&SessionPullRequestRow],
     workspace_paths: &HashMap<String, Result<PathBuf, String>>,
 ) -> Vec<SessionPrView> {
-    let mut by_workspace: BTreeMap<String, Vec<u64>> = BTreeMap::new();
+    let targets: BTreeSet<(PathBuf, u64)> = rows
+        .iter()
+        .filter_map(|row| Some((workspace_paths.get(&row.workspace_id)?.as_ref().ok()?.clone(), row.number)))
+        .collect();
+    let targets: Vec<(PathBuf, u64)> = targets.into_iter().collect();
+    let mut fetched: HashMap<(PathBuf, u64), LivePrFetch> = core
+        .github_surface
+        .batch_pull_requests(&targets)
+        .into_iter()
+        .map(|(target, (brief, checks))| (target, LivePrFetch::Ready { brief, checks: Ok(checks) }))
+        .collect();
+
+    // What the batch could not answer is read one by one, once per repository
+    // however many worktrees attach it.
+    let mut fallbacks: BTreeMap<(String, u64), Vec<(PathBuf, u64)>> = BTreeMap::new();
+    for target in targets.into_iter().filter(|target| !fetched.contains_key(target)) {
+        let repository = core
+            .github_surface
+            .resolve_repository(&target.0)
+            .map_or_else(|_| target.0.display().to_string(), |repository| repository.qualified_selector());
+        fallbacks.entry((repository, target.1)).or_default().push(target);
+    }
+    let fallbacks: Vec<Vec<(PathBuf, u64)>> = fallbacks.into_values().collect();
+    fetched.extend(fetch_fallbacks_concurrently(core, &fallbacks));
+
+    let mut watched = HashSet::new();
     for row in rows {
-        if workspace_paths
-            .get(&row.workspace_id)
-            .is_some_and(Result::is_ok)
-        {
-            let numbers = by_workspace.entry(row.workspace_id.clone()).or_default();
-            if !numbers.contains(&row.number) {
-                numbers.push(row.number);
-            }
-        }
-    }
-
-    let mut fetched = batch_fetch_workspaces(core, &by_workspace, workspace_paths);
-
-    let mut fallbacks: Vec<(String, PathBuf, u64)> = Vec::new();
-    for (workspace_id, numbers) in &by_workspace {
-        let Some(Ok(path)) = workspace_paths.get(workspace_id) else {
-            continue;
-        };
-        for &number in numbers {
-            if !fetched.contains_key(&(workspace_id.clone(), number)) {
-                fallbacks.push((workspace_id.clone(), path.clone(), number));
-            }
-        }
-    }
-    if !fallbacks.is_empty() {
-        fetched.extend(fetch_fallbacks_concurrently(core, &fallbacks));
-    }
-
-    for ((workspace_id, number), outcome) in &fetched {
-        if let LivePrFetch::Ready { brief, .. } = outcome {
-            if let Some(Ok(path)) = workspace_paths.get(workspace_id) {
-                core.github_poller.watch_attached(
-                    workspace_id,
-                    path.clone(),
-                    *number,
-                    &brief.head_branch,
-                    &brief.title,
-                );
+        let Some(Ok(path)) = workspace_paths.get(&row.workspace_id) else { continue };
+        if let Some(LivePrFetch::Ready { brief, .. }) = fetched.get(&(path.clone(), row.number)) {
+            if watched.insert((&row.workspace_id, row.number)) {
+                core.github_poller.watch_attached(&row.workspace_id, path.clone(), row.number, &brief.head_branch, &brief.title);
             }
         }
     }
@@ -687,7 +678,7 @@ fn fetch_live_views(
         let view = match workspace_paths.get(&row.workspace_id) {
             Some(Err(error)) => stale_view(row, error),
             None => stale_view(row, "workspace path unavailable"),
-            Some(Ok(_)) => match fetched.get(&(row.workspace_id.clone(), row.number)) {
+            Some(Ok(path)) => match fetched.get(&(path.clone(), row.number)) {
                 Some(LivePrFetch::Ready {
                     brief,
                     checks: Ok(checks),
@@ -726,73 +717,25 @@ fn fetch_live_views(
     views
 }
 
-fn batch_fetch_workspaces(
-    core: &Arc<BridgeCore>,
-    by_workspace: &BTreeMap<String, Vec<u64>>,
-    workspace_paths: &HashMap<String, Result<PathBuf, String>>,
-) -> HashMap<(String, u64), LivePrFetch> {
-    let jobs: Vec<(&str, &PathBuf, &[u64])> = by_workspace
-        .iter()
-        .filter_map(|(workspace_id, numbers)| {
-            let path = workspace_paths.get(workspace_id)?.as_ref().ok()?;
-            Some((workspace_id.as_str(), path, numbers.as_slice()))
-        })
-        .collect();
-    if jobs.is_empty() {
-        return HashMap::new();
-    }
-    let worker_count = jobs.len().min(MAX_CONCURRENT_WORKSPACE_BATCHES);
-    let next = AtomicUsize::new(0);
-    let results: Mutex<HashMap<(String, u64), LivePrFetch>> = Mutex::new(HashMap::new());
-    std::thread::scope(|scope| {
-        for _ in 0..worker_count {
-            scope.spawn(|| loop {
-                let index = next.fetch_add(1, Ordering::Relaxed);
-                let Some(&(workspace_id, path, numbers)) = jobs.get(index) else {
-                    break;
-                };
-                if let Ok(batch) = core.github_surface.pr_briefs_and_checks(path, numbers) {
-                    let mut guard = results
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    for (number, (brief, checks)) in batch {
-                        guard.insert(
-                            (workspace_id.to_owned(), number),
-                            LivePrFetch::Ready {
-                                brief,
-                                checks: Ok(checks),
-                            },
-                        );
-                    }
-                }
-            });
-        }
-    });
-    results
-        .into_inner()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-}
-
+/// Read each group's pull request once and give every worktree in the group
+/// the answer.
 fn fetch_fallbacks_concurrently(
     core: &Arc<BridgeCore>,
-    fallbacks: &[(String, PathBuf, u64)],
-) -> HashMap<(String, u64), LivePrFetch> {
-    let worker_count = fallbacks.len().min(MAX_CONCURRENT_PR_FALLBACKS);
+    groups: &[Vec<(PathBuf, u64)>],
+) -> HashMap<(PathBuf, u64), LivePrFetch> {
     let next = AtomicUsize::new(0);
-    let results: Mutex<HashMap<(String, u64), LivePrFetch>> =
-        Mutex::new(HashMap::with_capacity(fallbacks.len()));
+    let results = Mutex::new(HashMap::new());
     std::thread::scope(|scope| {
-        for _ in 0..worker_count {
-            scope.spawn(|| loop {
-                let index = next.fetch_add(1, Ordering::Relaxed);
-                let Some((workspace_id, path, number)) = fallbacks.get(index) else {
-                    break;
-                };
-                let outcome = fetch_single_pr_via_gh(core, path, *number);
-                results
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .insert((workspace_id.clone(), *number), outcome);
+        for _ in 0..groups.len().min(MAX_CONCURRENT_PR_FALLBACKS) {
+            scope.spawn(|| {
+                while let Some(group) = groups.get(next.fetch_add(1, Ordering::Relaxed)) {
+                    let Some((path, number)) = group.first() else { continue };
+                    let outcome = fetch_single_pr_via_gh(core, path, *number);
+                    results
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .extend(group.iter().map(|target| (target.clone(), outcome.clone())));
+                }
             });
         }
     });
@@ -806,7 +749,10 @@ fn fetch_single_pr_via_gh(
     path: &std::path::Path,
     number: u64,
 ) -> LivePrFetch {
-    let (brief_result, checks_result) = std::thread::scope(|scope| {
+    let read_in_turn = || (core.github_surface.pr_brief(path, number), read_checks(core, path, number));
+    // Over REST the checks need the brief's head commit, so reading both at
+    // once would only ask for the brief twice.
+    let (brief_result, checks_result) = if core.github_surface.is_graphql_limited(path) { read_in_turn() } else { std::thread::scope(|scope| {
         let checks_handle = scope.spawn(|| read_checks(core, path, number));
         let brief = core.github_surface.pr_brief(path, number);
         let checks = match checks_handle.join() {
@@ -814,7 +760,7 @@ fn fetch_single_pr_via_gh(
             Err(_) => read_checks(core, path, number),
         };
         (brief, checks)
-    });
+    }) };
     match brief_result {
         Ok(brief) => LivePrFetch::Ready {
             brief,
@@ -1021,7 +967,7 @@ pub(crate) mod tests {
     use super::*;
     use crate::github_surface::{CheckConclusion, CheckStatus};
 
-    fn git(path: &std::path::Path, args: &[&str]) {
+    pub(crate) fn git(path: &std::path::Path, args: &[&str]) {
         let result = std::process::Command::new("git").current_dir(path).args(args)
             .env("GIT_AUTHOR_NAME", "Test").env("GIT_AUTHOR_EMAIL", "test@example.com")
             .env("GIT_COMMITTER_NAME", "Test").env("GIT_COMMITTER_EMAIL", "test@example.com")
@@ -1513,7 +1459,7 @@ esac
         assert!(waiter.join().unwrap());
     }
 
-    fn spawn_graphql_server(
+    pub(crate) fn spawn_graphql_server(
         delay: Duration,
         handler: impl Fn(usize, &serde_json::Value) -> (u16, String) + Send + 'static,
     ) -> (String, Arc<AtomicUsize>, std::thread::JoinHandle<()>) {
@@ -1544,6 +1490,42 @@ esac
         (url, requests, handle)
     }
 
+    #[test]
+    fn chats_in_different_worktrees_of_one_repository_share_a_request() {
+        let (scratch, core, _repo) = fixture();
+        drop(core);
+        let linked = scratch.path().join("linked");
+        crate::test_exec::write_executable(scratch.path().join("gh"), "#!/bin/sh\ncase \"$1 $2\" in \"auth status\") ;; \"auth token\") echo token ;; *) exit 1 ;; esac\n").unwrap();
+        let sha = crate::git::head_commit(&linked).unwrap();
+        let (url, requests, _server) = spawn_graphql_server(Duration::ZERO, move |_, _| (200, batch_graphql_reply(&sha)));
+        let mut core = BridgeCore::for_tests(scratch.path());
+        core.github_surface = crate::github_surface::GithubSurface::discover_on_path(scratch.path()).with_graphql_endpoint(url);
+        {
+            let db = core.db.lock().unwrap();
+            db.execute("INSERT INTO projects(id,name,path,created_at) VALUES('p','P','/p','now')", []).unwrap();
+            for (id, path) in [("w1", scratch.path().join("repo")), ("w2", linked)] {
+                db.execute("INSERT INTO workspaces(id,project_id,city,title,branch,path,status,created_at) VALUES(?1,'p',?1,?1,'main',?2,'idle','now')", params![id, path.to_str().unwrap()]).unwrap();
+                db.execute("INSERT INTO sessions(id,workspace_id,harness,label,status) VALUES(?1,?1,'codex',?1,'idle')", params![id]).unwrap();
+                for number in [1i64, 3] {
+                    db.execute(
+                        "INSERT INTO session_pull_requests(session_id,workspace_id,repo_host,repo_owner,repo_name,number,url,title,head_branch,head_sha,attribution,created_at)
+                         VALUES(?1,?1,'github.com','o','r',?2,'u','PR','b','s','manual','2026-12-01T00:00:00Z')",
+                        params![id, number],
+                    ).unwrap();
+                }
+            }
+        }
+        let core = Arc::new(core);
+        let chats = sidebar_pull_requests(&core, true).unwrap();
+        assert_eq!(requests.load(Ordering::SeqCst), 1);
+        assert_eq!(chats.len(), 2);
+        assert!(chats.iter().all(|(_, views)| views.len() == 2 && views.iter().all(|view| !view.stale)), "{chats:?}");
+
+        // The poller reads the same four attachments, again in one request.
+        core.github_poller.poll_once(&core);
+        assert_eq!(requests.load(Ordering::SeqCst), 2);
+    }
+
     fn batch_graphql_reply(sha: &str) -> String {
         serde_json::json!({
             "data": {
@@ -1555,7 +1537,7 @@ esac
                         "commits": { "nodes": [{ "commit": { "statusCheckRollup": { "contexts": {
                             "pageInfo": { "hasNextPage": false },
                             "nodes": [
-                                { "__typename": "CheckRun", "name": "test", "status": "COMPLETED", "conclusion": "SUCCESS", "detailsUrl": "https://github.com/o/r/actions/1", "checkSuite": { "workflowRun": { "workflow": { "name": "CI" } } } },
+                                { "__typename": "CheckRun", "name": "test", "status": "COMPLETED", "conclusion": "SUCCESS", "startedAt": "2026-12-01T00:00:00Z", "detailsUrl": "https://github.com/o/r/actions/1", "checkSuite": { "workflowRun": { "workflow": { "name": "CI" } } } },
                                 { "__typename": "StatusContext", "context": "deploy/preview", "state": "PENDING", "targetUrl": "https://preview.invalid" }
                             ]
                         }}}}]}
