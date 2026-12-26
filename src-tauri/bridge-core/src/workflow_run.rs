@@ -39,7 +39,7 @@ const POLL: StdDuration = StdDuration::from_millis(500);
 /// How often the run loop extends its lease.
 const HEARTBEAT: StdDuration = StdDuration::from_secs(30);
 /// Why a run failed before its agent could do anything: a granted connector
-/// needs sign-in or is gone.
+/// needs sign-in, is gone, or could not be checked.
 pub const CONNECTOR_UNAVAILABLE: &str = "connector_unavailable";
 /// Why a team's or organization's workflow did not start: Bridge Cloud could
 /// not confirm, just before it, that the person still belongs to that owner.
@@ -598,7 +598,7 @@ fn record_connector_findings(
             if view.files != wire::WorkflowFiles::Worktree
                 && view.steps.first().is_some_and(|step| step.harness.as_str() == "claude") =>
         {
-            for grant in view.grants.iter().filter(|grant| grant.server.starts_with("claude.ai ")) {
+            for grant in view.grants.iter().filter(|grant| workflows::is_account_connector(&grant.server)) {
                 cache.mark_connected(&grant.server);
             }
         }
@@ -647,8 +647,9 @@ fn execute_run(core: &Arc<BridgeCore>, claimed: ClaimedRun) {
 }
 
 /// A granted connector Claude already says needs sign-in, or no longer has,
-/// fails the run before anything is spent. Unknown proceeds: the sidecar's own
-/// wait is the second check. True when the run was settled here.
+/// fails the run before anything is spent. An unknown account connector
+/// proceeds: the sidecar's own wait is the second check. Any other unknown
+/// server has no second check and fails here. True when the run was settled here.
 fn failed_for_connectors(
     core: &Arc<BridgeCore>,
     run: &wire::WorkflowRun,
@@ -2107,6 +2108,32 @@ mod tests {
             summary: "Not connected: claude.ai Slack (needs-auth). Reconnect it in Claude, then try again.".into(),
             unreachable: vec!["claude.ai Slack".into()],
         });
+    }
+
+    #[test]
+    fn a_run_never_starts_without_a_server_nothing_would_wait_for() {
+        let (dir, core) = test_support::core();
+        let mut definition = test_support::definition();
+        definition.grants[0].server = "Local Echo".into();
+        let mut run = {
+            let db = core.db.lock().unwrap();
+            let workflow = test_support::save_approved(&db, dir.path(), &definition);
+            let occasion = workflow_trigger::Occasion::manual(&workflow.id, "test");
+            match workflow_trigger::claim(&db, &workflow.id, &occasion, false, Utc::now()).unwrap() {
+                workflow_trigger::ClaimOutcome::Claimed(run) => run,
+                other => panic!("{other:?}"),
+            }
+        };
+        run.quota_verdict = Some(QuotaVerdict::Proceed { unknown: false });
+        let run_id = run.run.id.clone();
+        execute(&core, run);
+
+        let db = core.db.lock().unwrap();
+        let settled = workflow_trigger::require_run(&db, &run_id).unwrap();
+        assert_eq!(settled.status, wire::WorkflowRunStatus::Failed);
+        assert_eq!(settled.failure_code.as_deref(), Some(CONNECTOR_UNAVAILABLE));
+        assert!(settled.summary.as_deref().unwrap().contains("Local Echo"), "{:?}", settled.summary);
+        assert_eq!(settled.session_id, None, "no agent started");
     }
 
     #[test]

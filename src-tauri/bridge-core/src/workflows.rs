@@ -844,7 +844,7 @@ pub fn connector_states(
     configuration: Option<&crate::marketplace::ClaudeSdkConfiguration>,
 ) -> Vec<wire::WorkflowConnectorStatus> {
     // A probe that failed lists nothing: absent is not missing, it is unknown,
-    // and an unknown connector must not fail a run before it starts (R5).
+    // and an unknown account connector must not fail a run before it starts (R5).
     let configuration = configuration.filter(|configuration| crate::marketplace::connector_answer_problem(configuration).is_none());
     definition
         .grants
@@ -867,21 +867,48 @@ pub fn connector_label(server: &str) -> &str {
     server.strip_prefix("claude.ai ").unwrap_or(server)
 }
 
-/// Why a run cannot reach a granted connector, when Claude already says so.
-/// `None` lets the run start: connected, or not known yet.
+/// Whether `server` is one of the account's connectors, which the Claude
+/// sidecar waits for before a run's first turn.
+pub fn is_account_connector(server: &str) -> bool {
+    server.starts_with("claude.ai ")
+}
+
+/// Why a run cannot reach a granted connector: Claude already says so, or
+/// Bridge cannot tell and nothing later would.
+///
+/// `None` lets the run start. An account connector that is not known yet
+/// proceeds, because the sidecar waits for it and ends the run itself when it
+/// never connects. It waits for no other server, so an unknown one would be
+/// left out of the run in silence.
 pub fn unavailable_summary(
     definition: &wire::WorkflowDefinition,
     configuration: Option<&crate::marketplace::ClaudeSdkConfiguration>,
 ) -> Option<String> {
-    let blocked: Vec<String> = connector_states(definition, configuration)
-        .into_iter()
+    let states = connector_states(definition, configuration);
+    let blocked: Vec<String> = states
+        .iter()
         .filter_map(|status| match status.state {
             wire::WorkflowConnectorState::NeedsSignIn => Some(format!("{} needs you to sign in again", connector_label(&status.server))),
             wire::WorkflowConnectorState::Missing => Some(format!("{} is no longer connected", connector_label(&status.server))),
             _ => None,
         })
         .collect();
-    (!blocked.is_empty()).then(|| format!("{} in Claude. Reconnect it, then run again.", blocked.join(", and ")))
+    if !blocked.is_empty() {
+        return Some(format!("{} in Claude. Reconnect it, then run again.", blocked.join(", and ")));
+    }
+    let unchecked: Vec<&str> = states
+        .iter()
+        .filter(|status| status.state == wire::WorkflowConnectorState::Unknown && !is_account_connector(&status.server))
+        .map(|status| status.server.as_str())
+        .collect();
+    if unchecked.is_empty() {
+        return None;
+    }
+    let problem = configuration
+        .and_then(crate::marketplace::connector_answer_problem)
+        .map(|problem| format!(" ({problem})"))
+        .unwrap_or_default();
+    Some(format!("Bridge could not check {} on this machine{problem}, so the run did not start.", unchecked.join(" and ")))
 }
 
 /// How many recent runs the average cost is taken over.
@@ -2780,21 +2807,60 @@ mod tests {
     #[test]
     fn each_granted_connector_reports_its_state_and_a_blocked_one_names_itself() {
         let mut two = definition();
-        two.grants.push(wire::WorkflowGrant { server: "claude_ai_Linear".into(), read: true, write: wire::WorkflowWriteAccess::Never });
+        two.grants[0].server = "claude.ai Slack".into();
+        two.grants.push(wire::WorkflowGrant { server: "claude.ai Linear".into(), read: true, write: wire::WorkflowWriteAccess::Never });
         use wire::WorkflowConnectorState as S;
         let states = |configuration: Option<&crate::marketplace::ClaudeSdkConfiguration>| -> Vec<S> {
             connector_states(&two, configuration).into_iter().map(|status| status.state).collect()
         };
         assert_eq!(states(None), vec![S::Unknown, S::Unknown], "not asked yet is unknown, never blocked");
-        assert_eq!(states(Some(&health(&[("claude_ai_Slack", Some(true)), ("claude_ai_Linear", Some(true))]))), vec![S::Connected, S::Connected]);
-        let signed_out = health(&[("claude_ai_Slack", Some(false))]);
+        assert_eq!(states(Some(&health(&[("claude.ai Slack", Some(true)), ("claude.ai Linear", Some(true))]))), vec![S::Connected, S::Connected]);
+        let signed_out = health(&[("claude.ai Slack", Some(false))]);
         assert_eq!(states(Some(&signed_out)), vec![S::NeedsSignIn, S::Missing]);
         let summary = unavailable_summary(&two, Some(&signed_out)).unwrap();
-        assert!(summary.contains("claude_ai_Slack needs you to sign in again"), "{summary}");
-        assert!(summary.contains("claude_ai_Linear is no longer connected"), "{summary}");
+        assert!(summary.contains("Slack needs you to sign in again"), "{summary}");
+        assert!(summary.contains("Linear is no longer connected"), "{summary}");
         assert_eq!(unavailable_summary(&two, None), None);
-        assert_eq!(unavailable_summary(&two, Some(&health(&[("claude_ai_Slack", None), ("claude_ai_Linear", Some(true))]))), None, "no verdict lets it start");
+        assert_eq!(unavailable_summary(&two, Some(&health(&[("claude.ai Slack", None), ("claude.ai Linear", Some(true))]))), None, "no verdict lets it start");
         assert_eq!(connector_label("claude.ai Slack"), "Slack");
+    }
+
+    #[test]
+    fn an_unchecked_connector_stops_the_run_only_when_the_sidecar_will_not_wait_for_it() {
+        let granting = |servers: &[&str]| {
+            let mut granted = definition();
+            granted.grants = servers
+                .iter()
+                .map(|server| wire::WorkflowGrant { server: (*server).into(), read: true, write: wire::WorkflowWriteAccess::Never })
+                .collect();
+            granted
+        };
+        let failed = crate::marketplace::ClaudeSdkConfiguration {
+            diagnostics: vec![crate::marketplace::CapabilityDiscoveryDiagnostic {
+                stage: "runtime".into(),
+                status: "unavailable".into(),
+                message: "Claude CLI is not installed".into(),
+            }],
+            ..Default::default()
+        };
+
+        let mixed = granting(&["claude.ai Slack", "Local Echo"]);
+        assert_eq!(
+            unavailable_summary(&mixed, None).as_deref(),
+            Some("Bridge could not check Local Echo on this machine, so the run did not start."),
+        );
+        assert_eq!(
+            unavailable_summary(&mixed, Some(&failed)).as_deref(),
+            Some("Bridge could not check Local Echo on this machine (Claude CLI is not installed), so the run did not start."),
+        );
+        for servers in [&["claude.ai Slack"][..], &[]] {
+            assert_eq!(unavailable_summary(&granting(servers), None), None, "{servers:?}");
+            assert_eq!(unavailable_summary(&granting(servers), Some(&failed)), None, "{servers:?}");
+        }
+        // A usable answer decides on its own.
+        let missing = unavailable_summary(&mixed, Some(&health(&[("claude.ai Slack", Some(true))]))).unwrap();
+        assert!(missing.contains("Local Echo is no longer connected"), "{missing}");
+        assert_eq!(unavailable_summary(&mixed, Some(&health(&[("claude.ai Slack", Some(true)), ("Local Echo", Some(true))]))), None);
     }
 
     #[test]
