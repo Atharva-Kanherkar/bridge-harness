@@ -684,10 +684,19 @@ pub const HANDSHAKE_METHOD: &str = "protocol/handshake";
 /// `memory/get_memory_story` and `memory/get_new_chat_memories`. Additive: a
 /// 1.145 client still pairs and never calls them; a 1.145 daemon refuses a
 /// 1.146 client.
+///
+/// **1.147 acts on one queued follow-up**: an optional `queueId` on
+/// `sessions/deliver_queued_input` sends that follow-up now, with the
+/// `redirected` and `afterCheckpoint` dispositions, and
+/// `sessions/discard_queued_input` removes it. Additive: a 1.146 client still
+/// pairs and never sends either; a 1.146 daemon refuses a 1.147 client.
 pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {
     major: 1,
-    minor: MEMORY_STORY_MINOR,
+    minor: QUEUED_FOLLOW_UP_MINOR,
 };
+
+/// The minor that added Send now and Remove for one queued follow-up.
+pub const QUEUED_FOLLOW_UP_MINOR: u32 = 147;
 
 /// The minor that added where a memory came from and what a new chat knows.
 pub const MEMORY_STORY_MINOR: u32 = 146;
@@ -2552,6 +2561,16 @@ mod tests {
         assert_eq!(TRAIL_GROUPING_MINOR, FOLDER_TRUST_MINOR + 1);
         assert!(grouping.accepts(before), "a 1.144 client never asks for grouping");
         assert!(!before.accepts(grouping), "a 1.145 client would turn on what a 1.144 daemon lacks");
+    }
+
+    #[test]
+    fn queued_follow_up_actions_are_additive_over_1_146() {
+        let before = ProtocolVersion { major: 1, minor: MEMORY_STORY_MINOR };
+        let actions = ProtocolVersion { major: 1, minor: QUEUED_FOLLOW_UP_MINOR };
+        assert_eq!(QUEUED_FOLLOW_UP_MINOR, MEMORY_STORY_MINOR + 1);
+        assert!(actions.accepts(before), "a 1.146 client never names a queued row");
+        assert!(!before.accepts(actions), "a 1.147 client calls sessions/discard_queued_input");
+        assert!(MethodName::parse("sessions/discard_queued_input").is_some());
     }
 
     #[test]

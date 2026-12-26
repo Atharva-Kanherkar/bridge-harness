@@ -427,6 +427,7 @@ typed_methods![
     (Post, PostParams, PostResult),
     (Wait, WaitParams, WaitResult),
     (DeliverQueuedInput, DeliverQueuedInputParams, DeliverQueuedInputResult),
+    (DiscardQueuedInput, DiscardQueuedInputParams, DiscardQueuedInputResult),
     // auth — provider sign-in
     (StartProviderLogin, StartProviderLoginParams, StartProviderLoginResult),
     (CancelProviderLogin, CancelProviderLoginParams, UnitResult),

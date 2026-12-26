@@ -7891,14 +7891,31 @@ fn lock_db(core: &Arc<BridgeCore>) -> crate::runtime::DbGuard<'_> {
 }
 
 /// Deliver a chat's queued input now, resuming its adapter if it is gone.
+/// With a queue id, that one follow-up runs next, stopping a running turn.
 pub fn deliver_queued_input(core: &Arc<BridgeCore>, params: &wire::DeliverQueuedInputParams) -> Result<wire::DeliverQueuedInputResult, BridgeError> {
     use crate::live_turn::QueuedDelivery;
-    let disposition = match crate::live_turn::deliver_queued_now(core, &params.session_id)? {
+    let delivery = match &params.queue_id {
+        Some(queue_id) => crate::live_turn::send_queued_now(core, &params.session_id, queue_id)?,
+        None => crate::live_turn::deliver_queued_now(core, &params.session_id)?,
+    };
+    let disposition = match delivery {
         QueuedDelivery::Delivered => wire::QueuedInputDelivery::Delivered,
         QueuedDelivery::NothingQueued => wire::QueuedInputDelivery::NothingQueued,
         QueuedDelivery::AfterCurrentTurn => wire::QueuedInputDelivery::AfterCurrentTurn,
+        QueuedDelivery::Redirected => wire::QueuedInputDelivery::Redirected,
+        QueuedDelivery::AfterCheckpoint => wire::QueuedInputDelivery::AfterCheckpoint,
     };
     Ok(wire::DeliverQueuedInputResult { disposition })
+}
+
+/// Remove one queued follow-up so it never reaches the agent.
+pub fn discard_queued_input(core: &Arc<BridgeCore>, params: &wire::DiscardQueuedInputParams) -> Result<wire::DiscardQueuedInputResult, BridgeError> {
+    use crate::live_turn::QueuedDiscard;
+    let outcome = match crate::live_turn::discard_queued_input(core, &params.session_id, &params.queue_id)? {
+        QueuedDiscard::Removed => wire::QueuedInputDiscard::Removed,
+        QueuedDiscard::AlreadySent => wire::QueuedInputDiscard::AlreadySent,
+    };
+    Ok(wire::DiscardQueuedInputResult { outcome })
 }
 
 pub fn list_attention(core: &Arc<BridgeCore>, params: &wire::ListAttentionParams) -> Result<wire::ListAttentionResult, BridgeError> {

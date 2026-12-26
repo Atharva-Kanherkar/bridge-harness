@@ -3,6 +3,13 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "additionalProperties": false,
   "properties": {
+    "queueId": {
+      "description": "Send this one follow-up now: it moves to the front of the queue and a running turn is stopped so it runs next. Absent, the oldest waiting input is delivered once the chat is between turns, as before 1.147.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
     "sessionId": {
       "type": "string"
     }

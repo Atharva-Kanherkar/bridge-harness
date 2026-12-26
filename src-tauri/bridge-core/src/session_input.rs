@@ -310,6 +310,53 @@ pub fn release(db: &Connection, id: &str) -> Result<(), BridgeError> {
     Ok(())
 }
 
+/// Move one waiting row to the front of its session's queue, as if it had been
+/// sent with Steer. The row keeps its id, so the transcript entry and the
+/// client's fold still name it. A row that is not `queued` any more stays put:
+/// false tells the caller a drain or a removal already took it.
+pub fn promote(db: &Connection, session_id: &str, id: &str) -> Result<bool, BridgeError> {
+    let changed = db.execute(
+        "UPDATE queued_session_input
+         SET sequence=COALESCE((SELECT MAX(sequence) FROM queued_session_input WHERE sequence<0), ?4) + 1
+         WHERE id=?1 AND session_id=?2 AND state=?3",
+        params![id, session_id, STATE_QUEUED, STEER_SEQUENCE_FLOOR],
+    )?;
+    Ok(changed == 1)
+}
+
+/// Whether a waiting row already sits in the steer range, so a second Send now
+/// does not interrupt the same turn twice.
+pub fn is_at_front(db: &Connection, id: &str) -> Result<bool, BridgeError> {
+    Ok(db
+        .query_row(
+            "SELECT sequence<0 FROM queued_session_input WHERE id=?1 AND state=?2",
+            params![id, STATE_QUEUED],
+            |row| row.get::<_, bool>(0),
+        )
+        .unwrap_or(false))
+}
+
+/// The state of one row, or `None` when the session holds no such row.
+pub fn state_of(db: &Connection, session_id: &str, id: &str) -> Result<Option<String>, BridgeError> {
+    Ok(db
+        .query_row(
+            "SELECT state FROM queued_session_input WHERE id=?1 AND session_id=?2",
+            params![id, session_id],
+            |row| row.get::<_, String>(0),
+        )
+        .ok())
+}
+
+/// Drop one waiting row. The same compare-and-swap as [`claim`], so a removal
+/// and a drain that race end with exactly one of them owning the row.
+pub fn discard_one(db: &Connection, session_id: &str, id: &str) -> Result<bool, BridgeError> {
+    let changed = db.execute(
+        "UPDATE queued_session_input SET state=?4 WHERE id=?1 AND session_id=?2 AND state=?3",
+        params![id, session_id, STATE_QUEUED, STATE_ABANDONED],
+    )?;
+    Ok(changed == 1)
+}
+
 /// Sessions holding waiting input. The maintenance sweep uses this to find work
 /// after a reconnect, when no turn-completion event is coming.
 pub fn sessions_with_queued_input(db: &Connection) -> Result<Vec<String>, BridgeError> {
@@ -584,5 +631,104 @@ mod tests {
         assert_eq!(discard_for_session(&db, "s-1").unwrap().len(), 1);
         assert_eq!(next_queued(&db, "s-1").unwrap(), None);
         assert!(next_queued(&db, "s-2").unwrap().is_some());
+    }
+
+    fn drain_order(db: &Connection, session_id: &str) -> Vec<String> {
+        let mut order = Vec::new();
+        while let Some(next) = next_queued(db, session_id).unwrap() {
+            assert!(claim(db, &next.id).unwrap());
+            mark_delivered(db, &next.id).unwrap();
+            order.push(next.display_text);
+        }
+        order
+    }
+
+    #[test]
+    fn promoting_a_later_follow_up_runs_it_next_and_keeps_the_others_in_order() {
+        let db = db();
+        enqueue(&db, "s-1", "one", "one").unwrap();
+        enqueue(&db, "s-1", "two", "two").unwrap();
+        let third = enqueue(&db, "s-1", "three", "three").unwrap();
+        enqueue(&db, "s-2", "other", "other").unwrap();
+        let rows_before: i64 = db.query_row("SELECT COUNT(*) FROM queued_session_input", [], |row| row.get(0)).unwrap();
+
+        assert!(!is_at_front(&db, &third.id).unwrap());
+        assert!(promote(&db, "s-1", &third.id).unwrap());
+        assert!(is_at_front(&db, &third.id).unwrap());
+
+        let rows_after: i64 = db.query_row("SELECT COUNT(*) FROM queued_session_input", [], |row| row.get(0)).unwrap();
+        assert_eq!(rows_before, rows_after, "the row moves; no second row is inserted");
+        assert_eq!(drain_order(&db, "s-1"), ["three", "one", "two"]);
+        assert_eq!(drain_order(&db, "s-2"), ["other"]);
+    }
+
+    #[test]
+    fn a_promoted_follow_up_waits_behind_an_earlier_steer() {
+        let db = db();
+        let follow_up = enqueue(&db, "s-1", "follow", "follow").unwrap();
+        enqueue_steer(&db, "s-1", "steer", "steer").unwrap();
+        assert!(promote(&db, "s-1", &follow_up.id).unwrap());
+        assert_eq!(drain_order(&db, "s-1"), ["steer", "follow"]);
+    }
+
+    #[test]
+    fn promotion_refuses_a_claimed_delivered_or_foreign_row() {
+        let db = db();
+        let claimed = enqueue(&db, "s-1", "claimed", "claimed").unwrap();
+        let delivered = enqueue(&db, "s-1", "delivered", "delivered").unwrap();
+        let waiting = enqueue(&db, "s-1", "waiting", "waiting").unwrap();
+        assert!(claim(&db, &claimed.id).unwrap());
+        assert!(claim(&db, &delivered.id).unwrap());
+        mark_delivered(&db, &delivered.id).unwrap();
+
+        assert!(!promote(&db, "s-1", &claimed.id).unwrap());
+        assert!(!promote(&db, "s-1", &delivered.id).unwrap());
+        assert!(!promote(&db, "s-2", &waiting.id).unwrap(), "another session cannot move this row");
+        assert!(!promote(&db, "s-1", "missing").unwrap());
+        assert_eq!(state_of(&db, "s-1", &delivered.id).unwrap().as_deref(), Some(STATE_DELIVERED));
+        assert_eq!(state_of(&db, "s-2", &waiting.id).unwrap(), None);
+    }
+
+    #[test]
+    fn discarding_one_follow_up_leaves_the_others_in_order() {
+        let db = db();
+        enqueue(&db, "s-1", "one", "one").unwrap();
+        let two = enqueue(&db, "s-1", "two", "two").unwrap();
+        enqueue(&db, "s-1", "three", "three").unwrap();
+
+        assert!(discard_one(&db, "s-1", &two.id).unwrap());
+        assert!(!discard_one(&db, "s-1", &two.id).unwrap(), "a second removal finds nothing");
+        assert_eq!(state_of(&db, "s-1", &two.id).unwrap().as_deref(), Some(STATE_ABANDONED));
+        assert_eq!(pending_count(&db, "s-1").unwrap(), 2);
+        assert_eq!(drain_order(&db, "s-1"), ["one", "three"]);
+    }
+
+    #[test]
+    fn discarding_refuses_a_claimed_delivered_or_foreign_row() {
+        let db = db();
+        let claimed = enqueue(&db, "s-1", "claimed", "claimed").unwrap();
+        let delivered = enqueue(&db, "s-1", "delivered", "delivered").unwrap();
+        let waiting = enqueue(&db, "s-1", "waiting", "waiting").unwrap();
+        assert!(claim(&db, &claimed.id).unwrap());
+        assert!(claim(&db, &delivered.id).unwrap());
+        mark_delivered(&db, &delivered.id).unwrap();
+
+        assert!(!discard_one(&db, "s-1", &claimed.id).unwrap());
+        assert!(!discard_one(&db, "s-1", &delivered.id).unwrap());
+        assert!(!discard_one(&db, "s-2", &waiting.id).unwrap());
+        assert_eq!(state_of(&db, "s-1", &claimed.id).unwrap().as_deref(), Some(STATE_CLAIMING));
+        assert_eq!(state_of(&db, "s-1", &waiting.id).unwrap().as_deref(), Some(STATE_QUEUED));
+    }
+
+    #[test]
+    fn a_removal_and_a_drain_that_race_end_with_one_owner() {
+        let db = db();
+        let queued = enqueue(&db, "s-1", "race", "race").unwrap();
+        assert!(claim(&db, &queued.id).unwrap());
+        assert!(!discard_one(&db, "s-1", &queued.id).unwrap(), "the drain won; the removal is refused");
+
+        let other = enqueue(&db, "s-1", "race again", "race again").unwrap();
+        assert!(discard_one(&db, "s-1", &other.id).unwrap());
+        assert!(!claim(&db, &other.id).unwrap(), "the removal won; the drain finds nothing");
     }
 }

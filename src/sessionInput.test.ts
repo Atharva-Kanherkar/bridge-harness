@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { BridgeEvent } from "./types";
-import { activeTurnAction, queuedFollowUps } from "./sessionInput";
+import { activeTurnAction, followUpQueue, queuedFollowUps } from "./sessionInput";
 
 let nextId = 100;
 const event = (kind: string, entityId: string, body: string): BridgeEvent => ({
@@ -54,5 +54,21 @@ describe("activeTurnAction", () => {
     ["queue", undefined, "queue"],
   ] as const)("%s with %j resolves to %s", (preference, capabilities, expected) => {
     expect(activeTurnAction(capabilities ? [...capabilities] : undefined, preference)).toBe(expected);
+  });
+});
+
+describe("followUpQueue", () => {
+  it("keeps the removed ids apart from the ones delivered", () => {
+    const events = [
+      event("session.input.discarded", "chat", "q-2"),
+      event("session.input.delivered", "chat", "q-1"),
+      event("session.input.queued", "chat", "q-3"),
+      event("session.input.queued", "chat", "q-2"),
+      event("session.input.queued", "chat", "q-1"),
+      event("session.input.discarded", "other", "q-9"),
+    ];
+    const queue = followUpQueue("chat", events);
+    expect(queue.waiting).toEqual(["q-3"]);
+    expect([...queue.removed]).toEqual(["q-2"]);
   });
 });
