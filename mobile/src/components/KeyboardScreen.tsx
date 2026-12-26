@@ -1,6 +1,6 @@
 import { useHeaderHeight } from 'expo-router/react-navigation'
 import type { ReactNode } from 'react'
-import { KeyboardAvoidingView, Platform, StyleSheet, View } from 'react-native'
+import { KeyboardAvoidingView, StyleSheet, View } from 'react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { space, useTheme } from '../theme'
 import { useKeyboardUp, useWindowTop } from './window-top'
@@ -21,7 +21,9 @@ export function KeyboardScreen(props: { children: ReactNode; footer: ReactNode }
     <View ref={ref} onLayout={onLayout} style={[styles.fill, { backgroundColor: colors.background }]}>
       <KeyboardAvoidingView
         style={[styles.fill, { paddingTop: Math.max(0, header - start) }]}
-        {...(Platform.OS === 'ios' ? { behavior: 'padding' as const } : {})}
+        // Android draws edge to edge, so the window no longer shrinks for the
+        // keyboard there either.
+        behavior="padding"
         // The keyboard is measured from the top of the window; this view
         // starts `start` below it.
         keyboardVerticalOffset={start}
