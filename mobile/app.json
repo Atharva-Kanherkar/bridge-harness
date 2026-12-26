@@ -69,9 +69,7 @@
       "permissions": [
         "android.permission.CAMERA",
         "android.permission.INTERNET",
-        "android.permission.ACCESS_NETWORK_STATE"
-      ],
-      "blockedPermissions": [
+        "android.permission.ACCESS_NETWORK_STATE",
         "android.permission.RECORD_AUDIO"
       ]
     },
@@ -85,7 +83,7 @@
         "expo-camera",
         {
           "cameraPermission": "Bridge uses the camera to scan the pairing code your Mac shows.",
-          "microphonePermission": false,
+          "microphonePermission": "Bridge records your voice so your Mac can type what you say into a message.",
           "recordAudioAndroid": false,
           "barcodeScannerEnabled": true
         }
@@ -95,7 +93,7 @@
         {
           "photosPermission": "Bridge attaches the photos you pick to your messages.",
           "cameraPermission": "Bridge uses the camera to scan the pairing code your Mac shows.",
-          "microphonePermission": false
+          "microphonePermission": "Bridge records your voice so your Mac can type what you say into a message."
         }
       ],
       [
@@ -111,7 +109,14 @@
         }
       ],
       "./plugins/with-local-network",
-      "expo-audio"
+      [
+        "expo-audio",
+        {
+          "microphonePermission": "Bridge records your voice so your Mac can type what you say into a message.",
+          "enableBackgroundRecording": false,
+          "enableBackgroundPlayback": false
+        }
+      ]
     ],
     "experiments": {
       "typedRoutes": true,

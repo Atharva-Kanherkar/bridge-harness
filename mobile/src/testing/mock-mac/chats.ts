@@ -2,10 +2,11 @@
 // entries, a turn that streams, a permission that waits, and chats that can
 // be made and answered. It follows the wire shapes, not the Mac's logic.
 
-import type { AgentEvent, Session, SessionEntry } from '@bridge/shared'
+import { isLocalSlashCommand, type AgentEvent, type BridgeState, type Session, type SessionEntry } from '@bridge/shared'
 import { MacRefusal, type MockMac } from './mac'
 
 type Json = Record<string, unknown>
+type BridgeEvent = BridgeState['events'][number]
 
 export type MockChat = {
   session: Session
@@ -13,6 +14,8 @@ export type MockChat = {
   options: { revision: number; access: 'ask' | 'full'; activeTurnInput: 'steer' | 'queue' }
   tools: { revision: number; selection: Json | null }
   pullRequests: Json[]
+  /** Set for a worker: what its forest's runtime record says. */
+  worker?: { resultStatus: string; lifecycleState: string }
 }
 
 const TOOLS = [
@@ -26,6 +29,17 @@ export type MockChatsOptions = {
   /** Ms between the pieces of a streamed reply. */
   paceMs?: number
 }
+
+const COMMANDS = [
+  { name: 'compact', description: 'Summarise the chat so far to free context', harness: 'claude', kind: 'builtin' },
+  { name: 'review', description: 'Review the current change', harness: 'claude', kind: 'skill' },
+  { name: 'init', description: 'Write an AGENTS.md for this folder', harness: 'codex', kind: 'builtin' }
+]
+
+// Terminal screens of the agent's own app. The Mac answers them with a notice.
+const TERMINAL_ONLY = /^\/(context|config|doctor)(\s|$)/
+
+const FILES = ['README.md', 'package.json', 'src/App.tsx', 'src/api.ts', 'src/components/ComposerPill.tsx', 'docs/web-client.md']
 
 const PROJECT = { id: 'p1', name: 'bridge-harness', path: '/Users/me/bridge-harness', createdAt: '2026-01-01T00:00:00Z' }
 const SITE = { id: 'p2', name: 'landing-site', path: '/Users/me/landing-site', createdAt: '2026-01-02T00:00:00Z' }
@@ -76,7 +90,11 @@ const MODELS = [
 
 export class MockChats {
   readonly chats = new Map<string, MockChat>()
-  readonly submitted: { sessionId: string; text: string; attachments: number }[] = []
+  readonly submitted: { sessionId: string; text: string; attachments: number; activeTurnInput?: string }[] = []
+  readonly uploads: { name: string; bytes: number }[] = []
+  /** The Mac's own event log, which the composer reads queued follow-ups from. */
+  private readonly log: BridgeEvent[] = []
+  private readonly queued = new Map<string, { id: string; text: string }[]>()
   readonly answered: Json[] = []
   private mac: MockMac | null = null
   private revision = 1
@@ -190,9 +208,14 @@ export class MockChats {
         return { digest: `${entries.length}:${entries.at(-1)?.id ?? ''}:${JSON.stringify(entries.at(-1)?.payload ?? null)}` }
       }
       case 'sessions/get_session_forest': {
-        const { entries } = this.chat(sessionId)
+        const { entries, worker } = this.chat(sessionId)
         const shown = entries.slice(-Number(input['limit'] ?? 1500))
-        return { sessionId, entries: shown, head: { sessionId, activeEntryId: entries.at(-1)?.id ?? null } }
+        return {
+          sessionId,
+          entries: shown,
+          head: { sessionId, activeEntryId: entries.at(-1)?.id ?? null },
+          workerRuntimes: worker ? [{ sessionId, ...worker }] : []
+        }
       }
       case 'sessions/get_earlier_entries': {
         const { entries } = this.chat(sessionId)
@@ -201,7 +224,52 @@ export class MockChats {
         return { entries: entries.slice(start, before), hasMore: start > 0, trimmedPayloads: 0 }
       }
       case 'sessions/submit_input':
-        return this.submit(sessionId, String(input['text'] ?? ''), (input['attachments'] as Json[] | undefined) ?? [])
+        return this.submit(
+          sessionId,
+          String(input['text'] ?? ''),
+          (input['attachments'] as Json[] | undefined) ?? [],
+          input['activeTurnInput'] as string | undefined
+        )
+      case 'sessions/deliver_queued_input':
+        return { disposition: this.deliverQueued(sessionId) ? 'delivered' : 'nothingQueued' }
+      case 'slash/list_slash_commands':
+        return COMMANDS
+      case 'slash/resolve_slash_command': {
+        const name = /^\/(\S+)/.exec(String(input['text'] ?? ''))?.[1]
+        const found = COMMANDS.find((command) => command.name === name)
+        const { session } = this.chat(sessionId)
+        return found ? { ...found, switchHarness: found.harness !== session.harness } : null
+      }
+      case 'workspaces/list_workspace_files':
+        return FILES
+      case 'sessions/run_shell_command':
+        return { itemId: this.runShell(sessionId, String(input['command'] ?? '')) }
+      case 'sessions/stop_shell_command':
+        this.stopShell(sessionId, String(input['itemId'] ?? ''))
+        return null
+      case 'sessions/save_chat_upload': {
+        const name = String(input['name'] ?? 'file')
+        this.uploads.push({ name, bytes: Math.floor((String(input['data'] ?? '').length * 3) / 4) })
+        return { path: `/Users/me/Library/Application Support/dev.bridge.deck/uploads/${sessionId}/${name}` }
+      }
+      case 'models/get_suggestion_settings':
+        return { configured: true, settings: { enabled: true, model: 'claude-haiku-5-5', provider: 'claude' } }
+      case 'models/suggest_completion':
+        return { suggestion: suggestionFor(String(input['text'] ?? '')), usedFallback: false, fallbackReason: null }
+      case 'voice/voice_config_get':
+        return { provider: 'local' }
+      case 'voice/voice_capabilities':
+        return { providers: [{ provider: 'local', state: 'ready', unavailableReason: null }] }
+      case 'voice/voice_start':
+        return this.voiceStart(input)
+      case 'voice/voice_append':
+        return null
+      case 'voice/voice_stop':
+        this.voiceStop(String(input['voiceSessionId'] ?? ''))
+        return null
+      case 'voice/voice_cancel':
+        this.voices.delete(String(input['voiceSessionId'] ?? ''))
+        return null
       case 'sessions/interrupt_turn':
         this.stop()
         this.finish(sessionId, 'turn.interrupted')
@@ -357,9 +425,19 @@ export class MockChats {
   }
 
 
-  private submit(sessionId: string, text: string, attachments: Json[]): Json {
+  private submit(sessionId: string, text: string, attachments: Json[], activeTurnInput?: string): Json {
     const { session } = this.chat(sessionId)
-    this.submitted.push({ sessionId, text, attachments: attachments.length })
+    this.submitted.push({ sessionId, text, attachments: attachments.length, ...(activeTurnInput ? { activeTurnInput } : {}) })
+    // The Mac answers these itself and stores no message.
+    if (isLocalSlashCommand(text) || TERMINAL_ONLY.test(text)) {
+      return { disposition: 'startedNewTurn', handled: true, interceptions: [] }
+    }
+    if (session.activeTurnId && activeTurnInput === 'queue') {
+      const id = `q${this.nextId++}`
+      this.queued.set(sessionId, [...(this.queued.get(sessionId) ?? []), { id, text }])
+      this.record(sessionId, 'session.input.queued', id)
+      return { disposition: 'queuedForPhaseBoundary', interceptions: [] }
+    }
     const images = attachments.map((image) => ({
       mediaType: image['mediaType'],
       dataUri: `data:${String(image['mediaType'])};base64,${String(image['base64Data'])}`
@@ -392,6 +470,94 @@ export class MockChats {
   private finish(sessionId: string, kind: string): void {
     this.emit(sessionId, kind, {})
     this.change(sessionId, { status: 'idle', activeTurnId: null })
+    this.later(() => this.deliverQueued(sessionId))
+  }
+
+  /** The follow-ups that waited go as one message, the way the Mac sends them at a turn's end. */
+  private deliverQueued(sessionId: string): boolean {
+    const waiting = this.queued.get(sessionId) ?? []
+    if (waiting.length === 0 || this.chat(sessionId).session.activeTurnId) {
+      return false
+    }
+    this.queued.delete(sessionId)
+    for (const item of waiting) {
+      this.record(sessionId, 'session.input.delivered', item.id)
+    }
+    this.submit(sessionId, waiting.map((item) => item.text).join('\n\n'), [])
+    return true
+  }
+
+  private record(sessionId: string, kind: string, body: string): void {
+    this.log.push({ id: this.log.length + 1, kind, entityId: sessionId, body, source: 'mock', createdAt: this.stamp() })
+    this.changed()
+  }
+
+  private readonly shells = new Map<string, ReturnType<typeof setTimeout>>()
+
+  private runShell(sessionId: string, command: string): string {
+    const itemId = `shell-${this.nextId++}`
+    const data = { type: 'commandExecution', command, cwd: PROJECT.path, origin: 'person' }
+    this.emit(sessionId, 'command.started', { itemId, status: 'inProgress', title: command, data: { ...data, phase: 'running' } })
+    const timer = setTimeout(() => {
+      this.timers.delete(timer)
+      this.shells.delete(itemId)
+      this.emit(sessionId, 'command.completed', {
+        itemId,
+        status: 'completed',
+        title: command,
+        data: { ...data, phase: 'completed', exitCode: 0, durationMs: 1200, output: `$ ${command}\nOn branch main\nnothing to commit, working tree clean\n` }
+      })
+    }, (this.options.paceMs ?? 60) * 40)
+    this.timers.add(timer)
+    this.shells.set(itemId, timer)
+    return itemId
+  }
+
+  private stopShell(sessionId: string, itemId: string): void {
+    const timer = this.shells.get(itemId)
+    if (!timer) {
+      throw new MacRefusal('That command already finished.')
+    }
+    clearTimeout(timer)
+    this.timers.delete(timer)
+    this.shells.delete(itemId)
+    this.emit(sessionId, 'command.completed', {
+      itemId,
+      status: 'failed',
+      data: { type: 'commandExecution', origin: 'person', phase: 'completed', stopped: true, exitCode: 130 }
+    })
+  }
+
+  private readonly voices = new Map<string, { ownerKey: string; sessionId: string | null }>()
+
+  private voiceStart(input: Json): Json {
+    const voiceSessionId = `voice-${this.nextId++}`
+    const ownerKey = String(input['ownerKey'] ?? '')
+    const sessionId = (input['sessionId'] as string | undefined) ?? null
+    this.voices.set(voiceSessionId, { ownerKey, sessionId })
+    this.mac?.notify('voice-transcript', { kind: 'started', voiceSessionId, ownerKey, provider: 'local', sessionId })
+    return {
+      voiceSessionId,
+      ownerKey,
+      provider: 'local',
+      sampleRate: 16000,
+      channels: 1,
+      encoding: 'pcm_s16_le',
+      maxChunkBytes: 65536,
+      maxSessionBytes: 16 * 1024 * 1024,
+      sessionId
+    }
+  }
+
+  private voiceStop(voiceSessionId: string): void {
+    const voice = this.voices.get(voiceSessionId)
+    if (!voice) {
+      return
+    }
+    this.voices.delete(voiceSessionId)
+    const base = { voiceSessionId, ownerKey: voice.ownerKey, provider: 'local', sessionId: voice.sessionId }
+    this.mac?.notify('voice-transcript', { ...base, kind: 'final', text: 'Check the failing test and fix it.' })
+    this.mac?.notify('voice-transcript', { ...base, kind: 'closed' })
   }
 
   private resolve(sessionId: string, input: Json, status: string): Json {
@@ -427,9 +593,9 @@ export class MockChats {
           revision,
           sessions: [],
           removedSessionIds: [],
-          full: { projects: [PROJECT, SITE], workspaces: [workspace('w1', PROJECT), workspace('w2', SITE)], sessions, events: [] }
+          full: { projects: [PROJECT, SITE], workspaces: [workspace('w1', PROJECT), workspace('w2', SITE)], sessions, events: [...this.log] }
         }
-      : { revision, since, sessions, removedSessionIds: [] }
+      : { revision, since, sessions, removedSessionIds: [], events: [...this.log] }
   }
 
   private event(sessionId: string, kind: string, fields: Partial<AgentEvent>): AgentEvent {
@@ -452,4 +618,13 @@ export class MockChats {
   private stamp(): string {
     return new Date(this.options.now?.() ?? Date.now()).toISOString()
   }
+}
+
+/** A short, plausible next few words, so the typeahead has something to show. */
+function suggestionFor(text: string): string {
+  const words = text.trimEnd()
+  if (!words) {
+    return ''
+  }
+  return /\btests?$/i.test(words) ? ' and update the snapshot' : words.endsWith('.') ? ' Then run the checks.' : ' and run the checks'
 }

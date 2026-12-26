@@ -18,6 +18,12 @@ vi.mock('./photos', () => ({
   pickPhotos: async () => [{ id: 'p', uri: 'data:image/png;base64,aGk=', mediaType: 'image/png', base64Data: 'aGk=' }],
   photoFrom: () => ({})
 }))
+vi.mock('expo-audio', () => ({
+  useAudioStream: () => ({ stream: { start: async () => {}, stop: () => {} } }),
+  requestRecordingPermissionsAsync: async () => ({ granted: true }),
+  setAudioModeAsync: async () => {}
+}))
+vi.mock('./input/files', () => ({ pickFiles: async () => [] }))
 
 const box = { hostId: 'mac', online: true, turnActive: false, placeholder: 'Message Claude' }
 

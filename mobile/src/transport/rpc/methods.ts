@@ -84,12 +84,19 @@ const EntryShape = z.looseObject({
   createdAt: text
 })
 const HeadShape = z.looseObject({ sessionId: text, activeEntryId: maybeText })
-const ForestShape = z.looseObject({ sessionId: text, entries: z.array(EntryShape), head: HeadShape.nullish() })
+const WorkerRuntimeShape = z.looseObject({ sessionId: text, resultStatus: text, lifecycleState: text })
+const ForestShape = z.looseObject({
+  sessionId: text,
+  entries: z.array(EntryShape),
+  head: HeadShape.nullish(),
+  workerRuntimes: z.array(WorkerRuntimeShape).optional()
+})
 const EarlierShape = z.looseObject({ entries: z.array(EntryShape), hasMore: z.boolean() })
 const DigestShape = z.looseObject({ digest: text })
 
 const SubmitShape = z.looseObject({
-  disposition: z.enum(['startedNewTurn', 'steeredActiveTurn', 'queuedForPhaseBoundary'])
+  disposition: z.enum(['startedNewTurn', 'steeredActiveTurn', 'queuedForPhaseBoundary']),
+  handled: z.boolean().optional()
 })
 const ResolutionShape = z.looseObject({ disposition: z.enum(['resolved', 'alreadyResolved']), status: text })
 const ModelChoiceShape = z.looseObject({ harness: text, model: maybeText, account: maybeText })
@@ -347,7 +354,8 @@ export type SubmitReply = z.infer<typeof SubmitShape>
 export type SlashResolution = z.infer<typeof SlashResolveShape>
 export type SuggestionSettingsReply = z.infer<typeof SuggestionSettingsShape>
 export type VoiceCapabilities = z.infer<typeof VoiceCapabilitiesShape>
-export type Forest = Pick<SessionForestSnapshot, 'sessionId' | 'entries' | 'head'>
+export type WorkerRuntime = Pick<SessionForestSnapshot['workerRuntimes'][number], 'sessionId' | 'resultStatus' | 'lifecycleState'>
+export type Forest = Pick<SessionForestSnapshot, 'sessionId' | 'entries' | 'head'> & { workerRuntimes?: WorkerRuntime[] }
 export type EarlierPage = { entries: SessionEntry[]; hasMore: boolean }
 
 /** The Mac answered, with something this app cannot read. */
@@ -401,7 +409,7 @@ export class MacApi {
     return (await this.call('earlier', { sessionId, beforeEntryId, limit })) as unknown as EarlierPage
   }
 
-  /** `activeTurnInput` left out lets the Mac use the chat's own choice. */
+  /** Left out, `activeTurnInput` makes the Mac stop a running turn and run this message next. */
   submit(
     sessionId: string,
     message: string,

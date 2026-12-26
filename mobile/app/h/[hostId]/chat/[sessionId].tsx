@@ -1,9 +1,9 @@
 // One chat: its transcript as it streams, what waits on the person, and the
 // message box.
 
-import { chatName, harnessLabel } from '@bridge/shared'
+import { chatName, harnessLabel, isWorkerSession } from '@bridge/shared'
 import { Stack, useLocalSearchParams, useRouter } from 'expo-router'
-import { useEffect, useRef } from 'react'
+import { useEffect, useMemo, useRef } from 'react'
 import { ActivityIndicator, StyleSheet, View } from 'react-native'
 import { AskPanel } from '../../../../src/approvals/AskPanel'
 import { Button } from '../../../../src/components/Button'
@@ -13,6 +13,9 @@ import { Notice } from '../../../../src/components/Notice'
 import { Screen } from '../../../../src/components/Screen'
 import { Composer, type ComposerHandle } from '../../../../src/composer/Composer'
 import { useOpenChatControls } from '../../../../src/composer/controls/OpenChatControls'
+import { useChatInput } from '../../../../src/composer/input/chat-input'
+import { QueuedNotice } from '../../../../src/composer/QueuedNotice'
+import { SteerComposer, steerState } from '../../../../src/composer/SteerComposer'
 import { t } from '../../../../src/i18n'
 import { modelFavorites } from '../../../../src/services'
 import { useConnectionState, useHost, useHostHealth, useHostState, useSessionFeed } from '../../../../src/services/hooks'
@@ -52,12 +55,13 @@ function Chat(props: { host: HostEntry; sessionId: string }) {
   const turnActive = turnRunning(chat.turn, session, readAt)
   const starting = chat.sent.some((message) => message.status === 'sending' || message.status === 'sent')
   const health = useHostHealth(host, online)
+  const adapters = adapterDescriptors(health.data)
   const controls = useOpenChatControls({
     hostId,
     caller: connection,
     session,
     state,
-    adapters: adapterDescriptors(health.data),
+    adapters,
     online,
     turnActive,
     background: chat.background,
@@ -68,6 +72,39 @@ function Chat(props: { host: HostEntry; sessionId: string }) {
       await health.refetch()
     }
   })
+
+  const input = useChatInput({
+    hostId,
+    connection,
+    sessionId,
+    session,
+    state,
+    chat,
+    feed,
+    online,
+    turnActive,
+    adapters,
+    activeTurnInput: controls.activeTurnInput,
+    steerNote: controls.steerNote
+  })
+
+  const worker = isWorkerSession(session)
+  const actions = useMemo(
+    () => ({
+      ...input.actions,
+      onOpenWorker: (child: string) => router.push({ pathname: '/h/[hostId]/chat/[sessionId]', params: { hostId, sessionId: child } })
+    }),
+    [input.actions, router, hostId]
+  )
+
+  const asks = (
+    <AskPanel
+      asks={chat.asks}
+      online={online}
+      onApproval={(eventId, decision, optionId) => feed.resolveApproval(eventId, decision, optionId)}
+      onQuestion={(eventId, action, answers) => feed.resolveQuestion(eventId, action, answers)}
+    />
+  )
 
   // The first message of a new chat can fail after this screen opened for it.
   const failed = chat.sent.find((message) => message.status === 'failed')
@@ -81,31 +118,39 @@ function Chat(props: { host: HostEntry; sessionId: string }) {
   return (
     <KeyboardScreen
       footer={
-        <>
-          {controls.shelf}
-          <AskPanel
-            asks={chat.asks}
-            online={online}
-            onApproval={(eventId, decision, optionId) => feed.resolveApproval(eventId, decision, optionId)}
-            onQuestion={(eventId, action, answers) => feed.resolveQuestion(eventId, action, answers)}
-          />
-          <Composer
-            ref={composerRef}
-            hostId={hostId}
-            chatId={sessionId}
-            online={online}
-            turnActive={turnActive}
-            placeholder={t('composer.placeholder', 'Message {{agent}}', {
-              agent: session ? harnessLabel(session.harness) : t('composer.agent', 'the agent')
-            })}
-            onSend={(text, photos) =>
-              feed.send(text, photos.map(({ base64Data, mediaType }) => ({ base64Data, mediaType })))
-            }
-            onStop={() => feed.interrupt()}
-            accessory={controls.accessory}
-          />
-          {controls.strip}
-        </>
+        worker ? (
+          <>
+            {asks}
+            <SteerComposer
+              state={steerState(session?.status, chat.worker)}
+              online={online}
+              onSteer={async (text) => {
+                await new MacApi(connection).submit(sessionId, text, [])
+              }}
+            />
+          </>
+        ) : (
+          <>
+            {controls.shelf}
+            <QueuedNotice count={input.queued} turnActive={turnActive} online={online} onDeliver={input.deliver} />
+            {asks}
+            <Composer
+              ref={composerRef}
+              hostId={hostId}
+              chatId={sessionId}
+              online={online}
+              turnActive={turnActive}
+              placeholder={t('composer.placeholder', 'Message {{agent}}', {
+                agent: session ? harnessLabel(session.harness) : t('composer.agent', 'the agent')
+              })}
+              onSend={input.send}
+              onStop={() => feed.interrupt()}
+              accessory={controls.accessory}
+              extras={input.extras}
+            />
+            {controls.strip}
+          </>
+        )
       }
     >
       <Stack.Screen options={{ title: session ? chatName(session) : '' }} />
@@ -124,6 +169,8 @@ function Chat(props: { host: HostEntry; sessionId: string }) {
           chat={chat}
           working={(turnActive || starting) && chat.asks.length === 0}
           turnActive={turnActive}
+          delivery={input.delivery}
+          actions={actions}
           onEarlier={() => void feed.loadEarlier()}
           onTakeBack={(message) => {
             composerRef.current?.putBack(message)

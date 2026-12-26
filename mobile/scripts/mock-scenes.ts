@@ -75,6 +75,28 @@ export function sampleChats(paceMs?: number): MockChats {
     ].join('\n')
   )
 
+  chats.addEntry('flaky', 'delegation.spawned', {
+    itemId: 'spawn-flaky-w1',
+    role: 'system',
+    status: 'working',
+    title: 'Delegated to Verification · fast',
+    text: 'Run the reconnect test 200 times and report how many runs fail.',
+    data: { childSessionId: 'flaky-w1', harness: 'claude', requestedTier: 'fast', depth: 1 }
+  })
+  const verifier = chats.addChat({
+    id: 'flaky-w1',
+    label: 'Verification · fast',
+    title: 'Run the reconnect test 200 times',
+    kind: 'worker',
+    parentSessionId: 'flaky',
+    status: 'working',
+    activeTurnId: 'tw1',
+    startedAt: ago(2 * 60_000)
+  })
+  verifier.worker = { resultStatus: 'pending', lifecycleState: 'working' }
+  say('flaky-w1', 'user', 'Run the reconnect test 200 times and report how many runs fail.')
+  say('flaky-w1', 'assistant', 'Running the suite in a loop. 120 of 200 runs done, none failed so far.')
+
   chats.addChat({ id: 'deploy', title: 'Deploy the landing page', workspaceId: 'w2', status: 'waiting', activeTurnId: 't1', startedAt: ago(20 * 60_000) })
   say('deploy', 'user', 'Build the site and put it live.')
   say('deploy', 'assistant', 'The build passed. I need your go-ahead before anything goes live.')

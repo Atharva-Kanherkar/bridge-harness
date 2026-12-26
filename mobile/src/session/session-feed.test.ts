@@ -127,6 +127,15 @@ describe('reading a chat', () => {
     expect(background.items.map((item) => item.title)).toEqual(['Install, build and test'])
     expect(background.latestTurn).toBeGreaterThan(0)
   })
+  it('reads its own worker record from the forest, and none for a plain chat', async () => {
+    const plain = await openChat()
+    expect(plain.feed.getSnapshot().worker).toBeNull()
+    plain.close()
+    const { feed } = await openChat((chats) => {
+      chats.chat('s1').worker = { resultStatus: 'reported', lifecycleState: 'completed' }
+    })
+    expect(feed.getSnapshot().worker).toEqual({ sessionId: 's1', resultStatus: 'reported', lifecycleState: 'completed' })
+  })
 })
 
 describe('the live stream', () => {
@@ -236,6 +245,31 @@ describe('sending', () => {
     expect(shown(feed).at(-1)).toContain('assistant: Here is what I found')
     expect(shown(feed).filter((row) => row.startsWith('user: continue'))).toHaveLength(2)
     expect(chats.submitted).toHaveLength(1)
+  })
+
+  it('a command the Mac answers itself leaves no message behind', async () => {
+    const { chats, feed } = await openChat()
+    await expect(feed.send('/compact', [])).resolves.toBe('sent')
+    expect(feed.getSnapshot().sent).toEqual([])
+    expect(chats.submitted).toEqual([{ sessionId: 's1', text: '/compact', attachments: 0 }])
+  })
+
+  it('a command the Mac marks as handled leaves no message and no turn behind', async () => {
+    const { feed } = await openChat()
+    await expect(feed.send('/context', [])).resolves.toBe('sent')
+    expect(feed.getSnapshot().sent).toEqual([])
+    expect(feed.getSnapshot().turn?.running ?? false).toBe(false)
+  })
+
+  it('a message during a turn goes with the chat’s choice, and a queued one waits for the turn', async () => {
+    const { chats, feed } = await openChat()
+    void feed.send('start', [])
+    await vi.advanceTimersByTimeAsync(30)
+    await feed.send('also the docs', [], 'queue')
+    expect(chats.submitted.at(-1)).toEqual({ sessionId: 's1', text: 'also the docs', attachments: 0, activeTurnInput: 'queue' })
+    expect(shown(feed).filter((row) => row === 'user: also the docs')).toHaveLength(0)
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(chats.submitted.map((sent) => sent.text)).toEqual(['start', 'also the docs', 'also the docs'])
   })
 
   it('sends photos as the desktop does', async () => {
