@@ -7,8 +7,8 @@ const HOUR = 60 * 60 * 1000
 
 const ago = (ms: number): string => new Date(Date.now() - ms).toISOString()
 
-export function sampleChats(): MockChats {
-  const chats = new MockChats()
+export function sampleChats(paceMs?: number): MockChats {
+  const chats = new MockChats(paceMs === undefined ? {} : { paceMs })
   const say = (id: string, role: 'user' | 'assistant', text: string): void =>
     void chats.addEntry(id, `${role}.message`, { role, text, itemId: `${role}-${id}-${text.length}` })
 

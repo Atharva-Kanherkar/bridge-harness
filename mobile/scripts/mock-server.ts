@@ -5,7 +5,10 @@
 // restart signs the same phone straight back in. Its chats (mock-scenes.ts)
 // stream, ask and answer. Enter makes a new code.
 //
-//   bun run mock-server [--port 4320] [--host 0.0.0.0]
+//   bun run mock-server [--port 4320] [--host 0.0.0.0] [--pace 60]
+//
+// --pace is the ms between the pieces of a streamed reply; raise it to have
+// time to press Stop.
 
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { networkInterfaces } from 'node:os'
@@ -47,7 +50,7 @@ function lanAddresses(): string[] {
 }
 
 const devices = loadDevices()
-const chats = sampleChats()
+const chats = sampleChats(Number(option('pace', '60')))
 const mac = new MockMac({
   macName: 'Mock Mac',
   handle: chats.handle,
