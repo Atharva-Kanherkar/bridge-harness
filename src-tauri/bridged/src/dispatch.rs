@@ -1375,6 +1375,25 @@ pub fn dispatch(
         MethodName::RemoveCompanion => { let p:wire::RemoveCompanionParams=decode(method,params)?; reply(api::remove_companion(core,&p)) },
         MethodName::SaveCompanionSettings => { let p:wire::SaveCompanionSettingsParams=decode(method,params)?; reply(api::save_companion_settings(core,&p)) },
         MethodName::SendCompanionTest => reply(api::send_companion_test(core)),
+        MethodName::SlackStatus => reply(api::slack_status(core)),
+        MethodName::ConnectSlack => {
+            let p: wire::ConnectSlackParams = decode(method, params)?;
+            reply(api::connect_slack(core, &p))
+        }
+        MethodName::DisconnectSlack => reply(api::disconnect_slack(core)),
+        MethodName::SlackDirectory => reply(api::slack_directory(core)),
+        MethodName::SetSlackChannel => {
+            let p: wire::SetSlackChannelParams = decode(method, params)?;
+            reply(api::set_slack_channel(core, &p))
+        }
+        MethodName::SetSlackPerson => {
+            let p: wire::SetSlackPersonParams = decode(method, params)?;
+            reply(api::set_slack_person(core, &p))
+        }
+        MethodName::SetSlackTeamKey => {
+            let p: wire::SetSlackTeamKeyParams = decode(method, params)?;
+            reply(api::set_slack_team_key(core, &p))
+        }
         MethodName::PhoneLinkStatus => reply(api::phone_link_status(core)),
         MethodName::SavePhoneLinkSettings => { let p:wire::SavePhoneLinkSettingsParams=decode(method,params)?; reply(api::save_phone_link_settings(core,&p)) },
         MethodName::CreatePhoneOffer => reply(api::create_phone_offer(core)),

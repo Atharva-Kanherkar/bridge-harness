@@ -260,3 +260,10 @@ path = "fuzz_targets/theme_file.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "slack_event"
+path = "fuzz_targets/slack_event.rs"
+test = false
+doc = false
+bench = false

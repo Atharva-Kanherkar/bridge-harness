@@ -28,7 +28,7 @@ Branch: `fix/queue-image-attachments`.
   queue. A message over the limit is refused with the reason.
 - A trigger deletes the image rows when their message is delivered, abandoned
   or deleted. A released row keeps them.
-- Text rows queued before migration 151 deliver as before.
+- Text rows queued before migration 153 deliver as before.
 
 ## Tests
 
@@ -36,6 +36,6 @@ Branch: `fix/queue-image-attachments`.
   provider without steering, refused native steer, no image support, budget,
   restart, provider switch, discard.
 - `session_input`: order, text-only rows, cleanup triggers, release, budget.
-- `store`: migration 151 keeps a text-only row.
+- `store`: migration 153 keeps a text-only row.
 - `AsideChat`: a failed follow-up comes back with its image; a failed first
   send brings back the follow-ups behind it.
