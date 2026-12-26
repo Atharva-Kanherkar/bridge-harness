@@ -15,6 +15,7 @@ import type { ContextBridgeContribution, ContextReadingState, ContextWindow, Con
 import { contextPressure } from "../usage";
 import { friendlyError } from "../errors";
 import { compactTokens, contextTone, TONE_TEXT, useContextWindows, windowComposition, type ContextTone } from "../contextWindows";
+import { compactCopy, compactionOwnerText, fillsUnknown, forecastText, LENS_TEXT, lensSummary, percentOf, PRESSURE_LABEL, roleTitle } from "../contextReading";
 import { harnessLabel, modelLabel } from "../utils";
 import { ContextGauge } from "./ContextRing";
 import { HarnessMark } from "./harnessMarks";
@@ -35,33 +36,22 @@ const PRESSURE_CARD: Record<ContextTone, string> = {
   high: "border-warning/40 bg-warning/[0.06]",
   critical: "border-destructive/45 bg-destructive/[0.06]",
 };
-const PRESSURE_BADGE: Record<ContextTone, { label: string; variant: "outline" | "success" | "secondary" | "warning" | "error" }> = {
-  unknown: { label: "Unknown", variant: "outline" },
-  healthy: { label: "Healthy", variant: "success" },
-  elevated: { label: "Elevated", variant: "secondary" },
-  high: { label: "High pressure", variant: "warning" },
-  critical: { label: "Critical", variant: "error" },
+const PRESSURE_BADGE: Record<ContextTone, "outline" | "success" | "secondary" | "warning" | "error"> = {
+  unknown: "outline",
+  healthy: "success",
+  elevated: "secondary",
+  high: "warning",
+  critical: "error",
 };
 
 function PressureBadge({ level }: { level: ContextTone }) {
-  const badge = PRESSURE_BADGE[level];
-  return <Badge variant={badge.variant}>{badge.label}</Badge>;
+  return <Badge variant={PRESSURE_BADGE[level]}>{PRESSURE_LABEL[level]}</Badge>;
 }
 
 /** How the number was obtained. An estimate is dashed, like everything else
  *  in the lens that Bridge worked out instead of reading. */
 function StateBadge({ state, className }: { state: ContextReadingState; className?: string }) {
   return <Badge variant={state === "estimated" ? "dashed" : "muted"} className={className}><span className="capitalize">{state}</span></Badge>;
-}
-
-function roleTitle(window: ContextWindow): string {
-  return window.role === "chat" ? "Chat" : window.role === "orchestrator" ? "Orchestrator" : window.label;
-}
-
-function percentOf(part: number, whole: number): string {
-  if (whole <= 0) return "0%";
-  const value = (part / whole) * 100;
-  return `${value >= 10 ? Math.round(value) : Math.round(value * 10) / 10}%`;
 }
 
 function observedLabel(iso: string): string | null {
@@ -215,11 +205,6 @@ function EarlierList({ earlier }: { earlier: EarlierContextWindow[] }) {
   </>;
 }
 
-// Harnesses with their own compaction command. Anything else falls back to a
-// Bridge checkpoint, which summarises history for a later cold start without
-// freeing provider tokens (`docs/compaction-and-resume.md`).
-const NATIVE_COMPACT = new Set(["claude", "codex", "opencode"]);
-
 type CompactState = { phase: "idle" } | { phase: "sending" } | { phase: "sent" } | { phase: "failed"; message: string };
 
 /** The pressure card's footer: what compacting this window does, and the
@@ -235,23 +220,20 @@ function CompactAction({ window, owner, urgent, onCompact }: {
   // the button is offered again.
   useResetOnChange([window.sessionId, window.current?.observedAt], () => setState({ phase: "idle" }));
   const harness = harnessLabel(window.harness);
-  const native = owner ? owner === "harness" : NATIVE_COMPACT.has(window.harness);
-  const how = native
-    ? `Runs ${harness}'s own /compact on this window.`
-    : `${harness} has no compact command, so Bridge saves a checkpoint instead. It does not shrink this window.`;
+  const copy = compactCopy(window.harness, harness, owner);
   const compact = async () => {
     setState({ phase: "sending" });
     try {
       await onCompact(window.sessionId);
       setState({ phase: "sent" });
     } catch (error) {
-      setState({ phase: "failed", message: friendlyError(error, native ? `Couldn't compact this ${harness} window.` : "Couldn't save a checkpoint.") });
+      setState({ phase: "failed", message: friendlyError(error, copy.failed) });
     }
   };
   const note = state.phase === "sent"
-    ? (native ? `${harness} is compacting. The reading updates after it finishes.` : "Checkpoint requested.")
+    ? copy.sent
     : state.phase === "failed" ? state.message
-    : how;
+    : copy.how;
   return <div data-slot="compact-action" className="flex flex-wrap items-center justify-end gap-x-3 gap-y-2 border-t border-border px-4 py-3 @md:px-5">
     <p role={state.phase === "failed" ? "alert" : undefined} className={cn("min-w-[12rem] flex-1 text-meta leading-relaxed", state.phase === "failed" ? "text-destructive" : "text-muted-foreground")}>{note}</p>
     <Button
@@ -262,7 +244,7 @@ function CompactAction({ window, owner, urgent, onCompact }: {
       aria-label={`Compact ${roleTitle(window)}`}
     >
       <Minimize2 className="size-3.5" aria-hidden="true" />
-      {state.phase === "sent" ? "Compacting" : native ? "Compact" : "Checkpoint"}
+      {state.phase === "sent" ? "Compacting" : copy.label}
     </Button>
   </div>;
 }
@@ -280,9 +262,9 @@ function WindowDetail({ window, bridge, earlier, onCompact }: { window: ContextW
       <div className="p-4 @md:p-5">
         <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
           {identity}
-          <Badge variant="dashed">Unavailable</Badge>
+          <Badge variant="dashed">{LENS_TEXT.noReadingBadge}</Badge>
         </div>
-        <p className="mt-4 font-display text-xl font-semibold leading-none tracking-tight text-foreground">No reading yet</p>
+        <p className="mt-4 font-display text-xl font-semibold leading-none tracking-tight text-foreground">{LENS_TEXT.noReading}</p>
         <p className="mt-2 text-meta leading-relaxed text-muted-foreground">{window.unavailableReason}</p>
       </div>
       {onCompact && <CompactAction window={window} owner={null} urgent={false} onCompact={onCompact} />}
@@ -295,9 +277,8 @@ function WindowDetail({ window, bridge, earlier, onCompact }: { window: ContextW
   const largestSegment = Math.max(0, ...composition.used.map(segment => segment.tokens), composition.unattributed);
   const largestConsumer = Math.max(0, ...reading.consumers.map(consumer => consumer.tokens));
   const observed = observedLabel(reading.observedAt);
-  const owner = reading.compactionOwner === "harness"
-    ? `${harness} compacts this window itself. A Bridge checkpoint is saved separately and does not shrink it.`
-    : "This harness does not compact its own window; Bridge checkpoints it when pressure is high.";
+  const owner = compactionOwnerText(reading.compactionOwner, harness);
+  const forecast = forecastText(reading);
 
   return <div>
     <section aria-label="Context pressure" className={cn("overflow-hidden rounded-card border transition-colors duration-300", PRESSURE_CARD[level])}>
@@ -323,22 +304,22 @@ function WindowDetail({ window, bridge, earlier, onCompact }: { window: ContextW
       {onCompact && <CompactAction window={window} owner={reading.compactionOwner} urgent={level === "high" || level === "critical"} onCompact={onCompact} />}
     </section>
 
-    {reading.forecast && <p className="mt-3 flex flex-wrap items-center gap-2 px-0.5 text-meta text-muted-foreground">
+    {forecast && <p className="mt-3 flex flex-wrap items-center gap-2 px-0.5 text-meta text-muted-foreground">
       <TrendingUp size={13} className="shrink-0" aria-hidden="true" />
-      <span className="min-w-0">About <b className="font-medium text-foreground">{reading.forecast.turnsRemaining} turn{reading.forecast.turnsRemaining === 1 ? "" : "s"}</b> until {reading.autoCompactTokens != null ? "it compacts" : "the window is full"}, at ~{compactTokens(reading.forecast.growthPerTurn)} per turn.</span>
+      <span className="min-w-0">About <b className="font-medium text-foreground">{forecast.turns}</b>{forecast.rest}</span>
       <StateBadge state="estimated" />
     </p>}
 
-    <SectionTitle aside={<span className="text-caption text-muted-foreground">share of window</span>}>What fills it</SectionTitle>
+    <SectionTitle aside={<span className="text-caption text-muted-foreground">{LENS_TEXT.fillsAside}</span>}>{LENS_TEXT.fills}</SectionTitle>
     {composition.used.length === 0
-      ? <p className="rounded-panel border border-dashed border-border px-3 py-2.5 text-meta leading-relaxed text-muted-foreground">{harness} reports how full the window is but not what is in it.</p>
+      ? <p className="rounded-panel border border-dashed border-border px-3 py-2.5 text-meta leading-relaxed text-muted-foreground">{fillsUnknown(harness)}</p>
       : <RowList>
         {composition.used.map((segment, index) => <Row key={segment.name} fill={segmentFill(index)} label={segment.name} tokens={segment.tokens} share={percentOf(segment.tokens, reading.windowTokens)} relative={(segment.tokens / largestSegment) * 100} />)}
-        {composition.unattributed > 0 && <Row fill="ctx-hatch-neutral" label="Not attributed" tokens={composition.unattributed} share={percentOf(composition.unattributed, reading.windowTokens)} relative={(composition.unattributed / largestSegment) * 100} />}
+        {composition.unattributed > 0 && <Row fill="ctx-hatch-neutral" label={LENS_TEXT.notAttributed} tokens={composition.unattributed} share={percentOf(composition.unattributed, reading.windowTokens)} relative={(composition.unattributed / largestSegment) * 100} />}
       </RowList>}
 
     {reading.consumers.length > 0 && <>
-      <SectionTitle>Biggest consumers</SectionTitle>
+      <SectionTitle>{LENS_TEXT.consumers}</SectionTitle>
       <RowList>
         {reading.consumers.map(consumer => <Row key={consumer.label} fill="bg-foreground/40" label={consumer.label} detail={consumer.detail} tokens={consumer.tokens} share={percentOf(consumer.tokens, reading.windowTokens)} relative={(consumer.tokens / largestConsumer) * 100} />)}
       </RowList>
@@ -376,18 +357,18 @@ export function ContextLensDialog({ open, sessionId, focusSessionId, refreshKey,
       <DialogHeader className="me-6">
         <div className="flex flex-col gap-1">
           <div className="flex flex-wrap items-baseline gap-x-2.5 gap-y-1">
-            <DialogTitle>Context lens</DialogTitle>
-            {result && <span className="text-meta tabular-nums text-muted-foreground">{live} live · {windows.length} window{windows.length === 1 ? "" : "s"}</span>}
+            <DialogTitle>{LENS_TEXT.title}</DialogTitle>
+            {result && <span className="text-meta tabular-nums text-muted-foreground">{lensSummary(live, windows.length)}</span>}
           </div>
-          <DialogDescription>How full each window in this chat is, read from its own harness.</DialogDescription>
+          <DialogDescription>{LENS_TEXT.description}</DialogDescription>
         </div>
       </DialogHeader>
       <DialogPanel className="@container/lens">
         {!result
           ? (unavailable
             ? <div role="alert" className="rounded-card border border-dashed border-border px-4 py-10 text-center">
-              <p className="text-ui font-medium text-foreground">Context is unavailable</p>
-              <p className="mt-1 text-meta text-muted-foreground">This Bridge daemon does not report context windows yet. Restart Bridge after updating.</p>
+              <p className="text-ui font-medium text-foreground">{LENS_TEXT.unavailableTitle}</p>
+              <p className="mt-1 text-meta text-muted-foreground">{LENS_TEXT.unavailable}</p>
             </div>
             : <SkeletonRegion label="Reading context windows">
               <div className="flex flex-col gap-4">
@@ -410,7 +391,7 @@ export function ContextLensDialog({ open, sessionId, focusSessionId, refreshKey,
             <div className="@container min-w-0 flex-1">
               {detail
                 ? <WindowDetail window={detail} bridge={result.bridge} earlier={result.earlier} onCompact={onCompact} />
-                : <p className="rounded-card border border-dashed border-border px-4 py-10 text-center text-meta text-muted-foreground">No window is live in this chat yet.</p>}
+                : <p className="rounded-card border border-dashed border-border px-4 py-10 text-center text-meta text-muted-foreground">{LENS_TEXT.empty}</p>}
             </div>
           </div>}
       </DialogPanel>
