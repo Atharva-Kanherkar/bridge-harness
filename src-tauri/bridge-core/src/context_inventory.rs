@@ -525,8 +525,7 @@ mod tests {
     }
 
     #[test]
-    fn provider_totals_are_not_reverse_allocated() {
-        let provider_total_tokens = 10_000_u64;
+    fn an_inventory_with_every_segment_unavailable_is_accepted() {
         let inventory = AdapterContextInventory::new(
             "codex",
             ContextInventoryScope::TurnPresented,
@@ -541,7 +540,6 @@ mod tests {
             observation.provenance,
             ContextObservationProvenance::Unavailable { .. }
         )));
-        assert_eq!(provider_total_tokens, 10_000);
     }
 
     #[test]

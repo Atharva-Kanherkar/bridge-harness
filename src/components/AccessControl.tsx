@@ -45,8 +45,7 @@ export function AccessControl({ policy, disabled, onChange, collapseLabel }: {
   return <>
     <Button
       ref={menu.triggerRef}
-      variant="quiet"
-      size="xs"
+      variant="ghost"
       disabled={disabled || mode == null}
       onClick={menu.toggle}
       aria-haspopup="menu"

@@ -235,26 +235,26 @@ describe("a follow-up sent while the chat works", () => {
   });
 });
 
-describe("the chat composer's key hints follow the turn", () => {
-  const hints = () => container.querySelector<HTMLElement>("[data-composer-keys]");
+describe("the chat composer's tooltips name the keys for the turn", () => {
+  const submitTip = () => container.querySelector<HTMLButtonElement>('[data-composer-frame] button[type="submit"]')?.dataset.tip;
+  const stopTip = () => container.querySelector<HTMLButtonElement>('[data-composer-frame] button[aria-label="Stop"]')?.dataset.tip;
 
-  it("teaches Steer and Stop while a turn runs, Queue when the chat queues, and Send once idle", async () => {
+  it("names Steer and Stop while a turn runs, Queue when the chat queues, and Send once idle", async () => {
     const working = chatRows().findIndex(row => row.textContent?.includes("working") && !row.textContent?.includes("agent"));
     expect(working, "the demo has a chat mid-turn").toBeGreaterThanOrEqual(0);
     await open(working);
-    expect(hints()?.dataset.composerKeys).toBe("steer");
-    expect(hints()?.textContent).toBe(`↵Steer${chordLabel("interrupt-turn")}Stop`);
+    expect(submitTip()).toMatch(/^Steer \(↵\)\. /);
+    expect(stopTip()).toBe(`Stop (${chordLabel("interrupt-turn")})`);
 
     await act(async () => writeActiveTurnInput("queue"));
     await settle(2);
-    expect(hints()?.dataset.composerKeys).toBe("queue");
-    expect(hints()?.textContent).toBe(`↵Queue${chordLabel("interrupt-turn")}Stop`);
+    expect(submitTip()).toMatch(/^Queue \(↵\)\. /);
 
     const idle = chatRows().findIndex(row => !row.textContent?.includes("working"));
     expect(idle, "the demo has an idle chat").toBeGreaterThanOrEqual(0);
     await open(idle);
-    expect(hints()?.dataset.composerKeys).toBe("idle");
-    expect(hints()?.textContent).toBe("↵Send⇧↵New line");
+    expect(submitTip()).toBe("Send (↵). New line (⇧↵)");
+    expect(container.querySelector("[data-composer-keys]")).toBeNull();
   });
 });
 

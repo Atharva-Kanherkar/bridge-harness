@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { placesEqual, recordPlace, type AppPlace, type AppView } from "./navigationHistory";
+import { placesEqual, recordPlace, type AppPlace } from "./navigationHistory";
 
 const workspace = (sessionId: string | null = null, paradigm: AppPlace["paradigm"] = "single"): AppPlace => ({ view: "workspace", sessionId, paradigm });
 
@@ -37,8 +37,6 @@ describe("placesEqual", () => {
   });
 
   it("keeps workflows and contextual tools separate from the marketplace", () => {
-    const views: Record<AppView, true> = { workspace: true, "agent-fleet": true, "mission-control": true, work: true, projects: true, memory: true, notes: true, trails: true, marketplace: true, usage: true, pulls: true, reviews: true, settings: true, workflows: true, archives: true, "saved-setups": true, "briefing-settings": true, "personal-app": true };
-    expect(Object.keys(views)).toContain("workflows");
     const marketplace: AppPlace = { view: "marketplace", sessionId: null, paradigm: "single" };
     const scheduled: AppPlace = { ...marketplace, view: "workflows" };
     expect(recordPlace([marketplace], 0, scheduled).stack).toEqual([marketplace, scheduled]);

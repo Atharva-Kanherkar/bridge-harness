@@ -98,8 +98,6 @@ pub(crate) const MAX_SIGNING_IN: usize = 8;
 
 /// While listening, how often the accept loop looks for new phones.
 const ACCEPT_POLL: Duration = Duration::from_millis(50);
-/// While off, how often the supervisor looks at the shutdown flag.
-const IDLE_POLL: Duration = Duration::from_millis(200);
 /// The setting is reread this often even without a change signal, and a
 /// failed bind is retried this often.
 const RECHECK: Duration = Duration::from_secs(5);
@@ -160,7 +158,8 @@ pub(crate) fn supervise(core: Arc<BridgeCore>, state: Arc<DaemonState>, events: 
                 }
                 core.phone_link.wait_for_change(ACCEPT_POLL)
             }
-            _ => core.phone_link.wait_for_change(IDLE_POLL),
+            // Nothing to accept from: a change or the daemon stopping wakes it.
+            _ => core.phone_link.wait_for_change(recheck_at.saturating_duration_since(Instant::now())),
         };
     }
     core.phone_link.report(None, None);

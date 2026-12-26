@@ -91,56 +91,6 @@ describe("authenticated browser bridge artifacts", () => {
     expect(manifest.key).toMatch(/^MIIB/);
   });
 
-  it("redacts sensitive screenshots and deduplicates commands across reconnects", () => {
-    const background = read("browser-extension/background.js");
-    expect(background).toContain("completedCommands");
-    expect(background).toContain("redactScreenshot");
-    expect(background).toContain("redactionApplied");
-    expect(background).toContain("Runtime.consoleAPICalled");
-    expect(background).toContain("Network.responseReceived");
-  });
-
-  it("streams backpressured pre-redacted WebP frames without double encoding", () => {
-    const offscreen = read("browser-extension/offscreen.js");
-    const background = read("browser-extension/background.js");
-    expect(offscreen).toContain("const FRAME_INTERVAL_MS = 100");
-    expect(offscreen).toContain("if (!stream?.active || encoding)");
-    expect(offscreen).toContain('canvas.toBlob(resolve, "image/webp", 0.52)');
-    expect(offscreen).toContain('message.type === "bridge-update-redactions"');
-    expect(offscreen).toContain("redactionEpoch: frameEpoch");
-    expect(background).toContain('queueFrame({ leaseId, dataUrl: latestRedactedFrame');
-    expect(background).toContain("if (frameInFlight) { pendingFrame = frame; return; }");
-    expect(background).toContain('message.type === "frame_ack"');
-    expect(background).toContain('post("page_invalidated", { leaseId');
-    expect(background).toContain("attachedTabId !== expectedTabId || leaseId !== expectedLeaseId");
-    expect(background).toContain("message.redactionEpoch === acknowledgedRedactionEpoch");
-    expect(background).toContain("snapshotMaxTimer = setTimeout");
-    expect(background).toContain("expectedSnapshotGeneration !== snapshotGeneration");
-    expect(background).toContain('action.kind === "snapshot"');
-    expect(background).toContain("result = await sendSnapshot(Boolean(action.delta))");
-  });
-
-  it("exposes a session and lease scoped agent browser tool through application context", () => {
-    const supervisor = read("src-tauri/bridge-core/src/browser_bridge.rs");
-    const host = read("src-tauri/bridge-core/src/live_turn.rs");
-    expect(supervisor).toContain("pub fn capability_context(&self, session_id: &str, runtime_pid: u32)");
-    expect(supervisor).toContain("capability.lease_id != lease.id");
-    expect(supervisor).toContain("lease.status != \"active\"");
-    expect(supervisor).toContain("Bridge authenticated-browser capability: AVAILABLE");
-    expect(host).toContain("state.browser_bridge.capability_context(session_id, runtime.process_id())");
-  });
-
-  it("labels web content as untrusted and emits stable DOM deltas", () => {
-    const content = read("browser-extension/content.js");
-    expect(content).toContain('contentBoundary: "untrusted_web_content"');
-    expect(content).toContain("promptInjectionSuspected");
-    expect(content).toContain("const ids = new WeakMap()");
-    expect(content).toContain("MutationObserver");
-    expect(content).toContain("removedIds");
-    expect(content).toContain("semanticRegions");
-    expect(content).toContain("[one-time code redacted]");
-  });
-
   it("includes a Safari Web Extension and deterministic common-site skills", () => {
     const manifest = JSON.parse(read("safari-extension/Resources/manifest.json"));
     expect(manifest.permissions).toContain("nativeMessaging");

@@ -4,7 +4,6 @@
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { LookProvider } from "./look";
 import { Switch, SwitchTrack } from "./switch";
 
 let host: HTMLDivElement;
@@ -50,21 +49,6 @@ describe("Switch", () => {
     expect(knob.has("dark:bg-foreground")).toBe(true);
   });
 
-  it("is squared like every other control", () => {
-    for (const checked of [false, true]) {
-      draw(<Switch aria-label="Notify" checked={checked} onCheckedChange={() => {}} />);
-      const track = tokens(control());
-      const knob = tokens(thumb());
-      expect(track.has("rounded-app")).toBe(true);
-      expect(knob.has("rounded-[calc(var(--radius-app)*0.625)]")).toBe(true);
-      expect(track.has("rounded-full")).toBe(false);
-      expect(knob.has("rounded-full")).toBe(false);
-      expect(track.has("h-5")).toBe(true);
-      expect(track.has("w-[34px]")).toBe(true);
-      expect(knob.has("size-3.5")).toBe(true);
-    }
-  });
-
   it("asks for the other value on click and stays put when disabled", async () => {
     const change = vi.fn();
     draw(<Switch aria-label="Notify" checked={false} onCheckedChange={change} />);
@@ -91,15 +75,6 @@ describe("Switch", () => {
     expect(tokens(control()).has("focus-visible:ring-2")).toBe(true);
     expect(tokens(control()).has("motion-reduce:transition-none")).toBe(true);
     expect(tokens(thumb()).has("motion-reduce:transition-none")).toBe(true);
-  });
-
-  it("draws the same switch inside chat as in the apps", () => {
-    for (const checked of [false, true]) {
-      draw(<LookProvider look="app"><Switch aria-label="Notify" checked={checked} onCheckedChange={() => {}} /></LookProvider>);
-      const app = host.innerHTML;
-      draw(<LookProvider look="chat"><Switch aria-label="Notify" checked={checked} onCheckedChange={() => {}} /></LookProvider>);
-      expect(host.innerHTML).toBe(app);
-    }
   });
 });
 

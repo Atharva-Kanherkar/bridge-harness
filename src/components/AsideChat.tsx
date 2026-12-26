@@ -335,14 +335,14 @@ export function AsideChat({ session, adapters, accounts, events, pendingMessages
             </div>
           </div>
           {headerActions}
-          <Button variant="quiet" size="xs" className="shrink-0" tooltip="Continue this aside as a full chat"
+          <Button variant="ghost" className="shrink-0" tooltip="Continue this aside as a full chat"
             onClick={onPromote}
             aria-label="Open as chat"
           >
             {!docked && "Open as chat"}
             <ArrowUpRight size={12} aria-hidden="true"/>
           </Button>
-          {onClose && <Button variant="quiet" size="icon-xs" className="shrink-0"
+          {onClose && <Button variant="ghost" size="icon" className="shrink-0"
             onClick={onClose}
             aria-label="Close aside"
           >

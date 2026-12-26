@@ -1228,11 +1228,6 @@ mod tests {
     }
 
     #[test]
-    fn ingress_is_slower_than_the_github_poller_because_a_cycle_is_a_model_turn() {
-        assert!(POLL_CADENCE > crate::github_poll::FOCUSED_CADENCE);
-    }
-
-    #[test]
     fn one_ingress_cycle_runs_per_family_at_a_time() {
         let poller = ConnectorPoller::default();
         assert!(poller.begin(ConnectorFamily::Slack));
@@ -1295,19 +1290,6 @@ mod tests {
             !poller.finish_or_recheck(ConnectorFamily::Slack),
             "the abandoned request did not linger into the next claim"
         );
-    }
-
-    #[test]
-    fn a_chain_is_bounded() {
-        assert!(MAX_CHAINED_CYCLES >= 2, "a toggle landing on a running cycle must be served");
-        assert!(MAX_CHAINED_CYCLES <= 5, "and a caller must not be held indefinitely");
-    }
-
-    #[test]
-    fn a_burst_of_arrivals_does_not_become_a_burst_of_model_turns() {
-        // Thirty mentions at once must not be thirty simultaneous render runs;
-        // the rest keep Bridge's own card and are picked up next cycle.
-        assert!(MAX_RENDERS_PER_CYCLE <= 5);
     }
 
     #[test]

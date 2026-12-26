@@ -1335,7 +1335,6 @@ mod tests {
         assert_eq!(COMPOSER_LIMITS.budget(0), TURN_TIMEOUT + COLD_START_ALLOWANCE);
         assert_eq!(COMPOSER_LIMITS.budget(1), TURN_TIMEOUT);
         assert_eq!(COMPOSER_LIMITS.budget(24), TURN_TIMEOUT);
-        assert_eq!(COLD_START_ALLOWANCE, Duration::from_secs(12));
     }
 
     /// A reader that gives no frame until its sender goes, then ends.

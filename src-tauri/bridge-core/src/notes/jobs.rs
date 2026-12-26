@@ -6,6 +6,7 @@
 //! held, and settles the row with its outcome, detail and spend. A row left
 //! `running` by a crash goes back to `pending` when the store opens.
 
+use crate::cached_sql::CachedSql;
 use bridge_protocol::messages::{NoteJob, NotePassProgress};
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use rusqlite::{params, Connection, OptionalExtension};
@@ -80,7 +81,7 @@ pub struct ClaimedJob {
 
 pub fn claim(db: &Connection, owner: &str, now: DateTime<Utc>) -> Result<Option<ClaimedJob>, BridgeError> {
     let job = db
-        .query_row(
+        .cached_row(
             "SELECT id, page_id, kind, attempts, requested_harness, requested_model FROM model_jobs
              WHERE status='pending' AND available_at<=?1 ORDER BY available_at, id LIMIT 1",
             params![stamp(now)],
