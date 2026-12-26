@@ -11,7 +11,7 @@ import { Screen } from '../src/components/Screen'
 import { TextButton } from '../src/components/TextButton'
 import { t } from '../src/i18n'
 import { forgetHost } from '../src/query/forget-host'
-import { appBuild, appVersion, hostRegistry } from '../src/services'
+import { appBuild, appVersion, drafts, hostRegistry } from '../src/services'
 import { useHosts } from '../src/services/hooks'
 
 export default function Settings() {
@@ -20,7 +20,7 @@ export default function Settings() {
   const hosts = useHosts()
   return (
     <Screen>
-      <Group title={t('settings.macs', 'Paired Macs')} footer={t('settings.macsFooter', 'Forgetting a Mac deletes this iPhone’s key for it.')}>
+      <Group title={t('settings.macs', 'Paired Macs')} footer={t('settings.macsFooter', 'Forgetting a Mac deletes this phone’s key for it.')}>
         {hosts.length === 0 ? (
           <Row title={t('settings.noMacs', 'No Mac paired yet')} />
         ) : (
@@ -37,7 +37,7 @@ export default function Settings() {
                   accessibilityLabel={t('settings.forgetLabel', 'Forget {{name}}', { name: host.macName })}
                   onPress={() =>
                     confirmForget(host.macName, () => {
-                      forgetHost(hostRegistry, queryClient, host.hostId).catch(() => forgetFailed(host.macName))
+                      forgetHost(hostRegistry, queryClient, drafts, host.hostId).catch(() => forgetFailed(host.macName))
                     })
                   }
                 />
@@ -51,7 +51,7 @@ export default function Settings() {
       </Group>
       <Group
         title={t('settings.about', 'About')}
-        footer={t('settings.privacy', 'Bridge for iPhone talks only to Macs you pair, directly on your network and end to end encrypted. Your code and agents stay on the Mac.')}
+        footer={t('settings.privacy', 'the Bridge phone app talks only to Macs you pair, directly on your network and end to end encrypted. Your code and agents stay on the Mac.')}
       >
         <Row
           title={t('settings.version', 'Version')}

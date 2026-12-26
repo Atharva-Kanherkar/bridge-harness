@@ -1,10 +1,13 @@
 import { recordStreamCommit, recordStreamPaintProxy } from "../streamTiming";
+import { composeTranscript, planSteps } from "../transcript/compose";
+import { summarizeRun } from "../transcript/runSummary";
+import { offeredPermissionActions, resolutionCopy, type PermissionAction } from "../permissionActions";
 import { Component, createContext, isValidElement, memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { flushSync } from "react-dom";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import { AlertTriangle, AppWindow, ArrowDown, ArrowUpRight, BookmarkPlus, Brain, Check, ChevronDown, ChevronRight, Circle, Copy, CornerDownRight, FileText, Gauge, GitFork, Info, Navigation, PanelRight, PenLine, Reply, RotateCcw, ShieldAlert, X } from "lucide-react";
 import { APP_GLYPHS } from "../apps/registry";
-import { alignTurns, answeredPending, attachedWindowLabels, attachmentUris, compactionInFlight, delegationChildSessionId, deliveryNotes, delegationFacet, foldWorkerDelegations, foldHarnessSubagents, isToolItem, mergeConversationProjections, projectActiveProcesses, projectSessionConversation, sameItem, sameItems, subagentLabel, subagentSource, toolCallDisplay, type ConversationItem, type DeliveryNote, type PendingMessage, type Rendered, type ToolVerb } from "../conversation";
+import { answeredPending, attachedWindowLabels, attachmentUris, compactionInFlight, delegationChildSessionId, deliveryNotes, delegationFacet, isToolItem, mergeConversationProjections, projectActiveProcesses, projectSessionConversation, sameItem, sameItems, subagentLabel, subagentSource, toolCallDisplay, type ConversationItem, type DeliveryNote, type PendingMessage, type Rendered } from "../conversation";
 import { isToolLive } from "../transcript/toolCall";
 import { LAUNCH_STEPS, humanizeApprovalReason, humanizeCheckKind, humanizeCheckStatus, humanizeLaunchFailure, humanizeResolution, launchFailureStep } from "../humanize";
 import { projectGreetingLines, welcomeHeadline, type GreetingPart } from "../greetings";
@@ -14,7 +17,7 @@ import type { AutoSandboxSetup, AgentEvent, ApprovalDecision, CompletionSummary,
 import { latestUsageSnapshot, type UsageSnapshot } from "../usage";
 import { describeError, describeFailure, friendlyError, type DescribedError } from "../errors";
 import { failedTurn } from "../failedTurn";
-import { foldRepeatedFailures, readProviderFailure } from "../providerFailure";
+import { readProviderFailure } from "../providerFailure";
 import { looksLikeDiff } from "./highlight";
 import { useTranscriptWindow } from "./transcriptWindow";
 import { DEFAULT_ROW_GAP, blockExtents, initialWindow, lastTranscriptViewport, noteTranscriptLayout, planWindow, rowHeights, transcriptLayoutSeen, windowParts, type WindowRange } from "./transcriptVirtual";
@@ -238,50 +241,6 @@ function StatusGlyph({ live, failed, succeeded }: { live: boolean; failed: boole
   );
 }
 
-/* ── Tool-call presentation ─────────────────────────────────────────────── */
-
-/// What a collapsed run says it did, in the order the work reads: commands
-/// first, then the files it looked at, then the files it changed. This is the
-/// only description of a hundred steps most readers will ever want, so it
-/// names them by verb and count rather than by a step total alone.
-function summarize(items: ConversationItem[], live: boolean): string {
-  const counts: Record<ToolVerb, number> = { edit: 0, read: 0, run: 0, search: 0, tool: 0 };
-  // A web search and a code search share a verb but not a sentence: `rg` in
-  // the repo is not "searching the web".
-  let web = 0;
-  const counted = new Set<string>();
-  // "Edited 4 files" names files, not calls: a file edited twice is one file,
-  // the way the turn's changes card counts it. A call without a path still
-  // counts on its own.
-  const files: Partial<Record<ToolVerb, Set<string>>> = { edit: new Set(), read: new Set() };
-  for (const item of items) {
-    if (!isToolItem(item)) continue;
-    const call = toolCallDisplay(item);
-    const identity = call.sourceCallId ?? item.identity ?? item.key;
-    if (counted.has(identity)) continue;
-    counted.add(identity);
-    const named = files[call.verb];
-    if (named) {
-      const file = call.path ? `path:${call.path}` : `call:${identity}`;
-      if (named.has(file)) continue;
-      named.add(file);
-    }
-    counts[call.verb] += 1;
-    if (call.verb === "search" && call.glyph === "globe") web += 1;
-  }
-  const code = counts.search - web;
-  const noun = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
-  const parts: string[] = [];
-  if (counts.run) parts.push(live ? `running ${noun(counts.run, "command", "commands")}` : `ran ${noun(counts.run, "command", "commands")}`);
-  if (counts.read) parts.push(live ? `reading ${noun(counts.read, "file", "files")}` : `read ${noun(counts.read, "file", "files")}`);
-  if (counts.edit) parts.push(live ? `editing ${noun(counts.edit, "file", "files")}` : `edited ${noun(counts.edit, "file", "files")}`);
-  if (code) parts.push(live ? "searching code" : "searched code");
-  if (web) parts.push(live ? "searching the web" : "searched the web");
-  if (counts.tool) parts.push(live ? `using ${noun(counts.tool, "tool", "tools")}` : `used ${noun(counts.tool, "tool", "tools")}`);
-  if (!parts.length) return live ? "Working" : "Done";
-  const text = parts.join(", ");
-  return text.charAt(0).toUpperCase() + text.slice(1);
-}
 
 function formatThoughtDuration(ms: number): string {
   const total = Math.max(1, Math.round(ms / 1000));
@@ -623,7 +582,7 @@ const ActivityGroup = memo(function ActivityGroup({ items, turnActive, openRun =
     })
     .filter(span => Number.isFinite(span.start));
   const workedMs = spans.length ? Math.max(...spans.map(s => s.end)) - Math.min(...spans.map(s => s.start)) : 0;
-  const summary = summarize(items, live);
+  const summary = summarizeRun(items, live);
   // While NowCard waits out the 350ms burst delay for a silent tool call,
   // show the active call's title beside the summary on the single header line
   // (zero extra height, immediate visibility of what is running).
@@ -1013,7 +972,6 @@ const NO_PENDING_MESSAGES: readonly PendingMessage[] = [];
 const NO_PENDING_ADOPTIONS: WorkerRepositoryBinding[] = [];
 const NO_ANSWER: ResolveQuestion = async () => undefined;
 
-/* ── Conversation ───────────────────────────────────────────────────────── */
 
 export const AgentConversation = memo(function AgentConversation({ session, events = NO_EVENTS, forestEntries, activeProcessEntries, activeLeafId, repositoryDivergence, completion, continuationFidelity, now, onResolve, onAnswerQuestion = NO_ANSWER, onApproveAutoPlan, onLoadAutoSandbox, onRequestAutoPlanChanges, onRetryAutoPlan, onCancelAutoRun, onOpenSession, onWaiveCompletion, onRefreshBase, onRetryWorker, onOpenAgent, workerSessions, workerRuntimes, onStopWorker, onOpenAgents, onRetryCompaction, pendingAdoptions = NO_PENDING_ADOPTIONS, onResolveAdoption, preview, readOnly = false, working, pendingMessages = NO_PENDING_MESSAGES, queuedFollowUps = 0, highlightEntryId, onRemember, workspaceFiles, onOpenFile, onRunInTerminal, projectName, modelSwitch, onInterrupt, stopping, onAskAside, onCite, onFollowUp, onContinueNow, onContinue, onReply, onRevealEntry, onBackgroundWork, entryWindow, olderPending = false, earlier, historyError, onForkSession, onRewindEntry, onRetryTurn, onEditTurn, onReviewChanges, cutOffReview, onFirstReview, leafEntryIds, density = "comfortable", besideOverview = false, leading, trailing, empty }: { session?: Session; projectName?: string; events?: AgentEvent[]; forestEntries?: SessionEntry[]; activeProcessEntries?: SessionEntry[]; activeLeafId?: string | null; repositoryDivergence?: string; completion?: CompletionSummary | null; continuationFidelity?: ContinuationFidelity; now?: number; onResolve: ResolvePermission; onAnswerQuestion?: ResolveQuestion; onApproveAutoPlan?: (planId: string, sandbox?: AutoSandboxSetup) => Promise<void> | void; onLoadAutoSandbox?: LoadSandbox; onRequestAutoPlanChanges?: (planId: string, revision: number) => void; onRetryAutoPlan?: (prompt: string) => Promise<void> | void; onCancelAutoRun?: () => Promise<void> | void; onOpenSession?: (sessionId: string) => void; onWaiveCompletion?: (attemptId: string, checkIds: string[], reason: string) => Promise<void>; onRefreshBase?: () => Promise<void>; onRetryWorker?: (childSessionId: string) => Promise<void>; /** Show a delegated agent in the dock's Agents pane. */ onOpenAgent?: (childSessionId: string) => void; /** Where a fan-out card reads each worker's live state; without them it reads the transcript alone. */ workerSessions?: readonly Session[]; workerRuntimes?: readonly WorkerRuntimeRecord[]; /** Stop one worker, the way every other surface stops one. */ onStopWorker?: (childSessionId: string) => Promise<void>; /** Open the dock's Agents pane on the lineage. */ onOpenAgents?: () => void; onRetryCompaction?: () => Promise<void>; pendingAdoptions?: WorkerRepositoryBinding[]; onResolveAdoption?: (childSessionId: string, decision: "adopt" | "discard") => Promise<void>; preview?: boolean; readOnly?: boolean; working?: boolean; pendingMessages?: readonly PendingMessage[]; /** Follow-ups the session still holds in its queue, oldest delivered first. */ queuedFollowUps?: number; highlightEntryId?: string | null; onRemember?: (text: string) => void; onForkSession?: (sessionId: string, entryId: string) => void; onRewindEntry?: (sessionId: string, entryId: string) => void; /** Send a failed turn's message again, as it was. */ onRetryTurn?: RetryTurn; /** Put a failed turn's message back in the composer. */ onEditTurn?: (prompt: ConversationItem) => void; /** Open the Changes pane from a turn's changes card; without it the card has no Review button. */ onReviewChanges?: () => void; /** The count the Changes action shows, offered beside a cut-off chat's warning. */ cutOffReview?: CutOffReview; /** Mark the Review action of the first turn that changed files, for the first-run guide; pressing it calls this as well. */ onFirstReview?: () => void; leafEntryIds?: string[]; workspaceFiles?: readonly string[]; onOpenFile?: (path: string, line?: number) => void; /** Run a shell block in the chat's own terminal; without it, shell blocks offer Copy alone. */ onRunInTerminal?: RunInTerminal; modelSwitch?: { harness: string; label: string } | null; onInterrupt?: () => void; stopping?: boolean; /** Open a side chat about text selected here. */ onAskAside?: (quoted: string) => void; /** Cite text selected here: the composer answers that passage next. Never sends. */ onCite?: (target: ReplyTarget) => void; /** A follow-up a visual proposes: fills the composer, never sends. */ onFollowUp?: (text: string) => void; /** Continue a chat Bridge closed mid-turn, at once. */ onContinueNow?: () => Promise<void> | void; /** The same, as a draft: puts a note in the composer, never sends. */ onContinue?: () => void; /** Reply on a settled agent message: the composer answers it next. Never sends. */ onReply?: (item: ConversationItem) => void; /** Scroll to an entry and highlight it: a sent reply's card jumps back to what it answered. */ onRevealEntry?: (entryId: string) => void; /** Where the chat reports work its agent left running; the composer shelf and the Work pane read it. The main chat passes the global store, a Mission Control tile its own. */ onBackgroundWork?: (work: BackgroundWork) => void; entryWindow?: SessionEntryWindowSummary; /** The chat opened on its newest page and the rest of its history is still being fetched. */ olderPending?: boolean; /** History past the snapshot window, paged in as the reader nears the top. Without it a windowed chat says how much it is not showing. */ earlier?: EarlierHistoryControl; /** The chat's history could not be read and nothing is on screen: shown instead of the loading skeleton, with a way to try again. */ historyError?: { message: string; retry: () => void }; density?: "comfortable" | "compact"; /** The scroll area runs under the floating overview card to the window edge: keep the rows clear of the card. */ besideOverview?: boolean; /** Drawn before the first row, inside the scroll: scrolls away with the head of the chat. */ leading?: ReactNode; /** Drawn after the last row, inside the scroll: a surface's own closing card. */ trailing?: ReactNode; /** Drawn instead of the new-chat greeting when there is nothing to show yet. */ empty?: ReactNode }) {
   const paintFrames = useRef<{ first?: number; second?: number; ids: string[] }>({ ids: [] });
@@ -1051,22 +1009,7 @@ export const AgentConversation = memo(function AgentConversation({ session, even
   // different window, which it folds from the start.
   const [reducer] = useState(createLiveReducer);
   const visibleItems = useMemo(() => {
-    const nextLiveItems = reducer.reduce(events);
-    const items = mergeConversationProjections(durableItems, nextLiveItems);
-    // Folded after the merge, not inside either projection: mid-run the spawn is
-    // already durable while the result is still only live.
-    // An unnamed tool start is still retained by both projections. Wait for
-    // its action or output before giving it a row, so an early empty frame
-    // cannot flash a generic tool group. Terminal results always remain.
-    // One provider failure is one card: Codex reports it twice and older
-    // Claude rows kept its synthesized "API Error" message as a reply.
-    const folded = foldWorkerDelegations(foldRepeatedFailures(foldHarnessSubagents(items)).filter(item => item.type !== "raw"
-      && !(item.type === "activity" && item.tool?.pendingIdentity)
-      && !isSessionStartMarker(item)));
-    // Re-stamped last, on one list: the two projections each counted turns from
-    // their own start, so mid-turn a run carries two indices and the grouping
-    // walk cuts it at the seam. See `alignTurns`.
-    return alignTurns(folded);
+    return composeTranscript(durableItems, reducer.reduce(events));
   }, [durableItems, events, reducer]);
   // The reader's thinking preference, read ahead of every derived list so one
   // subscription feeds every thought row through `ShowThinking`.
@@ -3278,12 +3221,6 @@ export function modelChangeDetail(data: Record<string, unknown>): string | null 
   return parts.join(" · ");
 }
 
-/// A root branch summary that only says the session began. The chat opening is
-/// already that statement; a card saying so is noise before the first message.
-function isSessionStartMarker(item: ConversationItem): boolean {
-  return item.type === "branch-summary" && item.text.trim() === "Session started";
-}
-
 /// A checkpoint, compaction or branch summary as one faint centred line in the
 /// same register as a model change. The detail is a click away, not a card.
 /// A one-line summary is shown whole only while it fits in the line; past this
@@ -3453,43 +3390,6 @@ function PlanCard({ item }: { item: ConversationItem }) {
       <span className="min-w-0">{step.step}</span>
     </div>)}
   </div>;
-}
-
-type PermissionAction = { decision: ApprovalDecision; optionId?: string; label: string };
-
-function offeredPermissionActions(data: Record<string, unknown>): PermissionAction[] {
-  if (!Array.isArray(data.actions)) return [];
-  return data.actions.flatMap(value => {
-    if (!value || typeof value !== "object") return [];
-    const action = value as Record<string, unknown>;
-    const decision = action.decision;
-    const label = action.label;
-    if (!(["accept", "acceptForSession", "decline", "cancel"] as unknown[]).includes(decision) || typeof label !== "string") return [];
-    return [{ decision: decision as ApprovalDecision, optionId: typeof action.optionId === "string" ? action.optionId : undefined, label }];
-  });
-}
-
-function resolutionCopy(item: ConversationItem): string {
-  const actor = typeof item.data.resolvedBy === "string" ? item.data.resolvedBy : "";
-  const reason = typeof item.data.reason === "string" ? item.data.reason : "";
-  const labels: Record<string, string> = {
-    settling: "Applying decision",
-    allowed_once: "Allowed once",
-    allowed_for_session: "Allowed for this session",
-    accept: "Allowed once",
-    acceptForSession: "Allowed for this session",
-    answered: "Answered",
-    declined: "Declined",
-    decline: "Declined",
-    cancelled: "Cancelled",
-    cancel: "Cancelled",
-    failed: "Could not be delivered",
-  };
-  const outcome = labels[item.status ?? ""] ?? item.status ?? "Resolved";
-  const verdict = [outcome, actor ? `by ${actor}` : ""].filter(Boolean).join(" ");
-  // A delivery that failed carries the error as its reason: shown plain, or not at all.
-  const shown = item.status === "failed" ? friendlyError(reason, "") : reason;
-  return shown ? `${verdict} · ${shown}` : verdict;
 }
 
 function PermissionCard({ item, onResolve }: { item: ConversationItem; onResolve: ResolvePermission }) {
@@ -3975,6 +3875,3 @@ function rowTitle(item: ConversationItem, isResult: boolean): string {
 }
 
 function stringList(value: unknown) { return Array.isArray(value) ? value.join("\n") : ""; }
-function planSteps(data: Record<string, unknown>): Array<{ step: string; status: string }> {
-  return Array.isArray(data.plan) ? data.plan.filter((v): v is { step: string; status: string } => !!v && typeof v === "object" && "step" in v && "status" in v) : [];
-}

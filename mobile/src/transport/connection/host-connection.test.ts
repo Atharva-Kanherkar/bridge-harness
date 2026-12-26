@@ -8,6 +8,7 @@ import { utf8 } from '../encryption/bytes'
 import { isRequestError } from '../rpc/errors'
 import { LIVENESS_IDLE_MS, LIVENESS_TIMEOUT_MS, THROTTLED_RETRY_MS } from './host-connection'
 import { THROTTLE_FAILURES } from '../../testing/mock-mac/mac'
+import { PHONE_RPC_VERSION } from './version-gate'
 
 beforeEach(() => {
   vi.useFakeTimers()
@@ -157,6 +158,25 @@ describe('host connection', () => {
     await reach(connection, 'online')
   })
 
+  it('a slow call is not a dead line: no ping waits behind it', async () => {
+    const { mac, network, credential } = await pairedPhone({
+      handle: (method) =>
+        method === 'sessions/submit_input' ? new Promise((resolve) => setTimeout(() => resolve('started'), 45_000)) : undefined
+    })
+    const { connection } = supervise(credential, network)
+    connection.start()
+    await reach(connection, 'online')
+    const slow = connection.request('sessions/submit_input')
+    await vi.advanceTimersByTimeAsync(44_000)
+    expect(mac.calls).not.toContain('health/health')
+    await vi.advanceTimersByTimeAsync(1_000)
+    await expect(slow).resolves.toBe('started')
+    expect(connection.getState().status).toBe('online')
+    // Then the line is watched as before.
+    await vi.advanceTimersByTimeAsync(LIVENESS_IDLE_MS + 10)
+    expect(mac.calls).toContain('health/health')
+  })
+
   it('a revoked phone stops trying and says so', async () => {
     const { mac, network, credential } = await pairedPhone()
     const { connection } = supervise(credential, network)
@@ -226,8 +246,8 @@ describe('host connection', () => {
 
     // A refused handshake names the Mac's version: the side behind is the one to update.
     for (const [refuseRpcAt, reason] of [
-      [{ major: 1, minor: 101 }, 'update_mac'],
-      [{ major: 1, minor: 140 }, 'update_phone'],
+      [{ major: 1, minor: PHONE_RPC_VERSION.minor - 1 }, 'update_mac'],
+      [{ major: 1, minor: PHONE_RPC_VERSION.minor }, 'update_phone'],
       [{ major: 2, minor: 0 }, 'update_phone']
     ] as const) {
       const refusing = new MockMac({ hostSecret: phoneTooOld.mac.hostSecret, devices: phoneTooOld.mac.paired(), refuseRpcAt })

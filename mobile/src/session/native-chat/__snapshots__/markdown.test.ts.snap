@@ -1,0 +1,155 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`markdown > reads a whole reply 1`] = `
+[
+  {
+    "kind": "heading",
+    "level": 1,
+    "runs": [
+      {
+        "text": "Plan",
+      },
+    ],
+  },
+  {
+    "kind": "paragraph",
+    "runs": [
+      {
+        "text": "Use ",
+      },
+      {
+        "bold": true,
+        "text": "bold",
+      },
+      {
+        "text": ", ",
+      },
+      {
+        "italic": true,
+        "text": "lean",
+      },
+      {
+        "text": ", ",
+      },
+      {
+        "strike": true,
+        "text": "gone",
+      },
+      {
+        "text": " and ",
+      },
+      {
+        "code": true,
+        "text": "code",
+      },
+      {
+        "text": " at ",
+      },
+      {
+        "href": "https://example.com/a",
+        "text": "the docs",
+      },
+      {
+        "text": ".",
+      },
+    ],
+  },
+  {
+    "items": [
+      [
+        {
+          "kind": "paragraph",
+          "runs": [
+            {
+              "text": "three",
+            },
+          ],
+        },
+      ],
+      [
+        {
+          "kind": "paragraph",
+          "runs": [
+            {
+              "text": "four",
+            },
+          ],
+        },
+        {
+          "items": [
+            [
+              {
+                "kind": "paragraph",
+                "runs": [
+                  {
+                    "text": "nested",
+                  },
+                ],
+              },
+            ],
+          ],
+          "kind": "list",
+          "ordered": false,
+          "start": 1,
+        },
+      ],
+    ],
+    "kind": "list",
+    "ordered": true,
+    "start": 3,
+  },
+  {
+    "blocks": [
+      {
+        "kind": "paragraph",
+        "runs": [
+          {
+            "text": "quoted",
+          },
+        ],
+      },
+    ],
+    "kind": "quote",
+  },
+  {
+    "kind": "code",
+    "language": "ts",
+    "text": "const a = 1
+
+done()",
+  },
+  {
+    "head": [
+      [
+        {
+          "text": "a",
+        },
+      ],
+      [
+        {
+          "text": "b",
+        },
+      ],
+    ],
+    "kind": "table",
+    "rows": [
+      [
+        [
+          {
+            "text": "1",
+          },
+        ],
+        [
+          {
+            "bold": true,
+            "text": "2",
+          },
+        ],
+      ],
+    ],
+  },
+  {
+    "kind": "rule",
+  },
+]
+`;

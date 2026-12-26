@@ -74,9 +74,10 @@ export default function PairConfirm() {
     }
     try {
       await hostRegistry.add(result.credential)
-    } catch {
+    } catch (saveError) {
+      connectionLog.add(hostId, 'credential_unsaved', saveError instanceof Error ? saveError.message : String(saveError))
       setBusy(false)
-      setError(t('confirm.saveFailed', 'Paired, but this iPhone could not save it. Unlock it and pair again with a new code.'))
+      setError(t('confirm.saveFailed', 'Paired, but this phone could not save it. Unlock it and pair again with a new code.'))
       return
     }
     pendingOffer.drop()
@@ -145,7 +146,7 @@ function ConfirmBody(props: {
         />
       </Group>
       {props.alreadyPaired ? (
-        <Notice text={t('confirm.alreadyPaired', 'This iPhone is already paired with this Mac. Pairing again replaces it.')} />
+        <Notice text={t('confirm.alreadyPaired', 'This phone is already paired with this Mac. Pairing again replaces it.')} />
       ) : null}
       {props.error ? <Notice tone="destructive" text={props.error} /> : null}
       <View style={styles.actions}>

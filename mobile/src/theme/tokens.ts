@@ -1,6 +1,8 @@
 // The desktop's design tokens (src/index.css on the Mac), light and dark, so
 // the phone reads as the same product.
 
+import { Platform } from 'react-native'
+
 export type Palette = {
   background: string
   card: string
@@ -65,4 +67,8 @@ export const type = {
   section: { fontSize: 13, lineHeight: 18, fontWeight: '500', letterSpacing: 0.2 }
 } as const
 
-export const mono = { fontFamily: 'Menlo', fontSize: 12, lineHeight: 17 } as const
+export const mono = {
+  fontFamily: Platform.select({ ios: 'Menlo', default: 'monospace' }),
+  fontSize: 12,
+  lineHeight: 17
+} as const

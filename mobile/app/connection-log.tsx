@@ -19,7 +19,7 @@ export default function ConnectionLogScreen() {
   const hosts = useHosts()
   const [copied, setCopied] = useState(false)
   const nameOf = (hostId: string): string => hosts.find((host) => host.hostId === hostId)?.macName ?? hostId
-  const newestFirst = entries.toReversed()
+  const newestFirst = [...entries].reverse()
 
   const copy = async (): Promise<void> => {
     await Clipboard.setStringAsync(formatLog(entries, nameOf))

@@ -1,6 +1,6 @@
 /** What the user sent besides words, read from a user turn's payload. */
 
-import { windowLabel } from "../appshots";
+import { windowLabel } from "../windowLabel";
 
 /**
  * A live event carries its `data` at the top; a stored forest entry keeps the

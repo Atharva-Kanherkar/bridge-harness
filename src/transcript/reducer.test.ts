@@ -19,6 +19,16 @@ const entry = (id: string, parentEntryId: string | null, kind: string, payload: 
 });
 
 describe("reduceTranscript", () => {
+  it("keeps a message of photos alone, and drops one with nothing in it", () => {
+    const photo = { mediaType: "image/png", dataUri: "data:image/png;base64,aGk=" };
+    const items = reduce([
+      live(1, "message.completed", { itemId: "u1", role: "user", text: "", data: { attachments: [photo] } }),
+      live(2, "message.completed", { itemId: "u2", role: "user", text: "  ", data: {} }),
+    ]);
+    expect(items.map(item => item.itemId)).toEqual(["u1"]);
+  });
+
+
   it("keeps an anonymous call's identity when a progress update names it", () => {
     const started = live(1, "tool.started", { itemId: "context", status: "inProgress", data: { kind: "other" } });
     const progress = live(0, "tool.progress", { sequence: 0, itemId: "context", title: "Resolve project context", status: "inProgress" });

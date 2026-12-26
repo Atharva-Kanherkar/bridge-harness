@@ -2,12 +2,17 @@
 // to update. Checked twice: the phone link API in the sign-in reply, then the
 // JSON-RPC protocol in `protocol/handshake`.
 
+import { PROTOCOL_VERSION } from '@bridge/shared'
 import * as z from 'zod'
 import { MIN_MAC_API_VERSION, PHONE_API_VERSION } from '../encryption/constants'
 import { RPC_CODES } from '../rpc/errors'
 
-/** The JSON-RPC protocol this app asks for: 1.113 added the phone link. */
-export const PHONE_RPC_VERSION = { major: 1, minor: 113 } as const
+/**
+ * The JSON-RPC protocol this app asks for: the one its shared code was built
+ * against. The Mac refuses clients older than its latest minimum-client
+ * boundary, so a pinned older minor stops pairing as soon as one is raised.
+ */
+export const PHONE_RPC_VERSION = PROTOCOL_VERSION
 
 export type Gate = { ok: true } | { ok: false; update: 'mac' | 'phone' }
 

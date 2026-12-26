@@ -15,7 +15,7 @@ afterEach(() => {
   vi.useRealTimers()
 })
 
-it('forgetting a Mac removes its credential, its connection and every cached answer from it', async () => {
+it('forgetting a Mac removes its credential, its connection and every cached answer and draft of it', async () => {
   const { network, credential } = await pairedPhone()
   const items = new Map<string, string>()
   const keychain: SecureStorage = {
@@ -33,12 +33,14 @@ it('forgetting a Mac removes its credential, its connection and every cached ans
   queryClient.setQueryData(['host', credential.hostId, 'sessions'], ['s1'])
   queryClient.setQueryData(['host', 'someotherhost', 'sessions'], ['s2'])
 
-  await forgetHost(registry, queryClient, credential.hostId)
+  const forgotten: string[] = []
+  await forgetHost(registry, queryClient, { forgetHost: async (id) => void forgotten.push(id) }, credential.hostId)
 
   expect(queryClient.getQueryData(hostKeys.health(credential.hostId))).toBeUndefined()
   expect(queryClient.getQueryData(['host', credential.hostId, 'sessions'])).toBeUndefined()
   expect(queryClient.getQueryData(['host', 'someotherhost', 'sessions'])).toEqual(['s2'])
   expect(registry.list()).toEqual([])
   expect([...items.keys()].filter((key) => key.includes(credential.hostId))).toEqual([])
+  expect(forgotten).toEqual([credential.hostId])
   queryClient.clear()
 })
