@@ -34,8 +34,8 @@ pub(super) struct Text {
     last: usize,
     /// What Slack shows, across every message of this answer.
     sent: String,
-    /// Where Slack's current message starts in `sent`.
-    here: usize,
+    /// Where each of Slack's messages starts in `sent`, the current one last.
+    starts: Vec<usize>,
     opened: Option<Instant>,
     /// The end is known, so nothing is held back.
     whole: bool,
@@ -70,7 +70,7 @@ impl Text {
 
     /// A new Slack message starts now.
     pub fn opened(&mut self, now: Instant) {
-        self.here = self.sent.len();
+        self.starts.push(self.sent.len());
         self.opened = Some(now);
     }
 
@@ -89,7 +89,8 @@ impl Text {
         if self.opened.is_some_and(|at| now.saturating_duration_since(at) >= MESSAGE_TIME) {
             return Next::Roll;
         }
-        let used = self.sent[self.here..].chars().count();
+        let here = self.starts.last().copied().unwrap_or(0);
+        let used = self.sent[here..].chars().count();
         let piece = cut(new, MESSAGE_CHARS.saturating_sub(used), used == 0);
         if piece.is_empty() { Next::Roll } else { Next::Send(piece.to_owned()) }
     }
@@ -97,6 +98,12 @@ impl Text {
     /// Slack shows `piece` now.
     pub fn took(&mut self, piece: &str) {
         self.sent.push_str(piece);
+    }
+
+    /// What each of Slack's messages shows, oldest first.
+    pub fn parts(&self) -> Vec<&str> {
+        let ends = self.starts.iter().skip(1).copied().chain([self.sent.len()]);
+        self.starts.iter().zip(ends).map(|(&start, end)| &self.sent[start..end]).collect()
     }
 
     /// The stored answer, after the remarks the agent made before it.
@@ -214,6 +221,21 @@ mod tests {
         assert_eq!(sent(&mut text, now), "limit is ");
         assert!(text.close("The limit is 40."));
         assert_eq!(sent(&mut text, now), "40.");
+    }
+
+    #[test]
+    fn each_message_keeps_the_part_it_showed() {
+        let now = Instant::now();
+        let mut text = Text::default();
+        assert!(text.parts().is_empty());
+        text.opened(now);
+        text.said("m1", "one two ");
+        sent(&mut text, now);
+        text.opened(now);
+        text.said("m1", "three four");
+        assert!(text.close("one two three four"));
+        sent(&mut text, now);
+        assert_eq!(text.parts(), ["one two ", "three four"]);
     }
 
     #[test]

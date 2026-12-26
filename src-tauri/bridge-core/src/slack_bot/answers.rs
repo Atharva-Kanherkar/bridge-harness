@@ -465,7 +465,7 @@ fn question(core: &Arc<BridgeCore>, call: &Call<'_>, team: bool, text: &str) -> 
     };
     match live {
         Some(live) => live.finish(&said, outcome)?,
-        None => deliver(core, call, &reply, &said, &[])?,
+        None => deliver(core, call, &reply, &said, None)?,
     }
     session.map_or(Ok(()), |session| work::post_offer(core, call, &session))
 }
@@ -526,14 +526,15 @@ impl<F: FnMut(&Words)> Watch for Newest<F> {
 }
 
 /// Replace the progress message with the answer; what does not fit follows. An
-/// answer Slack does not let into that message is posted after it. `cards`, the
-/// steps as `task_card` blocks, stay above the answer.
-pub(super) fn deliver(core: &BridgeCore, call: &Call<'_>, reply: &str, markdown: &str, cards: &[Value]) -> Result<(), SlackError> {
+/// answer Slack does not let into that message is posted after it. With
+/// `cards`, the answer goes in Markdown blocks, below those `task_card` blocks;
+/// without, as Slack's own markup.
+pub(super) fn deliver(core: &BridgeCore, call: &Call<'_>, reply: &str, markdown: &str, cards: Option<&[Value]>) -> Result<(), SlackError> {
     let mut parts = format::messages(markdown).into_iter();
     let first = parts.next().unwrap_or_else(|| "The agent gave an empty answer. Ask again.".into());
     let mut rest: Vec<(String, bool)> = parts.map(|part| (part, false)).collect();
     let mut blocks = String::new();
-    if !cards.is_empty() {
+    if let Some(cards) = cards {
         let mut pieces = format::markdown(markdown).into_iter();
         let mut all = cards.to_vec();
         all.extend(pieces.next().map(|piece| json!({ "type": "markdown", "text": piece })));

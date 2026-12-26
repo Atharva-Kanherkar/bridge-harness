@@ -38,6 +38,8 @@ pub(super) struct Shown {
     /// The id, title and status of each task card, in the order Slack
     /// first got them.
     pub cards: Vec<(String, String, String)>,
+    /// The cards as the stream ended, before any edit.
+    pub ended: Vec<(String, String, String)>,
 }
 
 /// Slack's limit on Markdown in one stream.
@@ -108,7 +110,10 @@ fn change(all: &mut std::collections::HashMap<String, Shown>, method: &str, ts: 
         (_, None) => Err("message_not_found"),
         ("chat.update", Some(message)) if message.streaming => Err("streaming_state_conflict"),
         ("chat.update", Some(message)) => {
-            *message = Shown { text: fields.get("text").cloned().unwrap_or_default(), blocks: fields.get("blocks").cloned().unwrap_or_default(), ..message.clone() };
+            // An edit replaces the whole message, the streamed cards too.
+            let blocks = fields.get("blocks").cloned().unwrap_or_default();
+            let cards = serde_json::from_str::<Vec<Value>>(&blocks).unwrap_or_default().iter().filter(|block| block["type"] == "task_card").map(|card| [&card["task_id"], &card["title"], &card["status"]].map(|field| field.as_str().unwrap_or_default().to_owned()).into()).collect();
+            *message = Shown { text: fields.get("text").cloned().unwrap_or_default(), blocks, cards, ..message.clone() };
             Ok(())
         }
         ("chat.delete", Some(_)) => {
@@ -124,6 +129,7 @@ fn change(all: &mut std::collections::HashMap<String, Shown>, method: &str, ts: 
                 for (_, _, status) in message.cards.iter_mut().filter(|(.., status)| status == "in_progress") {
                     *status = "error".into();
                 }
+                message.ended = message.cards.clone();
             }
             outcome
         }
