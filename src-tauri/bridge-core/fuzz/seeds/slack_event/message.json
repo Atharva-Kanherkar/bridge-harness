@@ -1,0 +1,1 @@
+{"type":"events_api","envelope_id":"e1","payload":{"event_id":"Ev1","team_id":"T1","event":{"type":"message","channel_type":"im","user":"U1","channel":"D1","ts":"1.1","text":"hi &lt;","subtype":"file_share","files":[{"name":"a.png"}]}}}

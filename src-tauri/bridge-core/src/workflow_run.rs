@@ -387,6 +387,11 @@ pub fn permission_decision(
     session_id: &str,
     event: &NormalizedEvent,
 ) -> Result<Option<PermissionDecision>, BridgeError> {
+    if event.kind == "permission.requested" {
+        if let Some(reason) = crate::slack_bot::chats::declines_permissions(db, session_id) {
+            return Ok(Some(PermissionDecision::Decline(reason)));
+        }
+    }
     if event.kind != "permission.requested" || !is_workflow_session(db, session_id) {
         return Ok(None);
     }
@@ -1173,7 +1178,7 @@ fn prepare_cwd(
     Ok(cwd)
 }
 
-fn max_sequence(db: &Connection, session_id: &str) -> Result<i64, BridgeError> {
+pub(crate) fn max_sequence(db: &Connection, session_id: &str) -> Result<i64, BridgeError> {
     Ok(db.query_row(
         "SELECT COALESCE(MAX(sequence), 0) FROM session_entries WHERE session_id=?1",
         params![session_id],
@@ -1356,7 +1361,7 @@ fn connector_unavailable_end(
     })
 }
 
-fn last_message(db: &Connection, session_id: &str, baseline: i64) -> Result<Option<String>, BridgeError> {
+pub(crate) fn last_message(db: &Connection, session_id: &str, baseline: i64) -> Result<Option<String>, BridgeError> {
     Ok(db
         .query_row(
             "SELECT json_extract(payload,'$.text') FROM session_entries

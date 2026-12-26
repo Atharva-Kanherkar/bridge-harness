@@ -536,6 +536,8 @@ pub struct BridgeCore {
     pub team_telemetry: crate::team_telemetry::TeamTelemetryRuntime,
     /// Forwards notifications and agent limits to paired iPhones.
     pub companion: crate::companion::CompanionRuntime,
+    /// The Slack bot's connection. See `slack_bot`.
+    pub slack: crate::slack_bot::SlackRuntime,
     /// The Bridge phone app on the local network: the listener's report,
     /// signed-in phones and the sign-in throttle. See `phone_link`.
     pub phone_link: Arc<crate::phone_link::PhoneLinkRuntime>,
@@ -767,6 +769,7 @@ impl BridgeCore {
         self.retired.store(true, std::sync::atomic::Ordering::SeqCst);
         self.wake_limit_recovery();
         crate::team_telemetry::wake(self);
+        crate::slack_bot::wake(self);
         // A warm process is no chat's yet; nothing else would stop it.
         self.chat_prewarm.shutdown(self);
         self.auto_runs.cancel_all();
@@ -982,6 +985,7 @@ impl BridgeCore {
             sync: Default::default(),
             team_telemetry: Default::default(),
             companion: Default::default(),
+            slack: Default::default(),
             phone_link: Default::default(),
             session_context: Mutex::new(Default::default()),
             shell_runs: Default::default(),
@@ -1232,6 +1236,7 @@ impl BridgeCore {
             sync,
             team_telemetry: Default::default(),
             companion: Default::default(),
+            slack: Default::default(),
             phone_link: Default::default(),
             session_context: Mutex::new(Default::default()),
             shell_runs: Default::default(),
