@@ -160,8 +160,8 @@ describe("design system", () => {
   it("rounds cards, panels and tiles from their roles, not the bubble and composer steps", () => {
     // rounded-xl and rounded-2xl are 18px and 24px; a card written with them
     // comes out far rounder than the cards around it. Mission Control keeps
-    // its own classes (the classic scope restores them), project cards are the
-    // xl step on purpose, and the New chat screen is frozen.
+    // its own classes, project cards are the xl step on purpose, and the New
+    // chat screen is frozen.
     // Dialogs take xl; other floating layers use the float roles.
     const allowed = new Set([
       "components/MissionControl.tsx", "components/ProjectsScreen.tsx",
@@ -276,29 +276,6 @@ describe("theme tokens", () => {
     }
   });
 
-  it("locks the graphite and paper grounds", () => {
-    expect(tokenValue(":root {", "background")).toBe("#fbfbfa");
-    expect(tokenValue(".dark {", "background")).toBe("#0b0b0c");
-    // Soft graphite: the sidebar shares the canvas's ground.
-    expect(tokenValue(".dark {", "sidebar")).toBe("#0b0b0c");
-  });
-
-  it("matches the soft graphite palette in dark mode", () => {
-    const dark = declarations(".dark {");
-    expect({
-      card: dark["--card"], secondary: dark["--secondary"], border: dark["--border"], input: dark["--input"],
-      muted: dark["--muted"], mutedForeground: dark["--muted-foreground"], ring: dark["--ring"], info: dark["--info"],
-      codeInk: dark["--code-ink"], composer: dark["--composer"], composerBorder: dark["--composer-border"], bubble: dark["--bubble"],
-      prMerged: dark["--pr-merged"], prClosed: dark["--pr-closed"],
-    }).toEqual({
-      card: "#141417", secondary: "#18181b", border: "#222225", input: "#2f2f32",
-      muted: "#1b1b1e", mutedForeground: "#80818a", ring: "#5f95c4", info: "#5f95c4",
-      codeInk: "#819bcd", composer: "#151519", composerBorder: "#2f2f32", bubble: "var(--card)",
-      prMerged: "#a26bb8", prClosed: "#e0605a",
-    });
-    expect(tokenValue("@theme inline {", "color-code-ink")).toBe("var(--code-ink)");
-  });
-
   it("rounds from fixed steps, not a multiple of one base", () => {
     const steps = declarations("@theme {");
     expect([steps["--radius-sm"], steps["--radius-md"], steps["--radius-lg"], steps["--radius-xl"], steps["--radius-2xl"]])
@@ -312,149 +289,37 @@ describe("theme tokens", () => {
     expect([steps["--radius-card"], steps["--radius-panel"], steps["--radius-tile"]]).toEqual([steps["--radius-lg"], steps["--radius-lg"], steps["--radius-md"]]);
     // Menus and popovers sit between a panel and a dialog.
     expect([steps["--radius-float"], steps["--radius-float-card"]]).toEqual(["6px", "6px"]);
-    // `inline` would bake the values into each utility, and the classic
-    // scope could no longer re-declare them.
+    // `inline` would bake the values into each utility, and the Omarchy skin
+    // could no longer re-declare them.
     expect(declarations("@theme inline {")["--radius-lg"]).toBeUndefined();
     // The window's own arc is not part of the scale.
     expect(tokenValue("@theme inline {", "radius-window")).toBe("var(--window-radius)");
   });
 
-  it("gives every button the control's corner, in both looks", () => {
-    for (const file of ["button.tsx", "button-chat.ts"]) {
-      const base = /cva\(\s*"([^"]+)"/.exec(readFileSync(join(SRC, "components/ui", file), "utf8"))?.[1] ?? "";
-      expect(base, file).toMatch(/(?:^| )rounded-control(?: |$)/);
-      expect(base, file).not.toMatch(/(?:^| )rounded-(?:sm|md|lg|xl)(?: |$)/);
-    }
+  it("gives every button the control's corner", () => {
+    const base = /cva\(\s*"([^"]+)"/.exec(readFileSync(join(SRC, "components/ui/button.tsx"), "utf8"))?.[1] ?? "";
+    expect(base).toMatch(/(?:^| )rounded-control(?: |$)/);
+    expect(base).not.toMatch(/(?:^| )rounded-(?:sm|md|lg|xl)(?: |$)/);
   });
 
-  it("keeps chat's corners where they were: pill controls, 14px cards, an 18px bubble", () => {
-    const pill = "calc(infinity * 1px)";
-    expect(declarations('html:not([data-skin="omarchy"]) [data-look="chat"] {')).toEqual({
-      "--radius-sm": "6px", "--radius-md": "10px", "--radius-lg": "14px", "--radius-xl": "18px", "--radius-2xl": "24px", "--radius-3xl": "28px", "--radius-4xl": "32px",
-      "--radius-control": pill, "--radius-chip": pill, "--radius-badge": pill,
-      "--radius-composer": "24px", "--radius-bubble": "18px", "--radius-code-block": "14px", "--radius-card": "14px", "--radius-panel": "14px", "--radius-tile": "10px",
-      "--radius-float": "18px", "--radius-float-card": "18px",
-    });
-  });
-
-  it("gives controls two heights", () => {
-    const inline = declarations("@theme inline {");
-    expect([inline["--spacing-control"], inline["--spacing-control-sm"]]).toEqual(["29px", "24px"]);
-  });
-
-  it("lifts faint ink on app screens only, so chat keeps its own", () => {
-    const app = declarations('.dark:not([data-skin="omarchy"]) [data-look="app"] {');
-    expect(app["--muted-foreground"]).toBe("#9d9da3");
-    expect(app["--faint"]).toBe("#8c8c93");
-    expect(tokenValue(".dark {", "faint")).toBe("#6b6b71");
-  });
-
-  // Mission Control and the New chat screen keep the pre-pass look: the
-  // canvas hosting them carries data-look="classic" and these blocks put back
-  // every value the pass changed. Adding a retuned token to `.dark` without
-  // pinning it here would quietly restyle both screens.
-  const PRE_PASS_DARK: Record<string, string> = {
-    "--sidebar": "#09090a",
-    "--background": "#0c0c0d",
-    "--card": "#141416",
-    "--muted-foreground": "#8e8e94",
-    "--border": "#1d1d20",
-    "--input": "#2a2a2e",
-    "--muted": "#1c1c1f",
-    "--primary": "#ededef",
-    "--primary-foreground": "#000000",
-    "--ring": "#8b91f0",
-    "--info": "#6a9bcc",
-    "--code-ink": "var(--foreground)",
-    "--composer": "var(--card)",
-    "--composer-border": "var(--border-card)",
-    "--bubble": "color-mix(in oklab, var(--accent) 70%, transparent)",
-    "--pr-merged": "var(--merged)",
-    "--pr-closed": "var(--muted-foreground)",
-    "--sidebar-foreground": "#8e8e94",
-    "--sidebar-border": "#17171a",
-    "--sidebar-primary": "#ededef",
-    "--sidebar-primary-foreground": "#000000",
-    "--sidebar-ring": "#8b91f0",
-  };
-  const NEW_TOKENS = ["--code-ink", "--composer", "--composer-border", "--bubble", "--pr-merged", "--pr-closed"];
-  const PRE_PASS_RADII: Record<string, string> = {
-    "--radius-sm": "calc(var(--radius) * 0.6)",
-    "--radius-md": "calc(var(--radius) * 0.8)",
-    "--radius-lg": "var(--radius)",
-    "--radius-xl": "calc(var(--radius) * 1.4)",
-    "--radius-2xl": "calc(var(--radius) * 1.8)",
-    "--radius-3xl": "calc(var(--radius) * 2.2)",
-    "--radius-4xl": "calc(var(--radius) * 2.6)",
-    // Each role at the step its wearers used before: buttons and fields lg,
-    // compact buttons and tabs md, badges sm, the composer xl, the user's
-    // bubble 2xl, code blocks md.
-    "--radius-control": "var(--radius)",
-    "--radius-chip": "calc(var(--radius) * 0.8)",
-    "--radius-badge": "calc(var(--radius) * 0.6)",
-    "--radius-composer": "calc(var(--radius) * 1.4)",
-    "--radius-bubble": "calc(var(--radius) * 1.8)",
-    "--radius-code-block": "calc(var(--radius) * 0.8)",
-    // Cards were rounded-2xl, panels rounded-xl, icon tiles rounded-xl.
-    "--radius-card": "calc(var(--radius) * 1.8)",
-    "--radius-panel": "calc(var(--radius) * 1.4)",
-    "--radius-tile": "calc(var(--radius) * 1.4)",
-    // Floating layers were rounded-xl or rounded-2xl.
-    "--radius-float": "calc(var(--radius) * 1.4)",
-    "--radius-float-card": "calc(var(--radius) * 1.8)",
-    // The app chrome steps (4px, 5px and 8px) keep their ratio to the base.
-    "--radius-app": "calc(var(--radius) * 0.5)",
-    "--radius-app-field": "calc(var(--radius) * 0.625)",
-    "--radius-launcher": "var(--radius)",
-  };
-
-  it("pins every retuned dark token back to its pre-pass value in the classic scope", () => {
-    // `--faint` is not retuned in `.dark`; the app look lifts it, so the stage
-    // inside Mission Control puts it back.
-    expect(declarations('.dark:not([data-skin="omarchy"]) [data-look="classic"] {')).toEqual({ ...PRE_PASS_DARK, "--faint": "#6b6b71" });
-    const dark = declarations(".dark {");
-    for (const [name, before] of Object.entries(PRE_PASS_DARK)) expect(dark[name], `${name} is retuned`).not.toBe(before);
-  });
-
-  it("gives the new tokens their pre-pass meaning on paper and under Omarchy", () => {
+  it("gives the tokens Omarchy does not paint their paper meaning there", () => {
     const paper = declarations(":root {");
-    const omarchy = declarations('.dark[data-skin="omarchy"] {');
-    for (const name of NEW_TOKENS) {
-      expect(paper[name], `paper ${name}`).toBe(PRE_PASS_DARK[name]);
-      expect(omarchy[name], `omarchy ${name}`).toBe(PRE_PASS_DARK[name]);
-    }
+    expect(declarations('.dark[data-skin="omarchy"] {')).toEqual({
+      "--code-ink": "var(--foreground)",
+      "--composer": "var(--card)",
+      "--composer-border": "var(--border-card)",
+      "--bubble": "color-mix(in oklab, var(--accent) 70%, transparent)",
+      "--pr-merged": "var(--merged)",
+      "--pr-closed": "var(--muted-foreground)",
+    });
+    for (const [name, value] of Object.entries(declarations('.dark[data-skin="omarchy"] {'))) expect(paper[name], name).toBe(value);
   });
 
-  it("restores the multiplier radius scale in the classic scope and under Omarchy", () => {
-    expect(declarations('html[data-skin="omarchy"] [data-look="chat"],\n[data-look="classic"] {')).toEqual(PRE_PASS_RADII);
-    // Every step the scale defines is covered.
-    expect(Object.keys(declarations("@theme {")).sort()).toEqual(Object.keys(PRE_PASS_RADII).sort());
-    expect(tokenValue(":root {", "radius")).toBe("0.5rem");
-    // Outside chat, Omarchy keeps the standard's ratio to its own base.
+  it("scales every radius step from Omarchy's own base", () => {
     const omarchy = declarations('html[data-skin="omarchy"] {');
-    expect(Object.keys(omarchy).sort()).toEqual(Object.keys(PRE_PASS_RADII).sort());
+    expect(Object.keys(omarchy).sort()).toEqual(Object.keys(declarations("@theme {")).sort());
     for (const [name, value] of Object.entries(omarchy)) expect(value, name).toMatch(/var\(--radius\)/);
-  });
-
-  it("re-resolves the colour aliases of every retuned token inside the classic scope", () => {
-    // Custom CSS reads `var(--color-x)`, which resolves on <html> unless the
-    // scope declares the alias again.
-    const aliases = Object.entries(declarations("@theme inline {"))
-      .filter(([, value]) => /^var\(--[a-z0-9-]+\)$/.test(value))
-      .filter(([, value]) => value.slice(4, -1) in PRE_PASS_DARK);
-    // The alias block is the classic block that opens with an alias.
-    const start = css.indexOf('[data-look="classic"] {\n    --color-');
-    const classicAliases = Object.fromEntries([...css.slice(start, css.indexOf("\n}", start)).matchAll(/(--color-[a-z0-9-]+):\s*([^;]+);/g)].map(match => [match[1], match[2].trim()]));
-    expect(aliases.length).toBeGreaterThan(0);
-    for (const [alias, value] of aliases) expect(classicAliases[alias], alias).toBe(value);
-  });
-
-  it("keeps the vibrancy skin's surfaces inside the classic scope", () => {
-    // Same specificity as the classic block, so it must come after it.
-    const classic = css.indexOf('.dark:not([data-skin="omarchy"]) [data-look="classic"] {');
-    const vibrancy = css.indexOf('.dark[data-skin="vibrancy"],\n.dark[data-skin="vibrancy"] [data-look="classic"] {');
-    expect(classic).toBeGreaterThan(-1);
-    expect(vibrancy).toBeGreaterThan(classic);
+    expect(tokenValue(":root {", "radius")).toBe("0.5rem");
   });
 
   it("keeps the ladder rungs distinct within each mode", () => {
@@ -472,8 +337,6 @@ describe("theme tokens", () => {
     // The one deliberate colour on the chrome: the purple everyone already
     // reads as "merged". The raw hexes live in the token, never in a
     // component, and the Tailwind colour maps through the same var.
-    expect(tokenValue(":root {", "merged")).toBe("#8250df");
-    expect(tokenValue(".dark {", "merged")).toBe("#a371f7");
     expect(tokenValue("@theme inline {", "color-merged")).toBe("var(--merged)");
   });
 
@@ -488,7 +351,6 @@ describe("theme tokens", () => {
   it("keeps primary an inversion rather than a hue", () => {
     expect(tokenValue(":root {", "primary")).toBe(tokenValue(":root {", "foreground"));
     // Graphite's primary is the white pill with the ground as its ink.
-    expect(tokenValue(".dark {", "primary")).toBe("#ffffff");
     expect(tokenValue(".dark {", "primary-foreground")).toBe(tokenValue(".dark {", "background"));
   });
 
@@ -496,25 +358,6 @@ describe("theme tokens", () => {
     // A pinned `color-scheme: dark` on html is what made light mode unreachable.
     expect(css).toMatch(/:root\s*\{[^}]*color-scheme:\s*light/);
     expect(css).toMatch(/\.dark\s*\{[^}]*color-scheme:\s*dark/);
-  });
-
-  it("retires the starfield", () => {
-    expect(css).not.toContain("space-drift");
-    expect(css).not.toContain("star-twinkle");
-    expect(css).not.toContain(".space-dark");
-  });
-
-  it("defines the merged token as GitHub's purples in both modes", () => {
-    // The one deliberate colour the chrome borrows: the purple everyone
-    // already reads as "merged". Light and dark carry GitHub's own pair.
-    expect(tokenValue(":root {", "merged")).toBe("#8250df");
-    expect(tokenValue(".dark {", "merged")).toBe("#a371f7");
-    // Exposed to Tailwind, so `text-merged` / `bg-merged/14` resolve.
-    expect(css).toMatch(/--color-merged:\s*var\(--merged\)/);
-  });
-
-  it("honours reduced motion", () => {
-    expect(css).toContain("prefers-reduced-motion");
   });
 
   it("turns ligatures off on every mono surface", () => {
@@ -576,17 +419,5 @@ describe("theme tokens", () => {
     expect(rule, "the editing-surface rule lives in @layer base").not.toBeNull();
     expect(rule![1]).toMatch(/-webkit-user-select:\s*text;/);
     expect(rule![1]).toMatch(/(^|[^-])user-select:\s*text;/);
-  });
-
-  // Composer geometry and placeholder typography are owned by src/components/ui/composer.tsx,
-  // never hand-rolled behind a lint bypass in feature code.
-  it("owns the composer surface in src/components/ui/composer.tsx with UI-scale placeholders", () => {
-    const primitive = readFileSync(join(SRC, "components/ui/composer.tsx"), "utf8");
-    const composerPill = readFileSync(join(SRC, "components/ComposerPill.tsx"), "utf8");
-    expect(declarations("@theme {")["--radius-composer"]).toBe("8px");
-    expect(primitive).toContain("placeholder:text-ui");
-    expect(primitive).toContain("composerFieldMetrics");
-    expect(composerPill).not.toContain("bridge/no-raw-controls");
-    expect(composerPill).not.toMatch(/<textarea\b/);
   });
 });

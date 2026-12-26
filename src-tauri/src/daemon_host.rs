@@ -68,7 +68,7 @@ const ORG_INSIGHT_CALL_TIMEOUT: Duration = Duration::from_secs(420);
 /// as a single line, so a live stream sharing an invoke lane waited behind
 /// every multi-megabyte state or forest response on it. Its 1024-frame sink
 /// overflowed behind those writes and dropped the very replies being drawn.
-const CONNECTIONS: usize = POOL_SIZE + 1;
+pub(crate) const CONNECTIONS: usize = POOL_SIZE + 1;
 
 /// Bound the blocking-runtime work retained by an invoke burst. A short queue
 /// absorbs normal UI fan-out; requests beyond it fail promptly instead of
@@ -87,6 +87,12 @@ const CALL_LINK_WAIT: Duration = Duration::from_secs(10);
 /// How long a freshly spawned daemon may take to accept its first handshake.
 /// Boot includes adapter discovery and store recovery, so this is generous.
 const START_DEADLINE: Duration = Duration::from_secs(30);
+/// The pause between attach attempts. A daemon that was just started is
+/// usually ready within a second or two, so the first attempts come close
+/// together; until its socket exists each one is a single failed connect.
+const ATTACH_PAUSE: Duration = Duration::from_millis(200);
+const QUICK_ATTACH_PAUSE: Duration = Duration::from_millis(10);
+const QUICK_ATTACH_WINDOW: Duration = Duration::from_secs(3);
 /// When a start that recovers a damaged database is reported as slow. A
 /// restore copies and checks a whole store, so the recovery itself is not
 /// stopped at a deadline: past this the launcher says it is taking long and
@@ -579,7 +585,18 @@ impl From<String> for LaunchError {
     }
 }
 
-/// Attach-or-start: how the supervisor obtains connections.
+/// How the supervisor obtains connections, at the start and after a loss.
+pub trait Connector {
+    fn connect(&mut self, stop: &AtomicBool) -> Result<Vec<Arc<DaemonClient>>, LaunchError>;
+}
+
+impl Connector for Launcher {
+    fn connect(&mut self, stop: &AtomicBool) -> Result<Vec<Arc<DaemonClient>>, LaunchError> {
+        self.ensure_with_stop(START_DEADLINE, Some(stop))
+    }
+}
+
+/// Attach-or-start for this computer's daemon.
 pub struct Launcher {
     data_dir: PathBuf,
     browser_extension: PathBuf,
@@ -643,6 +660,12 @@ impl Launcher {
     /// us or exited during startup.
     pub fn ensure(&mut self) -> Result<Vec<Arc<DaemonClient>>, LaunchError> {
         self.ensure_with_deadline(START_DEADLINE)
+    }
+
+    /// [`Launcher::ensure`], given up when `cancelled` is set: a daemon it
+    /// started is stopped again.
+    pub fn ensure_unless(&mut self, cancelled: &AtomicBool) -> Result<Vec<Arc<DaemonClient>>, LaunchError> {
+        self.ensure_with_stop(START_DEADLINE, Some(cancelled))
     }
 
     fn ensure_with_deadline(
@@ -709,13 +732,15 @@ impl Launcher {
         if !already_running && !retrying_live_daemon {
             self.spawn(binary.as_deref().expect("binary checked above"))?;
         }
-        let mut deadline = Instant::now() + start_deadline;
+        let started = Instant::now();
+        let mut deadline = started + start_deadline;
         loop {
             if stop.is_some_and(|stop| stop.load(Ordering::SeqCst)) {
                 self.terminate_child();
                 return Err(LaunchError::Other("daemon startup cancelled".into()));
             }
-            std::thread::sleep(Duration::from_millis(200));
+            let quick = !recovering && !retrying_live_daemon && started.elapsed() < QUICK_ATTACH_WINDOW;
+            std::thread::sleep(if quick { QUICK_ATTACH_PAUSE } else { ATTACH_PAUSE });
             if recovering && self.recovery_finished() {
                 recovering = false;
                 start_deadline = normal_deadline;
@@ -1070,7 +1095,7 @@ fn staged_binary(directory: &Path) -> Option<PathBuf> {
 /// `stop` exists for tests; in the app the loop runs until process exit.
 pub fn supervise<E: Fn(&str, Value)>(
     proxy: &Arc<DaemonProxy>,
-    mut launcher: Launcher,
+    mut connector: impl Connector,
     initial: Option<Vec<Arc<DaemonClient>>>,
     stop: &AtomicBool,
     emit: E,
@@ -1080,7 +1105,7 @@ pub fn supervise<E: Fn(&str, Value)>(
     while !stop.load(Ordering::SeqCst) {
         let clients = match pending.take() {
             Some(clients) => clients,
-            None => match launcher.ensure_with_stop(START_DEADLINE, Some(stop)) {
+            None => match connector.connect(stop) {
                 Ok(clients) => clients,
                 Err(error) => {
                     if stop.load(Ordering::SeqCst) {

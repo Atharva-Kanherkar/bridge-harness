@@ -43,7 +43,7 @@ export function AppTitleBar({ title, navOpen, onOpenNav, leading, actions, flush
       )}
     >
       {leading && <div className={cn("shrink-0 items-center gap-0.5", onOpenNav ? "hidden sm:flex" : "flex")}>{leading}</div>}
-      {onOpenNav && <Button variant="quiet" size="icon-sm" className="shrink-0 sm:hidden"
+      {onOpenNav && <Button variant="ghost" size="icon" className="shrink-0 sm:hidden"
         onClick={onOpenNav}
         aria-label="Open navigation"
         aria-expanded={navOpen}

@@ -6,7 +6,6 @@ import { bridgeApi } from "../api";
 import type { DeviceInfo } from "../protocol/generated/protocol";
 import { DevicePane } from "./DevicePane";
 import { DeviceToolsSetting } from "./settings/DeviceToolsSetting";
-import { LookProvider } from "@/components/ui/look";
 
 const device = (over: Partial<DeviceInfo> = {}): DeviceInfo => ({ device: "Pixel_8", name: "Pixel_8", kind: "emulator", running: false, needsApproval: false, osVersion: null, ...over });
 const sockets: { url: string; closed: boolean; sent: string[]; onclose: (() => void) | null }[] = [];
@@ -33,7 +32,7 @@ beforeEach(() => {
 afterEach(() => { act(() => root.unmount()); host.remove(); sockets.length = 0; vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 const draw = (sessionId: string, visible = true) => act(async () => {
-  root.render(<LookProvider look="chat"><DevicePane sessionId={sessionId} visible={visible} onAttachPicture={() => {}} /></LookProvider>);
+  root.render(<DevicePane sessionId={sessionId} visible={visible} onAttachPicture={() => {}} />);
 });
 const button = (name: string) => [...document.querySelectorAll("button")].find(item => item.getAttribute("aria-label") === name || item.textContent?.includes(name))!;
 const click = (name: string) => act(async () => { button(name).click(); });

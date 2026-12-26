@@ -255,7 +255,6 @@ function CompactAction({ window, owner, urgent, onCompact }: {
   return <div data-slot="compact-action" className="flex flex-wrap items-center justify-end gap-x-3 gap-y-2 border-t border-border px-4 py-3 @md:px-5">
     <p role={state.phase === "failed" ? "alert" : undefined} className={cn("min-w-[12rem] flex-1 text-meta leading-relaxed", state.phase === "failed" ? "text-destructive" : "text-muted-foreground")}>{note}</p>
     <Button
-      size="sm"
       variant={urgent ? "default" : "outline"}
       onClick={() => void compact()}
       loading={state.phase === "sending"}

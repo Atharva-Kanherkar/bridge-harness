@@ -10,12 +10,13 @@
 //! arrival order; notifications from the event hub interleave between frames
 //! (each write holds the connection's writer lock for exactly one line).
 //!
-//! Every read carries a short timeout so the loops can observe shutdown and
-//! connection-close flags: an idle connection drains within one poll interval
-//! of a shutdown request, and a connection that never handshakes is reclaimed
-//! at the handshake deadline.
+//! An idle Unix connection and the accept loop block until there is something
+//! to read; [`crate::Shutdown`] ends those waits at once. Before the handshake,
+//! and in the middle of a frame, reads carry a short timeout instead, so a
+//! connection that never handshakes is reclaimed at the handshake deadline.
 
 use crate::dispatch::dispatch;
+use crate::shutdown::Wait;
 use crate::{Daemon, DaemonState, MAX_CONNECTIONS, MAX_FRAME_BYTES};
 use bridge_core::BridgeCore;
 use bridge_protocol::{
@@ -24,6 +25,7 @@ use bridge_protocol::{
 };
 use serde_json::Value;
 use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
+use std::os::fd::AsFd;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -32,8 +34,7 @@ use std::time::{Duration, Instant};
 /// How often blocked loops wake to check shutdown/close flags.
 const POLL_INTERVAL: Duration = Duration::from_millis(200);
 
-/// Run the accept loop until shutdown is requested. Polling (rather than a
-/// blocking accept) lets the signal handler stop the loop without tricks.
+/// Run the accept loop until shutdown is requested.
 pub fn serve(daemon: &Daemon, listener: UnixListener) -> std::io::Result<()> {
     serve_with_remote(daemon, listener, None)
 }
@@ -64,15 +65,17 @@ pub fn serve_with_remote(
             scope.spawn(move || {
                 let result = crate::remote::serve_remote(daemon, remote);
                 if result.is_err() {
-                    daemon.state.shutting_down.store(true, Ordering::SeqCst);
+                    daemon.state.shutting_down.request();
                 }
                 result
             })
         });
         let local = serve_unix(daemon, listener);
         if local.is_err() {
-            daemon.state.shutting_down.store(true, Ordering::SeqCst);
+            daemon.state.shutting_down.request();
         }
+        // Stopping: the listener's supervisor looks at the flag now.
+        daemon.core.phone_link.wake_supervisor();
         let remote = match remote_loop {
             Some(handle) => handle.join().unwrap_or_else(|_| {
                 Err(std::io::Error::new(std::io::ErrorKind::Other, "remote accept loop panicked"))
@@ -85,7 +88,7 @@ pub fn serve_with_remote(
 
 fn serve_unix(daemon: &Daemon, listener: UnixListener) -> std::io::Result<()> {
     listener.set_nonblocking(true)?;
-    while !daemon.state.shutting_down.load(Ordering::SeqCst) {
+    while !daemon.state.shutting_down.is_requested() {
         match listener.accept() {
             Ok((stream, _)) => {
                 let _ = stream.set_nonblocking(false);
@@ -98,7 +101,7 @@ fn serve_unix(daemon: &Daemon, listener: UnixListener) -> std::io::Result<()> {
                 });
             }
             Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                std::thread::sleep(Duration::from_millis(50));
+                daemon.state.shutting_down.wait_readable(listener.as_fd(), None)?;
             }
             Err(error) => return Err(error),
         }
@@ -267,7 +270,7 @@ impl UnixSink {
                     if self.closed.load(Ordering::SeqCst) {
                         return Err(std::io::Error::new(ErrorKind::BrokenPipe, "connection closed"));
                     }
-                    if self.state.shutting_down.load(Ordering::SeqCst) {
+                    if self.state.shutting_down.is_requested() {
                         return Err(std::io::Error::new(
                             ErrorKind::TimedOut,
                             "socket write interrupted by daemon shutdown",
@@ -331,11 +334,23 @@ pub(crate) enum Frame {
 struct FrameReader {
     reader: BufReader<UnixStream>,
     buffer: Vec<u8>,
+    state: Arc<DaemonState>,
+    /// The first frame is the handshake, which has a deadline to watch.
+    greeted: bool,
 }
 
 impl FrameReader {
-    fn new(stream: UnixStream) -> FrameReader {
-        FrameReader { reader: BufReader::new(stream), buffer: Vec::new() }
+    fn new(stream: UnixStream, state: Arc<DaemonState>) -> FrameReader {
+        FrameReader { reader: BufReader::new(stream), buffer: Vec::new(), state, greeted: false }
+    }
+
+    /// Wait for the next frame to begin.
+    fn wait(&self) -> std::io::Result<Wait> {
+        if !self.reader.buffer().is_empty() {
+            return Ok(Wait::Readable);
+        }
+        let timeout = (!self.greeted || !self.buffer.is_empty()).then_some(POLL_INTERVAL);
+        self.state.shutting_down.wait_readable(self.reader.get_ref().as_fd(), timeout)
     }
 }
 
@@ -346,6 +361,9 @@ impl FrameSource for FrameReader {
                 self.buffer.clear();
                 return Ok(Frame::TooLong);
             }
+            if self.wait()? != Wait::Readable {
+                return Ok(Frame::Idle);
+            }
             let budget = (MAX_FRAME_BYTES + 1 - self.buffer.len()) as u64;
             let mut bounded = (&mut self.reader).take(budget);
             match bounded.read_until(b'\n', &mut self.buffer) {
@@ -353,6 +371,7 @@ impl FrameSource for FrameReader {
                 Ok(0) => return Ok(Frame::Eof),
                 Ok(_) => {
                     if self.buffer.last() == Some(&b'\n') {
+                        self.greeted = true;
                         return Ok(Frame::Line(std::mem::take(&mut self.buffer)));
                     }
                     // No newline yet: either the cap was hit (checked at the
@@ -381,7 +400,7 @@ fn handle_unix(
     stream: UnixStream,
 ) -> std::io::Result<()> {
     stream.set_read_timeout(Some(POLL_INTERVAL))?;
-    let reader = FrameReader::new(stream.try_clone()?);
+    let reader = FrameReader::new(stream.try_clone()?, state.clone());
     let sink: Arc<dyn FrameSink> = Arc::new(UnixSink::new(stream, state.clone())?);
     handle_connection(core, state, events, reader, sink, Principal::Token)
 }
@@ -437,16 +456,18 @@ pub(crate) fn handle_connection(
     // Register with the hub BEFORE acknowledging the handshake: an event
     // published the instant after the response is sent must reach this
     // connection.
-    let subscription = events.register();
+    let (subscription, notifications) = events.register();
     if let Err(error) = write_frame(&*writer, &response) {
+        events.unregister(subscription);
         writer.close();
         return Err(error);
     }
 
     // --- event forwarding ------------------------------------------------
-    // The `closed` flag and mutex-free `close()` bound the forwarder's
-    // lifetime: if the request loop ends (or a notification write fails/times
-    // out), both sides tear down promptly so joining cannot stall the slot.
+    // The `closed` flag, unregistering and mutex-free `close()` bound the
+    // forwarder's lifetime: if the request loop ends (or a notification write
+    // fails/times out), both sides tear down promptly so joining cannot stall
+    // the slot.
     let closed = Arc::new(AtomicBool::new(false));
     let forward_writer = writer.clone();
     let forward_closed = closed.clone();
@@ -458,7 +479,7 @@ pub(crate) fn handle_connection(
                 if forward_closed.load(Ordering::SeqCst) {
                     break;
                 }
-                match subscription.recv_timeout(POLL_INTERVAL) {
+                match notifications.recv() {
                     Ok(notification) => {
                         if forward_closed.load(Ordering::SeqCst) {
                             break;
@@ -473,8 +494,8 @@ pub(crate) fn handle_connection(
                             break;
                         }
                     }
-                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
-                    Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+                    // The connection ended and unregistered.
+                    Err(std::sync::mpsc::RecvError) => break,
                 }
             }
         })
@@ -489,6 +510,7 @@ pub(crate) fn handle_connection(
     bridge_core::chat_prewarm::set_thread_owner(None);
     core.chat_prewarm.release_owner(core, &owner);
     closed.store(true, Ordering::SeqCst);
+    events.unregister(subscription);
     writer.close();
     let _ = forwarder.join();
     result
@@ -518,7 +540,7 @@ fn expect_handshake(
         match reader.next() {
             Ok(Frame::Line(line)) => break line,
             Ok(Frame::Idle) => {
-                if state.shutting_down.load(Ordering::SeqCst) {
+                if state.shutting_down.is_requested() {
                     return Err(RpcResponse::error(
                         ResponseId::Null,
                         RpcError::new(ErrorCode::ShuttingDown, "the daemon is shutting down"),
@@ -603,8 +625,8 @@ fn expect_handshake(
 }
 
 /// Handle requests sequentially until EOF, write-triggered close, or shutdown.
-/// Idle polls let an open but quiet connection observe shutdown within one
-/// interval.
+/// A quiet connection is idle at shutdown, or at each poll of a transport
+/// that polls.
 fn request_loop(
     core: &Arc<BridgeCore>,
     state: &Arc<DaemonState>,
@@ -620,7 +642,7 @@ fn request_loop(
         let line = match reader.next()? {
             Frame::Eof => return Ok(()),
             Frame::Idle => {
-                if closed.load(Ordering::SeqCst) || state.shutting_down.load(Ordering::SeqCst) {
+                if closed.load(Ordering::SeqCst) || state.shutting_down.is_requested() {
                     return Ok(());
                 }
                 continue;
@@ -820,7 +842,7 @@ fn handle_frame(
     let id = request.id.clone();
     // An in-flight request finishes normally during shutdown; only frames
     // arriving after the flag are refused — with their own id.
-    if state.shutting_down.load(Ordering::SeqCst) {
+    if state.shutting_down.is_requested() {
         return Some(RpcResponse::error(
             id,
             RpcError::new(ErrorCode::ShuttingDown, "the daemon is shutting down"),

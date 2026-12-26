@@ -379,8 +379,8 @@ export function TerminalPane({ workspaceId, workspacePath, chatId, visible = tru
                 className="max-w-[120px]"
               ><span className="flex min-h-7 min-w-0 items-center truncate text-inherit">{labelOf(terminalId)}</span></RowButton></Tip>}
           <Button
-            variant="quiet"
-            size="icon-2xs"
+            variant="ghost"
+            size="icon-compact"
             onClick={() => {
               void bridgeApi.closeTerminal(workspaceId, terminalId).then(terminalHistoryChanged, () => undefined);
               roster.ids = roster.ids.filter(id => id !== terminalId);
@@ -399,8 +399,8 @@ export function TerminalPane({ workspaceId, workspacePath, chatId, visible = tru
         </span>;
       })}
       <Button
-        variant="quiet"
-        size="icon-xs"
+        variant="ghost"
+        size="icon"
         className="ml-1"
         disabled={!ready}
         onClick={() => { const terminalId = nextShellId(workspaceId); allocated.current.add(terminalId); openShell(workspaceId, terminalId); setFocusShell(terminalId); }}
@@ -409,8 +409,8 @@ export function TerminalPane({ workspaceId, workspacePath, chatId, visible = tru
       ><Plus size={13} strokeWidth={1.8} aria-hidden="true" /></Button>
       {closedShells.length > 0 && <Button
         ref={closedMenu.triggerRef}
-        variant="quiet"
-        size="icon-xs"
+        variant="ghost"
+        size="icon"
         className="ml-auto"
         onClick={() => closedMenu.toggle()}
         aria-label="Recently closed shells"
@@ -445,12 +445,12 @@ export function TerminalPane({ workspaceId, workspacePath, chatId, visible = tru
             : failure
               ? <div role="alert" className="flex flex-1 flex-col items-center justify-center gap-2 px-6 text-center text-xs text-destructive">
                   <span>{failure}</span>
-                  <Button variant="outline" size="xs" onClick={() => restartShell(terminalId)}>Try again</Button>
+                  <Button variant="outline" onClick={() => restartShell(terminalId)}>Try again</Button>
                 </div>
               : <SkeletonRegion label="Starting shell" className="flex flex-1 flex-col gap-2 p-3"><Skeleton className="h-3 w-2/5" /><Skeleton className="h-3 w-1/4" /></SkeletonRegion>}
           {ended && <div className="flex shrink-0 items-center gap-2 border-t border-border bg-background px-2.5 py-1.5 text-caption text-muted-foreground">
             <span className="min-w-0 flex-1 truncate">Shell ended{record?.exitCode != null ? ` · exit ${record.exitCode}` : ""} · history kept</span>
-            <Button variant="ghost" size="2xs" onClick={() => restartShell(terminalId)}><RotateCcw aria-hidden="true" />Restart</Button>
+            <Button variant="ghost" size="compact" onClick={() => restartShell(terminalId)}><RotateCcw aria-hidden="true" />Restart</Button>
           </div>}
         </div>;
       })}

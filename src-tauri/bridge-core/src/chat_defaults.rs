@@ -433,7 +433,9 @@ pub fn resolve(
     // the run would never use.
     model.account = crate::provider_accounts::normalize_choice(&model.harness, model.account.as_deref())
         .filter(|_| preset.is_none());
-    let descriptors = registry.descriptors();
+    // Only the chosen harness: this runs under the database lock, up to four
+    // times for a first message.
+    let descriptors: Vec<_> = registry.launch_descriptor(&model.harness).into_iter().collect();
     validate_model(&model, effort.as_deref(), &descriptors, db)?;
     if let (Some(_), Some(value)) = (&preset, effort.as_deref()) {
         // A specialist runs as a worker. Its delegation contract and cost model
@@ -1238,6 +1240,58 @@ mod tests {
             Err(BridgeError::Invalid(message)) => message,
             other => panic!("expected an invalid-request error, got {other:?}"),
         }
+    }
+    /// A harness that counts how often its sign-in is read.
+    struct SignInCounter(Arc<std::sync::atomic::AtomicUsize>);
+    impl adapters::HarnessAdapter for SignInCounter {
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+        fn descriptor(&self) -> AdapterDescriptor {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            descriptor()
+        }
+        fn launch_descriptor(&self) -> AdapterDescriptor {
+            descriptor()
+        }
+        fn start(
+            &self,
+            _: adapters::StartRequest<'_>,
+        ) -> Result<adapters::StartedAdapter, BridgeError> {
+            panic!("settings never start an agent")
+        }
+        fn resume(
+            &self,
+            _: adapters::ResumeRequest<'_>,
+        ) -> Result<adapters::StartedAdapter, BridgeError> {
+            panic!("settings never resume an agent")
+        }
+        fn supports_native_resume(&self) -> bool {
+            false
+        }
+        fn normalize(&self, _: &Value) -> Vec<crate::agent::NormalizedEvent> {
+            vec![]
+        }
+    }
+    #[test]
+    fn resolving_settings_and_creating_a_chat_never_read_a_sign_in() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut core = BridgeCore::for_tests(dir.path());
+        let reads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let mut registry = adapters::AdapterRegistry::empty();
+        registry.register(Box::new(SignInCounter(reads.clone()))).unwrap();
+        core.adapter_registry = Arc::new(registry);
+        {
+            let db = core.db.lock().unwrap();
+            db.execute("INSERT INTO projects(id,name,path,created_at) VALUES('a','a',?1,'now')", params![dir.path().to_string_lossy()]).unwrap();
+            db.execute("INSERT INTO workspaces(id,project_id,city,title,branch,path,status,created_at) VALUES('a','a','Kyoto','a','main',?1,'idle','now')", params![dir.path().to_string_lossy()]).unwrap();
+        }
+        let core = Arc::new(core);
+        let registered = reads.load(std::sync::atomic::Ordering::SeqCst);
+        create_value(&core, "a", json!({}));
+        let chat = create_value(&core, "a", json!({"model":{"harness":"codex","model":"standard"}}));
+        validate_model_switch(&core.db.lock().unwrap(), &core.adapter_registry, &chat.session_id, "codex").unwrap();
+        assert_eq!(reads.load(std::sync::atomic::Ordering::SeqCst), registered);
     }
     #[test]
     fn a_saved_default_on_an_unavailable_agent_gives_the_adapter_sentence() {
@@ -2590,7 +2644,8 @@ pub fn validate_model_switch(
     harness: &str,
 ) -> Result<(), BridgeError> {
     if let Some(settings) = snapshot(db, session_id)? {
-        validate_access(harness, settings.settings.access, &registry.descriptors())?;
+        let descriptor: Vec<_> = registry.launch_descriptor(harness).into_iter().collect();
+        validate_access(harness, settings.settings.access, &descriptor)?;
     }
     Ok(())
 }

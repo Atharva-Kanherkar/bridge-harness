@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { Settings2 } from "lucide-react";
+import { Check, ChevronRight, Plus, Settings2 } from "lucide-react";
 import { bridgeApi } from "../api";
 import { friendlyError } from "../errors";
 import { defaultsFromSettings, settingSourceLabel } from "../chatDefaults";
@@ -8,6 +8,9 @@ import type { ActiveTurnInput, ResolvedChatSettings } from "../protocol/generate
 import { Button } from "@/components/ui/button";
 import { RowButton } from "@/components/ui/row";
 import { Segmented } from "@/components/ui/segmented";
+import { APP_GLYPHS } from "../apps/registry";
+import type { AgentDefinition } from "../types";
+import { ChatToolsControl, type ChatToolsControlProps, type ChatToolsSummary } from "./ChatToolsControl";
 
 const VIEWPORT_MARGIN = 8;
 const PANEL_GAP = 8;
@@ -66,9 +69,29 @@ function sameLayout(a: ChatOptionsLayout | null, b: ChatOptionsLayout | null): b
     && a.maxHeight === b.maxHeight;
 }
 
-export function ChatOptionsControl({ settings, disabled, onInputChange, onContinue, onOpenDefaults }: {
+/** The agent a new chat starts with. A started chat has none to pick. */
+export type ChatOptionsAgents = {
+  agents: AgentDefinition[];
+  selected: AgentDefinition | null;
+  onSelect: (agent: AgentDefinition | null) => void;
+  /** Opens the Agents page to create one. */
+  onCreate?: () => void;
+};
+
+/**
+ * The composer's Options: tools, the agent, what a message does while a turn
+ * runs, and where the settings came from. Its trigger is an icon while every
+ * choice is at its default, and names each choice that is not.
+ */
+export function ChatOptionsControl({ settings, disabled, onInputChange, onContinue, onOpenDefaults, onNewChat, tools, agents }: {
   settings?: ResolvedChatSettings; disabled?: boolean; onInputChange: (value: ActiveTurnInput) => void; onContinue?: () => void; onOpenDefaults: () => void;
+  /** A started chat: a new chat is the way to pick a different project, agent or mode. */
+  onNewChat?: () => void;
+  tools?: ChatToolsControlProps;
+  agents?: ChatOptionsAgents;
 }) {
+  const [toolsSummary, setToolsSummary] = useState<ChatToolsSummary | null>(null);
+  const [toolsRequest, setToolsRequest] = useState(0);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<string>();
   const [open, setOpen] = useState(false);
@@ -158,27 +181,44 @@ export function ChatOptionsControl({ settings, disabled, onInputChange, onContin
     finally { setBusy(false); }
   };
 
+  const changes = [agents?.selected?.name, toolsSummary?.change].filter((change): change is string => !!change);
+  const toggle = () => {
+    if (open) close();
+    else setOpen(true);
+  };
+
   return <>
-    <Button
+    {changes.length === 0 ? <Button
       ref={triggerRef}
       variant="ghost"
       size="icon"
-      aria-label="Chat settings"
-      tooltip="Chat settings"
+      aria-label="Options"
+      tooltip="Options"
       aria-haspopup="dialog"
       aria-expanded={open}
-      onClick={() => {
-        if (open) close();
-        else setOpen(true);
-      }}
+      onClick={toggle}
     >
       <Settings2 size={14} aria-hidden="true" />
-    </Button>
+    </Button> : <Button
+      ref={triggerRef}
+      variant="secondary"
+      size="compact"
+      aria-label={`Options: ${changes.join(", ")}`}
+      tooltip={open ? undefined : changes.join(" · ")}
+      aria-haspopup="dialog"
+      aria-expanded={open}
+      onClick={toggle}
+      className="min-w-0 max-w-[14rem] shrink"
+    >
+      <Settings2 size={14} className="shrink-0" aria-hidden="true" />
+      <span className="min-w-0 truncate @max-sm/composer:hidden">{changes.join(" · ")}</span>
+    </Button>}
+    {tools && <ChatToolsControl {...tools} host={{ trigger: triggerRef, openRequest: toolsRequest, onSummary: setToolsSummary }} />}
     {open && typeof document !== "undefined" && createPortal(
       <div
         ref={panelRef}
         role="dialog"
-        aria-label="Chat settings"
+        aria-label="Options"
         data-side={fit?.side ?? "up"}
         className="u-glass-popover fixed z-50 flex w-80 max-w-[calc(100vw-1rem)] flex-col overflow-x-hidden overflow-y-auto rounded-float p-1.5 text-ui text-popover-foreground"
         style={fit ? {
@@ -189,6 +229,27 @@ export function ChatOptionsControl({ settings, disabled, onInputChange, onContin
           maxHeight: fit.maxHeight,
         } : { left: VIEWPORT_MARGIN, top: VIEWPORT_MARGIN }}
       >
+        {toolsSummary && <RowButton disabled={disabled} onClick={() => { close(); setToolsRequest(n => n + 1); }}>
+          <span className="min-w-0 flex-1 truncate">Tools</span>
+          <span className="shrink-0 text-caption text-muted-foreground">{toolsSummary.status}</span>
+          <ChevronRight size={13} className="shrink-0 text-muted-foreground" aria-hidden="true" />
+        </RowButton>}
+        {agents && <div role="group" aria-label="Agent" className="flex flex-col">
+          <span className="px-2 pb-0.5 pt-1.5 text-caption text-muted-foreground">Agent</span>
+          {[null, ...agents.agents].map(item => {
+            const chosen = (item?.id ?? null) === (agents.selected?.id ?? null);
+            return <RowButton key={item?.id ?? item?.name ?? "none"} aria-pressed={chosen} onClick={() => { agents.onSelect(item); close(); }}>
+              <APP_GLYPHS.agents size={13} className="shrink-0 text-muted-foreground" aria-hidden="true" />
+              <span className="min-w-0 flex-1 truncate">{item?.name ?? "No agent"}</span>
+              {chosen && <Check size={13} className="shrink-0" aria-hidden="true" />}
+            </RowButton>;
+          })}
+          {agents.onCreate && <RowButton onClick={() => { close(); agents.onCreate?.(); }}>
+            <Plus size={13} className="shrink-0 text-muted-foreground" aria-hidden="true" />
+            <span className="min-w-0 flex-1 truncate">New agent…</span>
+          </RowButton>}
+        </div>}
+        {(toolsSummary || agents) && <div className="my-1 h-px bg-border" />}
         <div className="flex flex-col gap-1.5 px-2 pb-2 pt-1.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="min-w-0 truncate">While running</span>
@@ -204,6 +265,7 @@ export function ChatOptionsControl({ settings, disabled, onInputChange, onContin
         {settings?.projectId && <RowButton disabled={disabled || busy} onClick={() => void save(settings.projectId!)}>Save as this project's defaults</RowButton>}
         <RowButton disabled={disabled || busy || !settings} onClick={() => void save(null)}>Save as application defaults</RowButton>
         <RowButton onClick={() => { close(); onOpenDefaults(); }}>Edit new chat defaults…</RowButton>
+        {onNewChat && <RowButton onClick={() => { close(); onNewChat(); }}>New chat with different settings…</RowButton>}
         {notice && <p role="status" className="break-words px-2 pb-1 pt-1.5 text-xs text-muted-foreground">{notice}</p>}
       </div>,
       document.body,

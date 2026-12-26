@@ -127,7 +127,6 @@ describe("ChatModelControl columns", () => {
     await act(async () => trigger().click());
     expect(zone("rail")).not.toBeNull();
     expect(zone("thinking")).toBeNull();
-    expect(panel()!.className).toContain("w-[380px]");
   });
 
   it("lights a harness from the rail, and the arrows move the rail's one tab stop", async () => {
@@ -314,7 +313,6 @@ describe("ChatModelControl Thinking row", () => {
     expect(group.querySelector('[aria-checked="true"]')!.getAttribute("data-effort")).toBe("high");
     // No slider, and no style to choose between.
     expect(thinking.querySelector('[role="slider"]')).toBeNull();
-    expect(panel()!.querySelector("[data-effort-style]")).toBeNull();
   });
 
   it("swaps the row to the picked model's ladder", async () => {

@@ -66,21 +66,41 @@ describe("useChatPrewarm", () => {
     expect(prewarm).not.toHaveBeenCalled();
   });
 
+  it("F2: the first call goes out as soon as the draft is armed and resolved", async () => {
+    const { prewarm } = host();
+    render(true, undefined);
+    act(() => hook.arm());
+    await advance(PREWARM_DEBOUNCE_MS);
+    expect(prewarm).not.toHaveBeenCalled();
+    render(true, claude);
+    await advance(0);
+    expect(prewarm).toHaveBeenCalledTimes(1);
+  });
+
+  it("F2: a draft that changes in the same click as it is armed is asked for once, as changed", async () => {
+    const { prewarm } = host();
+    render(true, claude);
+    act(() => hook.arm());
+    render(true, { ...claude, workspaceId: "demo-2" });
+    await advance(PREWARM_DEBOUNCE_MS);
+    expect(prewarm).toHaveBeenCalledTimes(1);
+    expect(prewarm.mock.calls[0][0].workspaceId).toBe("demo-2");
+  });
+
   it("F4: a burst of changes inside the debounce is one call with the last settings", async () => {
     const { prewarm } = host();
     render(true, claude);
     act(() => hook.arm());
+    await advance(0);
+    expect(prewarm).toHaveBeenCalledTimes(1);
     for (const model of ["opus", "haiku", "fable"]) {
       render(true, { ...claude, overrides: { model: { harness: "claude", model } } });
       await advance(PREWARM_DEBOUNCE_MS - 100);
     }
-    expect(prewarm).not.toHaveBeenCalled();
-    await advance(100);
     expect(prewarm).toHaveBeenCalledTimes(1);
-    expect(prewarm.mock.calls[0][0].overrides.model?.model).toBe("fable");
-    render(true, claude);
-    await advance(PREWARM_DEBOUNCE_MS);
+    await advance(100);
     expect(prewarm).toHaveBeenCalledTimes(2);
+    expect(prewarm.mock.calls[1][0].overrides.model?.model).toBe("fable");
     expect(prewarm.mock.calls[1][0].reservedId).toBe("reserved-1");
   });
 
