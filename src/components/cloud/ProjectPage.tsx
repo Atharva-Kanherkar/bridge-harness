@@ -1,5 +1,5 @@
 import { Fragment, useState, type FormEvent, type ReactNode } from "react";
-import { Circle, CircleAlert, CircleCheck, CircleX, GitPullRequestArrow, Globe, KeyRound, LoaderCircle, Square, Trash2 } from "lucide-react";
+import { CircleAlert, CircleCheck, CircleX, GitPullRequestArrow, Globe, KeyRound, Square, Trash2 } from "lucide-react";
 import { AppScreen } from "../AppScreen";
 import { Alert, AlertTitle } from "@/components/ui/alert";
 import { SectionHeading } from "@/components/ui/app-page";
@@ -8,7 +8,7 @@ import { Input } from "@/components/ui/input";
 import { ListRow } from "@/components/ui/list-row";
 import { MoreMenu } from "@/components/ui/more-menu";
 import { ScreenHeading } from "@/components/ui/screen";
-import { SkeletonRows } from "@/components/ui/skeleton";
+import { SkeletonDot, SkeletonRows } from "@/components/ui/skeleton";
 import { Textarea } from "@/components/ui/textarea";
 import { isBusy, type CloudEvent, type CloudProject, type CloudRequest } from "../../cloudProjects";
 import { Activity } from "./Activity";
@@ -120,12 +120,13 @@ function Say({ label, placeholder, send, quiet = false, busy, onSend }: { label:
   </form>;
 }
 
+const RUN_ICON = { working: undefined, done: CircleCheck, stopped: CircleX };
 const RUN_STATE = { working: "Working", done: "Done", stopped: "Stopped" };
 
 function Tasks({ project, busy, onOpenUrl, onFollowUp }: { project: CloudProject; busy: boolean; onOpenUrl: (url: string) => void; onFollowUp: (text: string) => Promise<boolean> }) {
   return <section aria-label="Tasks">
     <SectionHeading title="Tasks" count={project.runs.length} />
-    {project.runs.map((run, index) => <Fragment key={run.id}><ListRow icon={run.pr ? GitPullRequestArrow : run.state === "working" ? LoaderCircle : run.state === "done" ? CircleCheck : CircleX} title={run.text}
+    {project.runs.map((run, index) => <Fragment key={run.id}><ListRow icon={run.pr ? GitPullRequestArrow : RUN_ICON[run.state]} lead={run.state === "working" ? <SkeletonDot /> : undefined} title={run.text}
       description={run.state !== "working" && run.outcome ? <p className="line-clamp-6 whitespace-pre-wrap">{run.outcome}</p> : RUN_STATE[run.state]}
       end={run.pr && <Button variant="outline" onClick={() => run.pr && onOpenUrl(run.pr.url)}>Open #{run.pr.number}</Button>} rule={index === 0 && project.phase === "ready" ? "none" : undefined} />
       {index === 0 && project.phase === "ready" && <Say label="Follow up on the last task" placeholder="Ask for a change to this result" send="Send" quiet busy={busy} onSend={onFollowUp} />}
@@ -138,7 +139,7 @@ const PART: Readonly<Record<string, string>> = { install: "Install", services: "
 function Setup({ project }: { project: CloudProject }) {
   const { setUp, steps } = project;
   const rows: ReactNode[] = steps.map((step, index) => <ListRow key={index} title={<span className="font-mono text-meta">{step.name.split("\n")[0]}</span>}
-    icon={step.running ? Circle : step.code === 0 ? CircleCheck : CircleX} tone={step.code ? "danger" : "default"}
+    icon={step.running ? undefined : step.code === 0 ? CircleCheck : CircleX} lead={step.running ? <SkeletonDot /> : undefined} tone={step.code ? "danger" : "default"}
     description={PART[step.part] ?? step.part} end={step.seconds === null ? null : `${Math.round(step.seconds)} s`} />);
   return <section aria-label="Setup">
     <SectionHeading title="Setup" count={steps.length || undefined} description={setUp?.summary} ruled={rows.length > 0} />
