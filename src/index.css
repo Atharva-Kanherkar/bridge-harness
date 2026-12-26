@@ -956,6 +956,15 @@ html[data-native-fullscreen] .u-traffic-inset {
     bottom: -5rem;
     mask-image: linear-gradient(#000 calc(100% - 5rem), rgb(0 0 0 / 0.8) calc(100% - 3.75rem), rgb(0 0 0 / 0.2) calc(100% - 1.25rem), transparent);
   }
+  /* A gradient over the picture would paint a flat band, so the main chat's
+     text itself fades into the top bar and the composer. The top edge fades
+     only once something is scrolled above. */
+  html[data-picture] .u-picture-edge-fade {
+    mask-image: linear-gradient(#000 calc(100% - 2rem), transparent);
+  }
+  html[data-picture] .u-picture-edge-fade[data-scrolled-from-top] {
+    mask-image: linear-gradient(transparent, #000 2rem, #000 calc(100% - 2rem), transparent);
+  }
   /* A bar with only a title leaves the rest of the top edge to the picture. */
   html[data-picture] .u-picture-strip[data-title-only]::before {
     right: auto;

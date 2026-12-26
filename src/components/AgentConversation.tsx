@@ -2306,9 +2306,8 @@ const SKELETON_ROWS: readonly { kind: "user" | "prose" | "tool"; bars: readonly 
 /// The overview card's column (SessionDock: w-72 and its pr-3) plus the
 /// scroll's own side padding: the rows stay where they sat beside the card.
 const OVERVIEW_INSET = "pr-79 sm:pr-83";
-// A gradient over a picture would paint a flat band, so there the text itself
-// fades. The host draws the gradients for plain themes beside the scroller.
-const EDGE_FADE = "peer/transcript picture:mask-b-from-[calc(100%-2rem)] picture:data-[scrolled-from-top]:mask-t-from-[calc(100%-2rem)]";
+// The host draws the plain themes' gradients beside the scroller.
+const EDGE_FADE = "peer/transcript u-picture-edge-fade";
 
 /// Transcript-shaped placeholder rows. Decorative: the region around them names the wait.
 function TranscriptSkeletonRows({ rows }: { rows: readonly { kind: "user" | "prose" | "tool"; bars: readonly string[] }[] }) {

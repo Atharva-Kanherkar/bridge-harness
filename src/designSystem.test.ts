@@ -279,8 +279,9 @@ describe("theme tokens", () => {
     expect(app).toMatch(/data-edge-fade="top"[^>]*peer-data-\[scrolled-from-top\]\/transcript:opacity-100/);
     // Picture themes: the text itself fades, since a gradient would paint a band.
     expect(app).toMatch(/<AgentConversation\s+besideOverview=\{overviewShown\}\s+edgeFade\b/);
-    expect(conversation).toMatch(/const EDGE_FADE = "[^"]*\bpicture:mask-b-from-/);
-    expect(conversation).toMatch(/const EDGE_FADE = "[^"]*\bpicture:data-\[scrolled-from-top\]:mask-t-from-/);
+    expect(conversation).toMatch(/const EDGE_FADE = "[^"]*\bu-picture-edge-fade\b/);
+    expect(css).toContain("html[data-picture] .u-picture-edge-fade {\n    mask-image: linear-gradient(#000 calc(100% - 2rem), transparent);");
+    expect(css).toContain("html[data-picture] .u-picture-edge-fade[data-scrolled-from-top] {\n    mask-image: linear-gradient(transparent, #000 2rem, #000 calc(100% - 2rem), transparent);");
   });
 
   it("brings the chat column's shade in as the top bar's shade fades out", () => {

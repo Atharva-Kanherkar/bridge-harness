@@ -95,8 +95,7 @@ describe("AgentConversation scroll placement", () => {
     const entries = history("fade", 40);
     const el = await show({ session: chat("fade"), forestEntries: entries, activeLeafId: entries[entries.length - 1].id, edgeFade: true }, 40);
     expect(el.className).toContain("peer/transcript");
-    expect(el.className).toContain("picture:mask-b-from-[calc(100%-2rem)]");
-    expect(el.className).toContain("picture:data-[scrolled-from-top]:mask-t-from-[calc(100%-2rem)]");
+    expect(el.className).toContain("u-picture-edge-fade");
     expect(el.hasAttribute("data-scrolled-from-top")).toBe(true);
 
     await scrollTo(el, 0);
@@ -109,7 +108,7 @@ describe("AgentConversation scroll placement", () => {
     const entries = history("plain", 4);
     const el = await show({ session: chat("plain"), forestEntries: entries, activeLeafId: entries[entries.length - 1].id }, 4);
     expect(el.className).not.toContain("peer/transcript");
-    expect(el.className).not.toContain("mask-");
+    expect(el.className).not.toContain("u-picture-edge-fade");
   });
 
   // The bug: history arrives from the forest snapshot after the first commit,
