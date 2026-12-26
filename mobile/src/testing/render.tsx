@@ -9,23 +9,36 @@ declare global {
 }
 globalThis.IS_REACT_ACT_ENVIRONMENT = true
 
+// A Modal draws outside the host, in document.body.
+function labelled(label: string): HTMLElement {
+  const found = [...document.body.querySelectorAll<HTMLElement>('[role], input, textarea')].find(
+    (element) => (element.getAttribute('aria-label') ?? element.textContent) === label
+  )
+  if (!found) {
+    throw new Error(`nothing labelled ${label}: ${document.body.textContent}`)
+  }
+  return found
+}
+
+/** The first control whose label starts with these words, such as a row with a subtitle. */
+function labelledStarting(start: string): HTMLElement {
+  const found = [...document.body.querySelectorAll<HTMLElement>('[role]')].find((element) =>
+    element.getAttribute('aria-label')?.startsWith(start)
+  )
+  if (!found) {
+    throw new Error(`nothing labelled ${start}…: ${document.body.textContent}`)
+  }
+  return found
+}
+
 export async function render(node: ReactNode) {
   const host = document.createElement('div')
   document.body.append(host)
   const root = createRoot(host)
   await act(async () => root.render(node))
-  const labelled = (label: string): HTMLElement => {
-    const found = [...host.querySelectorAll<HTMLElement>('[role], input, textarea')].find(
-      (element) => (element.getAttribute('aria-label') ?? element.textContent) === label
-    )
-    if (!found) {
-      throw new Error(`nothing labelled ${label}: ${host.textContent}`)
-    }
-    return found
-  }
   return {
     host,
-    text: () => host.textContent ?? '',
+    text: () => document.body.textContent ?? '',
     labelled,
     has: (label: string): boolean => {
       try {
@@ -36,6 +49,7 @@ export async function render(node: ReactNode) {
     },
     disabled: (label: string): boolean => labelled(label).getAttribute('aria-disabled') === 'true',
     press: (label: string) => act(async () => labelled(label).click()),
+    pressStarting: (start: string) => act(async () => labelledStarting(start).click()),
     type: (label: string, value: string) =>
       act(async () => {
         const field = labelled(label) as HTMLInputElement | HTMLTextAreaElement
