@@ -2,6 +2,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { chooseModel } from "./components/modelPickerTestKit";
 import { App } from "./App";
 import { bridgeApi } from "./api";
 import type { PrewarmChatParams } from "./protocol/generated/protocol";
@@ -89,13 +90,8 @@ const modelPicker = () => [...container!.querySelectorAll<HTMLButtonElement>("bu
   .find(button => (button.getAttribute("aria-label") ?? "").startsWith("Chat model:"))!;
 
 async function pickModel(label: string) {
-  if (![...document.querySelectorAll<HTMLButtonElement>("button")].some(button => (button.textContent ?? "").includes(label))) {
-    await act(async () => modelPicker().click());
-  }
-  const option = [...document.querySelectorAll<HTMLButtonElement>("button")]
-    .find(button => (button.textContent ?? "").includes(label));
-  expect(option, `the picker lists ${label}`).toBeTruthy();
-  await act(async () => option!.click());
+  if (modelPicker().getAttribute("aria-expanded") !== "true") await act(async () => modelPicker().click());
+  await chooseModel(container!, label);
 }
 
 const runMode = (mode: "normal" | "auto") =>
