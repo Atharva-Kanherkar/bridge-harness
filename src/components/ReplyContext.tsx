@@ -4,18 +4,35 @@ import { RowButton } from "@/components/ui/row";
 import { replyPreview, type ReplyTarget } from "@/replyTo";
 
 /**
- * The reply the composer answers, attached to the top of its frame like the
- * work shelf: "Replying to" and how the message starts, which jumps back to it,
- * and ✕ to let it go. Modeled on T3 Code's reply banner.
+ * What the composer answers, attached to the top of its frame like the work
+ * shelf: one row per reply or cited passage, in the order they were chosen.
+ * Each row reads "Replying to" and how the message starts, which jumps back to
+ * it, and ✕ lets that one go. Past four rows the list scrolls, so it never
+ * pushes the composer off screen. Modeled on T3 Code's reply banner.
  */
-export function ComposerReplyBanner({ target, onCancel, onReveal }: {
-  target: ReplyTarget;
-  onCancel?: () => void;
-  /** Scroll to the message being answered; absent when it has no entry to find. */
-  onReveal?: () => void;
+export function ComposerReplyBanner({ targets, notice, onCancel, onReveal }: {
+  targets: readonly ReplyTarget[];
+  /** Why the last Cite text added nothing, shown under the rows. */
+  notice?: string;
+  onCancel?: (index: number) => void;
+  /** Scroll to the message a row answers; only rows with an entry offer it. */
+  onReveal?: (entryId: string) => void;
 }) {
+  return <div data-composer-reply className="max-h-36 shrink-0 overflow-y-auto border-b border-border">
+    {targets.map((target, index) => <ComposerReplyRow
+      key={`${target.entryId ?? ""}:${target.cited ? "cite" : "reply"}:${target.excerpt}`}
+      target={target}
+      onCancel={onCancel ? () => onCancel(index) : undefined}
+      onReveal={onReveal && target.entryId ? () => onReveal(target.entryId!) : undefined}
+    />)}
+    {notice && <p role="status" className="px-3 pb-2 text-meta text-muted-foreground">{notice}</p>}
+  </div>;
+}
+
+function ComposerReplyRow({ target, onCancel, onReveal }: { target: ReplyTarget; onCancel?: () => void; onReveal?: () => void }) {
   const preview = replyPreview(target);
-  return <div data-composer-reply className="flex h-9 shrink-0 items-center gap-2 border-b border-border pl-3 pr-1.5 text-meta text-muted-foreground">
+  const cancel = target.cited ? "Remove citation" : "Cancel reply";
+  return <div data-composer-reply-row className="flex h-9 items-center gap-2 pl-3 pr-1.5 text-meta text-muted-foreground">
     <Reply size={13} className="shrink-0" aria-hidden="true" />
     <span className="shrink-0 font-medium text-foreground">Replying to</span>
     {onReveal
@@ -23,7 +40,7 @@ export function ComposerReplyBanner({ target, onCancel, onReveal }: {
         <span className="min-w-0 truncate text-meta">{preview}</span>
       </RowButton>
       : <span className="min-w-0 flex-1 truncate">{preview}</span>}
-    {onCancel && <Button variant="ghost" size="icon-compact" aria-label="Cancel reply" tooltip="Cancel reply" onClick={onCancel}><X aria-hidden="true" /></Button>}
+    {onCancel && <Button variant="ghost" size="icon-compact" aria-label={cancel} tooltip={cancel} onClick={onCancel}><X aria-hidden="true" /></Button>}
   </div>;
 }
 

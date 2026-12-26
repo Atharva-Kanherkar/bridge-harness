@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ComposerDrafts, EMPTY_DRAFT, isEmptyDraft, mergeFailedAttachments, mergeFailedReply, mergeFailedSend, mergeFailedText, restoreFailedTurn, sameReplyTarget, withoutSent, withoutSentAttachments, withoutSentReply, withoutSentText } from "./composerDrafts";
+import { ComposerDrafts, EMPTY_DRAFT, isEmptyDraft, mergeFailedAttachments, mergeFailedReply, mergeFailedSend, mergeFailedText, restoreFailedTurn, withoutSent, withoutSentAttachments, withoutSentReply, withoutSentText } from "./composerDrafts";
 import type { ComposerAttachment } from "./pasteAttachments";
 
 const image = (id: string): ComposerAttachment => ({ id, mediaType: "image/png", dataUri: `data:image/png;base64,${id}` });
@@ -148,30 +148,36 @@ describe("ComposerDrafts", () => {
   });
 });
 
-describe("the reply a draft holds", () => {
+describe("the replies a draft holds", () => {
   const first = { entryId: "e-1", excerpt: "First answer" };
   const second = { entryId: "e-2", excerpt: "Second answer" };
+  const citeA = { entryId: "e-1", excerpt: "passage A", cited: true as const };
+  const citeB = { entryId: "e-2", excerpt: "passage B", cited: true as const };
 
   it("makes a draft worth keeping on its own", () => {
-    expect(isEmptyDraft({ text: "", attachments: [], replyTo: first })).toBe(false);
+    expect(isEmptyDraft({ text: "", attachments: [], replyTo: [first] })).toBe(false);
+    expect(isEmptyDraft({ text: "", attachments: [], replyTo: [] })).toBe(true);
     const drafts = new ComposerDrafts();
-    drafts.put("a", { text: "", attachments: [], replyTo: first });
-    expect(drafts.take("a")).toEqual({ text: "", attachments: [], replyTo: first });
+    drafts.put("a", { text: "", attachments: [], replyTo: [citeA, citeB] });
+    expect(drafts.take("a")).toEqual({ text: "", attachments: [], replyTo: [citeA, citeB] });
   });
 
-  it("is consumed by the send that carried it, and a newer one chosen since stays", () => {
-    expect(sameReplyTarget(first, { ...first })).toBe(true);
-    expect(sameReplyTarget(first, second)).toBe(false);
-    expect(sameReplyTarget(undefined, undefined)).toBe(false);
-    expect(withoutSentReply(first, first)).toBeUndefined();
-    expect(withoutSentReply(second, first)).toBe(second);
-    expect(withoutSent({ text: "more", attachments: [], replyTo: first }, { text: "", attachments: [], replyTo: first })).toEqual({ text: "more", attachments: [] });
+  it("is consumed by the send that carried it, and ones chosen since stay", () => {
+    expect(withoutSentReply([first], [first])).toBeUndefined();
+    expect(withoutSentReply([second], [first])).toEqual([second]);
+    expect(withoutSentReply([citeA, citeB, first], [citeA, citeB])).toEqual([first]);
+    expect(withoutSentReply([citeA], [{ ...citeA, cited: undefined }]), "a Reply never consumes a citation of the same words").toEqual([citeA]);
+    expect(withoutSent({ text: "more", attachments: [], replyTo: [citeA, citeB] }, { text: "", attachments: [], replyTo: [citeA] })).toEqual({ text: "more", attachments: [], replyTo: [citeB] });
+    expect(withoutSent({ text: "more", attachments: [], replyTo: [first] }, { text: "", attachments: [], replyTo: [first] })).toEqual({ text: "more", attachments: [] });
   });
 
-  it("comes back with a failed send, unless another was chosen while it was in flight", () => {
-    expect(mergeFailedReply(undefined, first)).toBe(first);
-    expect(mergeFailedReply(second, first)).toBe(second);
-    expect(mergeFailedSend(EMPTY_DRAFT, { text: "go", attachments: [], replyTo: first })).toEqual({ text: "go", attachments: [], replyTo: first });
-    expect(restoreFailedTurn({ text: "", attachments: [], replyTo: second }, { text: "go", attachments: [], replyTo: first }).replyTo).toBe(second);
+  it("comes back with a failed send, first and once, beside ones chosen while it was in flight", () => {
+    expect(mergeFailedReply(undefined, [first])).toEqual([first]);
+    expect(mergeFailedReply(undefined, undefined)).toBeUndefined();
+    expect(mergeFailedReply([citeB], [citeA])).toEqual([citeA, citeB]);
+    expect(mergeFailedReply([citeA, citeB], [citeA, citeB]), "no duplicates").toEqual([citeA, citeB]);
+    expect(mergeFailedReply([second], [first, citeA]), "a Reply chosen since takes the failed one's place").toEqual([second, citeA]);
+    expect(mergeFailedSend(EMPTY_DRAFT, { text: "go", attachments: [], replyTo: [citeA, citeB] })).toEqual({ text: "go", attachments: [], replyTo: [citeA, citeB] });
+    expect(restoreFailedTurn({ text: "", attachments: [], replyTo: [citeB] }, { text: "go", attachments: [], replyTo: [citeA, citeB] }).replyTo).toEqual([citeA, citeB]);
   });
 });

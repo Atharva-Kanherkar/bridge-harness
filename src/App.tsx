@@ -47,7 +47,7 @@ import { appshotAttachment, appshotCaret, appshotField, appshotTargetKey, appsho
 import { deliverAppshot, useAppshotInbox } from "./appshotInbox";
 import { scrollBehavior } from "./motion";
 import { ComposerDrafts, EMPTY_DRAFT, mergeFailedAttachments, mergeFailedReply, mergeFailedSend, mergeFailedText, restoreFailedTurnAttachments, restoreFailedTurnText, withoutSent, withoutSentAttachments, withoutSentReply, withoutSentText, type ComposerDraft } from "./composerDrafts";
-import { formatReplyPrompt, parseReplyPrompt, replyTargetFor, withReplyEntry, type ReplyTarget } from "./replyTo";
+import { addReplyTarget, formatReplyPrompt, parseReplyPrompt, REPLY_TOTAL_LIMIT, replyTargetFits, replyTargetFor, withReplyEntry, type ReplyTarget } from "./replyTo";
 import { openExternalUrl, openInSystemBrowser, setInternalLinkRouter, type LinkClick } from "./externalLinks";
 import { parseNoteLink } from "./noteLinks";
 import { parseArtifactLink, setPagesOrigin } from "./artifactLinks";
@@ -513,9 +513,13 @@ function AppContent() {
     if (setup) acceptModelSetup(setup);
   }, [acceptModelSetup]);
   const [attachments, setAttachments] = useState<ComposerAttachment[]>([]);
-  // The earlier agent reply the next message answers. Part of the chat's
-  // draft, so it waits with that chat's words when another chat is opened.
-  const [replyTo, setReplyTo] = useState<ReplyTarget | undefined>();
+  // The replies and cited passages the next message answers, in the order
+  // they were chosen. Part of the chat's draft, so they wait with that chat's
+  // words when another chat is opened. Never an empty list.
+  const [replyTo, setReplyTo] = useState<ReplyTarget[] | undefined>();
+  // Why the last Cite text added nothing. It goes with the next change to the list.
+  const [replyNotice, setReplyNotice] = useState<string>();
+  useEffect(() => { setReplyNotice(undefined); }, [replyTo]);
   // Draft context belongs to its task. It is intentionally not persisted: a
   // reloaded page must be selected again instead of reusing stale DOM evidence.
   const [browserSelections, setBrowserSelections] = useState<BrowserSelectionContext[]>([]);
@@ -547,6 +551,7 @@ function AppContent() {
     setComposer(next.text);
     setAttachments(next.attachments);
     setReplyTo(next.replyTo);
+    setReplyNotice(undefined);
     setComposerSelection(undefined);
     refreshReferences(next.text);
     // Only a change of chat swaps the draft; `drafts` and `setComposer` never
@@ -1458,14 +1463,18 @@ function AppContent() {
   const replyToComposer = useCallback((item: ConversationItem) => {
     const target = replyTargetFor(item);
     if (!target) return;
-    setReplyTo(target);
+    setReplyTo(current => addReplyTarget(current ?? [], target));
     composerRef.current?.focus();
   }, []);
-  // Text selected in the transcript takes the same one slot as Reply.
+  // Text selected in the transcript joins the list after what is there. Past
+  // the total limit it adds nothing and says so; the earlier ones stay.
+  const replyToRef = useLatest(replyTo);
   const citeToComposer = useCallback((target: ReplyTarget) => {
-    setReplyTo(target);
+    const current = replyToRef.current ?? [];
+    if (replyTargetFits(current, target)) setReplyTo(addReplyTarget(current, target));
+    else setReplyNotice(`One message can quote up to ${REPLY_TOTAL_LIMIT.toLocaleString("en-US")} characters. Remove a passage to cite another.`);
     composerRef.current?.focus();
-  }, []);
+  }, [replyToRef]);
   // Stable for the transcript's memoized rows: a reply card in a user bubble
   // jumps back to the message it answers through this.
   const revealEntryRef = useRef<(entryId: string) => void>(() => {});
@@ -4127,19 +4136,19 @@ function AppContent() {
       await reload().catch(value => setError(errorMessage(value)));
       return;
     }
-    // A reply rides in front of the user's words. Only a composer send takes
-    // the chat's reply target, and never a command: `/compact` answers no one.
+    // Replies ride in front of the user's words. Only a composer send takes
+    // the chat's reply targets, and never a command: `/compact` answers no one.
     // A resend (Retry, the sign-in retry) already carries its reply in its text.
     const fromComposer = forcedText === undefined && forcedAttachments === undefined;
     const sentReply = fromComposer && !submittedText.startsWith("/") ? replyTo : undefined;
     const resentReply = fromComposer ? null : parseReplyPrompt(submittedText);
-    const promptBody = sentReply ? formatReplyPrompt(withReplyEntry(sentReply, sentReply.entryId ? [] : durableConversation(session.id)), submittedText) : submittedText;
+    const promptBody = sentReply ? formatReplyPrompt(sentReply.map(target => withReplyEntry(target, target.entryId ? [] : durableConversation(session.id))), submittedText) : submittedText;
     // What a send that does not land hands back: the user's own words and the
     // reply target, never the raw quote.
     const failedDraft = (sent: string): ComposerDraft => {
       const parsed = sentReply || resentReply ? parseReplyPrompt(sent) : null;
       return parsed
-        ? { text: parsed.text, attachments: sentAttachments, replyTo: sentReply ?? parsed.target }
+        ? { text: parsed.text, attachments: sentAttachments, replyTo: sentReply ?? parsed.targets }
         : { text: sent, attachments: sentAttachments };
     };
     const key = crypto.randomUUID();
@@ -4177,7 +4186,7 @@ function AppContent() {
       // composer. Take that copy out, and leave anything typed since.
       setComposer(current => withoutSentText(current, resentReply?.text ?? submittedText));
       setAttachments(current => withoutSentAttachments(current, sentAttachments));
-      if (resentReply) setReplyTo(current => withoutSentReply(current, resentReply.target));
+      if (resentReply) setReplyTo(current => withoutSentReply(current, resentReply.targets));
     }
     setSlashIndex(0);
     // The optimistic row lands synchronously, before the first round-trip: the
@@ -4309,7 +4318,7 @@ function AppContent() {
     const reply = parseReplyPrompt(failed.text);
     setComposer(current => restoreFailedTurnText(current, reply ? reply.text : failed.text));
     setAttachments(current => restoreFailedTurnAttachments(current, failed.attachments));
-    if (reply) setReplyTo(current => mergeFailedReply(current, reply.target));
+    if (reply) setReplyTo(current => mergeFailedReply(current, reply.targets));
     composerRef.current?.focus();
   }, [setComposer]);
   // Rethrow without also raising the global corner alert: the approval/question
@@ -4546,8 +4555,8 @@ function AppContent() {
       if (e.key === "Escape") { e.preventDefault(); setSlashDismissed(true); return; }
       if ((e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) || (e.key === "Tab" && !e.shiftKey)) { e.preventDefault(); void applySlash(slashMatches[Math.min(slashIndex, slashMatches.length - 1)]); return; }
     }
-    // Esc in an empty composer lets go of the reply, as the banner's ✕ does.
-    // The reply is the nearest layer, so the window's Escape (an expanded
+    // Esc in an empty composer lets go of every reply and cited passage.
+    // They are the nearest layer, so the window's Escape (an expanded
     // dock, fullscreen) waits for the next press.
     if (e.key === "Escape" && replyTo && !composer.trim()) { e.preventDefault(); e.stopPropagation(); setReplyTo(undefined); return; }
     if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); void sendPrompt(); }
@@ -5693,8 +5702,9 @@ function AppContent() {
                     onRemoveBrowserSelection={id => setBrowserSelections(current => current.filter(context => context.id !== id))}
                     onRemoveAttachment={id => setAttachments(current => current.filter(attachment => attachment.id !== id))}
                     replyTo={replyTo}
-                    onCancelReply={() => { setReplyTo(undefined); composerRef.current?.focus(); }}
-                    onRevealReply={replyTo?.entryId ? () => revealConversationEntry(replyTo.entryId!) : undefined}
+                    replyNotice={replyNotice}
+                    onCancelReply={index => { setReplyTo(current => withoutSentReply(current, current?.slice(index, index + 1))); composerRef.current?.focus(); }}
+                    onRevealReply={revealConversationEntry}
                     autocomplete={slashOpen ? {
                       controls: "slash-listbox", activeDescendant: `slash-option-${Math.min(slashIndex, slashMatches.length - 1)}`,
                     } : agentShortcutOpen ? {

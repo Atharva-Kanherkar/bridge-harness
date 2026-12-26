@@ -69,7 +69,7 @@ describe("Reply on an agent message", () => {
 
   it("draws a sent reply as a card over the user's words, and the card jumps back to the original", async () => {
     const onRevealEntry = vi.fn();
-    const prompt = formatReplyPrompt({ entryId: "e-a", excerpt: "## Plan\n1. **Ship** the store" }, "Go with step one.");
+    const prompt = formatReplyPrompt([{ entryId: "e-a", excerpt: "## Plan\n1. **Ship** the store" }], "Go with step one.");
     const forestEntries = [
       entry("e-q", null, 1, "user.message", "Make a plan."),
       entry("e-a", "e-q", 2, "assistant.message", "## Plan\n1. **Ship** the store"),
@@ -91,12 +91,28 @@ describe("Reply on an agent message", () => {
   });
 
   it("draws a cited passage word for word", async () => {
-    const prompt = formatReplyPrompt(citedTarget("read_pool_size = *auto*"), "Why auto?");
+    const prompt = formatReplyPrompt([citedTarget("read_pool_size = *auto*")], "Why auto?");
     const forestEntries = [entry("e-r", null, 1, "user.message", prompt)];
     await act(async () => root.render(<AgentConversation session={session} forestEntries={forestEntries} activeLeafId="e-r" events={[]} onResolve={() => undefined} />));
     const card = host.querySelector("[data-reply-card]")!;
     expect(card.textContent).toContain("read_pool_size = *auto*");
     expect(card.tagName, "no entry to jump to").toBe("DIV");
+  });
+
+  it("draws one card per cited passage, in order, each jumping to its own message", async () => {
+    const onRevealEntry = vi.fn();
+    const prompt = formatReplyPrompt([citedTarget("first passage", "e-1"), citedTarget("second passage", "e-2"), citedTarget("no source")], "Both of these.");
+    const forestEntries = [entry("e-r", null, 1, "user.message", prompt)];
+    await act(async () => root.render(<AgentConversation session={session} forestEntries={forestEntries} activeLeafId="e-r" events={[]} onResolve={() => undefined} onRevealEntry={onRevealEntry} />));
+    const cards = [...host.querySelectorAll<HTMLElement>("[data-reply-card]")];
+    expect(cards.map(card => card.textContent)).toEqual(["Replying tofirst passage", "Replying tosecond passage", "Replying tono source"]);
+    expect(cards[2].tagName, "no entry to jump to").toBe("DIV");
+    await act(async () => cards[1].click());
+    expect(onRevealEntry).toHaveBeenCalledWith("e-2");
+    await act(async () => cards[0].click());
+    expect(onRevealEntry).toHaveBeenLastCalledWith("e-1");
+    expect(host.textContent).toContain("Both of these.");
+    expect(host.textContent).not.toContain("bridge-reply");
   });
 
   it("renders an ordinary message, and one quoting by hand, as the text it is", async () => {
@@ -109,7 +125,7 @@ describe("Reply on an agent message", () => {
   it("copies a sent reply as its quote and words, without the marker line", async () => {
     const writeText = vi.fn().mockResolvedValue(undefined);
     Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
-    const prompt = formatReplyPrompt({ entryId: "e-a", excerpt: "First line" }, "Thanks.");
+    const prompt = formatReplyPrompt([{ entryId: "e-a", excerpt: "First line" }], "Thanks.");
     const forestEntries = [entry("e-r", null, 1, "user.message", prompt)];
     await act(async () => root.render(<AgentConversation session={session} forestEntries={forestEntries} activeLeafId="e-r" events={[]} onResolve={() => undefined} />));
     const copy = host.querySelector<HTMLButtonElement>('button[aria-label="Copy"]')!;

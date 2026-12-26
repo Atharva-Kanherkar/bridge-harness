@@ -1,37 +1,38 @@
 import type { ComposerAttachment } from "./pasteAttachments";
-import type { ReplyTarget } from "./replyTo";
+import { addReplyTarget, sameReplyTarget, type ReplyTarget } from "./replyTo";
 
-/** What the chat composer holds for one chat: words, pasted images, and the reply it answers. */
+/** What the chat composer holds for one chat: words, pasted images, and what it answers. */
 export interface ComposerDraft {
   text: string;
   attachments: ComposerAttachment[];
-  /** The earlier agent reply the next message answers, kept with its chat like the words. */
-  replyTo?: ReplyTarget;
+  /** The replies and cited passages the next message answers, in the order they were chosen. Never empty when present. */
+  replyTo?: ReplyTarget[];
 }
 
 export const EMPTY_DRAFT: ComposerDraft = { text: "", attachments: [] };
 
 export function isEmptyDraft(draft: ComposerDraft): boolean {
-  return !draft.text.trim() && draft.attachments.length === 0 && !draft.replyTo;
+  return !draft.text.trim() && draft.attachments.length === 0 && !draft.replyTo?.length;
 }
 
-/** Whether two targets are the same reply, so a send only consumes the one it carried. */
-export function sameReplyTarget(left: ReplyTarget | undefined, right: ReplyTarget | undefined): boolean {
-  return !!left && !!right && left.entryId === right.entryId && left.excerpt === right.excerpt;
+/** The targets a draft keeps once a send has carried `sent`: ones chosen since stay. */
+export function withoutSentReply(current: readonly ReplyTarget[] | undefined, sent: readonly ReplyTarget[] | undefined): ReplyTarget[] | undefined {
+  const kept = (current ?? []).filter(target => !sent?.some(item => sameReplyTarget(item, target)));
+  return kept.length ? kept : undefined;
 }
 
-/** The reply a draft keeps once a send has carried `sent`: a newer target set since stays. */
-export function withoutSentReply(current: ReplyTarget | undefined, sent: ReplyTarget | undefined): ReplyTarget | undefined {
-  return sameReplyTarget(current, sent) ? undefined : current;
+/**
+ * A failed send's targets go back first, in their order, then the ones chosen
+ * while it was in flight. None is added twice, and a whole-message Reply chosen
+ * since takes the place of the failed one.
+ */
+export function mergeFailedReply(current: readonly ReplyTarget[] | undefined, failed: readonly ReplyTarget[] | undefined): ReplyTarget[] | undefined {
+  const merged = (current ?? []).reduce<ReplyTarget[]>(addReplyTarget, [...(failed ?? [])]);
+  return merged.length ? merged : undefined;
 }
 
-/** A failed send's reply goes back, unless another one was chosen while it was in flight. */
-export function mergeFailedReply(current: ReplyTarget | undefined, failed: ReplyTarget | undefined): ReplyTarget | undefined {
-  return current ?? failed;
-}
-
-function withReply(draft: ComposerDraft, replyTo: ReplyTarget | undefined): ComposerDraft {
-  return replyTo ? { ...draft, replyTo } : draft;
+function withReply(draft: ComposerDraft, replyTo: ReplyTarget[] | undefined): ComposerDraft {
+  return replyTo?.length ? { ...draft, replyTo } : draft;
 }
 
 /** Between restored words and the typing that came after them. */
