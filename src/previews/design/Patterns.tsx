@@ -8,6 +8,8 @@ import { Button } from "@/components/ui/button";
 import { Card, CardAction, CardDescription, CardFooter, CardHeader, CardPanel, CardTitle,
   CardFrame, CardFrameAction, CardFrameDescription, CardFrameFooter, CardFrameHeader, CardFrameTitle } from "@/components/ui/card";
 import { DataCell } from "@/components/ui/data-cell";
+import bridgeIcon from "../../../assets/bridge-icon.png";
+import { ImagePreview } from "@/components/ui/image-preview";
 import { Dialog, DialogClose, DialogDescription, DialogFooter, DialogHeader, DialogPanel, DialogPopup, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { FilterMenu } from "@/components/ui/filter-menu";
@@ -47,6 +49,7 @@ export function Menus() {
 export function Overlays() {
   const [notice, setNotice] = useState(false);
   return <div className="flex flex-wrap gap-3">
+    <ImagePreview src={bridgeIcon} alt="Bridge app icon" className="size-9 rounded-lg" />
     <Dialog>
       <DialogTrigger render={<Button variant="outline" />}>Open dialog</DialogTrigger>
       <DialogPopup>
