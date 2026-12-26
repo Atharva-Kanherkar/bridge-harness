@@ -18,7 +18,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
-use std::sync::OnceLock;
+use std::sync::{Arc, Mutex, OnceLock};
 
 pub const BUNDLED_RATES_JSON: &str = include_str!("usage_rates.json");
 pub const RATE_SOURCE_URL: &str =
@@ -70,7 +70,7 @@ pub struct RateTable {
 /// A rate table with the provenance of the document it was built from.
 #[derive(Debug, Clone)]
 pub struct RateSnapshot {
-    pub table: RateTable,
+    pub table: Arc<RateTable>,
     pub snapshot_date: String,
     pub source: String,
 }
@@ -178,10 +178,45 @@ fn parse_snapshot(json: &str) -> Result<RateSnapshot, BridgeError> {
     let document: RateDocument = serde_json::from_str(json)
         .map_err(|error| BridgeError::Invalid(format!("usage rate table is unreadable: {error}")))?;
     Ok(RateSnapshot {
-        table: RateTable::from_raw(&document.rates),
+        table: Arc::new(RateTable::from_raw(&document.rates)),
         snapshot_date: document.snapshot_date,
         source: document.source,
     })
+}
+
+struct CachedParsedRateSnapshot {
+    fetched_at: String,
+    source_url: String,
+    body: String,
+    snapshot: Arc<RateSnapshot>,
+}
+
+fn parse_cached_snapshot(cached: &CachedRates) -> Result<Arc<RateSnapshot>, BridgeError> {
+    static PARSED_CACHE: Mutex<Option<CachedParsedRateSnapshot>> = Mutex::new(None);
+    {
+        let guard = PARSED_CACHE
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(entry) = guard.as_ref() {
+            if entry.fetched_at == cached.fetched_at
+                && entry.source_url == cached.source_url
+                && entry.body == cached.body
+            {
+                return Ok(Arc::clone(&entry.snapshot));
+            }
+        }
+    }
+    let snapshot = Arc::new(parse_snapshot(&cached.body)?);
+    let mut guard = PARSED_CACHE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    *guard = Some(CachedParsedRateSnapshot {
+        fetched_at: cached.fetched_at.clone(),
+        source_url: cached.source_url.clone(),
+        body: cached.body.clone(),
+        snapshot: Arc::clone(&snapshot),
+    });
+    Ok(snapshot)
 }
 
 /// The rate table compiled into the binary.
@@ -364,12 +399,18 @@ pub struct PricingStatus {
 /// overrides, and where the table came from.
 #[derive(Debug, Clone)]
 pub struct Pricing {
-    table: RateTable,
+    table: Arc<RateTable>,
     /// The bundled snapshot, consulted when a refreshed table lacks a model
     /// Bridge already knows how to price (a model newer than the refresh).
-    fallback: Option<RateTable>,
+    fallback: Option<Arc<RateTable>>,
     overrides: BTreeMap<String, ModelRate>,
     status: PricingStatus,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ResolvedRate {
+    pub(crate) rate: Option<ModelRate>,
+    pub(crate) is_override: bool,
 }
 
 impl Pricing {
@@ -377,7 +418,7 @@ impl Pricing {
     pub fn bundled_only() -> Self {
         let snapshot = bundled();
         Self {
-            table: snapshot.table.clone(),
+            table: Arc::clone(&snapshot.table),
             fallback: None,
             overrides: BTreeMap::new(),
             status: PricingStatus {
@@ -411,17 +452,20 @@ impl Pricing {
     pub fn load_list_prices(db: &Connection) -> Result<Self, BridgeError> {
         let mut pricing = Self::bundled_only();
         if let Some(cached) = rate_cache(db)? {
-            match parse_snapshot(&cached.body) {
+            match parse_cached_snapshot(&cached) {
                 Ok(snapshot) if !snapshot.table.is_empty() => {
                     pricing.status = PricingStatus {
                         status: "cached".into(),
                         fetched_at: Some(cached.fetched_at),
-                        snapshot_date: snapshot.snapshot_date,
+                        snapshot_date: snapshot.snapshot_date.clone(),
                         source: cached.source_url,
                         known_models: snapshot.table.len() as i64,
                         overrides: 0,
                     };
-                    pricing.fallback = Some(std::mem::replace(&mut pricing.table, snapshot.table));
+                    pricing.fallback = Some(std::mem::replace(
+                        &mut pricing.table,
+                        Arc::clone(&snapshot.table),
+                    ));
                 }
                 _ => {}
             }
@@ -453,18 +497,31 @@ impl Pricing {
         self.override_for(model).or_else(|| self.table_rate(model))
     }
 
-    /// Prices one request. An override beats a reported cost (the user said
-    /// so), a reported cost beats the table, and no rate means unpriced —
-    /// never a zero dressed up as a price. Reasoning tokens are not charged:
-    /// they are already inside `output_tokens`.
-    pub fn price(
-        &self,
-        model: Option<&str>,
+    pub(crate) fn resolve_model_rate(&self, model: Option<&str>) -> ResolvedRate {
+        let Some(model) = model else {
+            return ResolvedRate {
+                rate: None,
+                is_override: false,
+            };
+        };
+        if let Some(rate) = self.override_for(model) {
+            return ResolvedRate {
+                rate: Some(rate),
+                is_override: true,
+            };
+        }
+        ResolvedRate {
+            rate: self.table_rate(model),
+            is_override: false,
+        }
+    }
+
+    pub(crate) fn price_resolved(
+        resolved: ResolvedRate,
         tokens: &TokenUsage,
         reported_cost_microusd: Option<i64>,
     ) -> PricedUsage {
-        let override_ = model.and_then(|model| self.override_for(model));
-        if override_.is_none() {
+        if !resolved.is_override {
             if let Some(reported) = reported_cost_microusd {
                 return PricedUsage {
                     cost_microusd: Some(reported),
@@ -472,8 +529,7 @@ impl Pricing {
                 };
             }
         }
-        let rate = override_.or_else(|| model.and_then(|model| self.table_rate(model)));
-        match rate {
+        match resolved.rate {
             Some(rate) => PricedUsage {
                 cost_microusd: Some(cost_microusd(&rate, tokens)),
                 cost_source: CostSource::ModelPriced,
@@ -485,15 +541,32 @@ impl Pricing {
         }
     }
 
-    /// What the cached input would have cost at the full input rate minus
-    /// what it did cost. Zero when the model has no rate.
-    pub fn cache_savings(&self, model: Option<&str>, tokens: &TokenUsage) -> i64 {
-        let Some(rate) = model.and_then(|model| self.lookup_rate(model)) else {
+    pub(crate) fn cache_savings_resolved(resolved: ResolvedRate, tokens: &TokenUsage) -> i64 {
+        let Some(rate) = resolved.rate else {
             return 0;
         };
         let cache_read = tokens.cache_read_tokens.unwrap_or(0).max(0) as i128;
         let saved = cache_read * (rate.input as i128 - rate.cache_read as i128);
         round_micro(saved)
+    }
+
+    /// Prices one request. An override beats a reported cost (the user said
+    /// so), a reported cost beats the table, and no rate means unpriced —
+    /// never a zero dressed up as a price. Reasoning tokens are not charged:
+    /// they are already inside `output_tokens`.
+    pub fn price(
+        &self,
+        model: Option<&str>,
+        tokens: &TokenUsage,
+        reported_cost_microusd: Option<i64>,
+    ) -> PricedUsage {
+        Self::price_resolved(self.resolve_model_rate(model), tokens, reported_cost_microusd)
+    }
+
+    /// What the cached input would have cost at the full input rate minus
+    /// what it did cost. Zero when the model has no rate.
+    pub fn cache_savings(&self, model: Option<&str>, tokens: &TokenUsage) -> i64 {
+        Self::cache_savings_resolved(self.resolve_model_rate(model), tokens)
     }
 }
 

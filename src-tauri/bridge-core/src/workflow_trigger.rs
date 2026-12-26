@@ -958,13 +958,13 @@ pub fn publish_runs(core: &Arc<BridgeCore>, run_ids: &[String]) {
 /// One maintenance pass: reclaim, reconcile, claim what is due. Returns the
 /// runs it claimed for the caller to dispatch.
 pub fn tick(core: &Arc<BridgeCore>, now: DateTime<Utc>) -> Result<Vec<ClaimedRun>, BridgeError> {
-    tick_with_provider_snapshots(core, now, || crate::usage_overview::provider_snapshots(core))
+    tick_with_quota(core, now, |batch| set_batch_quota(core, batch, |ids| crate::usage_overview::cached_providers_windows(core, ids)))
 }
 
-fn tick_with_provider_snapshots(
+fn tick_with_quota(
     core: &Arc<BridgeCore>,
     now: DateTime<Utc>,
-    snapshots: impl FnOnce() -> Result<wire::ProviderUsageOverviews, BridgeError>,
+    apply_quota: impl FnOnce(&mut [ClaimedRun]),
 ) -> Result<Vec<ClaimedRun>, BridgeError> {
     let mut changed_runs = Vec::new();
     let mut claimed = Vec::new();
@@ -995,15 +995,26 @@ fn tick_with_provider_snapshots(
         changed_workflows
     };
     if !claimed.is_empty() {
-        // Provider snapshots aggregate the ledger and cached provider data.
-        // Read once for this pass, outside the DB lock, rather than per run.
-        let overviews = snapshots().ok();
+        apply_quota(&mut claimed);
+    }
+    for workflow_id in changed_workflows {
+        core.events.publish(CoreEvent::WorkflowsChanged { workflow_id });
+    }
+    publish_runs(core, &changed_runs);
+    Ok(claimed)
+}
+
+fn set_batch_quota(
+    core: &BridgeCore,
+    batch: &mut [ClaimedRun],
+    windows: impl FnOnce(&[String]) -> Result<Vec<(String, Vec<wire::UsageQuotaWindow>)>, BridgeError>,
+) {
+    // Claims already committed. A corrupt revision must not strand other runs.
+    let (reserve, providers) = {
         let db = core.db.lock().unwrap();
         let reserve = read_settings(&db).ok().map(|stored| stored.settings.quota_reserve_percent);
-        for claimed in &mut claimed {
-            // Every step's agent: a run waits while any of their plans is
-            // above the reserve.
-            let harnesses = db
+        let providers = batch.iter().map(|claimed| {
+            db
                 .prepare(
                     "SELECT DISTINCT json_extract(step.value,'$.harness')
                      FROM workflow_revisions, json_each(workflow_revisions.definition,'$.steps') AS step
@@ -1013,21 +1024,21 @@ fn tick_with_provider_snapshots(
                     statement.query_map(params![claimed.run.revision_id], |row| row.get::<_, String>(0))?.collect::<Result<Vec<_>, _>>()
                 })
                 .ok()
-                .filter(|harnesses| !harnesses.is_empty());
-            // Claims already committed. A corrupt revision/settings payload
-            // must not strand this batch until lease expiry; the runner can
-            // fail that revision independently and still dispatch the others.
-            claimed.quota_verdict = Some(match (reserve, harnesses) {
-                (Some(reserve), Some(harnesses)) => crate::workflow_run::quota_for_providers(overviews.as_ref(), &harnesses, reserve),
-                _ => crate::workflow_run::QuotaVerdict::Proceed { unknown: true },
-            });
-        }
+                .filter(|harnesses| !harnesses.is_empty())
+        }).collect::<Vec<_>>();
+        (reserve, providers)
+    };
+    // Share one read across the batch without holding the writer lock.
+    let mut ids: Vec<_> = providers.iter().flatten().flatten().cloned().collect();
+    ids.sort_unstable();
+    ids.dedup();
+    let entries = windows(&ids).unwrap_or_default();
+    for (claimed, harnesses) in batch.iter_mut().zip(providers) {
+        claimed.quota_verdict = Some(match (reserve, harnesses) {
+            (Some(reserve), Some(harnesses)) => crate::workflow_run::quota_for_providers(&entries, &harnesses, reserve),
+            _ => crate::workflow_run::QuotaVerdict::Proceed { unknown: true },
+        });
     }
-    for workflow_id in changed_workflows {
-        core.events.publish(CoreEvent::WorkflowsChanged { workflow_id });
-    }
-    publish_runs(core, &changed_runs);
-    Ok(claimed)
 }
 
 /// Hand a claimed run to the runner on its own thread.
@@ -1438,14 +1449,41 @@ mod tests {
         assert!(heartbeat(&db, &back[0].run.id, &back[0].lease_owner, at("2026-10-29T09:02:00Z")).unwrap());
     }
 
-    fn quota_snapshots(core: &BridgeCore, used: f64) -> wire::ProviderUsageOverviews {
-        let mut snapshots = crate::usage_overview::provider_snapshots(core).unwrap();
-        let claude = snapshots.providers.iter_mut().find(|provider| provider.provider == "claude").unwrap();
-        claude.windows = vec![serde_json::from_value(serde_json::json!({
+    fn quota_windows(used: f64) -> Vec<(String, Vec<wire::UsageQuotaWindow>)> {
+        let window = serde_json::from_value(serde_json::json!({
             "id":"session", "label":"Session", "resetsAt":null, "windowMinutes":null,
             "usedPercent":{"value":used,"source":null,"status":"current"}
-        })).unwrap()];
-        snapshots
+        })).unwrap();
+        vec![("claude".into(), vec![window])]
+    }
+
+    #[test]
+    fn quota_recheck_waits_even_when_history_is_unreadable() {
+        let (dir, core) = test_support::core();
+        let now = Utc::now();
+        let mut run = manual_run(&core, dir.path(), "waiting", now);
+        run.quota_verdict = Some(crate::workflow_run::QuotaVerdict::Wait);
+        crate::workflow_run::execute(&core, run);
+        let cached = crate::usage_overview::CachedProvider {
+            usage: Some(crate::provider_usage::AccountUsage {
+                observed_at: now.timestamp(),
+                windows: quota_windows(99.0).remove(0).1,
+                ..Default::default()
+            }),
+            error: None,
+        };
+        {
+            let db = core.db.lock().unwrap();
+            db.execute(
+                "INSERT OR REPLACE INTO configuration_entries(kind,id,payload,created_at,updated_at)
+                 VALUES('usage_overview','claude',?1,'now','now')",
+                [serde_json::to_string(&cached).unwrap()],
+            ).unwrap();
+            db.execute("DROP TABLE usage_ledger", []).unwrap();
+        }
+        let runs = tick(&core, now).unwrap();
+        assert_eq!(runs.len(), 1);
+        assert_eq!(runs[0].quota_verdict, Some(crate::workflow_run::QuotaVerdict::Wait));
     }
 
     fn manual_run(core: &Arc<BridgeCore>, dir: &std::path::Path, name: &str, now: DateTime<Utc>) -> ClaimedRun {
@@ -1466,12 +1504,12 @@ mod tests {
         let mut events = core.events.subscribe();
         first.quota_verdict = Some(crate::workflow_run::QuotaVerdict::Wait);
         crate::workflow_run::execute(&core, first);
-        let high = quota_snapshots(&core, 90.0);
+        let high = quota_windows(90.0);
         let reads = std::cell::Cell::new(0);
         for tick_number in 1..=3 {
-            let runs = tick_with_provider_snapshots(&core, now + Duration::seconds(tick_number * 30), || {
+            let runs = tick_with_quota(&core, now + Duration::seconds(tick_number * 30), |batch| {
                 reads.set(reads.get() + 1);
-                Ok(high.clone())
+                set_batch_quota(&core, batch, |_| Ok(high.clone()))
             }).unwrap();
             assert_eq!(runs.len(), 1);
             assert_eq!(runs[0].run.status, wire::WorkflowRunStatus::WaitingQuota);
@@ -1484,8 +1522,8 @@ mod tests {
             assert!(lease.is_none(), "a blocked recheck releases its lease");
         }
         assert_eq!(reads.get(), 3);
-        let low = quota_snapshots(&core, 20.0);
-        let mut runs = tick_with_provider_snapshots(&core, now + Duration::seconds(120), || Ok(low)).unwrap();
+        let low = quota_windows(20.0);
+        let mut runs = tick_with_quota(&core, now + Duration::seconds(120), |batch| set_batch_quota(&core, batch, |_| Ok(low))).unwrap();
         assert_eq!(runs.len(), 1);
         let ready = runs.pop().unwrap();
         assert_eq!(ready.quota_verdict, Some(crate::workflow_run::QuotaVerdict::Proceed { unknown: false }));
@@ -1510,16 +1548,19 @@ mod tests {
             run.quota_verdict = Some(crate::workflow_run::QuotaVerdict::Wait);
             crate::workflow_run::execute(&core, run);
         }
-        let high = quota_snapshots(&core, 90.0);
+        let high = quota_windows(90.0);
         let reads = std::cell::Cell::new(0);
-        let runs = tick_with_provider_snapshots(&core, now, || {
-            reads.set(reads.get() + 1);
-            Ok(high)
+        let runs = tick_with_quota(&core, now, |batch| {
+            set_batch_quota(&core, batch, |ids| {
+                assert_eq!(ids, &["claude"]);
+                reads.set(reads.get() + 1);
+                Ok(high)
+            })
         }).unwrap();
         assert_eq!(runs.len(), 2);
         assert_eq!(reads.get(), 1);
         assert!(runs.iter().all(|run| run.quota_verdict == Some(crate::workflow_run::QuotaVerdict::Wait)));
-        assert!(tick_with_provider_snapshots(&core, now, || panic!("held runs are not another batch")).unwrap().is_empty());
+        assert!(tick_with_quota(&core, now, |_| panic!("held runs are not another batch")).unwrap().is_empty());
     }
 
     #[test]
@@ -1587,17 +1628,24 @@ mod tests {
                 write_settings(&db, default_settings(), now).unwrap();
                 first
             };
-            let high = quota_snapshots(&core, 99.0);
+            let high = quota_windows(99.0);
             let mut events = core.events.subscribe();
-            let runs = tick_with_provider_snapshots(&core, now, || {
+            let runs = tick_with_quota(&core, now, |batch| {
                 let db = core.db.lock().unwrap();
                 match failure {
                     "revision" => { db.execute("UPDATE workflow_revisions SET definition='{\"steps\":[{\"harness\":null}]}' WHERE id=?1", [&first.revision_id]).unwrap(); }
                     "settings" => { db.execute("UPDATE configuration_entries SET payload='{}' WHERE kind='workflows' AND id='settings'", []).unwrap(); }
-                    "snapshot" => return Err(BridgeError::Invalid("unavailable snapshot".into())),
+                    "snapshot" => (),
                     _ => unreachable!(),
                 }
-                Ok(high)
+                drop(db);
+                set_batch_quota(&core, batch, |_| {
+                    if failure == "snapshot" {
+                        Err(BridgeError::Invalid("unavailable snapshot".into()))
+                    } else {
+                        Ok(high)
+                    }
+                });
             }).unwrap();
             assert_eq!(runs.len(), 2, "every committed claim reaches dispatch");
             for run in &runs {

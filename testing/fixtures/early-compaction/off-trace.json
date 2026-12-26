@@ -5867,6 +5867,12 @@
         "cache_savings_microusd": 0,
         "account": ""
       }
+    ],
+    "usage_summary_version": [
+      {
+        "id": 1,
+        "version": 9
+      }
     ]
   },
   "transcript": {

@@ -398,8 +398,7 @@ fn quota(core: &Arc<BridgeCore>) -> crate::workflow_run::QuotaVerdict {
     let reserve = workflow_trigger::read_settings(&core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner))
         .map(|snapshot| snapshot.settings.quota_reserve_percent)
         .unwrap_or(25);
-    let overviews = crate::usage_overview::provider_snapshots(core).ok();
-    crate::workflow_run::quota_for_provider(overviews.as_ref(), "claude", reserve)
+    crate::workflow_run::quota_for_cached_provider(core, "claude", reserve)
 }
 
 /// The reads to start now: the due ones, or none at all once the quota reserve

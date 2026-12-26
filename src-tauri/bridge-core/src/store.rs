@@ -10,7 +10,7 @@ use std::{
 };
 use uuid::Uuid;
 
-const LATEST_SCHEMA_VERSION: i64 = 151;
+const LATEST_SCHEMA_VERSION: i64 = 152;
 pub(crate) const MIGRATION_BACKUP_TIMESTAMP_FORMAT: &str = "%Y%m%dT%H%M%S%fZ";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1171,6 +1171,10 @@ fn run_migrations(connection: &mut Connection, path: &Path) -> Result<Option<Pat
             150 => crate::memory_extraction::install_asked_runs(&transaction)?,
             // The Slack messages already taken, so a repeat gives one answer.
             151 => crate::slack_bot::store::install(&transaction)?,
+            // Index usage_ledger by timestamp for cross-workspace range reads
+            // and track usage/pricing mutations so overview caches survive
+            // unrelated database writes.
+            152 => migration_152_usage_summary_index_and_version(&transaction)?,
             _ => {
                 return Err(BridgeError::Invalid(format!(
                     "unknown schema migration {version}"
@@ -1184,6 +1188,98 @@ fn run_migrations(connection: &mut Connection, path: &Path) -> Result<Option<Pat
         transaction.commit()?;
     }
     Ok(migration_backup)
+}
+
+fn migration_152_usage_summary_index_and_version(transaction: &Transaction<'_>) -> Result<(), BridgeError> {
+    // Early usage builds also wrote version 151. Their databases skipped Slack.
+    if !table_exists(transaction, "slack_events")? {
+        crate::slack_bot::store::install(transaction)?;
+    }
+    transaction.execute_batch(
+        "CREATE INDEX IF NOT EXISTS idx_usage_ledger_created_at
+            ON usage_ledger(created_at);
+         CREATE TABLE IF NOT EXISTS usage_summary_version (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            version INTEGER NOT NULL DEFAULT 0
+         );
+         INSERT OR IGNORE INTO usage_summary_version(id, version) VALUES(1, 0);
+         CREATE TRIGGER IF NOT EXISTS trg_usage_ver_obs_ins
+            AFTER INSERT ON agent_usage_observations
+            BEGIN UPDATE usage_summary_version SET version = version + 1 WHERE id = 1; END;
+         CREATE TRIGGER IF NOT EXISTS trg_usage_ver_obs_upd
+            AFTER UPDATE ON agent_usage_observations
+            BEGIN UPDATE usage_summary_version SET version = version + 1 WHERE id = 1; END;
+         CREATE TRIGGER IF NOT EXISTS trg_usage_ver_obs_del
+            AFTER DELETE ON agent_usage_observations
+            BEGIN UPDATE usage_summary_version SET version = version + 1 WHERE id = 1; END;
+         CREATE TRIGGER IF NOT EXISTS trg_usage_ver_aus_ins
+            AFTER INSERT ON agent_usage_sessions
+            BEGIN UPDATE usage_summary_version SET version = version + 1 WHERE id = 1; END;
+         CREATE TRIGGER IF NOT EXISTS trg_usage_ver_aus_upd
+            AFTER UPDATE ON agent_usage_sessions
+            BEGIN UPDATE usage_summary_version SET version = version + 1 WHERE id = 1; END;
+         CREATE TRIGGER IF NOT EXISTS trg_usage_ver_aus_del
+            AFTER DELETE ON agent_usage_sessions
+            BEGIN UPDATE usage_summary_version SET version = version + 1 WHERE id = 1; END;
+         CREATE TRIGGER IF NOT EXISTS trg_usage_ver_src_ins
+            AFTER INSERT ON agent_usage_sources
+            BEGIN UPDATE usage_summary_version SET version = version + 1 WHERE id = 1; END;
+         CREATE TRIGGER IF NOT EXISTS trg_usage_ver_src_upd
+            AFTER UPDATE ON agent_usage_sources
+            BEGIN UPDATE usage_summary_version SET version = version + 1 WHERE id = 1; END;
+         CREATE TRIGGER IF NOT EXISTS trg_usage_ver_src_del
+            AFTER DELETE ON agent_usage_sources
+            BEGIN UPDATE usage_summary_version SET version = version + 1 WHERE id = 1; END;
+         CREATE TRIGGER IF NOT EXISTS trg_usage_ver_ovr_ins
+            AFTER INSERT ON usage_price_overrides
+            BEGIN UPDATE usage_summary_version SET version = version + 1 WHERE id = 1; END;
+         CREATE TRIGGER IF NOT EXISTS trg_usage_ver_ovr_upd
+            AFTER UPDATE ON usage_price_overrides
+            BEGIN UPDATE usage_summary_version SET version = version + 1 WHERE id = 1; END;
+         CREATE TRIGGER IF NOT EXISTS trg_usage_ver_ovr_del
+            AFTER DELETE ON usage_price_overrides
+            BEGIN UPDATE usage_summary_version SET version = version + 1 WHERE id = 1; END;
+         CREATE TRIGGER IF NOT EXISTS trg_usage_ver_rc_ins
+            AFTER INSERT ON usage_rate_cache
+            BEGIN UPDATE usage_summary_version SET version = version + 1 WHERE id = 1; END;
+         CREATE TRIGGER IF NOT EXISTS trg_usage_ver_rc_upd
+            AFTER UPDATE ON usage_rate_cache
+            BEGIN UPDATE usage_summary_version SET version = version + 1 WHERE id = 1; END;
+         CREATE TRIGGER IF NOT EXISTS trg_usage_ver_rc_del
+            AFTER DELETE ON usage_rate_cache
+            BEGIN UPDATE usage_summary_version SET version = version + 1 WHERE id = 1; END;
+         CREATE TRIGGER IF NOT EXISTS trg_usage_ver_sess_ins
+            AFTER INSERT ON sessions WHEN NEW.provider_session_id IS NOT NULL
+            BEGIN UPDATE usage_summary_version SET version = version + 1 WHERE id = 1; END;
+         CREATE TRIGGER IF NOT EXISTS trg_usage_ver_sess_upd
+            AFTER UPDATE OF provider_session_id ON sessions WHEN OLD.provider_session_id IS NOT NEW.provider_session_id
+            BEGIN UPDATE usage_summary_version SET version = version + 1 WHERE id = 1; END;
+         CREATE TRIGGER IF NOT EXISTS trg_usage_ver_sess_del
+            AFTER DELETE ON sessions WHEN OLD.provider_session_id IS NOT NULL
+            BEGIN UPDATE usage_summary_version SET version = version + 1 WHERE id = 1; END;",
+    )?;
+    // Match fold_live_rows. Gauges and policy records do not affect history.
+    // An update can move a row into or out of the eligible set.
+    let eligible = |row: &str| format!(
+        "({row}.source LIKE 'provider.%' AND (
+            {row}.uncached_input_tokens IS NOT NULL OR {row}.cache_read_tokens IS NOT NULL
+            OR {row}.cache_write_tokens IS NOT NULL OR {row}.output_tokens IS NOT NULL
+            OR ({row}.cost_source = 'provider_reported' AND {row}.cost_microusd IS NOT NULL)))"
+    );
+    let old = eligible("OLD");
+    let new = eligible("NEW");
+    transaction.execute_batch(&format!(
+        "CREATE TRIGGER IF NOT EXISTS trg_usage_ver_ledger_ins
+            AFTER INSERT ON usage_ledger WHEN {new}
+            BEGIN UPDATE usage_summary_version SET version = version + 1 WHERE id = 1; END;
+         CREATE TRIGGER IF NOT EXISTS trg_usage_ver_ledger_upd
+            AFTER UPDATE ON usage_ledger WHEN {old} OR {new}
+            BEGIN UPDATE usage_summary_version SET version = version + 1 WHERE id = 1; END;
+         CREATE TRIGGER IF NOT EXISTS trg_usage_ver_ledger_del
+            AFTER DELETE ON usage_ledger WHEN {old}
+            BEGIN UPDATE usage_summary_version SET version = version + 1 WHERE id = 1; END;"
+    ))?;
+    Ok(())
 }
 
 fn migration_147_collect_claude_limits(transaction: &Transaction<'_>) -> Result<(), BridgeError> {
@@ -11027,6 +11123,31 @@ mod tests {
             .unwrap();
         assert_eq!(rows, 0);
         assert!(crate::menu_bar::load(&db).unwrap().claude_enabled);
+    }
+
+    #[test]
+    fn migration_152_upgrades_both_versions_of_151() {
+        for missing in ["slack_events", "usage_summary_version"] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("bridge.db");
+            let db = open(&path).unwrap();
+            db.execute_batch(&format!(
+                "DELETE FROM schema_version WHERE version >= 152;
+                 DROP TABLE {missing};"
+            )).unwrap();
+            drop(db);
+
+            let db = open(&path).unwrap();
+            db.prepare("SELECT event_id FROM slack_events").unwrap();
+            db.execute(
+                "INSERT INTO usage_ledger(workspace_id,source,output_tokens,created_at)
+                 VALUES('w','provider.codex',10,'now')", [],
+            ).unwrap();
+            let version: i64 = db.query_row(
+                "SELECT version FROM usage_summary_version WHERE id=1", [], |row| row.get(0),
+            ).unwrap();
+            assert!(version > 0);
+        }
     }
 
     #[test]
