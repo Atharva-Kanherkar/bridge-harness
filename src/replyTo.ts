@@ -79,61 +79,95 @@ function markerId(entryId: string | undefined): string | undefined {
 }
 
 /**
- * The prompt the agent receives: the marker, the excerpt as `> ` lines, one
- * blank line, then the user's own words. The agent CLIs have no "reply to
- * message" of their own, so this text is the whole contract.
+ * The prompt the agent receives: for each target the marker and its excerpt
+ * as `> ` lines, then one blank line and the user's own words. The agent CLIs
+ * have no "reply to message" of their own, so this text is the whole contract.
+ * Blocks follow each other with no blank line between them, so the first blank
+ * line always starts the user's words, whatever those words look like. One
+ * target gives the same prompt a single reply always had.
  */
-export function formatReplyPrompt(target: ReplyTarget, text: string): string {
-  const id = markerId(target.entryId);
-  const marker = `<!-- bridge-reply${id ? ` ${id}` : ""}: ${target.cited ? CITED_FRAMING : FRAMING} -->`;
-  const quote = quoteSelection(target.excerpt);
+export function formatReplyPrompt(targets: readonly ReplyTarget[], text: string): string {
+  const blocks = targets.map(target => {
+    const id = markerId(target.entryId);
+    const marker = `<!-- bridge-reply${id ? ` ${id}` : ""}: ${target.cited ? CITED_FRAMING : FRAMING} -->`;
+    return `${marker}\n${quoteSelection(target.excerpt)}`;
+  }).join("\n");
   const words = text.trim();
-  return words ? `${marker}\n${quote}\n\n${words}` : `${marker}\n${quote}`;
+  return words ? `${blocks}\n\n${words}` : blocks;
 }
 
-/** A sent reply read back: what it replied to, and the words the user wrote. */
+/** A sent reply read back: what it replied to, in order, and the words the user wrote. */
 export interface ParsedReply {
-  target: ReplyTarget;
+  targets: ReplyTarget[];
   text: string;
 }
 
 /**
- * Read a stored prompt back into its reply and the user's words, so the
- * bubble draws a card instead of the raw quote. Anything that does not start
+ * Read a stored prompt back into its targets and the user's words, so the
+ * bubble draws cards instead of the raw quotes. Anything that does not start
  * with the marker is an ordinary message and comes back as `null`.
  */
 export function parseReplyPrompt(prompt: string): ParsedReply | null {
   if (!prompt.startsWith("<!-- bridge-reply")) return null;
   const lines = prompt.split("\n");
-  const marker = MARKER.exec(lines[0] ?? "");
-  if (!marker) return null;
-  let index = 1;
-  const quoted: string[] = [];
-  while (index < lines.length && lines[index].startsWith(">")) {
-    quoted.push(lines[index].replace(/^> ?/, ""));
+  const targets: ReplyTarget[] = [];
+  let index = 0;
+  for (let marker = MARKER.exec(lines[0] ?? ""); marker; marker = index < lines.length ? MARKER.exec(lines[index]) : null) {
     index += 1;
-  }
-  if (!quoted.length) return null;
-  const text = lines.slice(index).join("\n").replace(/^\n/, "");
-  return {
-    target: {
+    const quoted: string[] = [];
+    while (index < lines.length && lines[index].startsWith(">")) {
+      quoted.push(lines[index].replace(/^> ?/, ""));
+      index += 1;
+    }
+    if (!quoted.length) return null;
+    targets.push({
       ...(marker[1] ? { entryId: marker[1] } : {}),
       excerpt: quoted.join("\n"),
       ...(marker[2] === CITED_FRAMING ? { cited: true as const } : {}),
-    },
-    text,
-  };
+    });
+  }
+  if (!targets.length) return null;
+  const text = lines.slice(index).join("\n").replace(/^\n/, "");
+  return { targets, text };
 }
 
 /**
- * A sent message as the user would copy it: the quote and their words, without
- * the marker line that is only there for the agent and the transcript.
+ * A sent message as the user would copy it: the quotes and their words, without
+ * the marker lines that are only there for the agent and the transcript.
  */
 export function replyCopyText(prompt: string): string {
   const reply = parseReplyPrompt(prompt);
   if (!reply) return prompt;
-  const quote = quoteSelection(reply.target.excerpt);
-  return reply.text ? `${quote}\n\n${reply.text}` : quote;
+  const quotes = reply.targets.map(target => quoteSelection(target.excerpt)).join("\n\n");
+  return reply.text ? `${quotes}\n\n${reply.text}` : quotes;
+}
+
+/** How much quoted text one message may carry in all: four passages at their full length. */
+export const REPLY_TOTAL_LIMIT = REPLY_EXCERPT_LIMIT * 4;
+
+/** Whether two targets are the same reply or the same passage of the same message. */
+export function sameReplyTarget(left: ReplyTarget | undefined, right: ReplyTarget | undefined): boolean {
+  return !!left && !!right && left.entryId === right.entryId && left.excerpt === right.excerpt && !!left.cited === !!right.cited;
+}
+
+/**
+ * The list once `target` joins it. A passage already cited adds nothing. Reply
+ * on a whole message takes the place of an earlier whole-message Reply; cited
+ * passages are never removed.
+ */
+export function addReplyTarget(targets: readonly ReplyTarget[], target: ReplyTarget): ReplyTarget[] {
+  if (targets.some(item => sameReplyTarget(item, target))) return [...targets];
+  if (!target.cited) {
+    const reply = targets.findIndex(item => !item.cited);
+    if (reply >= 0) return targets.map((item, index) => index === reply ? target : item);
+  }
+  return [...targets, target];
+}
+
+/** Whether `target` can join the list without the quotes passing `REPLY_TOTAL_LIMIT`. */
+export function replyTargetFits(targets: readonly ReplyTarget[], target: ReplyTarget): boolean {
+  const next = addReplyTarget(targets, target);
+  return next.reduce((total, item) => total + item.excerpt.length, 0) <= REPLY_TOTAL_LIMIT;
 }
 
 /**
