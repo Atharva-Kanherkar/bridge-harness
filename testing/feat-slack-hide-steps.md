@@ -14,7 +14,7 @@ reinstall of the Slack app.
 
 | # | Behaviour |
 |---|---|
-| 2.1 | An answer that ends done edits each of its messages to one `markdown` block with that message's text, so the cards go |
+| 2.1 | An answer that ends done or stopped edits each of its messages to one `markdown` block with that message's text, so the cards go |
 | 2.2 | A later message with no text is deleted; the first one stays, as the answer's place in the thread |
 | 2.3 | A failed answer keeps its cards and is not edited |
 | 2.4 | A corrected answer goes in as a `markdown` block alone, with no cards |
@@ -27,7 +27,7 @@ reinstall of the Slack app.
 | 3.1 | The fake Slack keeps the cards as the stream ended, and an edit replaces the cards with the `task_card` blocks it carries |
 | 3.2 | A question whose agent reads files shows its cards while it works, and no card once it is done |
 | 3.3 | A rolled-over answer loses the cards on both messages, and the two texts together are the answer |
-| 3.4 | A stopped answer and a failed answer keep what they showed |
+| 3.4 | A stopped answer keeps its text and "Stopped." and loses its cards; a failed answer keeps its cards |
 
 ## 4. Not automated
 
