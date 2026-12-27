@@ -168,6 +168,46 @@ fn a_copy_is_deleted_even_when_its_folders_are_read_only_or_the_thread_panics() 
     assert!(panicked.is_err() && left() == 0);
     assert!(Copy::create(root.path(), &repo.path(), &"0".repeat(40), None, &[]).is_err());
     assert_eq!(left(), 0, "a commit Git lost leaves nothing behind");
+    assert!(remove_tree(&root.path().join("never made")));
+}
+
+#[test]
+fn packages_are_installed_only_where_they_are_missing() {
+    if !can_isolate() {
+        return;
+    }
+    let root = tempfile::tempdir().unwrap();
+    let (repo, start, _) = broken_double();
+    let copy = copy_of(root.path(), &repo, &start);
+    assert!(copy.needs_install());
+    std::fs::create_dir(copy.repository.join("node_modules")).unwrap();
+    assert!(!copy.needs_install());
+    std::fs::remove_dir(copy.repository.join("node_modules")).unwrap();
+    std::fs::remove_file(copy.repository.join("package.json")).unwrap();
+    assert!(!copy.needs_install(), "a repository without a manifest needs none");
+}
+
+/// A worktree is a line in a file the agent can write.
+#[test]
+fn a_worktree_outside_the_sandbox_is_not_the_change() {
+    if !can_isolate() {
+        return;
+    }
+    let (root, outside) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (repo, start, _) = broken_double();
+    let copy = copy_of(root.path(), &repo, &start);
+    let outside = outside.path().canonicalize().unwrap();
+    std::fs::write(outside.join("double.js"), "not the agent's\n").unwrap();
+    let script = format!("git worktree add -q ../elsewhere -b work && echo '{}/.git' > .git/worktrees/elsewhere/gitdir", outside.display());
+    assert_eq!(shell(&copy, &script).status, crate::completion::CheckStatus::Passed);
+    let listed = copy.git_ok(&copy.repository, None, &["worktree", "list"]).unwrap();
+    assert!(String::from_utf8_lossy(&listed).contains(&*outside.to_string_lossy()));
+    assert_eq!(copy.change().unwrap(), Change::default());
+}
+
+#[test]
+fn a_replay_gets_more_than_a_few_minutes() {
+    assert!(REPLAY_BOUNDS.wall >= Duration::from_secs(3_600), "the chats it repeats took hours");
 }
 
 #[test]
@@ -207,11 +247,11 @@ fn only_grounded_answers_count() {
 
 /// Replay `messages` with a person who answers `answers` in turn. Returns the
 /// result and what the agent was sent.
-fn conversation(messages: &[&str], advised: bool, answer: impl Fn(usize) -> String + Send + Sync + 'static) -> (Replayed, Result<(), Stop>, Vec<String>) {
+fn conversation(messages: &[&str], advised: bool, answer: impl Fn(usize, &str) -> String + Send + Sync + 'static) -> (Replayed, Result<(), Stop>, Vec<String>) {
     let root = tempfile::tempdir().unwrap();
     let harnesses = Scripted::new(
         |_, turn, _| vec![says(&format!("Finished turn {turn}")), used(10, 1), event("turn.completed", json!({}))],
-        move |_, turn, _| answer(turn),
+        move |_, turn, prompt| answer(turn, prompt),
     );
     let sandbox = ReadOnlySandbox::replay(&root.path().join("r"), &[]).unwrap();
     let (codex, claude) =
@@ -230,13 +270,13 @@ const DONE: &str = r#"{"action":"done"}"#;
 
 #[test]
 fn a_chat_of_one_message_is_one_turn_as_the_person_wrote_it() {
-    let (replayed, outcome, heard) = conversation(&["  Fix *it*\n"], true, |_| unreachable!("nobody is asked"));
+    let (replayed, outcome, heard) = conversation(&["  Fix *it*\n"], true, |_, _| unreachable!("nobody is asked"));
     assert_eq!((outcome, replayed.corrective_turns, heard), (Ok(()), 0, vec!["  Fix *it*\n".to_owned()]));
 }
 
 #[test]
 fn follow_ups_come_from_the_person_and_stop_when_they_are_done() {
-    let (replayed, outcome, heard) = conversation(&["Fix it", "Handle tabs"], true, |turn| if turn == 0 { TABS.into() } else { DONE.into() });
+    let (replayed, outcome, heard) = conversation(&["Fix it", "Handle tabs"], true, |turn, _| if turn == 0 { TABS.into() } else { DONE.into() });
     assert_eq!((outcome, replayed.corrective_turns), (Ok(()), 1));
     assert_eq!(heard, ["Fix it", "Handle tabs too"]);
     assert!(replayed.person.spend.microusd > 0, "the simulated person costs money too");
@@ -244,13 +284,29 @@ fn follow_ups_come_from_the_person_and_stop_when_they_are_done() {
 
 #[test]
 fn the_person_never_outlasts_the_original_chat_by_more_than_two() {
-    let (replayed, _, heard) = conversation(&["Fix it", "Handle tabs"], true, |_| TABS.into());
+    let (replayed, _, heard) = conversation(&["Fix it", "Handle tabs"], true, |_, _| TABS.into());
     assert_eq!((replayed.corrective_turns, heard.len()), (3, 4), "two in the chat, two more");
+    let (replayed, _, heard) = conversation(&["Fix it", "Handle tabs", "Add a test"], true, |_, _| TABS.into());
+    assert_eq!((replayed.corrective_turns, heard.len()), (4, 5), "three in the chat, two more");
+}
+
+#[test]
+fn the_person_is_told_once_what_they_asked_and_each_time_what_the_agent_said() {
+    let told: std::sync::Arc<std::sync::Mutex<Vec<String>>> = std::sync::Arc::default();
+    let heard = told.clone();
+    let (_, outcome, _) = conversation(&["Fix it", "Handle tabs"], true, move |turn, prompt| {
+        heard.lock().unwrap().push(prompt.to_owned());
+        if turn == 0 { TABS.into() } else { DONE.into() }
+    });
+    assert_eq!(outcome, Ok(()));
+    let told = told.lock().unwrap();
+    assert!(told[0].contains("[1]\nFix it") && told[0].contains("[2]\nHandle tabs") && told[0].contains("Finished turn 0"), "{}", told[0]);
+    assert!(!told[1].contains("[1]\nFix it") && told[1].contains("Finished turn 1"), "{}", told[1]);
 }
 
 #[test]
 fn a_reply_bridge_cannot_read_ends_the_conversation() {
-    let (replayed, outcome, heard) = conversation(&["Fix it", "Handle tabs"], true, |_| "Sure! Tell it to add a login page.".into());
+    let (replayed, outcome, heard) = conversation(&["Fix it", "Handle tabs"], true, |_, _| "Sure! Tell it to add a login page.".into());
     assert_eq!((outcome, replayed.corrective_turns, heard.len()), (Ok(()), 0, 1));
 }
 
@@ -258,7 +314,7 @@ fn a_reply_bridge_cannot_read_ends_the_conversation() {
 /// it was never asked.
 #[test]
 fn follow_ups_without_a_second_family_are_not_the_models_fault() {
-    let (_, outcome, heard) = conversation(&["Fix it", "Handle tabs"], false, |_| DONE.into());
+    let (_, outcome, heard) = conversation(&["Fix it", "Handle tabs"], false, |_, _| DONE.into());
     assert!(matches!(outcome, Err(Stop::Failed(_))) && heard.is_empty(), "and nothing is spent");
-    assert_eq!(conversation(&["Fix it"], false, |_| DONE.into()).1, Ok(()));
+    assert_eq!(conversation(&["Fix it"], false, |_, _| DONE.into()).1, Ok(()));
 }

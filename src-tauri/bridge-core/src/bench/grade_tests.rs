@@ -95,6 +95,35 @@ fn commands_count_only_when_they_can_tell_right_from_wrong() {
 }
 
 #[test]
+fn a_tier_that_says_nothing_says_why() {
+    let why = |tier: BenchTier, commands: &[Measured]| weigh(tier, commands).summary;
+    assert!(why(BenchTier::HiddenTests, &[]).contains("brought no tests"));
+    assert!(why(BenchTier::Checks, &[]).contains("no checks"));
+    assert!(why(BenchTier::HiddenTests, &[measured(Ran::Passed, Some(Ran::Passed), None)]).contains("without any change"));
+    assert!(why(BenchTier::HiddenTests, &[measured(Ran::Failed, None, None)]).contains("do not pass on the accepted change"));
+}
+
+#[test]
+fn a_test_suite_gets_more_than_a_few_minutes() {
+    assert!(COMMAND_LIMIT >= Duration::from_secs(600), "one cut short counts as failed");
+}
+
+#[test]
+fn evidence_keeps_the_end_of_a_long_output() {
+    let full = "x".repeat(EVIDENCE_CHARS);
+    assert_eq!(tail("short"), "short");
+    assert_eq!(tail(&full), full);
+    assert_eq!(tail(&format!("start{full}")), format!("[cut]\n{full}"));
+}
+
+#[test]
+fn only_a_change_of_packages_asks_for_an_install() {
+    let change = |path: &str| Change { patch: Vec::new(), paths: vec!["src/a.ts".into(), path.into()] };
+    assert!(changes_packages(&change("app/package.json")) && changes_packages(&change("bun.lock")));
+    assert!(!changes_packages(&change("src/package.ts")));
+}
+
+#[test]
 fn a_name_the_request_never_gave_is_not_a_failure() {
     let outcome = |status: CheckStatus, detail: &str| CommandOutcome { status, detail: detail.into(), output_digest: String::new() };
     for (detail, expected) in [
@@ -141,8 +170,17 @@ fn tests_run_with_the_runner_their_package_uses() {
     write("go.mod", "");
     write("pkg/a_test.go", "");
     write("app/test_a.py", "");
+    write("tool/py/pytest.ini", "");
+    write("tool/py/b_test.py", "");
+    write("bunny/package.json", r#"{"scripts":{"test":"bun test"}}"#);
+    write("bunny/d.spec.ts", "it('x')");
+    write("noder/package.json", r#"{"scripts":{"test":"node --test"}}"#);
+    write("noder/e.test.js", "it('x')");
+    write("jester/package.json", r#"{"dependencies":{"jest":"1"}}"#);
+    write("jester/node_modules/.bin/jest", "");
+    write("jester/f.test.js", "it('x')");
     let files: Vec<String> =
-        ["src/a.test.ts", "src/b.test.ts", "tool/test/c.mjs", "crates/x/tests/it.rs", "crates/x/tests/more/deep.rs", "pkg/a_test.go", "app/test_a.py", "src/gone.test.ts"]
+        ["src/a.test.ts", "src/b.test.ts", "tool/test/c.mjs", "crates/x/tests/it.rs", "crates/x/tests/more/deep.rs", "pkg/a_test.go", "app/test_a.py", "src/gone.test.ts", "tool/py/b_test.py", "bunny/d.spec.ts", "noder/e.test.js", "jester/f.test.js"]
             .map(str::to_owned)
             .to_vec();
     let mut planned: Vec<String> = plan_tests(root.path(), &files)
@@ -156,7 +194,11 @@ fn tests_run_with_the_runner_their_package_uses() {
             "> go test ./pkg",
             "> node_modules/.bin/vitest run ./src/a.test.ts ./src/b.test.ts",
             "> python3 -m pytest -q app/test_a.py",
+            "bunny> bun test ./d.spec.ts",
             "crates/x> cargo test --test=it",
+            "jester> jester/node_modules/.bin/jest --ci --runTestsByPath ./f.test.js",
+            "noder> node --test ./e.test.js",
+            "tool/py> python3 -m pytest -q b_test.py",
             "tool> node --test ./test/c.mjs",
         ]
     );
@@ -186,6 +228,9 @@ fn a_judge_is_held_to_its_form() {
     ] {
         assert_eq!(read_judge(reply).map(|(accepts, _)| accepts), expected, "{reply}");
     }
+    let said = |reply: &str| read_judge(reply).unwrap().1;
+    assert_eq!(said(r#"{"verdict":"accept","reasons":["Fine.", " "]}"#), "Fine.");
+    assert_eq!(said(r#"{"verdict":"reject","reasons":["It adds."],"missing":["doubling","a test"]}"#), "It adds. Missing: doubling; a test");
 }
 
 #[test]
@@ -207,6 +252,16 @@ fn graded(files: &[(&str, &str)], tiers: &[BenchTier], advise: impl Fn(&str, usi
 }
 
 fn graded_in(task: &Task, files: &[(&str, &str)], tiers: &[BenchTier], advise: impl Fn(&str, usize, &str) -> String + Send + Sync + 'static) -> Grade {
+    graded_until(&CancelToken::new(), task, files, tiers, advise).unwrap()
+}
+
+fn graded_until(
+    cancel: &CancelToken,
+    task: &Task,
+    files: &[(&str, &str)],
+    tiers: &[BenchTier],
+    advise: impl Fn(&str, usize, &str) -> String + Send + Sync + 'static,
+) -> Result<Grade, Stop> {
     let root = tempfile::tempdir().unwrap();
     let source = Path::new(&task.repository);
     let accepted = accepted_change(task, usize::MAX).unwrap().unwrap();
@@ -220,9 +275,9 @@ fn graded_in(task: &Task, files: &[(&str, &str)], tiers: &[BenchTier], advise: i
     let copy = Copy::create(root.path(), source, &task.start_commit, Some(&task.reference_commit), &[]).unwrap();
     let harnesses = Scripted::new(|_, _, _| unreachable!("a grader runs no agent"), advise);
     let claude = BenchModel { harness: "claude".into(), model: "claude-opus-5-5".into() };
-    let (cancel, pricing) = (CancelToken::new(), Pricing::bundled_only());
-    let gate = Gate { cancel: &cancel, pricing: &pricing, spend: &|_| false };
-    grade(&copy, task, &accepted, &change, &Grading { harnesses: &harnesses, judge: Some(&claude), tiers, gate: &gate }).unwrap()
+    let pricing = Pricing::bundled_only();
+    let gate = Gate { cancel, pricing: &pricing, spend: &|_| false };
+    grade(&copy, task, &accepted, &change, &Grading { harnesses: &harnesses, judge: Some(&claude), tiers, gate: &gate })
 }
 
 fn statuses(grade: &Grade) -> Vec<(BenchTier, BenchTierStatus)> {
@@ -242,6 +297,71 @@ fn a_right_replay_passes_every_tier() {
     assert_eq!(statuses(&grade), BenchTier::ALL.iter().map(|tier| (*tier, BenchTierStatus::Passed)).collect::<Vec<_>>());
     assert!(grade.repository_head.is_some() && grade.dirty_digest.is_some() && grade.judge.spend.microusd > 0);
     assert!(grade.evidence.iter().all(|evidence| evidence.passed == Some(true)));
+    assert!(!grade.evidence.iter().any(|evidence| evidence.label.ends_with("on the accepted change")), "that it worked there explains nothing");
+    assert_eq!(grade.error, None);
+}
+
+#[test]
+fn a_cancelled_grading_is_no_verdict() {
+    if !can_isolate() {
+        return;
+    }
+    let (repo, start, fix) = broken_double();
+    let cancel = CancelToken::new();
+    cancel.cancel();
+    let graded = graded_until(&cancel, &task_in(&repo, &start, &fix, &["double(3) should be 6"]), &[RIGHT], &[BenchTier::Checks], agreeable);
+    assert_eq!(graded, Err(Stop::Cancelled));
+}
+
+/// Its own check names a module that is not there. Nothing asked for a name
+/// here, so it is broken, not named differently.
+#[test]
+fn a_replay_that_breaks_the_repositorys_own_check_fails() {
+    if !can_isolate() {
+        return;
+    }
+    let grade = graded(&[RIGHT, ("own.test.js", "import './gone.js';\n")], &[BenchTier::Checks], agreeable);
+    assert_eq!((grade.verdict, statuses(&grade)), (Some(BenchVerdict::Unresolved), vec![(BenchTier::Checks, BenchTierStatus::Failed)]), "{grade:#?}");
+}
+
+/// The accepted change and the replay solve it with different packages, and
+/// the replay left its lockfile behind.
+#[test]
+fn each_change_runs_with_the_packages_it_asks_for() {
+    if !can_isolate() {
+        return;
+    }
+    let manifest = |dependency: Option<&str>| {
+        let dependencies = dependency.map_or(json!({}), |name| json!({ name: format!("file:vendor/{name}") }));
+        json!({"name": "demo", "version": "1.0.0", "type": "module", "dependencies": dependencies})
+    };
+    let lock = |dependency: Option<&str>| {
+        let mut packages = serde_json::Map::from_iter([(String::new(), manifest(dependency))]);
+        if let Some(name) = dependency {
+            packages.insert(format!("node_modules/{name}"), json!({"resolved": format!("vendor/{name}"), "link": true}));
+            packages.insert(format!("vendor/{name}"), json!({"version": "1.0.0"}));
+        }
+        json!({"name": "demo", "version": "1.0.0", "lockfileVersion": 3, "requires": true, "packages": packages}).to_string()
+    };
+    let doubled_by = |name: &str| format!("import {{ twice }} from '{name}';\nexport const double = twice;\n");
+    let repo = Repo::new();
+    for name in ["doubler", "twicer"] {
+        repo.write(&format!("vendor/{name}/package.json"), &json!({"name": name, "version": "1.0.0", "type": "module", "exports": "./index.js"}).to_string());
+        repo.write(&format!("vendor/{name}/index.js"), "export const twice = (n) => n * 2;\n");
+    }
+    repo.write("package.json", &manifest(None).to_string());
+    repo.write("package-lock.json", &lock(None));
+    repo.write("double.js", WRONG.1);
+    let start = repo.commit("feat: double");
+    repo.git(&["checkout", "-q", "-b", "fix"]);
+    repo.write("package.json", &manifest(Some("doubler")).to_string());
+    repo.write("package-lock.json", &lock(Some("doubler")));
+    repo.write("double.js", &doubled_by("doubler"));
+    repo.write("double.test.js", "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { double } from './double.js';\ntest('doubles', () => assert.equal(double(3), 6));\n");
+    let fix = repo.commit("fix: double");
+    let (package, code) = (manifest(Some("twicer")).to_string(), doubled_by("twicer"));
+    let grade = graded_in(&task_in(&repo, &start, &fix, &["double(3) should be 6"]), &[("package.json", &package), ("double.js", &code)], &[BenchTier::HiddenTests], agreeable);
+    assert_eq!(grade.verdict, Some(BenchVerdict::Resolved), "{grade:#?}");
 }
 
 /// The repository's own checks pass on the wrong fix. The accepted test is
@@ -293,6 +413,7 @@ fn a_judge_gets_one_more_try_and_then_counts_for_nothing() {
     });
     assert_eq!((never.verdict, ASKED.load(Ordering::SeqCst)), (Some(BenchVerdict::InfraError), 2));
     assert!(never.judge.spend.microusd > 0, "it is still paid for");
+    assert!(never.error.is_some(), "a run nobody could grade says so");
 }
 
 #[test]
