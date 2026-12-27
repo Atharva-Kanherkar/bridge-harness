@@ -12,7 +12,7 @@
 
 use std::path::Path;
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use bridge_protocol::messages as wire;
@@ -131,7 +131,7 @@ pub(crate) struct Launch<'a> {
 }
 
 pub(crate) fn start(core: &Arc<BridgeCore>, launch: Launch<'_>) -> Result<StartedAdapter, BridgeError> {
-    let seen = seen(&core.db.lock().unwrap(), launch.session_id)?.unwrap_or(0);
+    let seen = seen(&core.db.lock().unwrap_or_else(PoisonError::into_inner), launch.session_id)?.unwrap_or(0);
     let repo = crate::github_surface::github_repository_name(Path::new(launch.cwd));
     let (frames, receiver, _metrics) = bounded_frame_queue(QueueBudget::default());
     let (commands, inbox) = channel();
@@ -199,7 +199,7 @@ impl AdapterRuntime for CloudRuntime {
         if matches!(reason, ShutdownReason::UserStopped | ShutdownReason::UserCancelled) {
             let (done, stopped) = channel();
             if self.tell(Command::Stop(Some(done))).is_ok() {
-                let _ = stopped.recv_timeout(STOP_WAIT);
+                stopped.recv_timeout(STOP_WAIT).ok();
             }
         }
         self.commands = channel().0;
@@ -217,7 +217,7 @@ struct CoreNote(Arc<BridgeCore>, String);
 impl Note for CoreNote {
     fn seen(&self, seq: i64) {
         if let Ok(db) = self.0.db.lock() {
-            let _ = db.execute("UPDATE sessions SET cloud_seen=?2 WHERE id=?1 AND cloud_seen<?2", params![self.1, seq]);
+            db.execute("UPDATE sessions SET cloud_seen=?2 WHERE id=?1 AND cloud_seen<?2", params![self.1, seq]).ok();
         }
     }
     /// The agent waits for the person, so the chat says so in every list.
@@ -257,9 +257,9 @@ impl<C: Cloud, N: Note> Follower<C, N> {
                 Err(RecvTimeoutError::Disconnected) => return,
                 Ok(Command::Send(text)) => self.send(&text),
                 Ok(Command::Stop(done)) => {
-                    let _ = self.post("/stop", None);
+                    self.post("/stop", None).ok();
                     if let Some(done) = done {
-                        let _ = done.send(());
+                        done.send(()).ok();
                         return;
                     }
                     self.look().unwrap_or(true)

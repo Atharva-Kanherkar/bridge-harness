@@ -2710,7 +2710,7 @@ fn start_chat_claimed_when(core: &Arc<BridgeCore>, session_id: String, when: Sta
     let LaunchRow { harness, provider_id, head_mode, purpose, draft, .. } = row;
     let adapter_id: &str = harness.as_str();
     let (in_cloud, cloud_is_working) = {
-        let db = state.db.lock().unwrap();
+        let db = state.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let status: String = db.query_row("SELECT status FROM sessions WHERE id=?1", params![session_id], |row| row.get(0))?;
         (crate::cloud_chat::is_cloud(&db, &session_id)?, crate::session_interruption::turn_was_open(&status))
     };
@@ -5903,7 +5903,7 @@ pub fn send_internal_checkpoint_turn(
     prompt: &str,
 ) -> Result<(), BridgeError> {
     let state = core.clone();
-    crate::cloud_chat::refuse_checkpoint(&state.db.lock().unwrap(), session_id)?;
+    crate::cloud_chat::refuse_checkpoint(&state.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner), session_id)?;
     // The status is the maintenance-turn tombstone. Unlike the pending forest
     // entry, it survives timeout/cancellation until the provider emits
     // `turn.completed`, so a late streamed reply cannot become normal chat.
