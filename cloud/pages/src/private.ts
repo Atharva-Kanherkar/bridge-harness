@@ -321,8 +321,10 @@ async function page(env: PagesEnv, request: Request, url: URL, status: number, t
 async function openMarker(env: PagesEnv, request: Request, artifactId: string): Promise<ArtifactMarker | null> {
   if (!ARTIFACT_ID.test(artifactId)) return null;
   if (env.RL_PUBLIC_MISS && !(await env.RL_PUBLIC_MISS.limit({ key: ipKey(request) })).success) return null;
-  const marker = await fetchMarker<ArtifactMarker>(env, { kind: "a", artifactId });
-  return marker?.publicLink === true ? marker : null;
+  const wanted: Marker = { kind: "a", artifactId };
+  // A signed-in reader has the full check to fall back on when the cache does not answer; a preview has the primary.
+  const marker = (await fetchMarker<ArtifactMarker>(env, wanted)) ?? ((await readMarker(env, wanted)) as ArtifactMarker);
+  return marker.publicLink === true ? marker : null;
 }
 
 function dataNotFound(cookies: (headers: Headers) => void = () => {}): Response {
