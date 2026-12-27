@@ -110,11 +110,11 @@ export function BenchCompare({ base, runs, adapters, onBack, onRun }: {
 function Compared({ comparison, name }: { comparison: Comparison; name: (run: BenchRun) => string }) {
   const { basis, tasks, runs, left } = comparison;
   const total = tasks.length;
-  if (total === 0) return <PaneState icon={GitCompareArrows} plain title="No chat they can all be judged on">{basis === "tests" ? "These runs had different reviewers, so only test results compare, and no chat has usable tests in all of them." : "No chat got a verdict in every one of these benchmarks."}</PaneState>;
+  if (total === 0) return <PaneState icon={GitCompareArrows} plain title="No chat they can all be judged on">{basis === "tests" ? "These runs were not graded the same way, so only test results compare, and no chat has usable tests in all of them." : "No chat got a verdict in every one of these benchmarks."}</PaneState>;
   const most = (value: (run: Comparison["runs"][number]) => number) => Math.max(1, ...runs.map(value));
   const costs = most(run => run.costMicrousd), times = most(run => run.wallMs);
   return <>
-    {basis === "tests" && <Alert variant="info" className="mb-5"><Info aria-hidden="true" /><AlertTitle>Test results only. A model cannot review its own family, so these runs had different reviewers, and their reviews do not compare.</AlertTitle></Alert>}
+    {basis === "tests" && <Alert variant="info" className="mb-5"><Info aria-hidden="true" /><AlertTitle>Test results only. These runs were not graded the same way: a model cannot review its own family, so reviewers can differ, and only some runs may have searched for a counterexample.</AlertTitle></Alert>}
     <p className="mb-4 text-ui text-foreground/70">Over the {plural(total, "chat")} every benchmark here has {basis === "tests" ? "test results" : "a verdict"} for.{left > 0 && ` ${plural(left, "chat")} left out.`}</p>
     <DataGrid label="Benchmarks side by side" columns="grid-cols-[minmax(0,1.1fr)_minmax(0,1fr)_minmax(0,1fr)] @min-[760px]/main:grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)_5.5rem]">
       <DataGridHead>

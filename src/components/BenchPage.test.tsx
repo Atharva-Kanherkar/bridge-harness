@@ -3,7 +3,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { bridgeApi } from "../api";
-import { mockBenchResult, mockBenchRun, resetMockBench } from "../benchMock";
+import { mockBenchResult, mockBenchRun, mockStartBench, resetMockBench } from "../benchMock";
 import type { BenchProgress } from "../bench";
 import type { BenchEstimate, BenchPhase, BenchRunDetail } from "../protocol/generated/protocol";
 import type { AdapterDescriptor } from "../types";
@@ -310,6 +310,22 @@ describe("what a result rests on", () => {
     await says("It still loses the draft when the list is empty.");
     await press("Original chat");
     expect(openChat).toHaveBeenCalledWith("session-bench-5");
+  });
+
+  it("shows a counterexample as its own verdict, and a pass as none found", async () => {
+    const { runId } = mockStartBench({ taskIds: ["task-1", "task-4"], harness: "claude", model: "opus", budgetCents: 5_000 }, true).run;
+    await until(() => mockBenchRun(runId).run.status === "completed", "the end");
+    await open();
+    await openRun(runId);
+    expect(document.querySelector('[data-evidence="proof"]')?.textContent).toBe("1No counterexample found");
+    expect(document.querySelector('[data-outcome-bar]')?.textContent).toContain("Counterexample found 1");
+    expect(document.querySelector('[data-bench-task="task-4"]')?.textContent).not.toContain("No counterexample");
+    expect(tile("Success rate")).toContain("1 of 2 chats");
+    await act(async () => document.querySelector<HTMLElement>('[data-bench-task="task-4"] button')!.click());
+    await says("Passes on the accepted change and fails on the replay");
+    expect(document.querySelector('[data-verdict="counterexample"]')?.textContent).toBe("Counterexample found");
+    expect([...document.querySelectorAll<HTMLElement>("[data-tier]")].filter(row => row.textContent?.includes("Decided the result")).map(row => row.dataset.tier)).toEqual(["proof"]);
+    expect(document.body.textContent).not.toMatch(/\bproved\b|\bverified\b|guarantee/i);
   });
 
   it("names the commit it started from, the replay that was graded and what decided it", async () => {

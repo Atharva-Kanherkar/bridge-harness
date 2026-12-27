@@ -10,7 +10,7 @@ use std::{
 };
 use uuid::Uuid;
 
-const LATEST_SCHEMA_VERSION: i64 = 152;
+const LATEST_SCHEMA_VERSION: i64 = 153;
 pub(crate) const MIGRATION_BACKUP_TIMESTAMP_FORMAT: &str = "%Y%m%dT%H%M%S%fZ";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1175,6 +1175,8 @@ fn run_migrations(connection: &mut Connection, path: &Path) -> Result<Option<Pat
             // and track usage/pricing mutations so overview caches survive
             // unrelated database writes.
             152 => migration_152_usage_summary_index_and_version(&transaction)?,
+            // Benchmark results may rest on a search for a counterexample.
+            153 => crate::bench::store::allow_counterexamples(&transaction)?,
             _ => {
                 return Err(BridgeError::Invalid(format!(
                     "unknown schema migration {version}"

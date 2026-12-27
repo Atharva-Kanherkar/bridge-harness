@@ -249,6 +249,11 @@ export function enabledApps(apps: readonly AppSummary[] | null): readonly Builti
   return BUILTIN_APPS.filter(app => on.has(app.id));
 }
 
+/** Whether one built-in app is on, for a control outside that app. */
+export function useAppOn(id: BuiltinApp["id"]): boolean {
+  return enabledApps(useApps()).some(app => app.id === id);
+}
+
 /** The person's apps that are on, as launcher entries. */
 export function enabledPersonal(personal: readonly PersonalAppEntry[] = []): readonly LaunchEntry[] {
   return personalEntries(personal.filter(entry => entry.enabled).map(entry => entry.app));

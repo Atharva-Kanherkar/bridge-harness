@@ -124,6 +124,11 @@ export const SETTINGS_ROWS: RegistryRow[] = [
   { page: "updates", id: "check-updates", label: "Check for updates", description: "Check the selected channel now" },
 ];
 
+/** Rows the Models page draws only while Bridge Bench, a beta, is on. */
+export const BENCH_ROWS: RegistryRow[] = [
+  { page: "models", id: "bench-search", label: "Search for counterexamples", description: "Benchmarks, experimental, off by default" },
+];
+
 /** Rows the Account page draws only while signed in with sync available, so
  *  the page test that mounts every page signed out does not expect them. */
 export const SYNC_ROWS: RegistryRow[] = [

@@ -38,11 +38,12 @@ import type { StorageCopilotHost } from "./settings/StorageCopilot";
 import { ArchivedChatsPage, type ArchivedReadTarget } from "./settings/ArchivedChatsPage";
 import { WorkersPage } from "./settings/WorkersPage";
 import { KeysPage } from "./settings/KeysPage";
-import { PAGE_ROWS, SETTINGS_ROWS, SYNC_ROWS, type SearchableRow } from "./settings/settingsSearch";
+import { BENCH_ROWS, PAGE_ROWS, SETTINGS_ROWS, SYNC_ROWS, type SearchableRow } from "./settings/settingsSearch";
 import { canonicalSection, PAGES, type PageId, type Section } from "./settings/sections";
 import { ChatDefaultsPage } from "./settings/ChatDefaultsPage";
 import { VoiceSettingsPage } from "./settings/VoiceSettingsPage";
 import { useResetOnChange } from "../useResetOnChange";
+import { useAppOn } from "../apps/store";
 
 export type { PageId, Section };
 export { PermissionsSection };
@@ -172,12 +173,14 @@ export function SettingsScreen({ adapters, projects, autoApprovals = [], initial
   const flashSaved = () => { setSaved(true); window.setTimeout(() => setSaved(false), 1600); };
   const acceptConfig = (next: ConfigState) => setConfig(next);
 
+  const benchOn = useAppOn("bench");
   /** Everything the rail search can reach: every page, every fixed row, and
    *  whatever the user's own configuration named. A harness or an agent opens
    *  its own detail page. */
   const searchRows: SearchableRow[] = useMemo(() => [
     ...PAGE_ROWS,
     ...SETTINGS_ROWS,
+    ...(benchOn ? BENCH_ROWS : []),
     ...SYNC_ROWS,
     ...(config?.harnesses ?? []).map(item => ({
       page: "codingAgents" as const,
@@ -191,7 +194,7 @@ export function SettingsScreen({ adapters, projects, autoApprovals = [], initial
       description: `${item.role} · ${item.harness}`,
       target: { kind: "agent" as const, id: item.id! },
     })),
-  ], [config]);
+  ], [benchOn, config]);
 
   const saveHarness = async (next: HarnessConfig) => {
     setBusy(true);

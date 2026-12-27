@@ -43,6 +43,10 @@ wire_enum!(
         /// A model of another family compared the replay with the accepted
         /// change.
         ReferenceReview => "reference_review",
+        /// A search for a counterexample: tests a model of another family
+        /// wrote from the request, without seeing the accepted change. Passing
+        /// means none was found, never that the replay is right.
+        Proof => "proof",
     }
 );
 
@@ -50,6 +54,9 @@ wire_enum!(
     BenchVerdict {
         Resolved => "resolved",
         Unresolved => "unresolved",
+        /// A test written from the request passes on the accepted change and
+        /// fails on the replay.
+        Counterexample => "counterexample",
         /// The agent, the sandbox or the grader failed. Says nothing about the
         /// model, and is left out of the success rate.
         InfraError => "infra_error",
@@ -232,7 +239,8 @@ pub struct StartBenchParams {
     pub effort: Option<String>,
     /// The run stops when its spend reaches this, in US cents.
     pub budget_cents: u32,
-    /// Every tier when absent.
+    /// When absent, every tier but `proof`, which is added only when the
+    /// `benchProof` preference is on. Naming `proof` while it is off is refused.
     #[serde(default)]
     pub tiers: Option<Vec<BenchTier>>,
     /// Who reviews the results. Must be of another model family. Bridge picks
@@ -394,10 +402,12 @@ pub struct BenchReport {
     pub tasks: u32,
     pub resolved: u32,
     pub unresolved: u32,
+    pub counterexamples: u32,
     pub infra_errors: u32,
     /// Tasks not graded yet, or never started.
     pub pending: u32,
-    /// Resolved over resolved plus unresolved, in hundredths of a percent.
+    /// Resolved over resolved, unresolved and counterexamples, in hundredths
+    /// of a percent.
     pub success_bps: Option<u32>,
     /// Resolved results by the strongest tier behind them.
     pub resolved_by_tier: Vec<BenchTierCount>,
@@ -451,13 +461,14 @@ mod tests {
 
     #[test]
     fn tiers_order_weakest_first() {
-        assert!(BenchTier::Checks < BenchTier::HiddenTests && BenchTier::HiddenTests < BenchTier::ReferenceReview);
+        assert!(BenchTier::Checks < BenchTier::HiddenTests && BenchTier::HiddenTests < BenchTier::ReferenceReview && BenchTier::ReferenceReview < BenchTier::Proof);
     }
 
     #[test]
-    fn proof_is_not_a_word_this_version_accepts() {
-        assert!(serde_json::from_value::<BenchTier>(json!("proof")).is_err());
-        assert!(serde_json::from_value::<BenchVerdict>(json!("counterexample")).is_err());
+    fn a_search_can_find_a_counterexample_but_nothing_is_proved() {
+        assert_eq!(serde_json::from_value::<BenchTier>(json!("proof")).unwrap(), BenchTier::Proof);
+        assert_eq!(serde_json::from_value::<BenchVerdict>(json!("counterexample")).unwrap(), BenchVerdict::Counterexample);
+        assert!(serde_json::from_value::<BenchTier>(json!("proved")).is_err());
         assert!(serde_json::from_value::<BenchVerdict>(json!("proved")).is_err());
     }
 

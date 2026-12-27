@@ -9,7 +9,7 @@ import type { BenchProgress } from "./bench";
 
 const DAY = 86_400_000;
 const ago = (days: number) => new Date(Date.now() - days * DAY).toISOString();
-const EVERY_TIER: BenchTier[] = ["checks", "hidden_tests", "reference_review"];
+const DEFAULT_TIERS: BenchTier[] = ["checks", "hidden_tests", "reference_review"];
 const GRADER_VERSION = 1;
 
 const CHATS: [string, string, BenchTask["family"], BenchModel, number, number, number | null][] = [
@@ -52,9 +52,16 @@ function waiting(task: BenchTask): BenchResult {
   return { task, phase: "queued", verdict: null, tier: null, tiers: [], correctiveTurns: 0, outsideLookups: 0, tokensIn: 0, tokensOut: 0, costMicrousd: 0, wallMs: 0, repositoryHead: null, dirtyDigest: null, error: null };
 }
 
-function finished(task: BenchTask, outcome: Outcome, scale: number): BenchResult {
-  const tiers = OUTCOMES[outcome];
-  const verdict = outcome === "infra" ? "infra_error" : outcome === "unresolved" ? "unresolved" : "resolved";
+/** The search runs only when nothing failed, and the preview has it find a
+ *  counterexample for one chat. */
+const FOUND_IN = "task-4";
+const SEARCHED = tier("proof", "passed", "No counterexample found. Passed: src/bench-drafts.test.ts for \"Keep the change small\".");
+const FOUND = tier("proof", "failed", "Passes on the accepted change and fails on the replay: src/bench-drafts.test.ts for \"Keep the change small\".");
+
+function finished(task: BenchTask, outcome: Outcome, scale: number, searches = false): BenchResult {
+  const found = searches && outcome === "resolved" && task.taskId === FOUND_IN;
+  const tiers = searches && outcome === "resolved" ? [...OUTCOMES.resolved, found ? FOUND : SEARCHED] : OUTCOMES[outcome];
+  const verdict = found ? "counterexample" : outcome === "infra" ? "infra_error" : outcome === "unresolved" ? "unresolved" : "resolved";
   const strongest = tiers.filter(entry => entry.status !== "unavailable").at(-1)?.tier ?? null;
   return {
     ...waiting(task), phase: outcome === "infra" ? "failed" : "done", verdict, tier: strongest, tiers,
@@ -68,25 +75,25 @@ function finished(task: BenchTask, outcome: Outcome, scale: number): BenchResult
 function summarize(results: readonly BenchResult[]): BenchReport {
   const count = (verdict: BenchResult["verdict"]) => results.filter(result => (result.verdict ?? null) === (verdict ?? null)).length;
   const sum = (value: (result: BenchResult) => number) => results.reduce((total, result) => total + value(result), 0);
-  const resolved = count("resolved"), unresolved = count("unresolved"), infraErrors = count("infra_error"), settled = results.filter(result => result.verdict);
-  const cost = sum(result => result.costMicrousd);
+  const resolved = count("resolved"), unresolved = count("unresolved"), counterexamples = count("counterexample"), infraErrors = count("infra_error"), settled = results.filter(result => result.verdict);
+  const cost = sum(result => result.costMicrousd), graded = resolved + unresolved + counterexamples;
   return {
-    tasks: results.length, resolved, unresolved, infraErrors, pending: count(null),
-    successBps: resolved + unresolved ? Math.floor(resolved * 10_000 / (resolved + unresolved)) : null,
-    resolvedByTier: EVERY_TIER.map(name => ({ tier: name, results: results.filter(result => result.verdict === "resolved" && result.tier === name).length })).filter(entry => entry.results),
+    tasks: results.length, resolved, unresolved, counterexamples, infraErrors, pending: count(null),
+    successBps: graded ? Math.floor(resolved * 10_000 / graded) : null,
+    resolvedByTier: [...DEFAULT_TIERS, "proof" as const].map(name => ({ tier: name, results: results.filter(result => result.verdict === "resolved" && result.tier === name).length })).filter(entry => entry.results),
     correctiveTurns: sum(result => result.correctiveTurns), tokensIn: sum(result => result.tokensIn), tokensOut: sum(result => result.tokensOut), costMicrousd: cost,
     costPerResolvedMicrousd: resolved ? Math.floor(cost / resolved) : null,
     averageWallMs: settled.length ? Math.floor(settled.reduce((total, result) => total + result.wallMs, 0) / settled.length) : null,
   };
 }
 
-function newRun(runId: string, model: BenchModel, effort: string | null, budgetCents: number, tasks: readonly BenchTask[], startedAt: string, judge = judgeFor(model.harness)): BenchRunDetail {
+function newRun(runId: string, model: BenchModel, effort: string | null, budgetCents: number, tasks: readonly BenchTask[], startedAt: string, judge = judgeFor(model.harness), tiers = DEFAULT_TIERS): BenchRunDetail {
   const taskSetKey = tasks.map(task => task.taskId).sort().join(",");
   const results = tasks.map(waiting);
   return {
     run: {
-      runId, ...model, effort, judge, tiers: EVERY_TIER, graderVersion: GRADER_VERSION, budgetCents, spentMicrousd: 0, status: "running", error: null, startedAt, completedAt: null,
-      taskSetKey, comparisonKey: `${taskSetKey}|${judge.harness}/${judge.model}`, report: summarize(results),
+      runId, ...model, effort, judge, tiers, graderVersion: GRADER_VERSION, budgetCents, spentMicrousd: 0, status: "running", error: null, startedAt, completedAt: null,
+      taskSetKey, comparisonKey: `${taskSetKey}|${judge.harness}/${judge.model}|${tiers.join(",")}`, report: summarize(results),
     },
     results,
   };
@@ -169,18 +176,18 @@ function step(detail: BenchRunDetail) {
   if (result.phase === "queued" && detail.run.spentMicrousd >= detail.run.budgetCents * 10_000) return end(detail, "budget_reached");
   const next = NEXT[result.phase];
   if (next) result.phase = next;
-  else detail.results[at] = finished(result.task, LIVE[TASKS.findIndex(task => task.taskId === result.task.taskId) % LIVE.length], 0.5);
+  else detail.results[at] = finished(result.task, LIVE[TASKS.findIndex(task => task.taskId === result.task.taskId) % LIVE.length], 0.5, detail.run.tiers.includes("proof"));
   const report = summarize(detail.results);
   Object.assign(detail.run, { report, spentMicrousd: report.costMicrousd } satisfies Partial<BenchRun>);
   emit(detail, detail.results[at], detail.results[at].phase);
   timer = setTimeout(() => step(detail), phaseMs);
 }
 
-export function mockStartBench(params: StartBenchParams): { run: BenchRun } {
+export function mockStartBench(params: StartBenchParams, searches = false): { run: BenchRun } {
   if (runs.some(detail => detail.run.status === "running")) throw new Error("A benchmark is already running. Stop it or wait for it to finish.");
   const tasks = TASKS.filter(task => params.taskIds.includes(task.taskId));
   if (tasks.length === 0) throw new Error("Choose at least one chat.");
-  const detail = newRun(`run-preview-${nextRun++}`, { harness: params.harness, model: params.model }, params.effort ?? null, params.budgetCents, tasks, new Date().toISOString(), params.judge ?? undefined);
+  const detail = newRun(`run-preview-${nextRun++}`, { harness: params.harness, model: params.model }, params.effort ?? null, params.budgetCents, tasks, new Date().toISOString(), params.judge ?? undefined, params.tiers ?? (searches ? [...DEFAULT_TIERS, "proof"] : DEFAULT_TIERS));
   runs = [detail, ...runs];
   timer = setTimeout(() => step(detail), phaseMs);
   return { run: copy(detail.run) };
@@ -240,7 +247,7 @@ export function mockBenchResult(runId: string, taskId: string): BenchResultDetai
     referencePatch: ACCEPTED_PATCH,
     evidence: settled ? result.tiers.filter(entry => entry.status !== "unavailable").map(entry => ({
       tier: entry.tier,
-      label: entry.tier === "checks" ? "bun run lint" : entry.tier === "hidden_tests" ? "vitest on 3 accepted test files" : "Review by opus",
+      label: entry.tier === "checks" ? "bun run lint" : entry.tier === "hidden_tests" ? "vitest on 3 accepted test files" : entry.tier === "proof" ? "src/bench-drafts.test.ts" : "Review by opus",
       passed: entry.status === "passed",
       output: entry.tier === "hidden_tests" && entry.status === "failed" ? "FAIL src/drafts.test.ts\n  keeps the draft of an empty list\n  expected 'hello' but got ''" : entry.summary,
     })) : [],
