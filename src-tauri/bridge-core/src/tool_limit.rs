@@ -85,7 +85,7 @@ impl Limit {
 }
 
 /// Every tool of the `bridge` and `bridge-org` servers and its class.
-const TABLE: [(&str, Class); 57] = [
+const TABLE: [(&str, Class); 68] = [
     ("notes_search", Class::List { key: "pages" }),
     ("memory_search", Class::List { key: "records" }),
     ("notes_read", Class::Document { key: "markdown" }),
@@ -147,6 +147,17 @@ const TABLE: [(&str, Class); 57] = [
     ("device_press", Class::Write),
     ("device_app", Class::Write),
     ("device_shut_down", Class::Write),
+    ("slack_thread", Class::Bounded),
+    ("slack_search", Class::Bounded),
+    ("slack_channels", Class::Bounded),
+    ("slack_messages", Class::Bounded),
+    ("project_list", Class::Bounded),
+    ("project_search", Class::Bounded),
+    ("project_files", Class::Bounded),
+    ("project_read", Class::Bounded),
+    ("project_log", Class::Bounded),
+    ("work_status", Class::Bounded),
+    ("work_plan", Class::Write),
 ];
 
 /// The limit of `tool`, or `None` for a name that is not a Bridge tool.
@@ -309,6 +320,8 @@ fn after_cut(tool: &str, class: Class) -> &'static str {
         Class::Write => " The change itself is complete: do not send it again.",
         _ if tool == crate::settings_tools::READ_TOOL => " Pass search to narrow it.",
         _ if tool.starts_with(crate::history_tools::PREFIX) => " Use a narrower query.",
+        _ if tool == "project_read" => " Ask for fewer lines.",
+        _ if tool.starts_with("slack_") || tool.starts_with("project_") => " Use a narrower query, path or limit.",
         _ if crate::org_tools::TOOLS.contains(&tool) => " Use a narrower query or lower limit.",
         _ => "",
     }

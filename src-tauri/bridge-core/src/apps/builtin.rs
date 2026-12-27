@@ -27,6 +27,8 @@ pub struct BuiltinApp {
     pub badge: BadgeSource,
     /// False for the Store: it is where apps are turned back on.
     pub can_disable: bool,
+    /// Still being tried out: off until the person turns it on in the Store.
+    pub beta: bool,
 }
 
 struct Spec {
@@ -40,6 +42,10 @@ struct Spec {
     badge: BadgeSource,
     can_disable: bool,
 }
+
+/// Apps that start off. Nothing offers one, and core refuses to run it, until
+/// the person turns it on.
+const BETA: &[&str] = &["bench"];
 
 const SCREEN: &[AppSlot] = &[AppSlot::Screen];
 const SCREEN_DOCK: &[AppSlot] = &[AppSlot::Screen, AppSlot::Dock];
@@ -121,6 +127,7 @@ fn build(spec: &Spec) -> BuiltinApp {
         },
         badge: spec.badge,
         can_disable: spec.can_disable,
+        beta: BETA.contains(&spec.id),
     }
 }
 
@@ -156,6 +163,7 @@ mod tests {
             ["notes", "trails", "pulls", "reviews", "bench", "workflows", "memory", "mission-control", "terminals", "usage", "projects", "agents", "store", "outgoing"]
         );
         assert_eq!(builtins().iter().filter(|app| !app.can_disable).map(|app| app.manifest.id.as_str()).collect::<Vec<_>>(), ["store"]);
+        assert_eq!(builtins().iter().filter(|app| app.beta).map(|app| app.manifest.id.as_str()).collect::<Vec<_>>(), BETA, "every beta id is an app");
         assert_eq!(builtin("outgoing").unwrap().manifest.views, vec![AppView { slot: AppSlot::Card, title: None }]);
     }
 

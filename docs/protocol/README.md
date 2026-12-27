@@ -185,6 +185,14 @@ methods call Bridge Cloud directly and answer when it does; while sync is
 unavailable they answer an invalid-request error carrying the same `reason`
 and make no request. **No method carries a token or a record payload.**
 
+## Slack bot
+
+`slack/*` connects the person's own Slack app and says what it may reach
+([`docs/slack-bot.md`](../slack-bot.md)). A change arrives with the
+usual state refresh. The connect and team-key methods take a secret and put
+it in the macOS Keychain. **No answer carries a token or a key**: the status
+says only whether a team key is there.
+
 ## Paired iPhones
 
 `companion/*` pairs the person's iPhone through Bridge Cloud

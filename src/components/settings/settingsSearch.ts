@@ -83,6 +83,8 @@ export const SETTINGS_ROWS: RegistryRow[] = [
   { page: "iphone", id: "iphone-limits", label: "Agent limits on the Dynamic Island", description: "Claude, Codex and other limits as a Live Activity on your iPhone" },
   { page: "iphone", id: "iphone-notifications", label: "Notifications on iPhone", description: "Which notices this Mac sends to your iPhone" },
 
+  { page: "slack", id: "slack-connect", label: "Connect Slack", description: "Ask Bridge from Slack, and choose the channels and teammates it answers" },
+
   { page: "chatDefaults", id: "default-target", label: "Agent or chat mode", description: "Which agent a new chat starts with" },
   { page: "chatDefaults", id: "default-model", label: "Default model", description: "The model a new chat starts on" },
   { page: "chatDefaults", id: "default-effort", label: "Default thinking effort", description: "Thinking effort for new chats" },
@@ -95,7 +97,6 @@ export const SETTINGS_ROWS: RegistryRow[] = [
   { page: "codingAgents", id: "early-compaction", label: "Early compaction", description: "Smaller context for an idle chat above 300,000 tokens, on by default" },
 
   { page: "models", id: "model-catalog", label: "Available models", description: "Provider model catalogs and their freshness, for chats, background tasks and verification" },
-  { page: "models", id: "bench-search", label: "Search for counterexamples", description: "Benchmarks, experimental, off by default" },
 
   { page: "agents", id: "your-agents", label: "New agent", description: "Create an agent with reusable instructions" },
 
@@ -121,6 +122,11 @@ export const SETTINGS_ROWS: RegistryRow[] = [
 
   { page: "updates", id: "beta-builds", label: "Beta nightly builds", description: "Opt in to signed nightly updates" },
   { page: "updates", id: "check-updates", label: "Check for updates", description: "Check the selected channel now" },
+];
+
+/** Rows the Models page draws only while Bridge Bench, a beta, is on. */
+export const BENCH_ROWS: RegistryRow[] = [
+  { page: "models", id: "bench-search", label: "Search for counterexamples", description: "Benchmarks, experimental, off by default" },
 ];
 
 /** Rows the Account page draws only while signed in with sync available, so

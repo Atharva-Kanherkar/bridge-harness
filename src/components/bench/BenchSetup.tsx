@@ -133,7 +133,7 @@ export function BenchSetup({ adapters, request, projectName, running, onBack, on
         <div>
           <p className="mb-1.5 text-meta font-medium text-foreground/65">Model</p>
           {pick
-            ? <ChatModelControl adapters={usable} harness={pick.harness as Harness} model={pick.model} placement="down" roleLabel="Benchmark" switchNote={null} maxWidthClassName="max-w-[280px]"
+            ? <ChatModelControl adapters={usable} harness={pick.harness as Harness} model={pick.model} placement="down" roleLabel="Benchmark" restartNote={false} maxWidthClassName="max-w-[280px]"
               effort={pick.effort} onEffortChange={effort => setChoice({ ...pick, effort })}
               onChange={(nextHarness, nextModel) => {
                 const named = nextModel ?? adapters.find(adapter => adapter.id === nextHarness)?.defaultModel;

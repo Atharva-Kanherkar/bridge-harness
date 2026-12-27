@@ -685,16 +685,24 @@ pub const HANDSHAKE_METHOD: &str = "protocol/handshake";
 /// 1.145 client still pairs and never calls them; a 1.145 daemon refuses a
 /// 1.146 client.
 ///
-/// **1.147 adds Bridge Bench's search for a counterexample**: the `proof` tier,
+/// **1.147 connects a Slack bot**: `slack/slack_status`, `slack/connect_slack`,
+/// `slack/disconnect_slack`, `slack/slack_directory`, `slack/set_slack_channel`,
+/// `slack/set_slack_person` and `slack/set_slack_team_key`. Additive: a 1.146 client still pairs and never
+/// calls them; a 1.146 daemon refuses a 1.147 client.
+///
+/// **1.148 adds Bridge Bench's search for a counterexample**: the `proof` tier,
 /// the `counterexample` verdict and its count in a report, and `benchProof` in
-/// app preferences. Additive: a 1.146 client still pairs and never asks for the
-/// tier; a 1.146 daemon refuses a 1.147 client. The preference is off by
-/// default, so a 1.146 client meets the new words only after a newer one turned
+/// app preferences. Additive: a 1.147 client still pairs and never asks for the
+/// tier; a 1.147 daemon refuses a 1.148 client. The preference is off by
+/// default, so a 1.147 client meets the new words only after a newer one turned
 /// it on.
 pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {
     major: 1,
     minor: BENCH_PROOF_MINOR,
 };
+
+/// The minor that added the Slack bot's connection.
+pub const SLACK_BOT_MINOR: u32 = 147;
 
 /// The minor that added where a memory came from and what a new chat knows.
 pub const MEMORY_STORY_MINOR: u32 = 146;
@@ -709,7 +717,7 @@ pub const FOLDER_TRUST_MINOR: u32 = 144;
 pub const APPSHOTS_MINOR: u32 = 143;
 
 /// The minor that added the `proof` tier, `counterexample` and `benchProof`.
-pub const BENCH_PROOF_MINOR: u32 = 147;
+pub const BENCH_PROOF_MINOR: u32 = 148;
 
 /// **1.142 adds `caret` to app preferences**: how the composer draws its
 /// caret.
@@ -2577,11 +2585,23 @@ mod tests {
     }
 
     #[test]
-    fn the_bench_search_is_additive_over_1_146() {
+    fn the_slack_bot_is_additive_over_1_146() {
         let before = ProtocolVersion { major: 1, minor: MEMORY_STORY_MINOR };
+        let slack = ProtocolVersion { major: 1, minor: SLACK_BOT_MINOR };
+        assert_eq!(SLACK_BOT_MINOR, MEMORY_STORY_MINOR + 1);
+        assert!(slack.accepts(before), "a 1.146 client never calls the Slack methods");
+        assert!(!before.accepts(slack), "a 1.147 client calls slack/slack_status");
+        for method in ["slack/slack_status", "slack/connect_slack", "slack/disconnect_slack", "slack/slack_directory", "slack/set_slack_channel", "slack/set_slack_person", "slack/set_slack_team_key"] {
+            assert!(MethodName::parse(method).is_some(), "{method}");
+        }
+    }
+
+    #[test]
+    fn the_bench_search_is_additive_over_1_147() {
+        let before = ProtocolVersion { major: 1, minor: SLACK_BOT_MINOR };
         let search = ProtocolVersion { major: 1, minor: BENCH_PROOF_MINOR };
-        assert_eq!(BENCH_PROOF_MINOR, MEMORY_STORY_MINOR + 1);
-        assert!(search.accepts(before), "a 1.146 client never asks for the tier");
-        assert!(!before.accepts(search), "a 1.146 daemon would refuse the tier and the preference");
+        assert_eq!(BENCH_PROOF_MINOR, SLACK_BOT_MINOR + 1);
+        assert!(search.accepts(before), "a 1.147 client never asks for the tier");
+        assert!(!before.accepts(search), "a 1.147 daemon would refuse the tier and the preference");
     }
 }

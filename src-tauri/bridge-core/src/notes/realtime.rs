@@ -15,8 +15,6 @@
 //! (`403`, `404`, close `4403`) stops until the page is opened again.
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
-use std::io::{Read, Write};
-use std::net::{TcpStream, ToSocketAddrs};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
@@ -29,6 +27,7 @@ use crate::cloud_sync::notes::{live_apply, live_images_pending, live_progress, l
 use crate::notes::doc;
 use crate::notes::service::NotesService;
 use crate::runtime::BridgeCore;
+use crate::web_socket::{OpenError, Stream};
 use crate::BridgeError;
 
 const B64: base64::engine::GeneralPurpose = base64::engine::general_purpose::STANDARD;
@@ -831,87 +830,16 @@ impl Connector for CloudConnector {
     }
 }
 
-/// A TCP stream, with TLS for `https` Clouds.
-enum Stream {
-    Plain(TcpStream),
-    Tls(Box<rustls::StreamOwned<rustls::ClientConnection, TcpStream>>),
-}
-
-impl Stream {
-    fn tcp(&self) -> &TcpStream {
-        match self {
-            Self::Plain(stream) => stream,
-            Self::Tls(stream) => &stream.sock,
-        }
-    }
-}
-
-impl Read for Stream {
-    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        match self {
-            Self::Plain(stream) => stream.read(buf),
-            Self::Tls(stream) => stream.read(buf),
-        }
-    }
-}
-
-impl Write for Stream {
-    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        match self {
-            Self::Plain(stream) => stream.write(buf),
-            Self::Tls(stream) => stream.write(buf),
-        }
-    }
-    fn flush(&mut self) -> std::io::Result<()> {
-        match self {
-            Self::Plain(stream) => stream.flush(),
-            Self::Tls(stream) => stream.flush(),
-        }
-    }
-}
-
 struct CloudSocket(tungstenite::WebSocket<Stream>);
 
 /// Open `wss://` (or `ws://` for a local Cloud) to `url`, an `https://` or
 /// `http://` address, signed in with `token` as `device`.
 fn open_socket(url: &str, token: &str, device: &str) -> Result<CloudSocket, ConnectError> {
-    use tungstenite::client::IntoClientRequest;
-    let parsed = reqwest::Url::parse(url).map_err(|_| ConnectError::Unreachable)?;
-    let tls = match parsed.scheme() {
-        "https" => true,
-        "http" => false,
-        _ => return Err(ConnectError::Unreachable),
-    };
-    let host = parsed.host_str().ok_or(ConnectError::Unreachable)?.to_owned();
-    let port = parsed.port_or_known_default().ok_or(ConnectError::Unreachable)?;
-    let address = (host.as_str(), port).to_socket_addrs().map_err(|_| ConnectError::Unreachable)?.next().ok_or(ConnectError::Unreachable)?;
-    let tcp = TcpStream::connect_timeout(&address, Duration::from_secs(10)).map_err(|_| ConnectError::Unreachable)?;
-    drop(tcp.set_nodelay(true));
-    tcp.set_read_timeout(Some(Duration::from_secs(15))).map_err(|_| ConnectError::Unreachable)?;
-    let stream = if tls {
-        use rustls_platform_verifier::BuilderVerifierExt;
-        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
-        let config = rustls::ClientConfig::builder_with_provider(provider)
-            .with_safe_default_protocol_versions()
-            .and_then(|builder| builder.with_platform_verifier())
-            .map_err(|_| ConnectError::Unreachable)?
-            .with_no_client_auth();
-        let name = rustls::pki_types::ServerName::try_from(host.clone()).map_err(|_| ConnectError::Unreachable)?;
-        let connection = rustls::ClientConnection::new(Arc::new(config), name).map_err(|_| ConnectError::Unreachable)?;
-        Stream::Tls(Box::new(rustls::StreamOwned::new(connection, tcp)))
-    } else {
-        Stream::Plain(tcp)
-    };
-    let ws_url = format!("{}{}", if tls { "wss" } else { "ws" }, &url[parsed.scheme().len()..]);
-    let mut request = ws_url.into_client_request().map_err(|_| ConnectError::Unreachable)?;
-    let headers = request.headers_mut();
-    headers.insert("authorization", format!("Bearer {token}").parse().map_err(|_| ConnectError::Unreachable)?);
-    headers.insert("x-bridge-device", device.parse().map_err(|_| ConnectError::Unreachable)?);
-    let (socket, _) = tungstenite::client::client(request, stream).map_err(|error| match error {
-        tungstenite::HandshakeError::Failure(tungstenite::Error::Http(response)) if matches!(response.status().as_u16(), 403 | 404) => ConnectError::Refused,
-        _ => ConnectError::Unreachable,
+    let headers = [("authorization", format!("Bearer {token}")), ("x-bridge-device", device.to_owned())];
+    let socket = crate::web_socket::open(url, &headers, TICK).map_err(|error| match error {
+        OpenError::Http(403 | 404) => ConnectError::Refused,
+        OpenError::Http(_) | OpenError::Unreachable => ConnectError::Unreachable,
     })?;
-    socket.get_ref().tcp().set_read_timeout(Some(TICK)).map_err(|_| ConnectError::Unreachable)?;
     Ok(CloudSocket(socket))
 }
 

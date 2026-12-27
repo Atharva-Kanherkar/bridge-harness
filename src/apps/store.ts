@@ -6,7 +6,7 @@
 // `apps/changed` (a burst collapses into one read every 250 ms), and keeps
 // only the newest answer: reads and setters take a number when they are sent,
 // and an answer or a failure older than the newest one settled is dropped.
-// Until the first answer arrives every built-in reads
+// Until the first answer arrives every built-in but a beta one reads
 // as on, unpinned and quiet, which is what a fresh install looks like.
 //
 // A read that fails never reads as an empty list: the status says it failed,
@@ -239,12 +239,19 @@ export async function importLegacyPins(): Promise<void> {
 
 // Views over the list -------------------------------------------------------
 
+const START_APPS = BUILTIN_APPS.filter(app => !app.beta);
+
 /** Built-in apps with a screen that are on, in launcher order. Before the
- *  first answer, all of them. */
+ *  first answer, the ones a fresh install has on. */
 export function enabledApps(apps: readonly AppSummary[] | null): readonly BuiltinApp[] {
-  if (!apps) return BUILTIN_APPS;
+  if (!apps) return START_APPS;
   const on = new Set(apps.filter(app => app.enabled).map(app => app.manifest.id));
   return BUILTIN_APPS.filter(app => on.has(app.id));
+}
+
+/** Whether one built-in app is on, for a control outside that app. */
+export function useAppOn(id: BuiltinApp["id"]): boolean {
+  return enabledApps(useApps()).some(app => app.id === id);
 }
 
 /** The person's apps that are on, as launcher entries. */

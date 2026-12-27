@@ -24,8 +24,8 @@ fn claude_spend_is_counted_while_it_runs_and_corrected_at_the_end() {
     assert_eq!(meter.total().tokens_out, 500, "a message's counters replace themselves");
     meter.observe(&progress("b", 1));
     assert_eq!(meter.total().tokens_in, 2_000);
-    meter.observe(&event("usage.updated", json!({"usage": {"input_tokens": 2_000, "cache_read_input_tokens": 50, "output_tokens": 900}, "totalCostUsd": 0.25})));
-    assert_eq!(meter.total(), Spend { tokens_in: 2_050, tokens_out: 900, microusd: 250_000 }, "the turn's own figures replace the running ones");
+    meter.observe(&event("usage.updated", json!({"usage": {"input_tokens": 2_000, "cache_read_input_tokens": 50, "cache_creation_input_tokens": 7, "output_tokens": 900}, "totalCostUsd": 0.25})));
+    assert_eq!(meter.total(), Spend { tokens_in: 2_057, tokens_out: 900, microusd: 250_000 }, "the turn's own figures replace the running ones");
 }
 
 #[test]
@@ -37,6 +37,13 @@ fn codex_reports_add_up() {
     let total = meter.total();
     assert_eq!((total.tokens_in, total.tokens_out), (3_000, 30));
     assert!(total.microusd > 0);
+}
+
+#[test]
+fn spends_add_up_field_by_field() {
+    let mut spend = Spend { tokens_in: 1, tokens_out: 20, microusd: 300 };
+    spend += Spend { tokens_in: 2, tokens_out: 30, microusd: 400 };
+    assert_eq!(spend, Spend { tokens_in: 3, tokens_out: 50, microusd: 700 });
 }
 
 #[test]
@@ -105,7 +112,33 @@ fn a_turn_returns_its_last_words_and_keeps_a_transcript() {
     assert_eq!((record.lookups, record.spend.microusd), (1, spent));
     let lines: Vec<_> = record.transcript.iter().map(|entry| (entry.speaker, entry.text.as_str())).collect();
     assert_eq!(lines[..3], [(BenchSpeaker::Person, "Do it"), (BenchSpeaker::Tool, "gh pr list"), (BenchSpeaker::Tool, "cargo test")]);
-    assert!(lines[3].1.starts_with("Done") && !lines[3].1.contains("ghp_"), "no credential is kept: {}", lines[3].1);
+    assert!(lines[3].0 == BenchSpeaker::Agent && lines[3].1.starts_with("Done") && !lines[3].1.contains("ghp_"), "no credential is kept: {}", lines[3].1);
+}
+
+#[test]
+fn every_report_reaches_the_budget_once() {
+    let events = vec![event("turn.started", json!({})), used(1_000, 10), used(2_000, 20), event("turn.completed", json!({}))];
+    let (said, record, spent) = talk(events, i64::MAX, &CancelToken::new());
+    assert!(said.is_ok() && spent > 0, "{said:?}");
+    assert_eq!((record.spend.tokens_in, record.spend.microusd), (3_000, spent));
+}
+
+#[test]
+fn a_transcript_has_a_length_limit() {
+    let recorder = Recorder::default();
+    (0..=MAX_ENTRIES).for_each(|_| recorder.push(BenchSpeaker::Tool, "ls"));
+    assert_eq!(recorder.entries.lock().unwrap().len(), MAX_ENTRIES);
+}
+
+#[test]
+fn a_conversation_nobody_finished_still_stops_its_process() {
+    let harnesses = Scripted::new(|_, _, _| Vec::new(), |_, _, _| String::new());
+    let (cancel, pricing) = (CancelToken::new(), Pricing::bundled_only());
+    let gate = Gate { cancel: &cancel, pricing: &pricing, spend: &|_| false };
+    let claude = model("claude", "claude-opus-5-5");
+    let session = harnesses.advisor(&claude, Path::new("/"), "").unwrap();
+    drop(Conversation::new(session, &claude, Path::new("/"), ADVISOR_BOUNDS, &gate));
+    assert_eq!(*harnesses.stopped.lock().unwrap(), [false]);
 }
 
 /// The check comes after every report, so a turn that would go on for hours
@@ -128,6 +161,7 @@ fn a_cancel_a_crash_and_a_limit_are_told_apart() {
     assert_eq!(talk(vec![failed], i64::MAX, &live).0, Err(Stop::Failed("The model's provider is busy or rate limiting.".into())));
     let busy = ["a", "b", "c", "d"].map(command).to_vec();
     assert_eq!(talk(busy, i64::MAX, &live).0, Err(Stop::Limit("Stopped after 3 tool calls.".into())));
+    assert_eq!(stop_of(SessionError::Deadline(ADVISOR_BOUNDS.wall)), Stop::Limit("Stopped after 15 minutes.".into()));
 }
 
 #[test]

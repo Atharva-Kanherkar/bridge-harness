@@ -1,0 +1,1 @@
+{"type":"interactive","envelope_id":"e3","payload":{"type":"block_actions","team":{"id":"T1"},"user":{"id":"U1"},"channel":{"id":"C1"},"message":{"ts":"2.1","thread_ts":"1.1"},"actions":[{"action_id":"bridge_plan_approve","value":"p-1"}]}}

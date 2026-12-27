@@ -120,6 +120,26 @@ test("buildOptions denies every configured server a connector workflow was not g
   // A worktree workflow reaches no server, so it names none.
   const worktree = buildOptions({ writeMode: "Isolated", briefing: { workflow: { servers: [], worktree: true } }, mcpServers: configured });
   assert.equal(worktree.settings, undefined);
+  assert.equal(worktree.sandbox, undefined);
+  assert.deepEqual(worktree.settingSources, ["user"]);
+});
+
+test("a job nobody watches runs its commands in a sandbox it cannot leave", async () => {
+  const job = buildOptions({ cwd: "/work/tree", writeMode: "Isolated", briefing: { workflow: { servers: [], worktree: true, sandbox: true } } });
+  assert.equal(job.sandbox.enabled && job.sandbox.failIfUnavailable && job.sandbox.autoAllowBashIfSandboxed, true);
+  assert.equal(job.sandbox.allowUnsandboxedCommands, false);
+  assert.deepEqual(job.sandbox.network, { allowedDomains: [], strictAllowlist: true });
+  assert.ok(job.sandbox.filesystem.denyRead.includes("~/.ssh"));
+  assert.deepEqual(job.sandbox.filesystem.allowRead, ["/work/tree"]);
+  assert.deepEqual(job.settingSources, [], "the person's allow rules cannot widen it");
+  assert.equal(job.permissionMode, "acceptEdits");
+  const decide = async (options, tool_name, command) => (await options.hooks.PreToolUse[0].hooks[0]({ tool_name, tool_input: { command } })).hookSpecificOutput?.permissionDecision;
+  for (const command of ["cargo test; echo $?", "git status --short", "git diff | head"]) assert.equal(await decide(job, "Bash", command), "allow", command);
+  for (const command of ["git add . && git commit -m x", "git -C . push origin main", "gh pr create --draft"]) assert.equal(await decide(job, "Bash", command), "deny", command);
+  assert.equal(await decide(job, "Edit"), undefined);
+  assert.equal(await decide(job, "mcp__slack__send"), "deny");
+  const watched = buildOptions({ writeMode: "Isolated", briefing: { workflow: { servers: [], worktree: true } } });
+  assert.equal(await decide(watched, "Bash", "cargo test"), undefined, "a person answers for this one");
 });
 
 test("the connector wait holds until granted connectors settle and switches off the rest", async () => {

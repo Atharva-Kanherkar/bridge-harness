@@ -1,6 +1,6 @@
 //! Live check polling for pull requests the GitHub surface has already exposed.
 
-use crate::{events::CoreEvent, github_surface::{CheckStatus, GithubSurfaceError, PullRequestCheck, PullRequestState, PullRequestSummary}, BridgeCore};
+use crate::{events::CoreEvent, github_surface::{budget::{is_rate_limited, PullRequestRead}, CheckStatus, GithubSurfaceError, PullRequestCheck, PullRequestState, PullRequestSummary}, BridgeCore};
 use std::{collections::{HashMap, HashSet}, path::PathBuf, sync::{Arc, Mutex, PoisonError}, time::{Duration, Instant}};
 
 pub const FOCUSED_CADENCE: Duration = Duration::from_secs(15);
@@ -158,11 +158,25 @@ impl GithubPoller {
         let pending: Vec<_> = self.watched.lock().unwrap().iter()
             .filter(|(_, value)| value.next_poll.is_none_or(|due| due <= Instant::now()))
             .map(|(key, value)| (key.clone(), value.clone())).collect();
-        for ((workspace_id, number), watched) in pending {
+        if pending.is_empty() {
+            return;
+        }
+        for ((_, number), watched) in &pending {
+            core.github_surface.invalidate_brief(&watched.path, *number);
+            core.github_surface.invalidate_checks(&watched.path, *number);
+        }
+        // Everything due, in one request per repository. Read one by one, ten
+        // pull requests with running checks spend the whole hourly budget.
+        let targets: Vec<_> = pending.iter().map(|((_, number), watched)| (watched.path.clone(), *number)).collect();
+        let reads = core.github_surface.batch_pull_requests(&targets);
+        // Batched answers first, so a slow single read cannot age them.
+        let mut pending: Vec<_> = pending.into_iter().zip(targets).map(|(due, target)| (due, reads.get(&target).cloned())).collect();
+        pending.sort_by_key(|(_, read)| read.is_none());
+        for (((workspace_id, number), watched), read) in pending {
             let polled = if watched.attached {
-                self.poll_attached(core, &workspace_id, number, &watched)
+                self.poll_attached(core, &workspace_id, number, &watched, read)
             } else {
-                self.poll_listed(core, &workspace_id, number, &watched)
+                self.poll_listed(core, &workspace_id, number, &watched, read)
             };
             if let Err(error) = polled {
                 // Every other read this cycle would spend the same exhausted
@@ -189,10 +203,13 @@ impl GithubPoller {
     }
 
     /// One poll of a PR the pane's list put on watch: its check rollup only.
-    fn poll_listed(&self, core: &BridgeCore, workspace_id: &str, number: u64, watched: &WatchedPullRequest) -> Result<(), GithubSurfaceError> {
+    fn poll_listed(&self, core: &BridgeCore, workspace_id: &str, number: u64, watched: &WatchedPullRequest, read: Option<PullRequestRead>) -> Result<(), GithubSurfaceError> {
         let workspace_id = workspace_id.to_owned();
-        core.github_surface.invalidate_checks(&watched.path, number);
-        let checks = core.github_surface.pr_checks(&watched.path, number)?;
+        let checks = match read {
+            Some((_, checks)) => checks,
+            None => core.github_surface.pr_checks(&watched.path, number)?,
+        };
+        let limited = core.github_surface.is_graphql_limited(&watched.path);
         let complete = all_checks_complete(&checks);
         let mut watched_map = self.watched.lock().unwrap();
         // The entry may have been dropped by a concurrent `watch()` call
@@ -202,7 +219,7 @@ impl GithubPoller {
         let terminal = complete.then(|| (entry.head_branch.clone(), entry.title.clone()));
         entry.checks = Some(checks.clone());
         entry.failures = 0;
-        entry.next_poll = None;
+        entry.next_poll = limited.then(|| Instant::now() + UNFOCUSED_CADENCE);
         if complete {
             watched_map.remove(&(workspace_id.clone(), number));
         }
@@ -225,13 +242,15 @@ impl GithubPoller {
     /// settled (state merged/closed with nothing running) unwatches the PR, so
     /// background polling stays bounded; a slow cadence applies before that so
     /// a later push still surfaces.
-    fn poll_attached(&self, core: &BridgeCore, workspace_id: &str, number: u64, watched: &WatchedPullRequest) -> Result<(), GithubSurfaceError> {
-        core.github_surface.invalidate_brief(&watched.path, number);
-        core.github_surface.invalidate_checks(&watched.path, number);
+    fn poll_attached(&self, core: &BridgeCore, workspace_id: &str, number: u64, watched: &WatchedPullRequest, read: Option<PullRequestRead>) -> Result<(), GithubSurfaceError> {
         // A transient `gh` failure keeps every last-known value; the card
         // shows its stored snapshot labelled stale and the caller backs off.
-        let brief = core.github_surface.pr_brief(&watched.path, number)?;
-        let checks = core.github_surface.pr_checks(&watched.path, number)?;
+        let (brief, checks) = match read {
+            Some(read) => read,
+            None => (core.github_surface.pr_brief(&watched.path, number)?, core.github_surface.pr_checks(&watched.path, number)?),
+        };
+        // REST costs several requests a pull request, so it polls slowly.
+        let limited = core.github_surface.is_graphql_limited(&watched.path);
         // Store what was read before telling anyone: a screen that refetches
         // on the event reads the stored snapshot, and a failed read above
         // leaves the last good one in place.
@@ -262,7 +281,7 @@ impl GithubPoller {
         entry.head_branch = brief.head_branch.clone();
         entry.title = brief.title.clone();
         entry.failures = 0;
-        entry.next_poll = Some(Instant::now() + if checks_active { FOCUSED_CADENCE } else { UNFOCUSED_CADENCE });
+        entry.next_poll = Some(Instant::now() + if checks_active && !limited { FOCUSED_CADENCE } else { UNFOCUSED_CADENCE });
         if state_terminal && !checks_active {
             watched_map.remove(&(workspace_id.to_owned(), number));
         }
@@ -343,10 +362,7 @@ fn failure_backoff(failures: u32) -> Duration {
 fn rate_limit_pause(error: &GithubSurfaceError) -> Option<Duration> {
     match error {
         GithubSurfaceError::RateLimited { retry_after, .. } => Some((*retry_after).max(RATE_LIMIT_PAUSE)),
-        GithubSurfaceError::CommandFailed { stderr, .. } if stderr.to_ascii_lowercase().contains("rate limit") => {
-            Some(RATE_LIMIT_PAUSE)
-        }
-        _ => None,
+        error => is_rate_limited(error).then_some(RATE_LIMIT_PAUSE),
     }
 }
 
@@ -680,10 +696,10 @@ esac
         poller.poll_once(&core);
         poller.poll_once(&core);
         assert_eq!(pull_request_reads(&scratch), 1, "no read while paused");
-        // Once the pause is over, one probe finds the budget still spent.
+        // The poller may wake before GraphQL does; it asks REST, never `gh pr`.
         *poller.paused_until.lock().unwrap() = None;
         poller.poll_once(&core);
-        assert_eq!(pull_request_reads(&scratch), 2, "one probe per pause");
+        assert_eq!(pull_request_reads(&scratch), 1, "no GraphQL command until the budget resets");
     }
 
     #[test]

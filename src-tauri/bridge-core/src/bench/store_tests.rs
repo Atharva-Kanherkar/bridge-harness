@@ -68,6 +68,19 @@ fn only_one_run_runs_at_a_time() {
 }
 
 #[test]
+fn a_run_refused_for_another_reason_does_not_say_one_is_running() {
+    let (_dir, db) = db();
+    save_tasks(&db, &[task("t", "s")], "now").unwrap();
+    let refused = insert_run(&db, &NewRun { budget_cents: 0, ..new_run("one", &["t"]) }, "1").unwrap_err();
+    assert!(!refused.to_string().contains(ALREADY_RUNNING), "{refused}");
+}
+
+#[test]
+fn every_kind_of_token_counts_in_the_total() {
+    assert_eq!(task("t", "s").original_usage.unwrap().total(), 1_300);
+}
+
+#[test]
 fn a_run_whose_task_is_gone_inserts_nothing() {
     let (_dir, db) = db();
     assert!(insert_run(&db, &new_run("one", &["missing"]), "1").is_err());
@@ -203,13 +216,13 @@ fn the_migration_rolls_back_whole_when_one_statement_fails() {
     assert_eq!(left, 0);
 }
 
-/// A database at 150 whose results table is the one 138 made, with a result
+/// A database at 152 whose results table is the one 138 made, with a result
 /// in it.
 fn before_counterexamples(path: &Path) {
     let db = crate::store::open(path).unwrap();
     seed_chat(&db, "s");
     save_tasks(&db, &[task("a", "s"), task("b", "s")], "now").unwrap();
-    db.execute_batch("DROP TABLE bench_results; DROP TABLE bench_runs; DELETE FROM schema_version WHERE version>=151;").unwrap();
+    db.execute_batch("DROP TABLE bench_results; DROP TABLE bench_runs; DELETE FROM schema_version WHERE version>=153;").unwrap();
     let transaction = db.unchecked_transaction().unwrap();
     install_store(&transaction).unwrap();
     transaction.commit().unwrap();
@@ -277,6 +290,6 @@ fn a_failed_rebuild_leaves_the_old_results() {
     assert!(allow_counterexamples(&transaction).is_err());
     drop(transaction);
     assert_eq!(rows(&db), before);
-    let left: i64 = db.query_row("SELECT COUNT(*) FROM sqlite_master WHERE name='bench_results_v151'", [], |row| row.get(0)).unwrap();
+    let left: i64 = db.query_row("SELECT COUNT(*) FROM sqlite_master WHERE name='bench_results_v153'", [], |row| row.get(0)).unwrap();
     assert_eq!(left, 0);
 }

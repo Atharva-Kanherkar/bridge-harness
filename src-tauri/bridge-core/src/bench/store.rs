@@ -97,7 +97,7 @@ pub(crate) fn install_store(transaction: &Transaction<'_>) -> Result<(), BridgeE
 /// cannot change a CHECK, so the table is built again around the same rows.
 pub(crate) fn allow_counterexamples(transaction: &Transaction<'_>) -> Result<(), BridgeError> {
     transaction.execute_batch(
-        "CREATE TABLE bench_results_v151(
+        "CREATE TABLE bench_results_v153(
             run_id TEXT NOT NULL REFERENCES bench_runs(id) ON DELETE CASCADE,
             task_id TEXT NOT NULL REFERENCES bench_tasks(id) ON DELETE CASCADE,
             position INTEGER NOT NULL,
@@ -120,9 +120,9 @@ pub(crate) fn allow_counterexamples(transaction: &Transaction<'_>) -> Result<(),
             PRIMARY KEY(run_id, task_id),
             CHECK(verdict IS NOT 'resolved' OR tier IS NOT NULL)
         );
-        INSERT INTO bench_results_v151 SELECT * FROM bench_results;
+        INSERT INTO bench_results_v153 SELECT * FROM bench_results;
         DROP TABLE bench_results;
-        ALTER TABLE bench_results_v151 RENAME TO bench_results;
+        ALTER TABLE bench_results_v153 RENAME TO bench_results;
         CREATE INDEX idx_bench_results_task ON bench_results(task_id);",
     )?;
     Ok(())

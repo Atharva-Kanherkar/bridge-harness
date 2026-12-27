@@ -127,7 +127,7 @@ fn load_target(core: &Arc<BridgeCore>, session_id: &str) -> Option<WorktreeTarge
     })
 }
 
-pub(super) fn git_stdout(cwd: &Path, args: &[&str]) -> Option<String> {
+pub(crate) fn git_stdout(cwd: &Path, args: &[&str]) -> Option<String> {
     let output = git_command(cwd).args(args).output().ok()?;
     if !output.status.success() {
         return None;
@@ -135,7 +135,7 @@ pub(super) fn git_stdout(cwd: &Path, args: &[&str]) -> Option<String> {
     Some(String::from_utf8_lossy(&output.stdout).trim().to_owned())
 }
 
-pub(super) fn default_base_branch(cwd: &Path) -> String {
+pub(crate) fn default_base_branch(cwd: &Path) -> String {
     if let Some(head_ref) = git_stdout(cwd, &["symbolic-ref", "--short", "refs/remotes/origin/HEAD"])
     {
         if let Some(stripped) = head_ref.strip_prefix("origin/") {

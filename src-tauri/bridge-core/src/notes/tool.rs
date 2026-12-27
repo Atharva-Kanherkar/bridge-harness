@@ -149,6 +149,7 @@ impl Access {
                 .chain(crate::outgoing_tools::WRITE_TOOLS.iter())
                 .chain(std::iter::once(&NOTIFY_USER))
                 .chain(crate::settings_tools::TOOLS.iter())
+                .chain(crate::slack_bot::tools::CHAT_TOOLS.iter())
                 .chain(crate::themes::draft::TOOLS.iter())
                 // Another chat's history is the person's to share with the
                 // chat they are talking to, not with a worker it spawned.
@@ -671,6 +672,9 @@ fn tool_listing(db: &rusqlite::Connection, access: Access, apps: bool, harness: 
     if !crate::device_tools::allowed(db) {
         tools.retain(|name| !name.starts_with(crate::device_tools::PREFIX));
     }
+    if !crate::slack_bot::tools::offered_to_chats(db) {
+        tools.retain(|name| !crate::slack_bot::tools::CHAT_TOOLS.contains(name));
+    }
     let tools = crate::apps::filter_tools(db, tools)?;
     // The locked apps `apps_open` can open, for its description.
     let personal_apps = if tools.contains(&"apps_open") { crate::apps::open::listing(db)? } else { Vec::new() };
@@ -702,6 +706,9 @@ pub(crate) fn chat_tools_listing(core: &BridgeCore, session_id: &str) -> String 
 /// may use apps.
 fn row_listing(core: &BridgeCore, session_id: &str, access: Access, harness: &str) -> Result<Value, crate::BridgeError> {
     let db = core.try_db()?;
+    if let Some(tools) = crate::slack_bot::tools::listing(&db, session_id) {
+        return Ok(json!({"access": "read", "tools": tools, "personalApps": []}));
+    }
     if access == Access::ReadOnly && !crate::device_tools::worker_writes(&db, session_id) {
         return Ok(json!({"access": "read", "tools": [], "personalApps": []}));
     }
@@ -735,6 +742,18 @@ fn serve_reservation(core: &BridgeCore, session_id: &str, tool: &str) -> (u16, S
     }
 }
 
+/// Why `tool` cannot run when its app is off. An app that is off refuses its
+/// tools at once, even in a chat that listed them before the switch: the list
+/// is read when a chat launches.
+fn switched_off(core: &BridgeCore, tool: &str) -> Option<(u16, String)> {
+    let app = crate::apps::tool_owner(tool)?;
+    match core.try_db().and_then(|db| crate::apps::registry::is_enabled(&db, &app.manifest.id)) {
+        Ok(true) => None,
+        Ok(false) => Some((403, format!("{} is turned off in Bridge. The person can turn it on in the Store.", app.manifest.name))),
+        Err(error) => Some((500, error.to_string())),
+    }
+}
+
 /// One request for a chat whose token already checked out, against `core`.
 pub(crate) fn serve_for(core: &Arc<BridgeCore>, session_id: &str, tool: &str, body: &[u8]) -> (u16, String) {
     let reply = |status: u16, value: Value| (status, value.to_string());
@@ -747,6 +766,10 @@ pub(crate) fn serve_for(core: &Arc<BridgeCore>, session_id: &str, tool: &str, bo
             Err(error) => reply(500, json!({"error": error.to_string()})),
         };
     }
+    let slack = match crate::slack_bot::tools::caller(core, session_id, tool) {
+        Ok(slack) => slack,
+        Err(error) => return reply(error.status, error_body(&error)),
+    };
     // A worker gets this route for the device tools alone: never the person's
     // notes, memory, settings, chats or organization.
     if access == Access::ReadOnly && !tool.starts_with(crate::device_tools::PREFIX) { return reply(403, json!({"error": "A worker uses only the device tools here."})); }
@@ -754,23 +777,16 @@ pub(crate) fn serve_for(core: &Arc<BridgeCore>, session_id: &str, tool: &str, bo
         let (status, value) = org_call(core, access, session_id, &actor, org_tool, body);
         return reply(status, value);
     }
-    // An app that is off refuses its tools at once, even in a chat that
-    // listed them before the switch: the list is read when a chat launches.
-    if let Some(app) = crate::apps::tool_owner(tool) {
-        match core.try_db().and_then(|db| crate::apps::registry::is_enabled(&db, &app.manifest.id)) {
-            Ok(true) => {}
-            Ok(false) => {
-                return reply(403, json!({"error": format!("{} is turned off in Bridge. The person can turn it on in the Store.", app.manifest.name)}));
-            }
-            Err(error) => return reply(500, json!({"error": error.to_string()})),
-        }
+    if let Some((status, message)) = switched_off(core, tool) {
+        return reply(status, json!({"error": message}));
     }
-    let args: Value = if body.is_empty() { json!({}) } else {
-        match serde_json::from_slice(body) {
-            Ok(args) => args,
-            Err(_) => return reply(400, json!({"error": "the request body must be a JSON object"})),
-        }
+    let Ok(args) = (if body.is_empty() { Ok(json!({})) } else { serde_json::from_slice::<Value>(body) }) else {
+        return reply(400, json!({"error": "the request body must be a JSON object"}));
     };
+    let slack_tool = slack.is_some() || (access == Access::Write && crate::slack_bot::tools::CHAT_TOOLS.contains(&tool));
+    if let Some(result) = slack_tool.then(|| crate::slack_bot::tools::run(core, session_id, slack.as_ref(), tool, &args)).flatten() {
+        return result.map_or_else(|error| reply(error.status, error_body(&error)), |result| reply(200, result));
+    }
     if tool == NOTIFY_USER {
         let (status, value) = notify_user(&core, access, session_id, &args);
         return reply(status, value);
