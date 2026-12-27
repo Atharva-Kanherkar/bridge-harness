@@ -171,7 +171,7 @@ fn a_run_that_could_not_work_is_refused_before_it_starts() {
     assert!(start(&opencode.core, &unlisted).unwrap_err().to_string().contains("No provider signed in"));
     let good = world.params();
     type Change = fn(&mut wire::StartBenchParams);
-    let refusals: [(&str, Change); 11] = [
+    let refusals: [(&str, Change); 12] = [
         ("at least one chat", |params| params.task_ids.clear()),
         ("at most 50", |params| params.task_ids = (0..51).map(|index| index.to_string()).collect()),
         ("no longer available", |params| params.task_ids.push("nobody".into())),
