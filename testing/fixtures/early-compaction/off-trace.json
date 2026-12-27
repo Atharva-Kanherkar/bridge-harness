@@ -5564,7 +5564,8 @@
         "auto_mode": 0,
         "auto_run_state": null,
         "auto_non_interactive": 0,
-        "incognito": 0
+        "incognito": 0,
+        "cloud_seen": null
       },
       {
         "id": "codex-chat",
@@ -5611,7 +5612,8 @@
         "auto_mode": 0,
         "auto_run_state": null,
         "auto_non_interactive": 0,
-        "incognito": 0
+        "incognito": 0,
+        "cloud_seen": null
       }
     ],
     "usage_ledger": [

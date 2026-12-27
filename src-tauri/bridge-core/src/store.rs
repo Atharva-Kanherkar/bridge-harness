@@ -3724,7 +3724,7 @@ const SESSION_COLUMNS: &str = concat!(
     crate::background_activity::open_background_count_column!(),
     ",s.incognito,s.cloud_seen IS NOT NULL"
 );
-const SESSION_COLUMN_COUNT: usize = 33;
+const SESSION_COLUMN_COUNT: usize = 34;
 
 fn session_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Session> {
     let auto_mode_flag = r.get::<_, i64>(28)? != 0;
