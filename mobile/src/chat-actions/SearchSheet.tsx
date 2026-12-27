@@ -5,10 +5,10 @@
 import {
   RECALL_PAGE_SIZE,
   RECALL_UNAVAILABLE,
+  chatListTime,
   queryTerms,
   recallPosition,
   recallRole,
-  recallTime,
   type SessionRecallHit
 } from '@bridge/shared'
 import { useEffect, useRef, useState } from 'react'
@@ -150,7 +150,7 @@ export function SearchSheet(props: {
               ]}
             >
               <AppText variant="caption" tone="muted">
-                {[recallRole(hit.kind), recallTime(hit.createdAt, props.now)].filter(Boolean).join(' · ')}
+                {[recallRole(hit.kind), chatListTime(Date.parse(hit.createdAt), props.now)].filter(Boolean).join(' · ')}
               </AppText>
               <Marked text={hit.snippet} terms={terms} tone="default" />
             </Pressable>

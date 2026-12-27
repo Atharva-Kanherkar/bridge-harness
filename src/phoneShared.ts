@@ -112,7 +112,7 @@ export { assemblePage } from "./html-render/pageAssembly";
 export type { PageParts, RenderTheme } from "./html-render/pageAssembly";
 export { mapThemeVariables } from "./html-render/themeMap";
 export { restoreFailedTurnText } from "./composerDrafts";
-export { RECALL_PAGE_SIZE, RECALL_UNAVAILABLE, recallPosition, recallRole, recallTime } from "./sessionRecall";
+export { RECALL_PAGE_SIZE, RECALL_UNAVAILABLE, recallPosition, recallRole } from "./sessionRecall";
 export { CHAT_SEARCH_DEBOUNCE_MS, CHAT_SEARCH_MIN_CHARS, canSearchDeeper } from "./chatSearchRules";
 export { markTerms, queryTerms } from "./searchMarks";
 export type { MarkSegment } from "./searchMarks";

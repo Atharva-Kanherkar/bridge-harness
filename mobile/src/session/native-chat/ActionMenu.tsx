@@ -15,19 +15,21 @@ export function ActionMenu(props: { visible: boolean; actions: readonly MenuActi
   const insets = useSafeAreaInsets()
   return (
     <Modal visible={props.visible} transparent animationType="fade" onRequestClose={props.onClose}>
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel={t('menu.close', 'Close menu')}
-        onPress={props.onClose}
-        style={[styles.backdrop, { paddingBottom: insets.bottom + space.lg }]}
-      >
-        <View accessibilityRole="menu" style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border }]}>
+      {/* A sibling behind the card, not its parent: an accessible parent hides its rows from VoiceOver. */}
+      <View style={[styles.backdrop, { paddingBottom: insets.bottom + space.lg }]}>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={t('menu.close', 'Close menu')}
+          onPress={props.onClose}
+          style={StyleSheet.absoluteFill}
+        />
+        <View style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border }]}>
           {props.actions.map((action, index) => {
             const Icon = action.icon
             return (
               <Pressable
                 key={action.key}
-                accessibilityRole="menuitem"
+                accessibilityRole="button"
                 accessibilityLabel={action.label}
                 onPress={() => {
                   props.onClose()
@@ -45,7 +47,7 @@ export function ActionMenu(props: { visible: boolean; actions: readonly MenuActi
             )
           })}
         </View>
-      </Pressable>
+      </View>
     </Modal>
   )
 }

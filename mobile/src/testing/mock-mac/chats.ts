@@ -225,8 +225,9 @@ export class MockChats {
       }
       case 'sessions/get_session_forest': {
         const { entries, worker, leaves, head } = this.chat(sessionId)
-        const shown = entries.slice(-Number(input['limit'] ?? 1500))
         const activeEntryId = head ?? entries.at(-1)?.id ?? null
+        // As the Mac does: only the branch the head ends, newest last.
+        const shown = branchTo(entries, activeEntryId).slice(-Number(input['limit'] ?? 1500))
         const tips = [...new Set([...(leaves ?? []), entries.at(-1)?.id].filter((id): id is string => !!id))]
         return {
           sessionId,
@@ -237,10 +238,11 @@ export class MockChats {
         }
       }
       case 'sessions/get_earlier_entries': {
-        const { entries } = this.chat(sessionId)
-        const before = entries.findIndex((entry) => entry.id === input['beforeEntryId'])
+        // The walk follows the anchor's own parents, so a sibling branch never slips in.
+        const path = branchTo(this.chat(sessionId).entries, String(input['beforeEntryId']))
+        const before = path.length - 1
         const start = Math.max(0, before - Number(input['limit'] ?? 400))
-        return { entries: entries.slice(start, before), hasMore: start > 0, trimmedPayloads: 0 }
+        return { entries: path.slice(start, Math.max(0, before)), hasMore: start > 0, trimmedPayloads: 0 }
       }
       case 'sessions/submit_input':
         return this.submit(
@@ -898,6 +900,16 @@ function suggestionFor(text: string): string {
 function entryText(entry: SessionEntry): string {
   const text = (entry.payload as Json)['text']
   return typeof text === 'string' ? text : ''
+}
+
+/** The entries from the root to `tip`, oldest first; none when the tip is not stored. */
+function branchTo(entries: readonly SessionEntry[], tip: string | null): SessionEntry[] {
+  const byId = new Map(entries.map((entry) => [entry.id, entry]))
+  const path: SessionEntry[] = []
+  for (let entry = tip ? byId.get(tip) : undefined; entry; entry = entry.parentEntryId ? byId.get(entry.parentEntryId) : undefined) {
+    path.push(entry)
+  }
+  return path.reverse()
 }
 
 /** A record a reading proposes. */

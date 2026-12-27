@@ -12,9 +12,30 @@ import { useResetOnChange } from "../useResetOnChange";
 import { useNow } from "../useNow";
 import { queryTerms } from "../searchMarks";
 import { MarkedText } from "./MarkedText";
-import { RECALL_PAGE_SIZE, RECALL_UNAVAILABLE, recallPosition, recallRole, recallTime } from "../sessionRecall";
+import { RECALL_PAGE_SIZE, RECALL_UNAVAILABLE, recallPosition, recallRole } from "../sessionRecall";
 
-export { RECALL_PAGE_SIZE, RECALL_UNAVAILABLE, recallPosition, recallRole, recallTime };
+export { RECALL_PAGE_SIZE, RECALL_UNAVAILABLE, recallPosition, recallRole };
+
+const UNITS: Array<[Intl.RelativeTimeFormatUnit, number]> = [
+  ["year", 31_536_000_000],
+  ["month", 2_592_000_000],
+  ["week", 604_800_000],
+  ["day", 86_400_000],
+  ["hour", 3_600_000],
+  ["minute", 60_000],
+];
+
+/** "12 minutes ago", in the reader's language. Empty for a bad timestamp. */
+export function recallTime(iso: string, now: number, locale?: string): string {
+  const at = Date.parse(iso);
+  if (!Number.isFinite(at)) return "";
+  const delta = at - now;
+  const format = new Intl.RelativeTimeFormat(locale, { numeric: "auto" });
+  for (const [unit, size] of UNITS) {
+    if (Math.abs(delta) >= size) return format.format(Math.round(delta / size), unit);
+  }
+  return format.format(0, "second");
+}
 
 export type SessionRecallSearchProps = {
   sessionId: string;

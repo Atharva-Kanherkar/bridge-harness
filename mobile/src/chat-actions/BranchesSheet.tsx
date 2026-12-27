@@ -62,7 +62,7 @@ export function BranchesSheet(props: {
                 <AppText variant="caption" tone="muted">
                   {[tip.current ? t('branches.on', 'Current') : null, who, age].filter(Boolean).join(' · ')}
                 </AppText>
-                <AppText numberOfLines={3}>{tip.said || t('branches.empty', 'No message on this branch yet')}</AppText>
+                <AppText numberOfLines={3}>{tip.said || t('branches.unread', 'Couldn’t read this branch yet')}</AppText>
               </View>
               {tip.current ? <Check size={18} color={colors.foreground} /> : null}
             </Pressable>

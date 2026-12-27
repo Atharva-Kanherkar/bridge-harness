@@ -11,8 +11,18 @@ const c = entry('c', 'a', 'assistant.message', 'Ship on Monday', '2026-12-01T10:
 const d = entry('d', 'c', 'tool.completed', '', '2026-12-01T10:06:00Z')
 
 it('lists each tip, newest first, with the last message on its path', () => {
-  expect(branchTips([a, b, c, d], [b, d, entry('gone', 'a', 'user.message', 'x', '2026-12-02T00:00:00Z')], 'b')).toEqual([
+  expect(branchTips([a, b, c, d], [b, d], 'b')).toEqual([
     { entryId: 'd', said: 'Ship on Monday', role: 'assistant', createdAt: d.createdAt, current: false },
     { entryId: 'b', said: 'Ship on Friday', role: 'assistant', createdAt: b.createdAt, current: true }
+  ])
+})
+
+it('keeps a tip whose branch is not loaded, saying what it can', () => {
+  const told = entry('told', 'a', 'user.message', 'Try Tuesday', '2026-12-02T00:00:00Z')
+  const bare = entry('bare', 'zz', 'usage.updated', '', '2026-12-03T00:00:00Z')
+  expect(branchTips([a, b], [b, told, bare], 'b').map((tip) => [tip.entryId, tip.said])).toEqual([
+    ['bare', ''],
+    ['told', 'Try Tuesday'],
+    ['b', 'Ship on Friday']
   ])
 })

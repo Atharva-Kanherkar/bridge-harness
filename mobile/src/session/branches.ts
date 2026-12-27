@@ -16,11 +16,10 @@ export type BranchTip = {
 
 const MESSAGE_KINDS: Record<string, 'user' | 'assistant'> = { 'user.message': 'user', 'assistant.message': 'assistant' }
 
-/** Newest first. A tip that is not loaded is left out. */
+/** Newest first. `entries` holds what is loaded of each branch; a tip with none of its path loaded says nothing. */
 export function branchTips(entries: readonly SessionEntry[], leaves: readonly SessionEntry[], head: string | null): BranchTip[] {
-  const held = [...entries]
+  const held = [...entries, ...leaves.filter((leaf) => !entries.some((entry) => entry.id === leaf.id))]
   return leaves
-    .filter((leaf) => held.some((entry) => entry.id === leaf.id))
     .map((leaf) => {
       const path = selectActiveBranch(held, leaf.id)
       const message = [...path].reverse().find((entry) => MESSAGE_KINDS[entry.kind])

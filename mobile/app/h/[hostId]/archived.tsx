@@ -2,7 +2,7 @@
 // list; it never restores a checkout or starts an agent.
 
 import { chatListTime, harnessLabel, type ArchivedChat } from '@bridge/shared'
-import { Stack, useLocalSearchParams, useRouter } from 'expo-router'
+import { Stack, useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ActivityIndicator, FlatList, Pressable, StyleSheet, TextInput, View } from 'react-native'
 import { AppText } from '../../../src/components/AppText'
@@ -78,6 +78,18 @@ function Archived(props: { host: HostEntry }) {
     return () => clearTimeout(timer)
   }, [load, query, online])
 
+  // Back from a chat unarchived inside it: the list reads again.
+  const seen = useRef(false)
+  const words = query.trim()
+  useFocusEffect(
+    useCallback(() => {
+      if (seen.current && online) {
+        load(words, 0)
+      }
+      seen.current = true
+    }, [load, words, online])
+  )
+
   const unarchive = (chat: ArchivedChat): void => {
     setBusy(chat.id)
     api.unarchiveChat(chat.id).then(
@@ -118,24 +130,24 @@ function Archived(props: { host: HostEntry }) {
         renderItem={({ item }) => {
           const age = chatListTime(Date.parse(item.archivedAt), now)
           return (
-            <Pressable
-              accessibilityRole="button"
-              onPress={() => router.push({ pathname: '/h/[hostId]/chat/[sessionId]', params: { hostId: host.hostId, sessionId: item.id, archived: '1' } })}
-              style={({ pressed }) => [styles.row, { backgroundColor: pressed ? colors.selection : 'transparent', borderColor: colors.border }]}
-            >
-              <View style={styles.text}>
+            <View style={[styles.row, { borderColor: colors.border }]}>
+              <Pressable
+                accessibilityRole="button"
+                onPress={() => router.push({ pathname: '/h/[hostId]/chat/[sessionId]', params: { hostId: host.hostId, sessionId: item.id, archived: '1' } })}
+                style={({ pressed }) => [styles.text, { backgroundColor: pressed ? colors.selection : 'transparent' }]}
+              >
                 <AppText numberOfLines={1}>{item.title}</AppText>
                 <AppText variant="caption" tone="muted" numberOfLines={1}>
                   {[item.workspaceTitle ?? t('chats.noProject', 'No project'), harnessLabel(item.harness), age].filter(Boolean).join(' · ')}
                 </AppText>
-              </View>
+              </Pressable>
               <TextButton
                 label={t('archived.unarchive', 'Unarchive')}
                 accessibilityLabel={t('archived.unarchiveChat', 'Unarchive {{title}}', { title: item.title })}
                 disabled={!online || busy !== null}
                 onPress={() => unarchive(item)}
               />
-            </Pressable>
+            </View>
           )
         }}
         ListEmptyComponent={
