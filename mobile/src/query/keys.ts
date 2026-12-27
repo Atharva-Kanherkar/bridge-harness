@@ -17,5 +17,12 @@ export const hostKeys = {
   chatLayout: (hostId: string) => ['host', hostId, 'chat-layout'] as const,
   trails: (hostId: string) => ['host', hostId, 'trails'] as const,
   packetAudit: (hostId: string, sessionId: string) => ['host', hostId, 'packet-audit', sessionId] as const,
-  learningState: (hostId: string, workspaceId: string) => ['host', hostId, 'learning-state', workspaceId] as const
+  learningState: (hostId: string, workspaceId: string) => ['host', hostId, 'learning-state', workspaceId] as const,
+  checkout: (hostId: string, sessionId: string) => ['host', hostId, 'checkout', sessionId] as const,
+  pullRequest: (hostId: string, workspaceId: string, number: number) => ['host', hostId, 'pull-request', workspaceId, number] as const,
+  mergeConfig: (hostId: string, workspaceId: string) => ['host', hostId, 'merge-config', workspaceId] as const,
+  sourceControl: (hostId: string, workspaceId: string) => ['host', hostId, 'source-control', workspaceId] as const,
+  sessionChanges: (hostId: string, sessionId: string) => ['host', hostId, 'session-changes', sessionId] as const,
+  fileDiff: (hostId: string, workspaceId: string, area: string, path: string, previousPath: string | null | undefined) =>
+    ['host', hostId, 'file-diff', workspaceId, area, path, previousPath ?? null] as const
 }

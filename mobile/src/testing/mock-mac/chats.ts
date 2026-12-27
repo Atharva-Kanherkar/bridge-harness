@@ -24,6 +24,47 @@ export type MockChat = {
   recalled?: { recordId: string; body: string; kind: string; reason: string }[]
 }
 
+/** The checkout every mock chat works in: what Changes and the Git actions read. */
+export type MockGit = {
+  branch: string
+  head: string
+  /** Uncommitted rows, as `workspace_source_control` lists them. */
+  entries: Json[]
+  /** Committed on the branch since it left main. */
+  committed: Json[]
+  diffs: Record<string, string>
+  pushed: boolean
+  /** GitHub actions the phone prepared, in order. */
+  acted: Json[]
+}
+
+export function mockPullRequest(fields: Json = {}): Json {
+  return {
+    number: 7,
+    title: 'Speed up CI',
+    url: 'https://github.com/acme/app/pull/7',
+    state: 'open',
+    isDraft: false,
+    stale: false,
+    headBranch: 'feat/phone',
+    headSha: 'abc1234def',
+    attachedAt: '2026-12-01T10:00:00Z',
+    attribution: 'opened',
+    checks: { cancelled: 0, failed: 1, inProgress: 0, passed: 2, queued: 0, skipped: 0, total: 3 },
+    checkDetails: [
+      { name: 'lint', workflow: 'CI', status: 'completed', conclusion: 'success', logUrl: 'https://github.com/acme/app/runs/1' },
+      { name: 'test', workflow: 'CI', status: 'completed', conclusion: 'failure', logUrl: 'https://github.com/acme/app/runs/2' },
+      { name: 'build', workflow: 'CI', status: 'completed', conclusion: 'success', logUrl: 'https://github.com/acme/app/runs/3' }
+    ],
+    mergeability: 'mergeable',
+    error: null,
+    fetchedAt: '2026-12-01T10:05:00Z',
+    ...fields
+  }
+}
+
+const PATCH = 'diff --git a/src/app.ts b/src/app.ts\n--- a/src/app.ts\n+++ b/src/app.ts\n@@ -1,2 +1,2 @@\n-const speed = 1\n+const speed = 2\n export { speed }\n'
+
 export type MockTrail = { id: string; title: string; stage: number; sessionIds: string[]; workspaceId: string | null }
 export type MockLearning = { runId: string; sessionId: string; polls: number }
 
@@ -112,6 +153,15 @@ export class MockChats {
   readonly reviewed: { approve: string[]; reject: string[] }[] = []
   readonly deletedMemories: string[] = []
   learningRun: Json | null = null
+  readonly git: MockGit = {
+    branch: 'feat/phone',
+    head: 'abc1234def',
+    entries: [{ path: 'src/app.ts', area: 'unstaged', status: 'modified', additions: 1, deletions: 1, binary: false }],
+    committed: [{ path: 'README.md', area: 'committed', status: 'modified', additions: 3, deletions: 0, binary: false }],
+    diffs: { 'src/app.ts': PATCH, 'README.md': 'diff --git a/README.md b/README.md\n@@ -1 +1,4 @@\n # App\n+\n+Fast now.\n+\n' },
+    pushed: false,
+    acted: []
+  }
   private mac: MockMac | null = null
   private revision = 1
   private nextId = 1
@@ -369,6 +419,114 @@ export class MockChats {
         return this.contextWindows(sessionId)
       case 'github/github_session_prs':
         return { pullRequests: this.chat(sessionId).pullRequests }
+      case 'workspaces/workspace_source_control':
+        return this.sourceControl()
+      case 'workspaces/workspace_file_diff':
+        return { patch: this.git.diffs[String(input['path'])] ?? '', truncated: false, binary: false }
+      case 'workspaces/session_changes':
+        return this.sessionChanges()
+      case 'worktrees/session_checkout_divergence':
+        return this.divergence()
+      case 'workspaces/commit_session_changes':
+        return this.commit(String(input['message'] ?? ''))
+      case 'workspaces/prepare_push_session_branch':
+        return {
+          status: 'prepared',
+          approvalId: 'push-1',
+          branch: this.git.branch,
+          remote: 'origin',
+          headSha: this.git.head,
+          expiresAt: this.stamp(),
+          statement: `Push ${this.git.branch} to origin at ${this.git.head.slice(0, 7)}.`
+        }
+      case 'workspaces/push_session_branch':
+        if (input['approvalId'] !== 'push-1') {
+          return { status: 'refused', reason: 'approval_invalid', message: 'This push was not prepared.' }
+        }
+        this.git.pushed = true
+        return { status: 'pushed', branch: this.git.branch, remote: 'origin', headSha: this.git.head, setUpstream: true, upToDate: false }
+      case 'github/github_prepare_open_pull_request':
+        if (!this.git.pushed) {
+          return { status: 'refused', reason: 'branch_not_on_remote', message: 'Push the branch first.' }
+        }
+        return {
+          status: 'prepared',
+          approvalId: 'pr-1',
+          base: input['base'] ?? 'main',
+          draft: input['draft'] === true,
+          head: this.git.branch,
+          headSha: this.git.head,
+          repository: 'acme/app',
+          expiresAt: this.stamp(),
+          statement: `Open a pull request from ${this.git.branch} into ${String(input['base'] ?? 'main')} on acme/app.`
+        }
+      case 'github/github_open_pull_request': {
+        const pr = mockPullRequest({ number: 8, title: String(input['title']), isDraft: input['draft'] === true, url: 'https://github.com/acme/app/pull/8', checks: { cancelled: 0, failed: 0, inProgress: 0, passed: 0, queued: 0, skipped: 0, total: 0 }, checkDetails: [] })
+        this.chat(sessionId).pullRequests.push(pr)
+        this.mac?.notify('github/session_prs_changed', { sessionId })
+        return { status: 'created', pullRequest: pr, notice: null, readBack: 'confirmed', recorded: true }
+      }
+      case 'github/github_attach_pr': {
+        const reference = String(input['reference'])
+        const number = Number(/(\d+)$/.exec(reference)?.[1])
+        if (!Number.isFinite(number)) {
+          return { attached: false, message: 'That is not a pull request.' }
+        }
+        const pr = mockPullRequest({ number, url: `https://github.com/acme/app/pull/${number}` })
+        this.chat(sessionId).pullRequests.push(pr)
+        return { attached: true, message: `Attached #${number}`, pullRequest: pr }
+      }
+      case 'github/github_pr': {
+        const pr = this.pullRequest(Number(input['number']))
+        return {
+          files: [],
+          reviewThreads: [],
+          pullRequest: {
+            additions: 1,
+            deletions: 1,
+            baseBranch: 'main',
+            body: '',
+            changedFiles: 1,
+            comments: [],
+            commits: [],
+            labels: [],
+            summary: {
+              number: pr['number'],
+              title: pr['title'],
+              url: pr['url'],
+              headBranch: pr['headBranch'],
+              state: pr['state'],
+              isDraft: pr['isDraft'],
+              checks: pr['checks'],
+              mergeStateStatus: 'BLOCKED',
+              mergeability: 'mergeable',
+              reviewDecision: 'none'
+            }
+          }
+        }
+      }
+      case 'github/github_merge_config':
+        return { defaultStrategy: 'squash', strategies: { merge: true, squash: true, rebase: false }, viewerCanBypass: false }
+      case 'github/github_prepare_act': {
+        const action = input['action'] as Json
+        this.git.acted.push(action)
+        return { approvalId: `act-${this.git.acted.length}`, statement: `Run ${String(action['kind'])} on #${String(action['number'])}.`, expiresAt: this.stamp() }
+      }
+      case 'github/github_act': {
+        const action = this.git.acted[Number(String(input['approvalId']).slice(4)) - 1]
+        if (!action) {
+          return { executed: false, message: 'This action was not prepared.' }
+        }
+        const pr = this.pullRequest(Number(action['number']))
+        if (action['kind'] === 'merge') {
+          pr['state'] = 'merged'
+        } else if (action['kind'] === 'ready') {
+          pr['isDraft'] = false
+        } else if (action['kind'] === 'setState') {
+          pr['state'] = action['operation'] === 'close' ? 'closed' : 'open'
+        }
+        return { executed: true, message: 'Done' }
+      }
       case 'workspaces/list_workspace_branches':
         return { branches: ['main', 'feat/phone'], current: 'main' }
       case 'workspaces/checkout_workspace_branch':
@@ -880,6 +1038,84 @@ export class MockChats {
       createdAt: this.stamp(),
       ...fields
     } as unknown as AgentEvent
+  }
+
+  private pullRequest(number: number): Json {
+    for (const chat of this.chats.values()) {
+      const pr = chat.pullRequests.find((candidate) => candidate['number'] === number)
+      if (pr) {
+        return pr
+      }
+    }
+    throw new MacRefusal(`No pull request #${number}`)
+  }
+
+  private sourceControl(): Json {
+    const { branch, head, entries, committed } = this.git
+    return {
+      repositoryState: 'ready',
+      branch,
+      head,
+      upstream: this.git.pushed ? `origin/${branch}` : null,
+      entries,
+      entriesTruncated: false,
+      ignored: [],
+      ignoredTruncated: false,
+      compare: { baseRef: 'origin/main', mergeBase: '0000000', ahead: committed.length ? 1 : 0, behind: 0, entries: committed, entriesTruncated: false }
+    }
+  }
+
+  private sessionChanges(): Json {
+    const files = this.git.entries.map((entry) => ({
+      path: entry['path'],
+      previousPath: null,
+      changeKind: entry['status'] === 'added' ? 'added' : 'modified',
+      additions: entry['additions'] ?? 0,
+      deletions: entry['deletions'] ?? 0,
+      binary: false,
+      importance: 'normal',
+      labels: [],
+      lowSignal: false,
+      patch: this.git.diffs[String(entry['path'])] ?? '',
+      patchTruncated: false
+    }))
+    return {
+      available: true,
+      since: '2026-12-01T09:00:00Z',
+      turns: 2,
+      additions: 1,
+      deletions: 1,
+      changes: { files, filesTruncated: false, repositoryState: 'ready', baseCommit: '0000000' }
+    }
+  }
+
+  private divergence(): Json {
+    const { branch, head, pushed, entries } = this.git
+    return {
+      branch,
+      head,
+      baseRef: pushed ? `refs/remotes/origin/${branch}` : 'refs/remotes/origin/main',
+      baseCommit: pushed ? head : '0000000',
+      ahead: pushed ? 0 : 1,
+      behind: 0,
+      dirty: entries.length > 0,
+      dirtyFiles: entries.length,
+      fetchAttempted: false,
+      fetched: false,
+      unavailableReason: null
+    }
+  }
+
+  private commit(message: string): Json {
+    if (message.includes('refuse')) {
+      return { status: 'refused', reason: 'hook_failed', message: 'The pre-commit hook failed.', hookOutput: 'lint: 1 error' }
+    }
+    const files = this.git.entries.length
+    this.git.committed.push(...this.git.entries.map((entry) => ({ ...entry, area: 'committed' })))
+    this.git.entries = []
+    this.git.head = 'fed4321cba'
+    this.git.pushed = false
+    return { status: 'committed', branch: this.git.branch, sha: this.git.head, filesChanged: files, insertions: 1, deletions: 1 }
   }
 
   private stamp(): string {

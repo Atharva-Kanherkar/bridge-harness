@@ -6,6 +6,20 @@
 
 import type {
   ActiveTurnInput,
+  BaseBranchDivergence,
+  CommitSessionChangesResult,
+  GithubAction,
+  GithubActResult,
+  GithubMergeConfigResult,
+  GithubOpenPullRequestResult,
+  GithubPrepareOpenPullRequestResult,
+  PreparePushSessionBranchResult,
+  PullRequestSummary,
+  PushSessionBranchResult,
+  SessionChangesResult,
+  SourceControlEntry,
+  WorkspaceFileDiffResult,
+  WorkspaceSourceControlResult,
   ArchivedChatsResult,
   ChatLayout,
   ChatLearning,
@@ -207,12 +221,94 @@ const PullRequestShape = z.looseObject({
     skipped: count,
     total: count
   }),
-  checkDetails: z.array(z.unknown()),
+  checkDetails: z.array(z.looseObject({ name: text, workflow: text, status: text, conclusion: maybeText, logUrl: text })),
   mergeability: maybeText,
   error: maybeText,
   fetchedAt: maybeText
 })
 const PullRequestsShape = z.looseObject({ pullRequests: z.array(PullRequestShape) })
+const EntryLineShape = z.looseObject({
+  path: text,
+  previousPath: maybeText,
+  area: z.enum(['staged', 'unstaged', 'untracked', 'committed']),
+  status: z.enum(['modified', 'added', 'deleted', 'renamed', 'copied', 'untracked', 'conflicted']),
+  additions: count.nullish(),
+  deletions: count.nullish(),
+  binary: z.boolean()
+})
+const SourceControlShape = z.looseObject({
+  repositoryState: text,
+  branch: maybeText,
+  head: maybeText,
+  upstream: maybeText,
+  entries: z.array(EntryLineShape),
+  entriesTruncated: z.boolean(),
+  ignored: z.array(text),
+  compare: z
+    .looseObject({ baseRef: text, mergeBase: text, ahead: count, behind: count, entries: z.array(EntryLineShape), entriesTruncated: z.boolean() })
+    .nullish(),
+  compareUnavailable: maybeText
+})
+const FileDiffShape = z.looseObject({ patch: text, truncated: z.boolean(), binary: z.boolean() })
+const SessionChangesShape = z.looseObject({
+  available: z.boolean(),
+  unavailableReason: z.enum(['no_folder', 'not_git', 'no_turns', 'snapshot_failed']).nullish(),
+  since: maybeText,
+  turns: count,
+  additions: count,
+  deletions: count,
+  changes: z
+    .looseObject({
+      files: z.array(
+        z.looseObject({
+          path: text,
+          previousPath: maybeText,
+          changeKind: text,
+          additions: count,
+          deletions: count,
+          binary: z.boolean(),
+          patch: text,
+          patchTruncated: z.boolean()
+        })
+      )
+    })
+    .nullish()
+})
+const DivergenceShape = z.looseObject({
+  branch: maybeText,
+  head: maybeText,
+  baseRef: maybeText,
+  baseCommit: maybeText,
+  dirtyFiles: count.nullish(),
+  unavailableReason: maybeText
+})
+// The Mac answers a write with one of several shapes, told apart by `status`.
+const StatusReplyShape = z.custom<{ status: string }>(
+  (value) => typeof value === 'object' && value !== null && typeof (value as { status?: unknown }).status === 'string'
+)
+const AttachShape = z.looseObject({ attached: z.boolean(), message: text })
+const PullRequestDetailShape = z.looseObject({
+  pullRequest: z.looseObject({
+    baseBranch: text,
+    summary: z.looseObject({
+      number: count,
+      title: text,
+      url: text,
+      headBranch: text,
+      state: z.enum(['open', 'closed', 'merged']),
+      isDraft: z.boolean(),
+      mergeStateStatus: text,
+      mergeability: text
+    })
+  })
+})
+const MergeConfigShape = z.looseObject({
+  defaultStrategy: z.enum(['merge', 'squash', 'rebase']),
+  strategies: z.looseObject({ merge: z.boolean(), squash: z.boolean(), rebase: z.boolean() }),
+  viewerCanBypass: z.boolean().nullish()
+})
+const PreparedActShape = z.looseObject({ approvalId: text, statement: text })
+const ActShape = z.looseObject({ executed: z.boolean(), message: text })
 const BranchesShape = z.looseObject({ branches: z.array(text), current: maybeText })
 
 const SpeedTierShape = z.looseObject({ id: text, label: text, description: maybeText })
@@ -416,6 +512,28 @@ export const METHODS = {
   },
   contextWindows: { method: 'sessions/get_context_windows', params: ['sessionId'], reply: WindowsShape },
   pullRequests: { method: 'github/github_session_prs', params: ['sessionId', 'refresh'], reply: PullRequestsShape },
+  sourceControl: { method: 'workspaces/workspace_source_control', params: ['workspaceId'], reply: SourceControlShape },
+  fileDiff: { method: 'workspaces/workspace_file_diff', params: ['workspaceId', 'path', 'area', 'previousPath'], reply: FileDiffShape },
+  sessionChanges: { method: 'workspaces/session_changes', params: ['sessionId', 'includePatches'], reply: SessionChangesShape },
+  checkoutDivergence: { method: 'worktrees/session_checkout_divergence', params: ['sessionId'], reply: DivergenceShape },
+  commitChanges: { method: 'workspaces/commit_session_changes', params: ['sessionId', 'message', 'paths'], reply: StatusReplyShape },
+  preparePush: { method: 'workspaces/prepare_push_session_branch', params: ['sessionId'], reply: StatusReplyShape },
+  push: { method: 'workspaces/push_session_branch', params: ['sessionId', 'approvalId'], reply: StatusReplyShape },
+  prepareOpenPullRequest: {
+    method: 'github/github_prepare_open_pull_request',
+    params: ['sessionId', 'title', 'body', 'draft', 'base'],
+    reply: StatusReplyShape
+  },
+  openPullRequest: {
+    method: 'github/github_open_pull_request',
+    params: ['sessionId', 'approvalId', 'title', 'body', 'draft', 'base'],
+    reply: StatusReplyShape
+  },
+  attachPullRequest: { method: 'github/github_attach_pr', params: ['sessionId', 'reference'], reply: AttachShape },
+  pullRequestDetail: { method: 'github/github_pr', params: ['workspaceId', 'number'], reply: PullRequestDetailShape },
+  mergeConfig: { method: 'github/github_merge_config', params: ['workspaceId'], reply: MergeConfigShape },
+  prepareGithubAct: { method: 'github/github_prepare_act', params: ['workspaceId', 'action'], reply: PreparedActShape },
+  githubAct: { method: 'github/github_act', params: ['workspaceId', 'approvalId'], reply: ActShape },
   branches: { method: 'workspaces/list_workspace_branches', params: ['workspaceId'], reply: BranchesShape },
   checkoutBranch: { method: 'workspaces/checkout_workspace_branch', params: ['workspaceId', 'branch'], reply: anything },
   chatLayout: { method: 'sessions/get_chat_layout', params: [], reply: LayoutShape },
@@ -450,6 +568,9 @@ export type Health = z.infer<typeof HealthShape>
 export type ChatSettings = ResolvedChatSettings
 export type SessionSettings = { revision: number; settings: ResolvedChatSettings }
 export type Branches = z.infer<typeof BranchesShape>
+/** A pull request as the person writes it before it opens. */
+export type PullRequestDraft = { title: string; body: string; isDraft: boolean; base: string }
+export type PullRequestOverview = { baseBranch: string; summary: PullRequestSummary }
 export type ToolsSaved = z.infer<typeof ToolsSavedShape>
 
 /** What the person picked for a new chat. Absent is the Mac's own default. */
@@ -696,6 +817,63 @@ export class MacApi {
   async pullRequests(sessionId: string, refresh = false): Promise<SessionPullRequest[]> {
     const reply = await this.call('pullRequests', { sessionId, refresh: refresh || undefined })
     return reply.pullRequests as unknown as SessionPullRequest[]
+  }
+
+  async sourceControl(workspaceId: string): Promise<WorkspaceSourceControlResult> {
+    return (await this.call('sourceControl', { workspaceId })) as unknown as WorkspaceSourceControlResult
+  }
+
+  fileDiff(workspaceId: string, entry: Pick<SourceControlEntry, 'path' | 'area'> & { previousPath?: string | null | undefined }): Promise<WorkspaceFileDiffResult> {
+    return this.call('fileDiff', { workspaceId, path: entry.path, area: entry.area, previousPath: entry.previousPath ?? undefined })
+  }
+
+  async sessionChanges(sessionId: string): Promise<SessionChangesResult> {
+    return (await this.call('sessionChanges', { sessionId, includePatches: true })) as unknown as SessionChangesResult
+  }
+
+  async checkoutDivergence(sessionId: string): Promise<BaseBranchDivergence> {
+    return (await this.call('checkoutDivergence', { sessionId })) as unknown as BaseBranchDivergence
+  }
+
+  async commitChanges(sessionId: string, message: string): Promise<CommitSessionChangesResult> {
+    return (await this.call('commitChanges', { sessionId, message })) as CommitSessionChangesResult
+  }
+
+  async preparePush(sessionId: string): Promise<PreparePushSessionBranchResult> {
+    return (await this.call('preparePush', { sessionId })) as PreparePushSessionBranchResult
+  }
+
+  async push(sessionId: string, approvalId: string): Promise<PushSessionBranchResult> {
+    return (await this.call('push', { sessionId, approvalId })) as PushSessionBranchResult
+  }
+
+  async prepareOpenPullRequest(sessionId: string, draft: PullRequestDraft): Promise<GithubPrepareOpenPullRequestResult> {
+    const { title, body, isDraft, base } = draft
+    return (await this.call('prepareOpenPullRequest', { sessionId, title, body, draft: isDraft, base: base || undefined })) as GithubPrepareOpenPullRequestResult
+  }
+
+  async openPullRequest(sessionId: string, approvalId: string, draft: PullRequestDraft & { base: string }): Promise<GithubOpenPullRequestResult> {
+    const { title, body, isDraft, base } = draft
+    return (await this.call('openPullRequest', { sessionId, approvalId, title, body, draft: isDraft, base })) as GithubOpenPullRequestResult
+  }
+
+  attachPullRequest(sessionId: string, reference: string): Promise<{ attached: boolean; message: string }> {
+    return this.call('attachPullRequest', { sessionId, reference })
+  }
+
+  async pullRequestDetail(workspaceId: string, number: number): Promise<PullRequestOverview> {
+    const reply = await this.call('pullRequestDetail', { workspaceId, number })
+    return { baseBranch: reply.pullRequest.baseBranch, summary: reply.pullRequest.summary as unknown as PullRequestSummary }
+  }
+
+  async mergeConfig(workspaceId: string): Promise<GithubMergeConfigResult> {
+    return (await this.call('mergeConfig', { workspaceId })) as GithubMergeConfigResult
+  }
+
+  /** Prepares one GitHub action and runs it: the person confirmed it already. */
+  async githubAct(workspaceId: string, action: GithubAction): Promise<GithubActResult> {
+    const { approvalId } = await this.call('prepareGithubAct', { workspaceId, action })
+    return this.call('githubAct', { workspaceId, approvalId })
   }
 
   branches(workspaceId: string): Promise<Branches> {

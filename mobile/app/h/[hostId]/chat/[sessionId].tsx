@@ -2,9 +2,9 @@
 // message box.
 
 import { attachmentUris, chatName, harnessLabel, isWorkerSession, parseReplyPrompt, type ConversationItem, type ReplyTarget } from '@bridge/shared'
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Stack, useLocalSearchParams, useRouter } from 'expo-router'
-import { MoreHorizontal } from 'lucide-react-native'
+import { FileDiff, MoreHorizontal } from 'lucide-react-native'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { ActivityIndicator, Alert, StyleSheet, View } from 'react-native'
 import { AskPanel } from '../../../../src/approvals/AskPanel'
@@ -37,6 +37,8 @@ import { space } from '../../../../src/theme'
 import type { HostEntry } from '../../../../src/transport/hosts/host-registry'
 import { MacApi } from '../../../../src/transport/rpc/methods'
 import { adapterDescriptors } from '../../../../src/session/adapters'
+import { chatWork } from '../../../../src/work/chat-work'
+import { useTurnEnds } from '../../../../src/work/turn-ends'
 
 export default function ChatScreen() {
   const router = useRouter()
@@ -90,6 +92,22 @@ function Chat(props: { host: HostEntry; sessionId: string; archived: boolean }) 
     enabled: online && Boolean(session) && !session?.incognito
   })
   const turnActive = turnRunning(chat.turn, session, readAt)
+  const work = chatWork(session, state)
+  const turnEnds = useTurnEnds(chat, session, turnActive, now)
+  const openChanges = work.hasRepo ? () => router.push({ pathname: '/h/[hostId]/changes/[sessionId]', params: { hostId, sessionId } }) : undefined
+  const queryClient = useQueryClient()
+  useEffect(
+    () =>
+      connection.streams.add({
+        method: 'github/session_prs_changed',
+        onEvent: (params) => {
+          if ((params as { sessionId?: unknown } | null)?.sessionId === sessionId) {
+            void queryClient.invalidateQueries({ queryKey: hostKeys.pullRequests(hostId, sessionId) })
+          }
+        }
+      }),
+    [connection, queryClient, hostId, sessionId]
+  )
   const starting = chat.sent.some((message) => message.status === 'sending' || message.status === 'sent')
   const health = useHostHealth(host, online)
   const adapters = adapterDescriptors(health.data)
@@ -243,7 +261,12 @@ function Chat(props: { host: HostEntry; sessionId: string; archived: boolean }) 
         options={{
           title: session ? chatName(session) : '',
           headerRight: () =>
-            session ? <HeaderButton icon={MoreHorizontal} label={t('chatMenu.title', 'Chat actions')} onPress={() => menu.open(session)} /> : null
+            session ? (
+              <View style={styles.header}>
+                {openChanges ? <HeaderButton icon={FileDiff} label={t('changes.open', 'Changes')} onPress={openChanges} /> : null}
+                <HeaderButton icon={MoreHorizontal} label={t('chatMenu.title', 'Chat actions')} onPress={() => menu.open(session)} />
+              </View>
+            ) : null
         }}
       />
       {menu.element}
@@ -289,6 +312,8 @@ function Chat(props: { host: HostEntry; sessionId: string; archived: boolean }) 
           ref={transcriptRef}
           leading={<MemoryChip audit={audit.data} />}
           chat={chat}
+          turnEnds={turnEnds}
+          onReview={openChanges}
           working={(turnActive || starting) && chat.asks.length === 0}
           turnActive={turnActive}
           delivery={input.delivery}
@@ -306,5 +331,6 @@ function Chat(props: { host: HostEntry; sessionId: string; archived: boolean }) 
 
 const styles = StyleSheet.create({
   message: { flex: 1, padding: space.lg, gap: space.lg, justifyContent: 'center' },
-  shelved: { padding: space.lg, gap: space.md }
+  shelved: { padding: space.lg, gap: space.md },
+  header: { flexDirection: 'row', alignItems: 'center', gap: space.sm }
 })

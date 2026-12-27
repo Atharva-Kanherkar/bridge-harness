@@ -42,6 +42,9 @@ import { modelChipText, ModelSheet } from './ModelSheet'
 import { OptionsSheet } from './OptionsSheet'
 import { Chip } from './parts'
 import { ToolsSheet, type ToolsNotice } from './ToolsSheet'
+import { chatWork } from '../../work/chat-work'
+import { GitActions } from '../../work/GitActions'
+import { useRemoteBranch } from '../../work/remote'
 import { WorkShelf } from './WorkShelf'
 
 type Open = 'model' | 'options' | 'tools' | 'context' | null
@@ -97,6 +100,9 @@ export function useOpenChatControls(props: {
     refetchInterval: (query) => refreshInterval(query.state.data ?? []) ?? false
   })
 
+  const work = chatWork(session, props.state)
+  const remote = useRemoteBranch({ api, hostId, sessionId, enabled: ready && work.gitActions })
+  const prNow = useNow((prs.data?.length ?? 0) > 0, 15_000)
   const now = useNow(props.background.items.length > 0)
   if (!session) {
     return { accessory: null, strip: null, shelf: null, activeTurnInput: 'steer', steerNote: undefined }
@@ -243,7 +249,42 @@ export function useOpenChatControls(props: {
     />
   )
 
-  const shelf = <WorkShelf prs={prs.data ?? []} tasks={tasks} onFix={(pr) => props.onDraft(fixPrompt(pr))} />
+  const prsChanged = (): void => {
+    remote.refresh()
+    void queryClient.invalidateQueries({ queryKey: hostKeys.pullRequests(hostId, sessionId) })
+  }
+  const shelf = (
+    <WorkShelf
+      prs={prs.data ?? []}
+      tasks={tasks}
+      onFix={(pr) => props.onDraft(fixPrompt(pr))}
+      place={{
+        api,
+        hostId,
+        sessionId,
+        workspaceId: work.workspace?.id,
+        online,
+        refreshing: prs.isFetching,
+        now: prNow,
+        onRetry: () => void api.pullRequests(sessionId, true).then((fresh) => queryClient.setQueryData(hostKeys.pullRequests(hostId, sessionId), fresh)),
+        onChanged: prsChanged,
+        openPullRequest:
+          work.gitActions && remote.ready === true ? (
+            <GitActions
+              api={api}
+              sessionId={sessionId}
+              branch={remote.checkout?.branch}
+              dirtyFiles={remote.checkout?.dirtyFiles}
+              turnActive={props.turnActive}
+              online={online}
+              remoteReady={remote.ready}
+              onlyPullRequest
+              onChanged={prsChanged}
+            />
+          ) : undefined
+      }}
+    />
+  )
 
   const activeTurnInput = chosen?.activeTurnInput ?? 'steer'
   const steers = props.adapters.find((adapter) => adapter.id === session.harness)?.capabilities.includes('steering')
