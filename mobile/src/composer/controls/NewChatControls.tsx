@@ -56,12 +56,14 @@ export function useNewChatControls(props: {
   online: boolean
   favorites: FavoriteStore
   onRefreshModels: () => Promise<void>
+  /** The project a chat starts in, such as one picked on the Projects screen. */
+  initialWorkspaceId?: string | null
 }): NewChatControls {
   const { hostId, online } = props
   const api = new MacApi(props.caller)
   const queryClient = useQueryClient()
   const [open, setOpen] = useState<Open>(null)
-  const [workspaceId, setWorkspaceId] = useState<string | null>(null)
+  const [workspaceId, setWorkspaceId] = useState<string | null>(props.initialWorkspaceId ?? null)
   const [worktree, setWorktree] = useState<boolean | undefined>(undefined)
   const [model, setModel] = useState<ModelPick | null>(null)
   const [effort, setEffort] = useState<string | null | undefined>(undefined)

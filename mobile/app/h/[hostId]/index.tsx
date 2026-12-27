@@ -2,12 +2,15 @@
 // chat for its actions; search finds chats by what was said in them.
 
 import { Stack, useLocalSearchParams, useRouter } from 'expo-router'
-import { EyeOff, Laptop, SquarePen } from 'lucide-react-native'
+import { agentOptions } from '@bridge/shared'
+import { EyeOff, Laptop, LayoutGrid, SlidersHorizontal, SquarePen } from 'lucide-react-native'
 import { useMemo, useState } from 'react'
 import { ActivityIndicator, Platform, Pressable, SectionList, StyleSheet, View } from 'react-native'
 import { useChatMenu } from '../../../src/chat-actions/ChatMenu'
 import { ChatSearchField, ChatSearchResults, searching } from '../../../src/chat-actions/ChatSearch'
 import { usePins } from '../../../src/chat-actions/pins'
+import { useChatView } from '../../../src/chat-list/chat-view'
+import { FilterSheet } from '../../../src/chat-list/FilterSheet'
 import { AppText } from '../../../src/components/AppText'
 import { Button } from '../../../src/components/Button'
 import { failureText } from '../../../src/components/failure'
@@ -16,8 +19,9 @@ import { Notice } from '../../../src/components/Notice'
 import { Screen } from '../../../src/components/Screen'
 import { TextButton } from '../../../src/components/TextButton'
 import { t } from '../../../src/i18n'
+import { chatViews } from '../../../src/services'
 import { useConnectionState, useHost, useHostState, useNow } from '../../../src/services/hooks'
-import { chatSections, type ChatRow } from '../../../src/session/chat-list'
+import { chatSections, narrowing, type ChatRow } from '../../../src/session/chat-list'
 import { ChatStatusChip } from '../../../src/session/ChatStatusChip'
 import { ConnectionBar } from '../../../src/session/ConnectionBar'
 import { hostState } from '../../../src/session/host-state'
@@ -53,11 +57,16 @@ function HostChats(props: { host: HostEntry }) {
   const menu = useChatMenu({ hostId, connection: host.connection, online, pins })
   const api = useMemo(() => new MacApi(host.connection), [host.connection])
   const [query, setQuery] = useState('')
+  const [view, setView] = useChatView(chatViews)
+  const [filtering, setFiltering] = useState(false)
   const looking = searching(query)
   const sections = useMemo(
-    () => (state && !looking ? chatSections(state, now, pins.pinned).map((section) => ({ ...section, data: section.chats })) : []),
-    [state, now, pins.pinned, looking]
+    () =>
+      state && !looking ? chatSections(state, now, pins.pinned, view, pins.order).map((section) => ({ ...section, data: section.chats })) : [],
+    [state, now, pins.pinned, pins.order, view, looking]
   )
+  const agents = useMemo(() => (state ? agentOptions(state.sessions) : []), [state])
+  const narrowed = narrowing(view)
 
   const openConnection = (): void => router.push({ pathname: '/h/[hostId]/connection', params: { hostId } })
   const newChat = (): void => router.push({ pathname: '/h/[hostId]/new-chat', params: { hostId } })
@@ -72,6 +81,7 @@ function HostChats(props: { host: HostEntry }) {
           headerRight: () => (
             <View style={styles.header}>
               <HeaderButton icon={Laptop} label={t('host.connection', 'Connection')} onPress={openConnection} />
+              <HeaderButton icon={LayoutGrid} label={t('more.title', 'More')} onPress={() => router.push({ pathname: '/h/[hostId]/more', params: { hostId } })} />
               <HeaderButton icon={SquarePen} label={t('chats.new', 'New chat')} onPress={newChat} />
             </View>
           )
@@ -87,16 +97,38 @@ function HostChats(props: { host: HostEntry }) {
         ListHeaderComponent={
           <>
             <ConnectionBar state={connection} onPress={openConnection} />
-            {state ? <ChatSearchField query={query} onQuery={setQuery} /> : null}
+            {state ? (
+              <View style={styles.search}>
+                <View style={styles.searchField}>
+                  <ChatSearchField query={query} onQuery={setQuery} />
+                </View>
+                <HeaderButton
+                  icon={SlidersHorizontal}
+                  label={t('filter.title', 'Filter and group chats')}
+                  on={narrowed}
+                  onPress={() => setFiltering(true)}
+                />
+              </View>
+            ) : null}
+            {narrowed && !looking ? (
+              <View style={styles.narrowed}>
+                <AppText variant="caption" tone="muted">
+                  {t('filter.showing', 'Some chats are hidden by a filter.')}
+                </AppText>
+                <TextButton label={t('filter.showAll', 'Show all')} onPress={() => setView({ ...view, status: 'all', agent: 'all' })} />
+              </View>
+            ) : null}
           </>
         }
         contentContainerStyle={styles.list}
         stickySectionHeadersEnabled={false}
-        renderSectionHeader={({ section }) => (
+        renderSectionHeader={({ section }) =>
+          !section.pinned && section.key !== '' && !section.title ? null : (
           <AppText variant="section" tone="muted" style={styles.project} numberOfLines={1}>
-            {section.pinned ? t('chats.pinned', 'Pinned') : (section.project ?? t('chats.noProject', 'No project'))}
+            {section.pinned ? t('chats.pinned', 'Pinned') : section.key === '' ? t('chats.noProject', 'No project') : section.title}
           </AppText>
-        )}
+          )
+        }
         renderItem={({ item }) => (
           <ChatListRow
             chat={item}
@@ -127,7 +159,7 @@ function HostChats(props: { host: HostEntry }) {
           ) : state ? (
             <View style={styles.empty}>
               <AppText tone="muted" style={styles.center}>
-                {t('chats.empty', 'No chats on this Mac yet.')}
+                {narrowed ? t('filter.none', 'No chat matches this filter.') : t('chats.empty', 'No chats on this Mac yet.')}
               </AppText>
               <Button icon={SquarePen} label={t('chats.new', 'New chat')} onPress={newChat} />
             </View>
@@ -142,6 +174,7 @@ function HostChats(props: { host: HostEntry }) {
         }
       />
       {menu.element}
+      <FilterSheet visible={filtering} view={view} agents={agents} onChange={setView} onClose={() => setFiltering(false)} />
     </Screen>
   )
 }
@@ -187,5 +220,8 @@ const styles = StyleSheet.create({
   separator: { height: StyleSheet.hairlineWidth, marginLeft: space.lg },
   footer: { alignItems: 'center', paddingTop: space.xl },
   empty: { padding: space.xl, gap: space.lg },
+  search: { flexDirection: 'row', alignItems: 'center', gap: space.sm, paddingRight: space.lg },
+  searchField: { flex: 1 },
+  narrowed: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: space.lg },
   center: { textAlign: 'center' }
 })

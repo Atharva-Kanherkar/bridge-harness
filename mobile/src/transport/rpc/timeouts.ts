@@ -23,7 +23,19 @@ const METHOD_CLASS: Readonly<Record<string, MethodClass>> = {
   'approvals/resolve_question': 'write',
   'state/get_app_state_delta': 'long',
   'sessions/get_session_forest': 'long',
-  'sessions/get_earlier_entries': 'long'
+  'sessions/get_earlier_entries': 'long',
+  // A clone downloads the whole repository; usage reads scan every log.
+  'workspaces/clone_workspace_repo': 'long',
+  'workspaces/search_github_repos': 'long',
+  'usage/summary': 'long',
+  'usage/get_provider_usage_overviews': 'long',
+  'github/github_sidebar_prs': 'long',
+  'marketplace/marketplace_catalog': 'long',
+  'workflows/run_workflow': 'write',
+  'auth/start_provider_login': 'write',
+  'notes/edit_page': 'write',
+  'notes/capture_note': 'write',
+  'notes/create_page': 'write'
 }
 
 export function methodClass(method: string): MethodClass {

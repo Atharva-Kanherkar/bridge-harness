@@ -24,6 +24,7 @@ import { Composer, type ComposerHandle } from '../../../../src/composer/Composer
 import { useOpenChatControls } from '../../../../src/composer/controls/OpenChatControls'
 import { useChatInput } from '../../../../src/composer/input/chat-input'
 import { QueuedNotice } from '../../../../src/composer/QueuedNotice'
+import { LimitBanner } from '../../../../src/places/usage/LimitBanner'
 import { SteerComposer, steerState } from '../../../../src/composer/SteerComposer'
 import { t } from '../../../../src/i18n'
 import { modelFavorites } from '../../../../src/services'
@@ -236,6 +237,7 @@ function Chat(props: { host: HostEntry; sessionId: string; archived: boolean }) 
         ) : (
           <>
             {controls.shelf}
+            <LimitBanner key={session?.status ?? ''} api={api} sessionId={sessionId} online={online} adapters={adapters} />
             <QueuedNotice count={input.queued} turnActive={turnActive} online={online} onDeliver={input.deliver} />
             {asks}
             <Composer

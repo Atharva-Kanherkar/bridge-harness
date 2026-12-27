@@ -28,7 +28,7 @@ import { space, useTheme } from '../../../src/theme'
 
 export default function NewChatScreen() {
   const router = useRouter()
-  const { hostId } = useLocalSearchParams<{ hostId: string }>()
+  const { hostId, workspaceId } = useLocalSearchParams<{ hostId: string; workspaceId?: string }>()
   const host = useHost(hostId)
   if (!host) {
     return (
@@ -38,10 +38,10 @@ export default function NewChatScreen() {
       </Screen>
     )
   }
-  return <NewChat host={host} />
+  return <NewChat host={host} workspaceId={workspaceId ?? null} />
 }
 
-function NewChat(props: { host: HostEntry }) {
+function NewChat(props: { host: HostEntry; workspaceId: string | null }) {
   const router = useRouter()
   const { host } = props
   const link = useConnectionState(host.connection)
@@ -55,6 +55,7 @@ function NewChat(props: { host: HostEntry }) {
     adapters: adapterDescriptors(health.data),
     online,
     favorites: modelFavorites,
+    initialWorkspaceId: props.workspaceId,
     onRefreshModels: async () => {
       await new MacApi(host.connection).refreshModels()
       await health.refetch()

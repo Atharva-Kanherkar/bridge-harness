@@ -23,6 +23,7 @@ export function usePins(hostId: string, connection: HostConnection | undefined, 
     [connection, client, key]
   )
   const pinned = layout.data?.pinned ?? NONE
+  const order = layout.data?.order ?? NONE
   const toggle = useCallback(
     async (chatId: string): Promise<void> => {
       if (!api) {
@@ -33,5 +34,5 @@ export function usePins(hostId: string, connection: HostConnection | undefined, 
     },
     [api, client, key, pinned]
   )
-  return useMemo(() => ({ pinned, toggle }), [pinned, toggle])
+  return useMemo(() => ({ pinned, order, toggle }), [pinned, order, toggle])
 }
