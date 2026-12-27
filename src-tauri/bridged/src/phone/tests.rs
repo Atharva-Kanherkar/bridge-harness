@@ -411,7 +411,7 @@ fn only_the_dialed_address_passes_as_an_origin() {
 #[test]
 fn the_allowlists_leave_management_out() {
     for method in PHONE_METHODS {
-        for refused in ["phone", "companion", "slack", "account", "keys", "sync", "workflows", "settings", "auth", "config"] {
+        for refused in ["phone", "companion", "slack", "account", "keys", "sync", "settings", "config"] {
             assert_ne!(method.domain(), refused, "{}", method.as_str());
         }
     }
@@ -506,6 +506,57 @@ fn the_allowlists_leave_management_out() {
 }
 
 #[test]
+fn a_phone_reads_the_app_screens_and_runs_workflows_but_never_writes_them() {
+    // Workflows: list, run and turn on or off. Auth: only a provider's sign-in terminal.
+    let allowed_workflows = [
+        MethodName::ListWorkflows,
+        MethodName::ListWorkflowRuns,
+        MethodName::RunWorkflow,
+        MethodName::SetWorkflowEnabled,
+        MethodName::CancelWorkflowRun,
+    ];
+    let allowed_auth = [MethodName::StartProviderLogin, MethodName::CancelProviderLogin];
+    for method in PHONE_METHODS {
+        match method.domain() {
+            "workflows" => assert!(allowed_workflows.contains(method), "{}", method.as_str()),
+            "auth" => assert!(allowed_auth.contains(method), "{}", method.as_str()),
+            "marketplace" => assert_eq!(*method, MethodName::MarketplaceCatalog, "{}", method.as_str()),
+            _ => {}
+        }
+    }
+    for refused in [
+        MethodName::SaveWorkflow,
+        MethodName::ApproveWorkflow,
+        MethodName::DeleteWorkflow,
+        MethodName::ShareWorkflow,
+        MethodName::AlwaysAllowTool,
+        MethodName::WriteWorkflowSettings,
+        MethodName::MarketplaceAction,
+        MethodName::DeleteNote,
+        MethodName::SetMemoryInjection,
+        MethodName::AddTasteRule,
+    ] {
+        assert!(!PHONE_METHODS.contains(&refused), "{}", refused.as_str());
+    }
+    for needed in [
+        MethodName::ListNotes,
+        MethodName::EditPage,
+        MethodName::UsageSummary,
+        MethodName::LimitRecoveryStatus,
+        MethodName::CloneWorkspaceRepo,
+        MethodName::GithubSidebarPrs,
+        MethodName::ReadTrail,
+        MethodName::MarketplaceCatalog,
+        MethodName::ListMemoryRecords,
+        MethodName::SetTasteRuleState,
+        MethodName::RunWorkflow,
+        MethodName::StartProviderLogin,
+    ] {
+        assert!(PHONE_METHODS.contains(&needed), "{}", needed.as_str());
+    }
+}
+
+#[test]
 fn an_idle_supervisor_answers_a_change_and_the_daemon_stopping_at_once() {
     let mut mac = mac(Duration::from_secs(5));
     phone_link::save_settings(&mac.core, &PhoneLinkSettings { enabled: false, port: 0 }).unwrap();
@@ -523,7 +574,7 @@ fn an_idle_supervisor_answers_a_change_and_the_daemon_stopping_at_once() {
 }
 
 #[test]
-fn a_phone_prepares_only_the_pull_request_actions_it_shows() {
+fn a_phone_sends_only_the_parameters_it_may() {
     let act = |action: Value| Some(json!({ "workspaceId": "w", "action": action }));
     for allowed in [
         json!({"kind": "merge", "number": 1, "strategy": "squash"}),
@@ -544,5 +595,13 @@ fn a_phone_prepares_only_the_pull_request_actions_it_shows() {
         assert!(!phone_may_send(MethodName::GithubPrepareAct, act(refused.clone()).as_ref()), "{refused}");
     }
     assert!(!phone_may_send(MethodName::GithubPrepareAct, None));
+    let clone = |params: Value| phone_may_send(MethodName::CloneWorkspaceRepo, Some(&params));
+    assert!(clone(json!({"url": "https://github.com/o/r"})));
+    assert!(clone(json!({"url": "https://github.com/o/r", "destination": null})));
+    assert!(!clone(json!({"url": "https://github.com/o/r", "destination": "/etc"})));
+    let edit = |params: Value| phone_may_send(MethodName::EditPage, Some(&params));
+    assert!(edit(json!({"id": "n", "text": "x"})));
+    assert!(edit(json!({"id": "n", "text": "x", "allowDeletingChildren": false})));
+    assert!(!edit(json!({"id": "n", "text": "x", "allowDeletingChildren": true})));
     assert!(phone_may_send(MethodName::ListSessions, None));
 }
