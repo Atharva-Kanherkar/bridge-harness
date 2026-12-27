@@ -30,6 +30,7 @@ export interface ExecOptions {
 /** What every project's computers get. Memory and processors are billed by use, so these are ceilings. */
 const SIZE = { max_cpus: 8, max_ram_gb: 16, max_disk_gb: 100 };
 const SPEND_LIMIT_CENTS = 2_000;
+export const AWAKE_MS = 60 * 60_000;
 
 const text = (encoded: string | undefined) => new TextDecoder().decode(base64ToBytes(encoded ?? ""));
 
@@ -89,8 +90,9 @@ export class Sprites {
     await this.call("POST", `/sprites/${name}/policy/network`, { rules });
   }
 
-  async keepAwake(name: string, ms: number): Promise<void> {
-    await this.call("POST", `/sprites/${name}/keep-awake`, { duration_ms: ms });
+  /** For the longest time the provider takes at once: ask again before it is over. */
+  async keepAwake(name: string): Promise<void> {
+    await this.call("POST", `/sprites/${name}/keep-awake`, { duration_ms: AWAKE_MS });
   }
 
   async rest(name: string): Promise<void> {

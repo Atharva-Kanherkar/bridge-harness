@@ -129,8 +129,8 @@ test("a build runs the install with the keys, stops at its first failure and kee
   assert.equal((await bridge(["_built"])).stdout.trim(), "null");
   const { code, tail } = await build('echo one\ntest "$SHOP_KEY" = "it\'s \\$5"\necho two');
   assert.deepEqual({ code, tail }, { code: 0, tail: "one\ntwo\n" });
-  const broken = await build("echo one\n(exit 4)\necho never");
-  assert.deepEqual({ code: broken.code, tail: broken.tail }, { code: 4, tail: "one\n" });
+  const broken = await build('echo one\ntest "$SHOP_KEY" = no\necho never');
+  assert.deepEqual({ code: broken.code, tail: broken.tail }, { code: 1, tail: 'one\nfailed: test "$SHOP_KEY" = no\n' });
 });
 
 test("the app starts once, before the agent, with the keys", async () => {

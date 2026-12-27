@@ -47,7 +47,7 @@ function prepared(setup: Setup | null, built: boolean): string {
     "This computer was prepared with the project's saved setup. If dependencies changed since, run its install again.",
     `install:\n${setup.install || "(nothing)"}`,
     setup.start && `start (already run, output in ~/.bridge/logs/start.log):\n${setup.start}`,
-    setup.terminals.length > 0 && `terminals (already running, each in a window of the tmux session "app"):\n${setup.terminals.map(({ name, command }) => `${name}: ${command}`).join("\n")}`,
+    setup.terminals.length > 0 && `terminals (started just now, each in a window of the tmux session "app", so give them a moment):\n${setup.terminals.map(({ name, command }) => `${name}: ${command}`).join("\n")}`,
     setup.notes && `Notes from the agent that set it up:\n${setup.notes}`,
   ].filter(Boolean).join("\n\n");
 }

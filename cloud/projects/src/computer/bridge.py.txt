@@ -216,7 +216,7 @@ def build():
     log.parent.mkdir(parents=True, exist_ok=True)
     (STATE / "build.json").unlink(missing_ok=True)
     started = time.time()
-    code = run_logged(with_keys(f"set -eo pipefail\n{setup.get('install', '')}"), log, INSTALL_SECONDS)
+    code = run_logged(with_keys(f"set -Eeo pipefail\ntrap 'echo \"failed: $BASH_COMMAND\"' ERR\n{setup.get('install', '')}"), log, INSTALL_SECONDS)
     write(STATE / "build.json", json.dumps({"code": code, "seconds": round(time.time() - started), "tail": tail(log)}))
 
 

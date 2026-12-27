@@ -59,6 +59,8 @@ export class World {
   readonly commands: string[] = [];
   turns: Turn[] = [];
   private readonly chats = new Set<number>();
+  /** The provider gives no name twice, also not after a removal. */
+  private readonly taken = new Set<string>();
   changes: { files: ChangedFile[] } | { problem: string } = { files: [] };
   /** How the next builds go. After these, every build works. */
   builds: Built[] = [];
@@ -123,8 +125,12 @@ export class World {
     }
     const machine = this.machines.get(name);
     if (!machine) return Response.json({ code: "not_found" }, { status: 404 });
+    if (action === "keep-awake" && Number(body?.duration_ms) > 3_600_000) return Response.json({ code: "invalid_duration" }, { status: 400 });
     if (action === "fork") {
-      this.make(String(body?.new_sprite_name), name);
+      const copy = String(body?.new_sprite_name);
+      if (this.taken.has(copy)) return Response.json({ code: "name_taken" }, { status: 409 });
+      this.taken.add(copy);
+      this.make(copy, name);
       return Response.json({}, { status: 201 });
     }
     if (method === "DELETE" && !action) this.machines.delete(name);

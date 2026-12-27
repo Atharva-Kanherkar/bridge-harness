@@ -15,7 +15,7 @@ import { keyIn, redact } from "./redact";
 import { replyTo, type Reply } from "./reply";
 import { isKeyName, parseSetup } from "./setup";
 import { parseSite } from "./sites";
-import { ComputerError, Sprites } from "./sprites";
+import { AWAKE_MS, ComputerError, Sprites } from "./sprites";
 import type { ChatView, Phase } from "../../../shared/cloud-projects/view";
 
 export const chat = (env: Env, person: string, id: string) => env.CHAT.getByName(`${person}/${id}`);
@@ -55,7 +55,6 @@ const MAX_BUILDS = 3;
 const MAX_FAILURES = 8;
 const MAX_LINES = 20_000;
 const MAX_ANSWER = 1_500_000;
-const AWAKE_MS = 60 * 60_000;
 const PLAIN_WAIT_MS = 30 * 60_000;
 /** What Claude's program says when it is not, or no longer, signed in. */
 const SIGNED_OUT = /\b401\b|authentication_error|not logged in|run \/login|invalid (bearer|auth)|oauth token (has )?(been )?(expired|revoked|invalid)|token has expired/i;
@@ -350,7 +349,7 @@ export class Chat extends DurableObject<Env> {
 
   private async stayAwake(): Promise<void> {
     if (Date.now() - (this.kv.get<number>("awakeAt") ?? 0) < AWAKE_MS / 3) return;
-    await this.sprites.keepAwake(this.computer.name, AWAKE_MS);
+    await this.sprites.keepAwake(this.computer.name);
     this.kv.put("awakeAt", Date.now());
   }
 
@@ -427,7 +426,7 @@ export class Chat extends DurableObject<Env> {
         // One message can take several turns. The chat hears of the end once, from the last of them.
         this.kv.put("result", line);
         if (event.is_error) this.kv.put("lastError", event.result ?? "");
-      } else if (event) this.write(line);
+      } else if (event && !lines.isNotice(event)) this.write(line);
     }
     this.kv.put("offset", look.offset);
   }

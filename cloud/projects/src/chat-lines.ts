@@ -10,7 +10,11 @@ export interface Line {
   session_id?: string;
   result?: string;
   is_error?: boolean;
+  message?: { model?: string };
 }
+
+/** What Claude's program itself says in the agent's place, such as an error. The end of the turn says it again. */
+export const isNotice = (line: Line): boolean => line.type === "assistant" && line.message?.model === "<synthetic>";
 
 export function read(line: string): Line | null {
   try {

@@ -163,7 +163,7 @@ function Environment({ project: { id, setup, build }, onChange }: Part) {
   const dirty = SCRIPTS.some(({ field }) => shown[field] !== saved[field]);
   const about = !setup ? "In a new cloud chat, press Set up and an agent writes this. You can also write it yourself."
     : build?.state === "building" ? "Building. New chats use the last build that worked until it is done."
-    : build?.state === "failed" ? "The last build failed. New chats use the last build that worked, if there is one."
+    : build?.state === "failed" ? "New chats use the last build that worked, if there is one."
     : "New chats start on the last build. It is built again when something changes.";
   const save = () => act(() => cloudProjects.setSetup(id, { ...shown, terminals: readTerminals(shown.terminals) })).then(done => { if (done) setDraft(null); });
   return <>

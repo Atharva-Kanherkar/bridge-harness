@@ -13,7 +13,6 @@ export const CLEAN = "clean";
 
 const LOOK_EVERY_MS = 3_000;
 const MAX_FAILURES = 8;
-const AWAKE_MS = 60 * 60_000;
 
 interface Plain {
   name: string;
@@ -77,7 +76,7 @@ export class Operator extends DurableObject<Env> {
     if (!created) {
       await this.sprites.create(name);
       await this.sprites.setNetwork(name, networkRules(null, []));
-      await this.sprites.keepAwake(name, AWAKE_MS);
+      await this.sprites.keepAwake(name);
       await computer.startPreparing();
       return false;
     }

@@ -98,7 +98,8 @@ describe("signing in to Claude", () => {
 
   it("is asked for again when Claude refuses it, and the message is not lost", async () => {
     await world.start("Fix the cart");
-    world.turns = [{ lines: [{ type: "result", subtype: "success", result: "Invalid bearer token", is_error: true }], exit: 1 }];
+    const refused = "Failed to authenticate. API Error: 401 OAuth access token is invalid.";
+    world.turns = [{ lines: [{ type: "assistant", message: { id: "x", model: "<synthetic>", content: [{ type: "text", text: refused }] } }, { type: "result", subtype: "success", result: refused, is_error: true }], exit: 1 }];
     await world.act(1, "claude", { code: "good-code-123" });
     expect((await world.settle(1)).phase).toBe("signin");
     await world.act(1, "claude", { code: "good-code-123" });
@@ -106,7 +107,7 @@ describe("signing in to Claude", () => {
     expect(world.prompts).toHaveLength(2);
     expect(world.prompts[1]).toBe(world.prompts[0]);
     expect(world.sessions).toEqual([null, null]);
-    expect((await world.shown(1)).filter(line => line.startsWith("="))).toEqual(["= success: Done"]);
+    expect((await world.shown(1)).slice(1)).toEqual(["= success: Done"]);
   });
 
   it("can be forgotten", async () => {
@@ -173,6 +174,18 @@ describe("setting a project up", () => {
     expect(world.prompts[1]).toContain("no such tool; key was [SHOP_KEY]");
     expect(await world.shown(1)).toContain("> failed: Exit code 2\nno such tool; key was [SHOP_KEY]");
     expect((await world.project(id)).build).toEqual({ state: "ready", at: expect.any(Number) });
+  });
+
+  it("tries a build again that the computer provider cut short, and leaves no computer behind", async () => {
+    const id = await world.ready();
+    await world.call("POST", `/v1/projects/${id}/build`);
+    for (let round = 0; round < 6; round++) {
+      world.failing = round % 2;
+      await runDurableObjectAlarm(env.PROJECT.getByName(id));
+    }
+    world.failing = 0;
+    expect((await world.built(id)).build?.state).toBe("ready");
+    expect([...world.machines.keys()].filter(name => name.startsWith(`bridge-${id}-b`))).toHaveLength(1);
   });
 
   it("ends after a few failed builds, and leaves the last good one in use", async () => {

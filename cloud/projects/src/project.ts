@@ -4,7 +4,7 @@ import { account } from "./account";
 import { chat } from "./chat";
 import { checkout, newestCommit, Problem } from "./checkout";
 import { Computer } from "./computer";
-import { seal, unseal } from "./crypto";
+import { randomHex, seal, unseal } from "./crypto";
 import type { Env } from "./env";
 import { GitHubError, type Repo } from "./github";
 import { CLEAN, operator } from "./operator";
@@ -12,7 +12,7 @@ import { redact } from "./redact";
 import { replyTo, type Reply } from "./reply";
 import { isKeyName, parseSetup } from "./setup";
 import { networkRules, parseSite, type NetworkRule } from "./sites";
-import { ComputerError, Sprites } from "./sprites";
+import { AWAKE_MS, ComputerError, Sprites } from "./sprites";
 import type { BuildView, HomeView, ProjectView, Setup } from "../../../shared/cloud-projects/view";
 
 export const project = (env: Env, id: string) => env.PROJECT.getByName(id);
@@ -41,6 +41,9 @@ export interface Material {
 /** One run of the install script, on a computer of its own. */
 interface Build {
   number: number;
+  /** Null until it has one. */
+  computer: string | null;
+  awakeAt: number;
   /** Starts from the plain computer instead of on top of the last build. */
   fresh: boolean;
   startedAt: number;
@@ -223,7 +226,7 @@ export class Project extends DurableObject<Env> {
       this.kv.delete("build");
       await Promise.all([
         ...this.chats().map(entry => chat(this.env, owner, entry).destroy()),
-        ...[this.active, build && this.computerOf(build)].filter(name => name !== null).map(name => this.sprites.remove(name)),
+        ...[this.active, build?.computer ?? null].filter(name => name !== null).map(name => this.sprites.remove(name)),
       ]);
       await account(this.env, owner).removeProject(id, repo.name);
       this.keys = null;
@@ -243,17 +246,13 @@ export class Project extends DurableObject<Env> {
 
   // Builds.
 
-  private computerOf(build: Build): string {
-    return `bridge-${this.who.id}-b${build.number}`;
-  }
-
   /** Replaces a build that still runs: only the newest setup and keys matter. */
   private startBuild(fresh: boolean): number {
     const old = this.build;
-    if (old) this.ctx.waitUntil(this.sprites.remove(this.computerOf(old)).catch(() => undefined));
+    if (old?.computer) this.ctx.waitUntil(this.sprites.remove(old.computer).catch(() => undefined));
     const number = (this.kv.get<number>("builds") ?? 0) + 1;
     this.kv.put("builds", number);
-    this.kv.put("build", { number, fresh: fresh || old?.fresh === true, startedAt: Date.now(), sha: null, failures: 0 } satisfies Build);
+    this.kv.put("build", { number, computer: null, awakeAt: 0, fresh: fresh || old?.fresh === true, startedAt: Date.now(), sha: null, failures: 0 } satisfies Build);
     void this.ctx.storage.setAlarm(Date.now());
     return number;
   }
@@ -271,7 +270,7 @@ export class Project extends DurableObject<Env> {
       this.log("build_step_failed", { failures, error: reason });
       if (error instanceof Problem) return this.endBuild(build, { code: null, seconds: 0, tail: error.message });
       if (failures >= MAX_FAILURES) return this.endBuild(build, { code: null, seconds: 0, tail: "Bridge could not reach the computer. Build again in a few minutes." });
-      this.again({ ...build, failures }, 3_000 * failures);
+      this.again({ ...(this.build ?? build), failures }, 3_000 * failures);
     }
   }
 
@@ -293,25 +292,32 @@ export class Project extends DurableObject<Env> {
     const { setup, active } = this;
     if (!setup) return void this.kv.delete("build");
     if (Date.now() - build.startedAt > BUILD_MS) throw new Problem("The build took too long.");
-    const computer = new Computer(this.sprites, this.computerOf(build));
-    if (build.sha === null) {
+    if (build.sha === null || !build.computer) {
       const top = build.fresh ? null : active;
       const plain = top ?? (await operator(this.env).plain());
       if (!plain) return this.again(build, LOOK_EVERY_MS);
-      await this.sprites.remove(computer.name);
+      // Each try has a name of its own: the provider keeps one taken for a while after it is removed.
+      if (build.computer) await this.sprites.remove(build.computer);
+      const computer = new Computer(this.sprites, `bridge-${this.who.id}-b${build.number}-${randomHex(3)}`);
+      if (this.build?.number !== build.number) return;
+      this.kv.put("build", { ...build, computer: computer.name } satisfies Build);
       await this.sprites.fork(plain, top ? BUILT : CLEAN, computer.name);
       await this.sprites.setNetwork(computer.name, networkRules(this.who.repo.name, this.sites));
-      await this.sprites.keepAwake(computer.name, BUILD_MS);
+      await this.sprites.keepAwake(computer.name);
       await computer.install();
       const sha = await checkout(this.env, computer, this.who.repo, "bridge-build");
       await computer.giveKeys(await this.values(), null);
       await computer.giveSetup(setup);
       await computer.startBuild();
       if (this.build?.number !== build.number) return this.sprites.remove(computer.name);
-      return this.again({ ...build, sha, failures: 0 }, LOOK_EVERY_MS);
+      return this.again({ ...build, computer: computer.name, awakeAt: Date.now(), sha, failures: 0 }, LOOK_EVERY_MS);
     }
+    const computer = new Computer(this.sprites, build.computer);
+    const { awakeAt } = build;
+    const tired = Date.now() - awakeAt > AWAKE_MS / 3;
+    if (tired) await this.sprites.keepAwake(computer.name);
     const result = await computer.built();
-    if (!result) return this.again({ ...build, failures: 0 }, LOOK_EVERY_MS);
+    if (!result) return this.again({ ...build, awakeAt: tired ? Date.now() : awakeAt, failures: 0 }, LOOK_EVERY_MS);
     if (result.code === 0) {
       await this.sprites.checkpoint(computer.name, BUILT);
       await this.sprites.stop(computer.name);
@@ -323,7 +329,7 @@ export class Project extends DurableObject<Env> {
   /** A build that worked is what new chats start from. One that did not leaves the last good one in place. */
   private async endBuild(build: Build, { code, seconds, tail }: Pick<BuildResult, "code" | "seconds" | "tail">): Promise<void> {
     const ok = code === 0;
-    const name = this.computerOf(build);
+    const name = (this.build ?? build).computer;
     const old = ok ? this.active : name;
     this.kv.put("last", { number: build.number, ok, code, seconds, tail: ok ? "" : tail, at: Date.now(), sha: build.sha } satisfies LastBuild);
     if (ok) this.kv.put("active", name);
