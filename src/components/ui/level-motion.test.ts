@@ -1,32 +1,29 @@
 import { describe, expect, it } from "vitest";
-import { KNOB_RADIUS, nearestStop, reachesSocket, SOCKET_WIDTH, stopPosition } from "./level-motion";
+import { END, nearestStop, stopPosition, withinTrack } from "./level-motion";
 
-const plain = { width: 272, stops: 5, socket: false };
-const gated = { width: 272, stops: 5, socket: true };
+const track = { width: 272, stops: 5 };
 
 describe("level slider geometry", () => {
-  it("spreads the stops from one knob's radius to the other end", () => {
-    expect(stopPosition(plain, 0)).toBe(KNOB_RADIUS);
-    expect(stopPosition(plain, 4)).toBe(272 - KNOB_RADIUS);
-    expect(stopPosition(gated, 4)).toBe(272 - SOCKET_WIDTH - KNOB_RADIUS);
+  it("spreads the stops so the thumb fits inside both ends", () => {
+    expect(stopPosition(track, 0)).toBe(END);
+    expect(stopPosition(track, 4)).toBe(272 - END);
   });
 
   it("parks a level that is not on the ladder, and a ladder of one, at the start", () => {
-    expect(stopPosition(plain, -1)).toBe(KNOB_RADIUS);
-    expect(stopPosition({ ...plain, stops: 1 }, 0)).toBe(KNOB_RADIUS);
-    expect(nearestStop({ ...plain, stops: 1 }, 200)).toBe(0);
+    expect(stopPosition(track, -1)).toBe(END);
+    expect(stopPosition({ ...track, stops: 1 }, 0)).toBe(END);
+    expect(nearestStop({ ...track, stops: 1 }, 200)).toBe(0);
   });
 
-  it.each([plain, gated])("lands a pointer on the stop it is over, and never past either end", track => {
+  it("lands a pointer on the stop it is over, and never past either end", () => {
     for (let stop = 0; stop < track.stops; stop++) expect(nearestStop(track, stopPosition(track, stop) + 5)).toBe(stop);
     expect(nearestStop(track, -400)).toBe(0);
     expect(nearestStop(track, 4000)).toBe(4);
   });
 
-  it("takes hold of the socket only well past the last stop, and only where there is one", () => {
-    const last = stopPosition(gated, 4);
-    expect(reachesSocket(gated, last + 10)).toBe(false);
-    expect(reachesSocket(gated, last + 20)).toBe(true);
-    expect(reachesSocket(plain, 4000)).toBe(false);
+  it("keeps the thumb inside the track", () => {
+    expect(withinTrack(track, -50)).toBe(END);
+    expect(withinTrack(track, 100)).toBe(100);
+    expect(withinTrack(track, 4000)).toBe(272 - END);
   });
 });

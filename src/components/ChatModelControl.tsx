@@ -81,13 +81,14 @@ const NO_ACCOUNTS: readonly AccountChoice[] = [];
 
 /** The picker's sizes, in CSS pixels. */
 const PICKER_WIDTH = 320;
-const THINKING_HEIGHT = 88;
+const THINKING_HEIGHT = 109;
 const BENCHMARK_HEIGHT = 41;
 const LIST_HEIGHT = 296;
 /** The search box and two rows: the list never gets shorter. */
 const MIN_LIST_HEIGHT = 116;
-/** Below this the picker looks for more room on its other side. */
-const MIN_ROOM = THINKING_HEIGHT + 180;
+/** The picker with its shortest list. With less room than this it looks for
+ *  more on its other side. */
+const MIN_ROOM = THINKING_HEIGHT + BENCHMARK_HEIGHT + MIN_LIST_HEIGHT;
 const VIEWPORT_MARGIN = 12;
 /** How long an unresolved model stays silent before the pill admits it is
  *  loading. Short enough to explain a slow read, long enough that a local one

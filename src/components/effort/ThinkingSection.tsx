@@ -58,14 +58,14 @@ export function ThinkingSection({ harness, levels, value, onChange, disabled, lo
       </>}
     </div>
     <span role="status" className="sr-only">{waiting ? `${title}. ${caption}` : ""}</span>
-    <div className="mt-1 flex h-8 items-center">
-      {loading ? <Skeleton className="h-[22px] w-full rounded-full" />
+    <div className="mt-1 flex h-[53px] items-end">
+      {loading ? <Skeleton className="h-8 w-full rounded-full" />
         : levels.length > 0 ? <div data-testid="effort-control" className="w-full"><LevelSlider
           ref={sliderRef} label="Thinking" tone={effortTone(harness)} gated={gated}
           levels={levels.map(level => ({ value: level.value, label: effortName(level.value) }))}
           value={value ?? null} onChange={onChange} onPreview={setPreview} disabled={disabled}
         /></div>
-        : <div aria-hidden="true" className="h-[22px] w-full rounded-full bg-foreground/6" />}
+        : <div aria-hidden="true" className="h-8 w-full rounded-full bg-foreground/6" />}
     </div>
   </div>;
 }

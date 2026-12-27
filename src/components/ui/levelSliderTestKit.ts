@@ -12,15 +12,15 @@ export const pointerMove = (slider: Element, x: number) => pointer(slider, "poin
 export const pointerUp = (slider: Element) => pointer(slider, "pointerup", 0);
 export const pointerCancel = (slider: Element) => pointer(slider, "pointercancel", 0);
 
-const plainTrack = (slider: Element) => ({ width: TEST_WIDTH, stops: Number(slider.getAttribute("aria-valuemax")) + 1, socket: false });
+const plainTrack = (slider: Element) => ({ width: TEST_WIDTH, stops: Number(slider.getAttribute("aria-valuemax")) + 1 });
 
-/** Clicks a stop of a slider whose levels are all plain stops. */
+/** Clicks a stop of a slider at a level with no gate. */
 export async function pickStop(slider: Element, stop: number) {
   await pointerDown(slider, stopPosition(plainTrack(slider), stop));
   await pointerUp(slider);
 }
 
-/** Every plain stop's name, read by dragging across them and letting go of nothing. */
+/** Every stop's name, read by dragging across them and letting go of nothing. */
 export async function readStops(slider: Element): Promise<(string | null)[]> {
   const track = plainTrack(slider);
   const names: (string | null)[] = [];

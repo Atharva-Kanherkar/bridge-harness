@@ -2,20 +2,19 @@
 import { act, createRef, type ComponentProps } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { stopPosition } from "./level-motion";
+import { stopPosition, THUMB_WIDTH } from "./level-motion";
 import { LEVEL_HOLD_MS, LevelSlider } from "./level-slider";
 import { pickStop, pointerCancel, pointerDown, pointerMove, pointerUp, TEST_WIDTH } from "./levelSliderTestKit";
 
 const levels = ["Low", "Medium", "High", "Ultracode"].map(label => ({ value: label.toLowerCase(), label }));
-/** The gated ladder: three stops, then the socket. */
-const track = { width: TEST_WIDTH, stops: 3, socket: true };
-const SOCKET = TEST_WIDTH - 10;
+const track = { width: TEST_WIDTH, stops: 4 };
+const GATE = stopPosition(track, 3);
 
 let container: HTMLDivElement;
 let root: Root;
 beforeEach(() => {
   (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-  vi.useFakeTimers();
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance", "requestAnimationFrame", "cancelAnimationFrame"] });
   container = document.createElement("div");
   document.body.append(container);
   root = createRoot(container);
@@ -38,6 +37,8 @@ const text = () => slider().getAttribute("aria-valuetext");
 const press = (key: string, options: KeyboardEventInit = {}) => act(async () => { slider().dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...options })); });
 const wait = (ms: number) => act(async () => { vi.advanceTimersByTime(ms); });
 
+const thumbCentre = () => Number.parseFloat(container.querySelector<HTMLElement>("[data-level-thumb]")!.style.transform.slice("translateX(".length)) + THUMB_WIDTH / 2;
+
 describe("LevelSlider", () => {
   it("previews while dragged and changes once, on letting go", async () => {
     await render();
@@ -52,6 +53,36 @@ describe("LevelSlider", () => {
     expect(onPreview).toHaveBeenLastCalledWith(null);
   });
 
+  it("names the level it is on over the track", async () => {
+    await render({ value: "low" });
+    const lit = () => [...container.querySelectorAll('[aria-hidden="true"] span.font-medium')].map(name => name.textContent);
+    expect(lit()).toEqual(["Low"]);
+    await pointerDown(slider(), stopPosition(track, 1));
+    expect(lit()).toEqual(["Medium"]);
+    await pointerMove(slider(), GATE);
+    expect(lit()).toEqual(["Ultracode"]);
+  });
+
+  it("does not move a thumb picked up off its centre", async () => {
+    await render({ value: "medium" });
+    const at = stopPosition(track, 1) + 15;
+    await pointerDown(slider(), at);
+    await wait(500);
+    expect(thumbCentre()).toBeCloseTo(stopPosition(track, 1));
+    await pointerMove(slider(), at + 20);
+    await wait(500);
+    expect(thumbCentre()).toBeCloseTo(stopPosition(track, 1) + 20);
+  });
+
+  it("is under the pointer on the next frame", async () => {
+    await render({ value: "low" });
+    await pointerDown(slider(), 120);
+    await wait(500);
+    await pointerMove(slider(), 160);
+    await wait(17);
+    expect(thumbCentre()).toBe(160);
+  });
+
   it("drops a cancelled drag", async () => {
     await render();
     await pointerDown(slider(), stopPosition(track, 0));
@@ -62,7 +93,7 @@ describe("LevelSlider", () => {
 
   it("drops a drag when the ladder changes under it", async () => {
     await render();
-    await pointerDown(slider(), SOCKET);
+    await pointerDown(slider(), GATE);
     await render({ levels: levels.slice(0, 2), gated: false, value: "low" });
     await wait(LEVEL_HOLD_MS * 2);
     await pointerUp(slider());
@@ -70,10 +101,10 @@ describe("LevelSlider", () => {
     expect(text()).toBe("Low");
   });
 
-  it("turns the gated level on only after a full hold in the socket", async () => {
+  it("turns the gated level on only after a full hold on it", async () => {
     await render();
     await pointerDown(slider(), stopPosition(track, 2));
-    await pointerMove(slider(), SOCKET);
+    await pointerMove(slider(), GATE);
     expect(onPreview).toHaveBeenLastCalledWith({ value: "high", phase: "holding" });
     await wait(LEVEL_HOLD_MS - 1);
     expect(onChange).not.toHaveBeenCalled();
@@ -84,15 +115,15 @@ describe("LevelSlider", () => {
     expect(onChange).toHaveBeenCalledTimes(1);
   });
 
-  it("springs back when the hold is let go early or leaves the socket", async () => {
+  it("goes back when the hold is let go early or moves off it", async () => {
     await render();
-    await pointerDown(slider(), SOCKET);
+    await pointerDown(slider(), GATE);
     await wait(LEVEL_HOLD_MS / 2);
     await pointerUp(slider());
     await wait(LEVEL_HOLD_MS * 2);
     expect(onChange).not.toHaveBeenCalled();
 
-    await pointerDown(slider(), SOCKET);
+    await pointerDown(slider(), GATE);
     await pointerMove(slider(), stopPosition(track, 2));
     await wait(LEVEL_HOLD_MS * 2);
     await pointerUp(slider());
@@ -100,13 +131,13 @@ describe("LevelSlider", () => {
     expect(text()).toBe("High");
   });
 
-  it("keeps the gated level through a click on its own knob, and leaves it by a drag", async () => {
+  it("keeps the gated level through a click on its own thumb, and leaves it by a drag", async () => {
     await render({ value: "ultracode" });
-    await pointerDown(slider(), SOCKET);
+    await pointerDown(slider(), GATE);
     await wait(LEVEL_HOLD_MS * 2);
     await pointerUp(slider());
     expect(onChange).not.toHaveBeenCalled();
-    await pointerDown(slider(), SOCKET);
+    await pointerDown(slider(), GATE);
     await pointerMove(slider(), stopPosition(track, 1));
     await pointerUp(slider());
     expect(onChange.mock.calls).toEqual([["medium"]]);

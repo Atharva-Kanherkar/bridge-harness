@@ -832,8 +832,18 @@ describe("ChatModelControl effort control", () => {
       await act(async () => root.render(<ChatModelControl {...props} />));
       await openPicker();
       expect(panel().className).toContain("bottom-full");
-      expect(listHeight()).toBe("240px");
+      expect(listHeight()).toBe("219px");
       expect(thinking()).not.toBeNull();
+    });
+
+    // The room above the pill on the new chat screen of a 900px window.
+    it("stays up on the new chat screen, where there is more room below", async () => {
+      vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(box(294));
+      Object.defineProperty(window, "innerHeight", { configurable: true, value: 900 });
+      await act(async () => root.render(<ChatModelControl {...props} />));
+      await openPicker();
+      expect(panel().className).toContain("bottom-full");
+      expect(listHeight()).toBe("173px");
     });
 
     it("shortens the list in a short clipping pane, down to two rows, and keeps the slider", async () => {
@@ -845,7 +855,7 @@ describe("ChatModelControl effort control", () => {
       Object.defineProperty(window, "innerHeight", { configurable: true, value: 400 });
       await act(async () => root.render(<ChatModelControl {...props} />));
       await openPicker();
-      expect(listHeight()).toBe("156px");
+      expect(listHeight()).toBe("135px");
       expect(thinking()).not.toBeNull();
       paneTop = 140;
       await act(async () => window.dispatchEvent(new Event("resize")));
