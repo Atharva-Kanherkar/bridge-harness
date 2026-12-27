@@ -214,10 +214,19 @@ describe("the dock in the session view", () => {
     expect(welcomeCalls.length).toBeGreaterThan(0);
     // Once the workspace resolves, the hero is fed the owning project ("Bridge").
     expect(welcomeCalls.at(-1)?.[0]).toBe("Bridge");
-    // The hero streams its lines in; the accessible copy is the whole first line.
-    expect(container.querySelector("h1 .sr-only")?.textContent).toBe("What should we build in Bridge?");
+    // By default the hero is one still line, whole from the first paint.
+    expect(container.querySelector("h1")?.textContent).toBe("What should we build in Bridge?");
+    expect(container.querySelector("h1 .sr-only")).toBeNull();
     // And it is never fed the workspace's own title, on any render.
     expect(welcomeCalls.some(args => args[0] === "Build session supervisor")).toBe(false);
+  });
+
+  it("streams the welcome hero's lines in when Rotating headline is on", async () => {
+    localStorage.setItem("bridge.chat.lastWorkspaceId", "demo-1");
+    localStorage.setItem("bridge.newChat.rotatingHeadline", "true");
+    await mountApp();
+    // The accessible copy is the whole first line while the drawn one streams.
+    expect(container.querySelector("h1 .sr-only")?.textContent).toBe("What should we build in Bridge?");
   });
 
   it("services a tray refresh without raising the app or opening an in-app meter", async () => {

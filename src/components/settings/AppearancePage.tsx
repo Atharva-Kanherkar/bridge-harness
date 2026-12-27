@@ -6,6 +6,7 @@
 import { useContext, useRef } from "react";
 import { CircleCheck, Minus, Plus } from "lucide-react";
 import { useThemePreference, type ThemePreference, type ThemeSkin } from "../../theme";
+import { useRotatingHeadline } from "../../greetingSettings";
 import { useShowWorkerChatsInMissionControl } from "../../missionControlSettings";
 import { TOOL_CALLS_IN_CHAT, useAutoExpandEditActivity, useShowThinking, useToolCallsInChat } from "../../transcriptSettings";
 import type { CaretBlinking, CaretColor, CaretMotion, CaretStyle, ToolCallsInChat } from "../../protocol/generated/protocol";
@@ -127,6 +128,7 @@ export function AppearancePage() {
   const { preference, resolved, setPreference, skin, setSkin } = useThemePreference();
   const [showWorkerChats, setShowWorkerChats] = useShowWorkerChatsInMissionControl();
   const [showThinking, setShowThinking] = useShowThinking();
+  const [rotatingHeadline, setRotatingHeadline] = useRotatingHeadline();
   const [autoExpandEditActivity, setAutoExpandEditActivity] = useAutoExpandEditActivity();
   const [toolCallsInChat, setToolCallsInChat] = useToolCallsInChat();
   const toolCallsControl = useRef<HTMLSpanElement>(null);
@@ -175,6 +177,12 @@ export function AppearancePage() {
         label="Open edit activity automatically"
         description="Expand file changes as the agent works. When off, short Activity sections with a diff stay closed until you open them."
         control={<Switch label="Open edit activity automatically" checked={autoExpandEditActivity} onChange={setAutoExpandEditActivity} />}
+      />
+      <SettingsRow
+        anchor="rotating-headline"
+        label="Rotating headline"
+        description="Cycle through different prompts above the message box in a new chat. When off, one line stays put."
+        control={<Switch label="Rotating headline" checked={rotatingHeadline} onChange={setRotatingHeadline} />}
       />
     </SettingsGroup>
     <CaretGroup />

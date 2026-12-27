@@ -677,6 +677,13 @@ describe("AgentConversation", () => {
     expect(html).toContain("What should we build?");
   });
 
+  it("names the project in an empty chat with one still line", () => {
+    const html = renderToStaticMarkup(<AgentConversation session={session} projectName="Bridge" onResolve={() => undefined} events={[]} forestEntries={[]} />);
+    expect(html.replace(/<[^>]+>/g, "")).toContain("What should we build in Bridge?");
+    expect(html).not.toContain("animate-caret-blink");
+    expect(html).not.toContain("Which bug is quietly haunting");
+  });
+
   it("shows live content through a forest refetch instead of the skeleton", () => {
     const html = renderToStaticMarkup(<AgentConversation session={session} onResolve={() => undefined} events={[
       event(1, "message.completed", { itemId: "m", role: "assistant", text: "Still here", status: "completed" }),

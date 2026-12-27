@@ -2,6 +2,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { ROTATING_HEADLINE_STORAGE_KEY } from "../../greetingSettings";
 import { SHOW_WORKER_CHATS_STORAGE_KEY } from "../../missionControlSettings";
 import { AUTO_EXPAND_EDIT_ACTIVITY_STORAGE_KEY, SHOW_THINKING_STORAGE_KEY, TOOL_CALLS_IN_CHAT_STORAGE_KEY } from "../../transcriptSettings";
 import { CARET_STORAGE_KEY, DEFAULT_CARET } from "../../caretSettings";
@@ -52,6 +53,17 @@ it("keeps edit activity collapsed by default and persists the opt-in", async () 
   await act(async () => { toggle.click(); });
   expect(toggle.getAttribute("aria-checked")).toBe("false");
   expect(localStorage.getItem(AUTO_EXPAND_EDIT_ACTIVITY_STORAGE_KEY)).toBe("false");
+});
+
+it("keeps the new-chat headline still by default and persists the opt-in", async () => {
+  await render();
+  const toggle = host.querySelector<HTMLButtonElement>('[role="switch"][aria-label="Rotating headline"]')!;
+  expect(toggle.getAttribute("aria-checked")).toBe("false");
+  await act(async () => { toggle.click(); });
+  expect(toggle.getAttribute("aria-checked")).toBe("true");
+  expect(localStorage.getItem(ROTATING_HEADLINE_STORAGE_KEY)).toBe("true");
+  await act(async () => { toggle.click(); });
+  expect(localStorage.getItem(ROTATING_HEADLINE_STORAGE_KEY)).toBe("false");
 });
 
 // Contract: testing/feat-tool-calls-in-chat.md, T11.
