@@ -211,6 +211,7 @@ import type { ArchivedReadTarget } from "./components/settings/ArchivedChatsPage
 import type { ArchiveReadRequest } from "./components/SettingsScreen";
 import { useResetOnChange } from "./useResetOnChange";
 import { projectGreetingLines, welcomeHeadline } from "./greetings";
+import { useRotatingHeadline } from "./greetingSettings";
 import { StreamingGreeting } from "./components/StreamingGreeting";
 import { useThemePreference } from "./theme";
 import { startAppPreferenceSync } from "./appPreferences";
@@ -6306,7 +6307,8 @@ function Welcome({ onOpenThemes, seed, onSeedTaken, defaultsLoading, adapters, a
   // Falls back to the workspace title only when it has no distinct project.
   const heroProject = projectName ?? workspace?.title;
   const greeting = welcomeHeadline(heroProject);
-  const heroLines = useMemo(() => projectGreetingLines(heroProject), [heroProject]);
+  const [rotatingHeadline] = useRotatingHeadline();
+  const heroLines = useMemo(() => rotatingHeadline ? projectGreetingLines(heroProject) : [], [heroProject, rotatingHeadline]);
   const sessionModeHintId = useId();
   const autoModeHintId = useId();
   const [draft, setDraftValue] = useState("");
@@ -6443,7 +6445,7 @@ function Welcome({ onOpenThemes, seed, onSeedTaken, defaultsLoading, adapters, a
     {incognito ? <IncognitoIntro harness={harness} onLeave={onLeaveIncognito} disabled={busy} /> : <h1 className="mb-7 text-balance text-center font-display text-2xl font-medium leading-tight tracking-tight text-foreground sm:text-3xl">
       {heroLines.length
         ? <StreamingGreeting key={heroProject} lines={heroLines} projectClassName="font-semibold" />
-        : greeting.headline}
+        : greeting.parts.map((part, index) => <span key={index} className={part.kind === "project" ? "font-semibold" : undefined}>{part.text}</span>)}
     </h1>}
     {firstRun && !incognito && <FirstRunGuide
       {...firstRun}

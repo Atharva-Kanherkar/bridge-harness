@@ -38,6 +38,7 @@ export const SETTINGS_ROWS: RegistryRow[] = [
   { page: "general", id: "zoom", label: "Window zoom", description: "Scale the whole window" },
   { page: "general", id: "show-thinking", label: "Show thinking", description: "Draw or hide the model's reasoning text in the transcript" },
   { page: "general", id: "edit-activity", label: "Open edit activity automatically", description: "Open short Activity sections with file diffs in the transcript" },
+  { page: "general", id: "rotating-headline", label: "Rotating headline", description: "Cycle through different prompts above the message box in a new chat" },
   { page: "general", id: "tool-calls", label: "Tool calls in chat", description: "Show all, hide successful, hide all, or Zen: final answers only" },
   { page: "general", id: "caret", label: "Caret", description: "The composer cursor: type, blinking, smooth motion, width and color" },
   { page: "general", id: "caret-type", label: "Caret type", description: "Cursor shape: line, thin line, block, block outline, underline, thin underline" },
