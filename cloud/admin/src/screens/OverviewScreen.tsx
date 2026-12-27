@@ -10,11 +10,12 @@ import type { ScreenProps } from "../Console";
 import { FindingsPanel } from "../FindingsPanel";
 import { CostLedgerCards } from "../ledgers";
 import { navigate } from "../router";
-import { AppLink, Heading, Notice } from "../ui";
+import { AppLink, Figure, Figures, Heading, Notice, Section } from "../ui";
 import {
   daysOf,
   fillOf,
   formatCost,
+  exactTokens,
   formatTokens,
   harnessName,
   NOT_MEASURED,
@@ -71,38 +72,27 @@ export function metricValue(figures: BoardFigures, metric: BoardMetric): number 
 
 export function formatMetric(value: number, metric: BoardMetric | HeatMetric): string {
   if (metric === "billed" || metric === "api_equivalent") return formatCost(value);
-  return value.toLocaleString("en-US");
+  return metric === "tokens" ? formatTokens(value) : value.toLocaleString("en-US");
 }
 
 const count = (value: number) => value.toLocaleString("en-US");
 
-export function Card({ label, value, note, tip }: { label: string; value: string; note?: string; tip?: string }) {
-  const body = (
-    <div className="rounded-card border border-border px-4 py-3">
-      <dt className="text-meta text-muted-foreground">{label}</dt>
-      <dd className="mt-1 text-ui font-semibold tabular-nums">{value}</dd>
-      {note ? <dd className="text-meta text-muted-foreground">{note}</dd> : null}
-    </div>
-  );
-  return tip ? <Tip label={tip}>{body}</Tip> : body;
-}
-
 function Kpis({ board }: { board: Board }) {
   const { kpis, totals } = board;
-  const breakdown = TOKEN_KINDS.map(({ field, label }) => `${label}: ${formatTokens(totals.tokens[field])}`).join("\n");
+  const breakdown = TOKEN_KINDS.map(({ field, label }) => `${label}: ${exactTokens(totals.tokens[field])}`).join("\n");
   return (
-    <dl aria-label="Key figures" className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
-      <Card label="Active people" value={count(kpis.active_people)} />
-      <Card label="Sessions" value={count(kpis.sessions)} />
-      <Card label="Tokens" value={formatTokens(kpis.tokens)} tip={breakdown} />
-      <Card label="Billed spend" value={formatCost(kpis.billed_microusd)} note="API keys" />
-      <Card
+    <Figures label="Key figures">
+      <Figure label="Active people" value={count(kpis.active_people)} />
+      <Figure label="Sessions" value={count(kpis.sessions)} />
+      <Figure label="Tokens" value={formatTokens(kpis.tokens)} tip={breakdown} />
+      <Figure label="Billed spend" value={formatCost(kpis.billed_microusd)} note="API keys" />
+      <Figure
         label="API-equivalent value"
         value={formatCost(kpis.api_equivalent_microusd)}
         note="Subscriptions at list price, not billed"
       />
-      {kpis.unpriced_turns > 0 ? <Card label="Unpriced turns" value={count(kpis.unpriced_turns)} /> : null}
-    </dl>
+      {kpis.unpriced_turns > 0 ? <Figure label="Unpriced turns" value={count(kpis.unpriced_turns)} /> : null}
+    </Figures>
   );
 }
 
@@ -227,7 +217,7 @@ function Heatmap({ board, metric, nameOf }: { board: Board; metric: HeatMetric; 
       viewBox={`0 0 ${left + 24 * size} ${top + 7 * size}`}
       role="img"
       aria-label={`${label} by weekday and hour, ${board.heatmap.tz}.`}
-      className="w-full max-w-3xl"
+      className="w-full"
     >
       {[0, 3, 6, 9, 12, 15, 18, 21].map((hour) => (
         <text key={hour} x={left + hour * size + size / 2} y={11} textAnchor="middle" className="fill-muted-foreground text-micro">
@@ -263,18 +253,6 @@ function Heatmap({ board, metric, nameOf }: { board: Board; metric: HeatMetric; 
         </g>
       ))}
     </svg>
-  );
-}
-
-function Section({ title, action, children }: { title: string; action?: ReactNode; children: ReactNode }) {
-  return (
-    <section aria-label={title} className="flex flex-col gap-3 rounded-card border border-border p-4">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <h2 className="text-ui font-semibold">{title}</h2>
-        {action}
-      </div>
-      {children}
-    </section>
   );
 }
 
@@ -326,13 +304,13 @@ function Coverage({ board, nameOf }: { board: Board; nameOf: PersonLabel }) {
   const quiet = coverage.people.filter((row) => !row.reporting);
   return (
     <Section title="Coverage">
-      <dl aria-label="Coverage figures" className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-        <Card label="Managed people" value={count(coverage.managed)} />
-        <Card label="Signed in to Bridge" value={count(coverage.signed_in)} />
-        <Card label="Reporting, last 14 days" value={count(coverage.reporting)} />
-        <Card label="Never reported" value={count(coverage.never_reported)} />
-        {coverage.unmatched_events ? <Card label="Unmatched ingest events" value={count(coverage.unmatched_events)} /> : null}
-      </dl>
+      <Figures label="Coverage figures">
+        <Figure label="Managed people" value={count(coverage.managed)} />
+        <Figure label="Signed in to Bridge" value={count(coverage.signed_in)} />
+        <Figure label="Reporting, last 14 days" value={count(coverage.reporting)} />
+        <Figure label="Never reported" value={count(coverage.never_reported)} />
+        {coverage.unmatched_events ? <Figure label="Unmatched ingest events" value={count(coverage.unmatched_events)} /> : null}
+      </Figures>
       {quiet.length > 0 ? (
         <ul aria-label="Not reporting" className="flex flex-col gap-1 text-ui">
           {quiet.slice(0, 20).map((row) => (
@@ -402,7 +380,7 @@ function Tops({
   const label = METRICS.find((item) => item.value === metric)?.label ?? metric;
   return (
     <Section title={`Top by ${label.toLowerCase()}`}>
-      <div className="grid gap-6 sm:grid-cols-2 lg:grid-cols-4">
+      <div className="grid gap-x-10 gap-y-6 @min-[540px]/main:grid-cols-2 @min-[900px]/main:grid-cols-4">
         <TopList
           title="People"
           metric={metric}
@@ -566,10 +544,9 @@ export function OverviewScreen({ api, org }: ScreenProps) {
     );
 
   const filters = (
-    <div className="flex flex-wrap items-end gap-2">
+    <div className="flex flex-wrap items-center gap-2">
       <SelectField
         label="Range"
-        size="sm"
         className="w-36"
         value={String(days)}
         options={RANGES.map((value) => ({ value: String(value), label: `Last ${value} days` }))}
@@ -578,7 +555,6 @@ export function OverviewScreen({ api, org }: ScreenProps) {
       {named && teams.length > 0 ? (
         <SelectField
           label="Team"
-          size="sm"
           className="w-44"
           value={team}
           options={[{ value: "", label: "All teams" }, ...teams.map((item) => ({ value: item.id, label: item.name }))]}
@@ -587,7 +563,6 @@ export function OverviewScreen({ api, org }: ScreenProps) {
       ) : null}
       <SelectField
         label="Harness"
-        size="sm"
         className="w-40"
         value={harness}
         options={[{ value: "", label: "All harnesses" }, ...harnesses.map((name) => ({ value: name, label: harnessName(name) }))]}
@@ -626,16 +601,18 @@ export function OverviewScreen({ api, org }: ScreenProps) {
               >
                 <Trend board={board} metric={metric} />
               </Section>
-              <Section
-                title="When people work"
-                action={
-                  <Segmented<HeatMetric> label="Heatmap metric" className={TRACK} value={heatMetric} options={HEAT_METRICS} onChange={setHeatMetric} />
-                }
-              >
-                <Heatmap board={board} metric={heatMetric} nameOf={nameOf} />
-                <p className="text-meta text-muted-foreground">Times in {board.heatmap.tz}.</p>
-              </Section>
-              <Pressure board={board} nameOf={personLink} />
+              <div className="grid items-start gap-5 @min-[900px]/main:grid-cols-2">
+                <Section
+                  title="When people work"
+                  action={
+                    <Segmented<HeatMetric> label="Heatmap metric" className={TRACK} value={heatMetric} options={HEAT_METRICS} onChange={setHeatMetric} />
+                  }
+                >
+                  <Heatmap board={board} metric={heatMetric} nameOf={nameOf} />
+                  <p className="text-meta text-muted-foreground">Times in {board.heatmap.tz}.</p>
+                </Section>
+                <Pressure board={board} nameOf={personLink} />
+              </div>
               <Tops
                 board={board}
                 metric={metric}

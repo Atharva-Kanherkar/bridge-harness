@@ -13,9 +13,18 @@ export function tokenTotal(totals: UsageTotals): number | null {
   return reported.length === 0 ? null : reported.reduce((sum, value) => sum + value, 0);
 }
 
+const SHORT_TOKENS = new Intl.NumberFormat("en-US", { notation: "compact", minimumSignificantDigits: 3, maximumSignificantDigits: 3 });
+
+/**
+ * A token count to read at a glance: exact under a million, then three digits
+ * and a unit ("1.33B"). `exactTokens` is the whole number, for a hover and an export.
+ */
 export function formatTokens(value: number | null): string {
-  return value === null ? NOT_MEASURED : value.toLocaleString("en-US");
+  if (value === null) return NOT_MEASURED;
+  return value < 1_000_000 ? value.toLocaleString("en-US") : SHORT_TOKENS.format(value);
 }
+
+export const exactTokens = (value: number | null): string => (value === null ? NOT_MEASURED : value.toLocaleString("en-US"));
 
 export function formatCost(microusd: number | null): string {
   if (microusd === null) return NOT_MEASURED;

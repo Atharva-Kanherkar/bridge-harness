@@ -41,35 +41,13 @@ export const personHref = (orgId: string, personId: string) => `/${orgId}/people
 
 export function AttributionSwitch({ value, onChange }: { value: Attribution; onChange: (next: Attribution) => void }) {
   return (
-    <div className="flex items-center gap-2 self-end pb-1.5">
+    <div className="flex items-center gap-2">
       <Switch checked={value === "current"} aria-labelledby="attribution-label" onCheckedChange={(next) => onChange(next ? "current" : "recorded")} />
       <Tip label="Off: work stays with the team the person was in when it was recorded. On: everything counts for today's teams, for planning a reorg.">
         <span id="attribution-label" className="text-ui">
           Attribute by current teams
         </span>
       </Tip>
-    </div>
-  );
-}
-
-export function Section({ title, action, children }: { title: string; action?: ReactNode; children: ReactNode }) {
-  return (
-    <section aria-label={title} className="flex flex-col gap-3 rounded-card border border-border p-4">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <h2 className="text-ui font-semibold">{title}</h2>
-        {action}
-      </div>
-      {children}
-    </section>
-  );
-}
-
-export function Card({ label, value, note }: { label: string; value: string; note?: string }) {
-  return (
-    <div className="rounded-card border border-border px-4 py-3">
-      <dt className="text-meta text-muted-foreground">{label}</dt>
-      <dd className="mt-1 text-ui font-semibold tabular-nums">{value}</dd>
-      {note ? <dd className="text-meta text-muted-foreground">{note}</dd> : null}
     </div>
   );
 }

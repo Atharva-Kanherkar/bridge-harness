@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { type ReactNode, useEffect, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { pendingClass, SkeletonRegion, SkeletonRows } from "@/components/ui/skeleton";
@@ -6,26 +6,36 @@ import type { PortalIntent, SetupStatus, SignInStatus } from "../api";
 import type { ScreenProps } from "../Console";
 import { Heading, Notice } from "../ui";
 
-const PORTAL: { intent: PortalIntent; label: string }[] = [
-  { intent: "sso", label: "Set up single sign-on" },
-  { intent: "dsync", label: "Set up directory sync" },
-  { intent: "domain_verification", label: "Verify a domain" },
-];
+const PORTAL: Record<PortalIntent, string> = {
+  sso: "Set up single sign-on",
+  dsync: "Set up directory sync",
+  domain_verification: "Verify a domain",
+};
 
 export const UNAVAILABLE = "WorkOS did not report this just now. Reload to try again.";
 /** How long an Admin Portal link works. */
 const LINK_LIFETIME_MS = 5 * 60_000;
 
-function StatusList({ title, empty, items }: { title: string; empty: string; items: SetupStatus[] | null }) {
+/** One thing to connect: what it is, where it stands, and the button that sets it up. */
+function SetupCard({ title, action, children }: { title: string; action: ReactNode; children: ReactNode }) {
   return (
-    <div className="rounded-card border border-border p-4">
-      <h2 className="text-body font-medium">{title}</h2>
+    <div className="flex flex-col rounded-card border border-border p-5">
+      <h2 className="text-sm font-semibold">{title}</h2>
+      <div className="mt-2 mb-5 grow">{children}</div>
+      <div>{action}</div>
+    </div>
+  );
+}
+
+function StatusList({ empty, items }: { empty: string; items: SetupStatus[] | null }) {
+  return (
+    <>
       {items === null ? (
-        <p className="mt-2 text-ui text-muted-foreground">{UNAVAILABLE}</p>
+        <p className="text-ui text-muted-foreground">{UNAVAILABLE}</p>
       ) : items.length === 0 ? (
-        <p className="mt-2 text-ui text-muted-foreground">{empty}</p>
+        <p className="text-ui text-muted-foreground">{empty}</p>
       ) : (
-        <ul className="mt-2 flex flex-col gap-2">
+        <ul className="flex flex-col gap-2">
           {items.map((item, index) => (
             <li key={`${item.type}-${index}`} className="flex flex-wrap items-center gap-2 text-ui">
               <span>{item.name || item.type}</span>
@@ -35,7 +45,7 @@ function StatusList({ title, empty, items }: { title: string; empty: string; ite
           ))}
         </ul>
       )}
-    </div>
+    </>
   );
 }
 
@@ -80,6 +90,12 @@ export function SignInScreen({ api, org }: ScreenProps) {
     }
   };
 
+  const setup = (intent: PortalIntent) => (
+    <Button variant="outline" disabled={opening !== null} className={pendingClass(opening === intent) || undefined} onClick={() => void open(intent)}>
+      {PORTAL[intent]}
+    </Button>
+  );
+
   return (
     <section aria-labelledby="sign-in-title">
       <Heading
@@ -87,22 +103,6 @@ export function SignInScreen({ api, org }: ScreenProps) {
         title="Sign-in and directory"
         description="Connect your identity provider so people sign in with it, and your directory so people and teams stay in step."
       />
-      <div className="mb-5 flex flex-wrap gap-2">
-        {PORTAL.map(({ intent, label }) => (
-          <Button
-            key={intent}
-            variant="outline"
-            disabled={opening !== null}
-            className={pendingClass(opening === intent) || undefined}
-            onClick={() => void open(intent)}
-          >
-            {label}
-          </Button>
-        ))}
-      </div>
-      <p className="mb-4 text-meta text-muted-foreground">
-        Each button opens the WorkOS setup page in a new tab. The link works for five minutes.
-      </p>
       {link ? (
         <p className="mb-4 text-ui" role="status">
           If no tab opened,{" "}
@@ -118,7 +118,7 @@ export function SignInScreen({ api, org }: ScreenProps) {
           .
         </p>
       ) : null}
-      <div className="mb-4 flex flex-col gap-2">
+      <div className="mb-4 flex flex-col gap-2 empty:hidden">
         <Notice error={portalError} />
         <Notice error={error} />
       </div>
@@ -127,13 +127,12 @@ export function SignInScreen({ api, org }: ScreenProps) {
           <SkeletonRows rows={3} />
         </SkeletonRegion>
       ) : status ? (
-        <div className="grid gap-4 md:grid-cols-3">
-          <div className="rounded-card border border-border p-4">
-            <h2 className="text-body font-medium">Domains</h2>
+        <div className="grid gap-4 @min-[760px]/main:grid-cols-3">
+          <SetupCard title="Domains" action={setup("domain_verification")}>
             {status.domains.length === 0 ? (
-              <p className="mt-2 text-ui text-muted-foreground">No domains yet.</p>
+              <p className="text-ui text-muted-foreground">No domains yet.</p>
             ) : (
-              <ul className="mt-2 flex flex-col gap-2">
+              <ul className="flex flex-col gap-2">
                 {status.domains.map((domain) => (
                   <li key={domain.domain} className="flex flex-wrap items-center gap-2 text-ui">
                     <span>{domain.domain}</span>
@@ -142,11 +141,23 @@ export function SignInScreen({ api, org }: ScreenProps) {
                 ))}
               </ul>
             )}
-          </div>
-          <StatusList title="Single sign-on" empty="No identity provider connected." items={status.connections} />
-          <StatusList title="Directory" empty="No directory connected." items={status.directories} />
+          </SetupCard>
+          <SetupCard title="Single sign-on" action={setup("sso")}>
+            <StatusList empty="No identity provider connected." items={status.connections} />
+          </SetupCard>
+          <SetupCard title="Directory" action={setup("dsync")}>
+            <StatusList empty="No directory connected." items={status.directories} />
+          </SetupCard>
+        </div>
+      ) : error ? (
+        // The status did not load; setting something up does not need it.
+        <div className="flex flex-wrap gap-2">
+          {setup("domain_verification")}
+          {setup("sso")}
+          {setup("dsync")}
         </div>
       ) : null}
+      <p className="mt-4 text-meta text-muted-foreground">Each button opens the WorkOS setup page in a new tab. The link works for five minutes.</p>
     </section>
   );
 }

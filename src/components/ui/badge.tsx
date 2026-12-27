@@ -36,7 +36,8 @@ export const badgeVariants = cva(
           "border-input bg-background text-foreground dark:bg-input/32 [button&,a&]:hover:bg-accent/50 dark:[button&,a&]:hover:bg-input/48",
         secondary:
           "bg-secondary text-secondary-foreground [button&,a&]:hover:bg-secondary/90",
-        success: "bg-success/8 text-success dark:bg-success/16",
+        // A lighter tint than the others: at 8% the green text falls under 4.5:1 on the light page.
+        success: "bg-success/5 text-success dark:bg-success/16",
         warning: "bg-warning/8 text-warning dark:bg-warning/16",
       },
     },
