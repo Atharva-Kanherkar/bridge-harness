@@ -259,6 +259,6 @@ describe("groupMarketplaceServices at catalog size", () => {
     const started = performance.now();
     const services = groupMarketplaceServices(variants);
     expect(services).toHaveLength(50);
-    expect(performance.now() - started).toBeLessThan(2_000);
+    expect(performance.now() - started).toBeLessThan(500);
   });
 });

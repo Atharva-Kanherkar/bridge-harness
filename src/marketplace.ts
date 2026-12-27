@@ -222,7 +222,11 @@ export function groupMarketplaceServices(
     const found = keys.map(key => firstWith.get(key)).filter((index): index is number => index !== undefined);
     const index = found.length ? Math.min(...found) : -1;
     const target = index >= 0 ? services[index] : undefined;
-    const reason = target ? target.variants.map(existing => matchingReason(variant, existing, aliases)).find(Boolean) ?? null : null;
+    let reason: ReturnType<typeof matchingReason> = null;
+    for (const existing of target?.variants ?? []) {
+      reason = matchingReason(variant, existing, aliases);
+      if (reason) break;
+    }
     if (target && reason) {
       if (target.variants.every(isUnnamedVariant) && !isUnnamedVariant(variant)) {
         target.name = variant.name;
