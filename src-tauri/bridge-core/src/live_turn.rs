@@ -12542,11 +12542,13 @@ fn maintain_chat_liveness(core: &Arc<BridgeCore>) {
 }
 
 /// The silence a working chat session may accumulate before it is stalled,
-/// or `None` when the session is not a candidate at all.
+/// or `None` when the session is not a candidate at all. A cloud chat never is:
+/// its server watches the agent, and is silent through a long build or a
+/// person's sign-in.
 fn chat_stall_deadline(db: &Connection, session_id: &str) -> Option<u64> {
     let working: bool = db
         .query_row(
-            "SELECT status='working' AND COALESCE(depth,0)=0 FROM sessions WHERE id=?1",
+            "SELECT status='working' AND COALESCE(depth,0)=0 AND cloud_seen IS NULL FROM sessions WHERE id=?1",
             params![session_id],
             |row| row.get(0),
         )
@@ -23434,6 +23436,17 @@ mod retry_settlement_tests {
         assert_eq!(*interrupts.lock().unwrap(), 0);
         assert_eq!(chat_status(&core).0, "working");
         assert!(core.adapters.lock().unwrap().contains_key("chat"));
+    }
+
+    #[test]
+    fn a_silent_cloud_chat_is_left_to_its_server() {
+        let (_fixture, core, interrupts, _guard) = core_with_working_chat();
+        core.db.lock().unwrap().execute("UPDATE sessions SET cloud_seen=2 WHERE id='chat'", []).unwrap();
+        silent_for(&core, "chat", CHAT_TOOL_STALL_TIMEOUT_SECONDS + 1);
+        maintain_chat_liveness(&core);
+        assert_eq!(*interrupts.lock().unwrap(), 0);
+        assert_eq!(chat_status(&core).0, "working");
+        assert!(chat_entry_kinds(&core).is_empty());
     }
 
     #[test]
