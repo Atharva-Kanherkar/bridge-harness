@@ -45,7 +45,7 @@ const answer = ({ status, body }: Reply) => json(status, body);
 async function home(env: Env, person: string): Promise<Response> {
   const mine = account(env, person);
   const [connection, ids, app, claude] = await Promise.all([mine.connection(), mine.projects(), operator(env).app(), mine.hasClaude()]);
-  const projects = (await Promise.all(ids.map(id => project(env, id).brief()))).filter(entry => entry !== null);
+  const [projects] = await Promise.all([Promise.all(ids.map(id => project(env, id).brief())).then(all => all.filter(entry => entry !== null)), mine.freshen()]);
   const view: HomeView = {
     github: connection && { login: connection.login, repos: connection.repos.map(({ id, name, private: hidden }) => ({ id, name, private: hidden })) },
     canConnect: app !== null || isOneOf(env.OPERATORS, person),
@@ -77,13 +77,12 @@ async function projectOf(env: Env, person: string, name: string): Promise<string
   const ids = await mine.projects();
   const known = (await Promise.all(ids.map(id => project(env, id).brief()))).find(entry => entry?.repo.toLowerCase() === wanted);
   if (known) return known.id;
-  const connection = await mine.connection();
-  if (!connection) throw new HttpError(409, "github_not_connected");
-  const repo = connection.repos.find(entry => entry.name.toLowerCase() === wanted);
-  if (!repo) throw new HttpError(409, "repo_not_connected");
+  if (!(await mine.connection())) throw new HttpError(409, "github_not_connected");
+  const found = await mine.repoNamed(name);
+  if (!found) throw new HttpError(409, "repo_not_connected");
   if (!env.SPRITES_TOKEN) throw new HttpError(503, "computers_unavailable");
   if (ids.length >= MAX_PROJECTS) throw new HttpError(409, "too_many_projects");
-  return newProject(env, person, { repo, login: connection.login });
+  return newProject(env, person, found);
 }
 
 const choice = (value: unknown): string | null => {

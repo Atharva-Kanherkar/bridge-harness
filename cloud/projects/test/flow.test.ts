@@ -69,6 +69,29 @@ describe("connecting GitHub", () => {
   });
 });
 
+const later = (id: number, name: string, more = {}) => ({ ...REPO, id, full_name: name, ...more });
+
+describe("a repository made after GitHub was connected", () => {
+  it("can be used in a chat at once, by a person who can push to it", async () => {
+    await world.connect();
+    world.repos = [REPO, later(74, "octo/new"), later(75, "octo/read-only", { permissions: { push: false } }), later(76, "octo/old", { archived: true })];
+    expect((await world.say(1, "Hello", { repo: "Octo/new" })).status).toBe(200);
+    expect((await world.call("GET", "/v1/home")).body).toMatchObject({ projects: [{ repo: "octo/new" }], github: { repos: [{ name: "octo/new" }, { name: "octo/shop" }] } });
+    for (const [at, repo] of ["octo/read-only", "octo/old", "octo/unknown", "octo/..", "octo/shop/../new"].entries()) {
+      expect(await world.say(at + 2, "Hello", { repo }), repo).toMatchObject({ status: 409, body: { error: "repo_not_connected" } });
+    }
+  });
+
+  it("shows in the settings by itself when it is the person's own", async () => {
+    world.repos = [later(71, "octocat/shop")];
+    await world.connect();
+    world.repos = [later(71, "octocat/shop"), later(74, "octocat/new"), later(75, "octo/somebody-elses")];
+    await world.call("GET", "/v1/home");
+    await expect.poll(async () => (await world.call("GET", "/v1/home")).body.github?.repos.map(repo => repo.name)).toEqual(["octocat/new", "octocat/shop"]);
+    expect(world.github.filter(call => call.path.startsWith("/installation/repositories"))).toHaveLength(1);
+  });
+});
+
 const says = (text: string) => ({ type: "assistant", message: { id: `m-${text}`, content: [{ type: "text", text }] } });
 const save = (id: string, setup: unknown = SETUP) => ({ id, kind: "setup", setup });
 

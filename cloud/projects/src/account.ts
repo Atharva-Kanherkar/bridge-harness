@@ -1,7 +1,8 @@
 import { DurableObject } from "cloudflare:workers";
 import { seal, unseal } from "./crypto";
 import type { Env } from "./env";
-import type { Connection, Repo } from "./github";
+import { byName, findRepo, ownRepos, type Connection, type Repo } from "./github";
+import { operator } from "./operator";
 
 export const account = (env: Env, person: string) => env.ACCOUNT.getByName(person);
 
@@ -11,6 +12,8 @@ interface Pending {
   connection: Connection | null;
   expiresAt: number;
 }
+
+const FRESH_MS = 60_000;
 
 /** A sign-in to Claude. `at` tells it from the one before it. */
 export interface Claude {
@@ -51,6 +54,36 @@ export class Account extends DurableObject<Env> {
 
   disconnect(): void {
     this.ctx.storage.kv.delete("connection");
+  }
+
+  private add(login: string, found: Repo[]): void {
+    const now = this.connection();
+    const fresh = now?.login === login ? found.filter(repo => !now.repos.some(entry => entry.id === repo.id)) : [];
+    if (now && fresh.length > 0) this.ctx.storage.kv.put("connection", { ...now, repos: byName([...now.repos, ...fresh]) } satisfies Connection);
+  }
+
+  /** Looks for repositories made since the person connected GitHub, at most once a minute. The next read has them. */
+  freshen(): void {
+    const connection = this.connection();
+    if (!connection || Date.now() - (this.ctx.storage.kv.get<number>("looked") ?? 0) < FRESH_MS) return;
+    this.ctx.storage.kv.put("looked", Date.now());
+    this.ctx.waitUntil((async () => {
+      const app = await operator(this.env).app();
+      if (app) this.add(connection.login, await ownRepos(app, connection));
+    })().catch(error => console.log(JSON.stringify({ event: "freshen_failed", error: String(error).slice(0, 80) }))));
+  }
+
+  /** The repository called `name`, asked from GitHub when it is newer than the connection. */
+  async repoNamed(name: string): Promise<{ repo: Repo; login: string } | null> {
+    const connection = this.connection();
+    if (!connection) return null;
+    const known = connection.repos.find(entry => entry.name.toLowerCase() === name.toLowerCase());
+    if (known) return { repo: known, login: connection.login };
+    const app = await operator(this.env).app();
+    const repo = app && (await findRepo(app, connection.login, name));
+    if (!repo) return null;
+    this.add(connection.login, [repo]);
+    return { repo, login: connection.login };
   }
 
   repo(id: number): { repo: Repo; login: string } | null {

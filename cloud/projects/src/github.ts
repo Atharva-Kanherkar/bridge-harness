@@ -107,6 +107,8 @@ export const authorizeUrl = (app: App, origin: string, state: string): string =>
 
 export const installUrl = (app: App, state: string): string => `https://github.com/apps/${app.slug}/installations/new?${new URLSearchParams({ state })}`;
 
+export const byName = (repos: Repo[]): Repo[] => repos.toSorted((left, right) => left.name.localeCompare(right.name));
+
 interface RawRepo {
   id: number;
   full_name: string;
@@ -115,6 +117,43 @@ interface RawRepo {
   default_branch: string;
   size: number;
   permissions?: { push?: boolean };
+}
+
+const asRepo = (repo: RawRepo, installation: number): Repo => ({ id: repo.id, name: repo.full_name, private: repo.private, defaultBranch: repo.default_branch, sizeKb: repo.size, installation });
+
+const lookToken = async (app: App, installation: number) =>
+  (await github<{ token: string }>("POST", `/app/installations/${installation}/access_tokens`, await appToken(app), { permissions: { metadata: "read" } })).token;
+
+/** The repository called `name`, if the App is installed on it and `login` can push to it. */
+export async function findRepo(app: App, login: string, name: string): Promise<Repo | null> {
+  if (!/^[\w-]+\/(?!\.{1,2}$)[\w.-]+$/.test(name)) return null;
+  try {
+    const { id } = await github<{ id: number }>("GET", `/repos/${name}/installation`, await appToken(app));
+    const token = await lookToken(app, id);
+    const [repo, { permission }] = await Promise.all([
+      github<RawRepo>("GET", `/repos/${name}`, token),
+      github<{ permission: string }>("GET", `/repos/${name}/collaborators/${login}/permission`, token),
+    ]);
+    return !repo.archived && ["admin", "write"].includes(permission) ? asRepo(repo, id) : null;
+  } catch (error) {
+    if (error instanceof GitHubError && (error.status === 404 || error.status === 403)) return null;
+    throw error;
+  }
+}
+
+/** The person's own repositories that the App can open now, for an App they let open all of them. */
+export async function ownRepos(app: App, { login, repos }: Connection): Promise<Repo[]> {
+  const own = (name: string) => name.toLowerCase().startsWith(`${login.toLowerCase()}/`);
+  const installation = repos.find(repo => own(repo.name))?.installation;
+  if (installation === undefined) return [];
+  const token = await lookToken(app, installation);
+  const found: Repo[] = [];
+  for (let page = 1; page <= 10; page++) {
+    const { repositories } = await github<{ repositories: RawRepo[] }>("GET", `/installation/repositories?per_page=100&page=${page}`, token);
+    found.push(...repositories.filter(repo => !repo.archived && own(repo.full_name)).map(repo => asRepo(repo, installation)));
+    if (repositories.length < 100) break;
+  }
+  return found;
 }
 
 /**
@@ -140,12 +179,12 @@ export async function readConnection(app: App, code: string): Promise<Connection
         const found = await github<{ repositories: RawRepo[] }>("GET", `/user/installations/${id}/repositories?per_page=100&page=${page}`, token);
         for (const repo of found.repositories) {
           if (repo.archived || !repo.permissions?.push) continue;
-          repos.push({ id: repo.id, name: repo.full_name, private: repo.private, defaultBranch: repo.default_branch, sizeKb: repo.size, installation: id });
+          repos.push(asRepo(repo, id));
         }
         if (found.repositories.length < 100) break;
       }
     }
-    return { login: user.login, repos: repos.toSorted((left, right) => left.name.localeCompare(right.name)) };
+    return { login: user.login, repos: byName(repos) };
   } finally {
     await fetch(`${API}/applications/${app.clientId}/token`, {
       method: "DELETE",

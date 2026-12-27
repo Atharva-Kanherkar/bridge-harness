@@ -104,6 +104,13 @@ export class World {
     if (path.startsWith("/user/installations?")) return Response.json({ installations: this.repos.length > 0 ? [{ id: 5 }] : [] });
     if (path.startsWith("/user/installations/5/repositories")) return Response.json({ repositories: this.repos });
     if (path.startsWith("/app/installations/5/access_tokens")) return Response.json({ token: `ghs-${JSON.stringify(body?.permissions).includes("write") ? "write" : "read"}` }, { status: 201 });
+    if (path.startsWith("/installation/repositories")) return Response.json({ repositories: this.repos });
+    const [, named, about] = /^\/repos\/([^/]+\/[^/]+)(?:\/(installation|collaborators\/octocat\/permission))?$/.exec(path) ?? [];
+    if (method === "GET" && named) {
+      const repo = (this.repos as (typeof REPO)[]).find(entry => entry.full_name === named.toLowerCase());
+      if (!repo) return Response.json({ message: "Not Found" }, { status: 404 });
+      return Response.json(about === "installation" ? { id: 5 } : about ? { permission: repo.permissions.push ? "write" : "read" } : repo);
+    }
     if (method === "DELETE") return new Response(null, { status: 204 });
     if (path.includes("/git/ref/heads/")) return Response.json({ object: { sha: this.newest } });
     if (method === "GET" && path.includes("/git/commits/")) return Response.json({ tree: { sha: "b".repeat(40) } });
