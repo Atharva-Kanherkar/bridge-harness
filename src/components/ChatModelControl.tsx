@@ -3,6 +3,8 @@ import { ChevronDown, Zap } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { cn } from "@/lib/utils";
+import { APP_GLYPHS } from "../apps/registry";
+import { canBenchmark } from "../bench";
 import { cleanModelLabel } from "../modelLabels";
 import { accountLabel, normalizeAccount, type AccountChoice } from "../providerAccounts";
 import type { AdapterDescriptor, Harness } from "../types";
@@ -70,6 +72,9 @@ export type ChatModelControlProps = {
   onSetUp?: () => void;
   /** Whether a pick restarts a running session, which the list then says. */
   restartNote?: boolean;
+  /** Opens a benchmark of the model on show. Offered only for a harness
+   *  Bridge can isolate. */
+  onBenchmark?: (harness: Harness, model: string, effort: string | null) => void;
 };
 
 const NO_ACCOUNTS: readonly AccountChoice[] = [];
@@ -77,6 +82,7 @@ const NO_ACCOUNTS: readonly AccountChoice[] = [];
 /** The picker's sizes, in CSS pixels. */
 const PICKER_WIDTH = 320;
 const THINKING_HEIGHT = 88;
+const BENCHMARK_HEIGHT = 41;
 const LIST_HEIGHT = 296;
 /** The search box and two rows: the list never gets shorter. */
 const MIN_LIST_HEIGHT = 116;
@@ -89,7 +95,7 @@ const VIEWPORT_MARGIN = 12;
  *  never flashes a spinner. */
 const MODEL_LOADING_DELAY_MS = 600;
 
-export function ChatModelControl({ adapters, harness, model, disabled, disabledReason, onChange, accounts = NO_ACCOUNTS, account, compact, roleLabel = "Chat", maxWidthClassName = "max-w-[220px]", placement = "up", effort, allowedEfforts, onEffortChange, speed, onSpeedChange, onRefresh, loading, knownLabel, defaults, onSetUp, restartNote = true }: ChatModelControlProps) {
+export function ChatModelControl({ adapters, harness, model, disabled, disabledReason, onChange, accounts = NO_ACCOUNTS, account, compact, roleLabel = "Chat", maxWidthClassName = "max-w-[220px]", placement = "up", effort, allowedEfforts, onEffortChange, speed, onSpeedChange, onRefresh, loading, knownLabel, defaults, onSetUp, restartNote = true, onBenchmark }: ChatModelControlProps) {
   const currentAccount = normalizeAccount(harness, account);
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
@@ -390,7 +396,8 @@ export function ChatModelControl({ adapters, harness, model, disabled, disabledR
       searchRef.current?.focus();
     }
   };
-  const listRoom = fit ? fit.room - (hasThinking ? THINKING_HEIGHT : 0) : LIST_HEIGHT;
+  const benchable = onBenchmark && current?.available && canBenchmark(activeHarness) ? activeModel ?? current.defaultModel : null;
+  const listRoom = fit ? fit.room - (hasThinking ? THINKING_HEIGHT : 0) - (benchable ? BENCHMARK_HEIGHT : 0) : LIST_HEIGHT;
   const listHeight = Math.max(MIN_LIST_HEIGHT, Math.min(LIST_HEIGHT, listRoom));
 
   return <div ref={wrapper} className={cn("relative min-w-0", maxWidthClassName)}>
@@ -423,6 +430,9 @@ export function ChatModelControl({ adapters, harness, model, disabled, disabledR
           onReset={defaults ? (atDefaults ? null : resetToDefaults) : undefined}
           sliderRef={sliderRef}
         />}
+        {onBenchmark && benchable && <div data-picker-zone="benchmark" className="border-t border-border px-1.5 py-1.5">
+          <Button variant="ghost" size="compact" onClick={() => { closePicker(); onBenchmark(activeHarness, benchable, showEffort ? effortValue ?? null : null); }}><APP_GLYPHS.bench strokeWidth={1.7} aria-hidden="true" />Benchmark this model</Button>
+        </div>}
       </div>
     </>}
   </div>;
