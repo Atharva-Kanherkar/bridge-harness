@@ -5,7 +5,7 @@ import { cloudProjects, parseEnvFile } from "./cloudProjects";
 describe("parseEnvFile", () => {
   it("reads plain, exported, quoted and multi-line values", () => {
     expect(parseEnvFile([
-      "# a comment", "PLAIN=one two # note", "export SHELL_STYLE=three", "EMPTY=", "SINGLE='a # b'",
+      "# a comment", "PLAIN=one two # note", "export SHELL_STYLE=three", "EMPTY=", "NOTE= # to fill in", "SINGLE='a # b'",
       'DOUBLE="line\\nnext \\"quoted\\""', 'PEM="-----BEGIN-----\nabc\n-----END-----"', "URL=https://a.example/?x=1#top", "not a line",
     ].join("\r\n").replace("PEM=\"-----BEGIN-----\r\nabc\r\n", "PEM=\"-----BEGIN-----\nabc\n"))).toEqual({
       PLAIN: "one two", SHELL_STYLE: "three", SINGLE: "a # b", DOUBLE: 'line\nnext "quoted"',

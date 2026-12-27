@@ -102,9 +102,16 @@ describe("cloud chat", () => {
     await type(card()!.querySelector<HTMLInputElement>('input[aria-label="Code from Claude"]')!, "abc#def");
     await click([...card()!.querySelectorAll("button")].find(entry => entry.textContent === "Continue"));
     expect(card()?.textContent).toContain("PAYMENTS_SECRET_KEY");
-    await type(card()!.querySelector<HTMLInputElement>('input[aria-label="PAYMENTS_SECRET_KEY"]')!, "not-a-real-key");
-    await type(card()!.querySelector<HTMLInputElement>('input[aria-label="MAIL_API_KEY"]')!, "not-a-real-key");
-    await click([...card()!.querySelectorAll("button")].find(entry => entry.textContent === "Save 2 keys"));
+    const file = () => card()!.querySelector<HTMLTextAreaElement>('textarea[aria-label="Whole .env file"]')!;
+    await type(file(), "nothing here");
+    expect(card()?.querySelector('[role="alert"]')?.textContent).toContain("No keys in that");
+    await type(file(), "# shop\nPAYMENTS_SECRET_KEY=not-a-real-key\nMAIL_API_KEY='not-a-real-key-2'\nPORT=4000\nEMPTY=\n");
+    expect(file().value).toBe("");
+    expect(card()?.querySelector('[role="alert"]')).toBeNull();
+    expect(card()?.textContent).toContain("Also in your filePORT");
+    const save = vi.spyOn(bridgeApi, "callCloudProjects");
+    await click([...card()!.querySelectorAll("button")].find(entry => entry.textContent === "Save 3 keys"));
+    expect(save).toHaveBeenCalledWith("post", expect.stringMatching(/\/keys$/), { values: { PAYMENTS_SECRET_KEY: "not-a-real-key", MAIL_API_KEY: "not-a-real-key-2", PORT: "4000" } });
     await click(byLabel("Allow api.payments.example"));
 
     expect(card()).toBeNull();
@@ -118,6 +125,27 @@ describe("cloud chat", () => {
     await choosePlace(/^Cloud/);
     expect(text()).toContain("The agent works on its own computer");
     expect(button("Set up")).toBeUndefined();
+  });
+
+  it("fills every key from a file pasted into one field, and leaves out what the person does not want to give", async () => {
+    await click(byLabel("New Chat"));
+    await choosePlace(/^Cloud/);
+    await click(button("Set up"));
+    await settle(120);
+    await type(card()!.querySelector<HTMLInputElement>('input[aria-label="Code from Claude"]')!, "abc#def");
+    await click([...card()!.querySelectorAll("button")].find(entry => entry.textContent === "Continue"));
+    const field = (name: string) => card()!.querySelector<HTMLInputElement>(`input[aria-label="${name}"]`)!;
+    const paste = async (name: string, words: string) => {
+      const event = Object.assign(new Event("paste", { bubbles: true, cancelable: true }), { clipboardData: { getData: () => words } });
+      await act(async () => { field(name).dispatchEvent(event); });
+      return event.defaultPrevented;
+    };
+    expect(await paste("MAIL_API_KEY", "bm90LWEta2V5==")).toBe(false);
+    expect(await paste("MAIL_API_KEY", "MAIL_API_KEY=not-a-real-key\nPAYMENTS_SECRET_KEY=not-a-real-key\nPORT=4000")).toBe(true);
+    expect([field("MAIL_API_KEY").value, field("PAYMENTS_SECRET_KEY").value]).toEqual(["not-a-real-key", "not-a-real-key"]);
+    await click(button("Leave out"));
+    expect(card()?.textContent).not.toContain("PORT");
+    expect(button("Save 2 keys")).toBeTruthy();
   });
 
   it("goes back to an ordinary chat here", async () => {

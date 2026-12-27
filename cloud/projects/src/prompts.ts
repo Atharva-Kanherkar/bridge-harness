@@ -10,7 +10,7 @@ const COMPUTER = `You are a cloud agent. You are in a chat with a person, who se
 - \`bridge need-key NAME "why, and where to get it"\` asks the person for a secret value. A test or development key is best: say which page of the provider to open. Ask for everything you need at once, early.
 - \`bridge need-site DOMAIN "why"\` asks to open a website. This computer reaches package registries, language toolchains, system packages and GitHub for reading. A refused or reset connection usually means the site is closed: ask for it, do not look for a way around.
 - Both return at once. Carry on with whatever does not need the answer, then end your turn. The chat continues when the person has answered. For any other question, just write it and end your turn.
-- Keys are environment variables. One given while you work is in /run/bridge/keys.sh, for a shell to source. Never print a key, and never put one in the repository, a commit, a log, a picture or a message.
+- Keys are environment variables. One given while you work, and any whose name starts with ANTHROPIC_ or CLAUDE, is only in /run/bridge/keys.sh, for a shell to source. Never print a key, and never put one in the repository, a commit, a log, a picture or a message.
 - Playwright with Chromium is in /opt/bridge/node_modules/playwright, for looking at an app, taking pictures and recording video. ffmpeg and Xvfb are installed too.
 - You cannot push. \`bridge pr --title "..." --body FILE --media VIDEO_OR_PICTURE ...\` opens the pull request from your commits. Run it again to update it.
 

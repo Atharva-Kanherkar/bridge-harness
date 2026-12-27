@@ -365,12 +365,15 @@ def turn(args):
             sys.exit(2)
         if value != "-":
             options += [flag, value]
-    command = ["bash", "-c", f'set -a; [ -f {KEYS}/keys.sh ] && . {KEYS}/keys.sh; set +a; exec "$@"', "bash", "timeout", "--signal=INT", "--kill-after=30", str(seconds), "claude", "-p", "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}',
+    # The project's own keys for Claude are for its app: the agent works on the person's plan.
+    load = f'''set -a; [ -f {KEYS}/keys.sh ] && . {KEYS}/keys.sh
+unset ${{!ANTHROPIC_@}} ${{!CLAUDE@}}
+[ -f {KEYS}/claude ] && CLAUDE_CODE_OAUTH_TOKEN="$(cat {KEYS}/claude)"
+set +a; exec "$@"'''
+    command = ["bash", "-c", load, "bash", "timeout", "--signal=INT", "--kill-after=30", str(seconds), "claude", "-p", "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}',
                "--dangerously-skip-permissions", "--output-format", "stream-json", "--verbose", *options]
     env = {key: value for key, value in os.environ.items() if not key.startswith(("BRIDGE_", "ANTHROPIC_", "CLAUDE"))}
     env |= {"ENABLE_CLAUDEAI_MCP_SERVERS": "false", "DISABLE_AUTOUPDATER": "1"}
-    if (KEYS / "claude").is_file():
-        env["CLAUDE_CODE_OAUTH_TOKEN"] = (KEYS / "claude").read_text().strip()
     trust_network()
     child = os.fork()
     if child:

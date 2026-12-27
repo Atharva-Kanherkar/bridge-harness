@@ -80,6 +80,9 @@ test("a request that waits gets Bridge's answer and its exit code", async () => 
 });
 
 test("a turn runs the agent on its own, without Bridge's settings, and reports what it did", async () => {
+  await mkdir(path.join(home, "keys"));
+  await writeFile(path.join(home, "keys/keys.sh"), "export SHOP_KEY='five'\nexport ANTHROPIC_API_KEY='for the app'\nexport CLAUDE_CODE_OAUTH_TOKEN='for the app'\n");
+  await writeFile(path.join(home, "keys/claude"), "the plan");
   await writeFile(
     path.join(home, "bin/claude"),
     `#!/bin/sh
@@ -113,7 +116,10 @@ exit 3
   assert.deepEqual((await look(seen.offset)).lines, []);
   assert.equal(await readFile(path.join(home, "asked"), "utf8"), "Do it");
   assert.match(await readFile(path.join(home, "args"), "utf8"), /--resume 0f0f0f0f-1 --model claude-opus-5-6$/m);
-  assert.doesNotMatch(await readFile(path.join(home, "env"), "utf8"), /ANTHROPIC_API_KEY|BRIDGE_PUT/);
+  const env = await readFile(path.join(home, "env"), "utf8");
+  assert.doesNotMatch(env, /ANTHROPIC_API_KEY|BRIDGE_PUT|for the app/);
+  assert.match(env, /^SHOP_KEY=five$/m);
+  assert.match(env, /^CLAUDE_CODE_OAUTH_TOKEN=the plan$/m);
 });
 
 const put = files => bridge(["_put"], { BRIDGE_PUT_0: btoa(JSON.stringify(files)) });

@@ -63,6 +63,20 @@ describe("hiding key values", () => {
     expect(redact(`line ${"Q".repeat(40)}`, keys)).toBe("line [CERT]");
   });
 
+  it("hides the secrets of a whole .env file and leaves its settings readable", () => {
+    const settings = {
+      NODE_ENV: "development", APP_URL: "https://staging.example.com", AUTH_URL: "https://auth.example.com/v1", MAIL_FROM: "Hello@Example.com",
+      REGION: "eu-west-1", DATABASE_URL: "postgres://app:app-password@localhost:5432/app",
+    };
+    const secrets = {
+      LIVE_DATABASE_URL: "postgres://app:app-password@db.example.com/app", HOOK_URL: "https://hooks.example.com/services/T0000/abcdefghijklmnopqrstuvwx",
+      SIGNED_URL: "https://files.example.com/a?signature=abc", ADMIN_PASSWORD: "correct-horse", SESSION: "9f8e7d6c5b4a39281706", LETTERS: "qpwoeirutyalskdjfhg",
+    };
+    const pasted = new Map(Object.entries({ ...settings, ...secrets }));
+    for (const value of Object.values(settings)) expect(keyIn(`before ${value} after`, pasted), value).toBeNull();
+    for (const [name, value] of Object.entries(secrets)) expect(redact(`before ${value} after`, pasted), name).toBe(`before [${name}] after`);
+  });
+
   it("leaves ordinary text alone", () => {
     expect(redact("yes, -----BEGIN X-----", keys)).toBe("yes, -----BEGIN X-----");
     expect(keyIn("yes", keys)).toBeNull();

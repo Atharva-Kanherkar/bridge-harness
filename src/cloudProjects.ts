@@ -79,7 +79,7 @@ export function parseEnvFile(text: string): Record<string, string> {
   for (const [, name, double, single, bare] of text.matchAll(line)) {
     const value = double !== undefined
       ? double.replace(/\\([\s\S])/g, (_, char: string) => ({ n: "\n", r: "\r", t: "\t" })[char] ?? char)
-      : single ?? bare.replace(/[ \t]+#.*$/, "").trim();
+      : single ?? bare.replace(/(^|[ \t]+)#.*$/, "").trim();
     if (value) values[name] = value;
   }
   return values;
