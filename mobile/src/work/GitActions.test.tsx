@@ -41,7 +41,7 @@ it('commits every uncommitted file with the message typed', async () => {
   await view.type('Commit message', 'Speed up the app')
   await view.press('Commit changes')
   await settle()
-  expect(view.text()).toContain('Committed fed4321 · 1 files, +1 −1')
+  expect(view.text()).toContain('Committed fed4321 · 1 file, +1 −1')
   expect(chats.git.entries).toEqual([])
   expect(onChanged).toHaveBeenCalledOnce()
   expect(onRemoteChange).toHaveBeenCalledWith(false)

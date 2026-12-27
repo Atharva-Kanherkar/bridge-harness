@@ -20,7 +20,7 @@ const lines = (...parts: (string | null | undefined)[]) => parts.filter(Boolean)
 
 export function commitOutcome(response: CommitSessionChangesResult): GitOutcome {
   if (response.status === "refused") return { ok: false, text: lines(response.message, response.hookOutput) };
-  return { ok: true, text: `Committed ${response.sha.slice(0, 7)} · ${response.filesChanged} files, +${response.insertions} −${response.deletions}` };
+  return { ok: true, text: `Committed ${response.sha.slice(0, 7)} · ${response.filesChanged} ${response.filesChanged === 1 ? "file" : "files"}, +${response.insertions} −${response.deletions}` };
 }
 
 /** A prepared push or pull request, or why the Mac refused to prepare it.
