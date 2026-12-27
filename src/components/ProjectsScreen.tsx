@@ -4,7 +4,7 @@ import { APP_GLYPHS } from "../apps/registry";
 import type { ProjectLayout } from "../protocol/generated/protocol";
 import type { Project, Session, SessionStatus, Workspace } from "../types";
 import { EMPTY_PROJECT_LAYOUT } from "../projectLayoutRules";
-import { buildProjectTree, type CheckoutNode, type GroupNode, type ProjectNode, type StructureNode } from "../projectTree";
+import { buildProjectTree, shortPath, type CheckoutNode, type GroupNode, type ProjectNode, type StructureNode } from "../projectTree";
 import { chatListTime, chatName, chatTimestamp } from "./sidebarChats";
 import { HarnessMark } from "./harnessMarks";
 import { AppScreen } from "./AppScreen";
@@ -27,13 +27,7 @@ import { cn } from "@/lib/utils";
 const CHATS_SHOWN = 5;
 const NO_PROJECTS: readonly Project[] = [];
 
-/** The leaf directory identifies a repo; its ancestors rarely do. Shortening in
- * JS rather than clipping with `direction: rtl`, which reorders a leading slash
- * onto the end and renders `/Users/x/harness` as `Users/x/harness/`. */
-export function shortPath(path: string): string {
-  const parts = path.split("/").filter(Boolean);
-  return parts.length > 3 ? `…/${parts.slice(-3).join("/")}` : path;
-}
+export { shortPath };
 
 /** What a chat is doing, when that is worth saying beside its name. */
 const CHAT_STATUS: Partial<Record<SessionStatus, { label: string; dot: string }>> = {
