@@ -8163,7 +8163,7 @@ pub fn rename_chat(core: &Arc<BridgeCore>, session_id: &str, title: &str) -> Res
         return Err(BridgeError::Invalid(format!("A chat name can be at most {MAX_CHAT_TITLE_CHARS} characters.")));
     }
     {
-        let mut db = core.db.lock().unwrap();
+        let mut db = lock_db(core);
         let tx = db.transaction()?;
         let stored = if title.is_empty() { None } else { Some(title.as_str()) };
         let changed = tx.execute(
