@@ -2,11 +2,20 @@
 // message box.
 
 import { attachmentUris, chatName, harnessLabel, isWorkerSession, parseReplyPrompt, type ConversationItem, type ReplyTarget } from '@bridge/shared'
+import { useQuery } from '@tanstack/react-query'
 import { Stack, useLocalSearchParams, useRouter } from 'expo-router'
-import { useEffect, useRef, useState } from 'react'
+import { MoreHorizontal } from 'lucide-react-native'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { ActivityIndicator, Alert, StyleSheet, View } from 'react-native'
 import { AskPanel } from '../../../../src/approvals/AskPanel'
+import { BranchesSheet } from '../../../../src/chat-actions/BranchesSheet'
+import { useChatMenu } from '../../../../src/chat-actions/ChatMenu'
+import { IncognitoNotice } from '../../../../src/chat-actions/IncognitoNotice'
+import { MemoryChip } from '../../../../src/chat-actions/MemoryChip'
+import { usePins } from '../../../../src/chat-actions/pins'
+import { SearchSheet } from '../../../../src/chat-actions/SearchSheet'
 import { Button } from '../../../../src/components/Button'
+import { HeaderButton } from '../../../../src/components/HeaderButton'
 import { failureText } from '../../../../src/components/failure'
 import { KeyboardScreen } from '../../../../src/components/KeyboardScreen'
 import { Notice } from '../../../../src/components/Notice'
@@ -18,10 +27,11 @@ import { QueuedNotice } from '../../../../src/composer/QueuedNotice'
 import { SteerComposer, steerState } from '../../../../src/composer/SteerComposer'
 import { t } from '../../../../src/i18n'
 import { modelFavorites } from '../../../../src/services'
-import { useConnectionState, useHost, useHostHealth, useHostState, useSessionFeed } from '../../../../src/services/hooks'
+import { hostKeys } from '../../../../src/query/keys'
+import { useConnectionState, useHost, useHostHealth, useHostState, useNow, useSessionFeed } from '../../../../src/services/hooks'
 import { ConnectionBar } from '../../../../src/session/ConnectionBar'
 import { ForkSheet } from '../../../../src/session/native-chat/ForkSheet'
-import { Transcript } from '../../../../src/session/native-chat/Transcript'
+import { Transcript, type TranscriptHandle } from '../../../../src/session/native-chat/Transcript'
 import { turnRunning } from '../../../../src/session/turn'
 import { space } from '../../../../src/theme'
 import type { HostEntry } from '../../../../src/transport/hosts/host-registry'
@@ -30,7 +40,7 @@ import { adapterDescriptors } from '../../../../src/session/adapters'
 
 export default function ChatScreen() {
   const router = useRouter()
-  const { hostId, sessionId } = useLocalSearchParams<{ hostId: string; sessionId: string }>()
+  const { hostId, sessionId, archived } = useLocalSearchParams<{ hostId: string; sessionId: string; archived?: string }>()
   const host = useHost(hostId)
   if (!host) {
     return (
@@ -40,10 +50,10 @@ export default function ChatScreen() {
       </Screen>
     )
   }
-  return <Chat key={sessionId} host={host} sessionId={sessionId} />
+  return <Chat key={sessionId} host={host} sessionId={sessionId} archived={archived === '1'} />
 }
 
-function Chat(props: { host: HostEntry; sessionId: string }) {
+function Chat(props: { host: HostEntry; sessionId: string; archived: boolean }) {
   const router = useRouter()
   const { host, sessionId } = props
   const { hostId, connection } = host
@@ -51,8 +61,34 @@ function Chat(props: { host: HostEntry; sessionId: string }) {
   const link = useConnectionState(connection)
   const { state, readAt } = useHostState(connection)
   const composerRef = useRef<ComposerHandle>(null)
+  const transcriptRef = useRef<TranscriptHandle>(null)
   const session = state?.sessions.find((candidate) => candidate.id === sessionId)
   const online = link.status === 'online'
+  const api = useMemo(() => new MacApi(connection), [connection])
+  const now = useNow(true, 60_000)
+  // Opened from Archived chats or a search hit: read it here until it is back in the list.
+  const [unarchived, setUnarchived] = useState(false)
+  const shelved = props.archived && !unarchived && !session
+  const [searching, setSearching] = useState(false)
+  const [branching, setBranching] = useState(false)
+  const pins = usePins(hostId, connection, online)
+  const menu = useChatMenu({
+    hostId,
+    connection,
+    online,
+    pins,
+    inChat: {
+      branches: chat.branches.length,
+      onSearch: () => setSearching(true),
+      onBranches: () => setBranching(true),
+      onGone: () => router.back()
+    }
+  })
+  const audit = useQuery({
+    queryKey: hostKeys.packetAudit(hostId, sessionId),
+    queryFn: () => api.packetAudit(sessionId),
+    enabled: online && Boolean(session) && !session?.incognito
+  })
   const turnActive = turnRunning(chat.turn, session, readAt)
   const starting = chat.sent.some((message) => message.status === 'sending' || message.status === 'sent')
   const health = useHostHealth(host, online)
@@ -86,7 +122,8 @@ function Chat(props: { host: HostEntry; sessionId: string }) {
     turnActive,
     adapters,
     activeTurnInput: controls.activeTurnInput,
-    steerNote: controls.steerNote
+    steerNote: controls.steerNote,
+    onAside: (aside) => router.push({ pathname: '/h/[hostId]/chat/[sessionId]', params: { hostId, sessionId: aside } })
   })
 
   const worker = isWorkerSession(session)
@@ -94,6 +131,14 @@ function Chat(props: { host: HostEntry; sessionId: string }) {
   const { answer } = input
   const actions = {
     ...input.actions,
+    // An incognito chat keeps its words to itself, and a side chat cannot open one of its own.
+    ...(session && !session.incognito
+      ? {
+          onAskAside: (quoted: string) => {
+            input.aside(quoted, []).catch((error: unknown) => Alert.alert(failureText(error, t('aside.failed', 'Couldn’t open the side chat.'))))
+          }
+        }
+      : {}),
     onCite: (target: ReplyTarget) => {
       answer(target)
       composerRef.current?.focus()
@@ -144,7 +189,22 @@ function Chat(props: { host: HostEntry; sessionId: string }) {
   return (
     <KeyboardScreen
       footer={
-        worker ? (
+        shelved ? (
+          <View style={styles.shelved}>
+            <Notice text={t('archived.reading', 'This chat is archived. Unarchive it to send a message.')} />
+            <Button
+              variant="secondary"
+              label={t('archived.unarchive', 'Unarchive')}
+              disabled={!online}
+              onPress={() => {
+                api.unarchiveChat(sessionId).then(
+                  () => setUnarchived(true),
+                  (error: unknown) => Alert.alert(failureText(error, t('archived.unarchiveFailed', 'Couldn’t unarchive the chat.')))
+                )
+              }}
+            />
+          </View>
+        ) : worker ? (
           <>
             {asks}
             <SteerComposer
@@ -179,7 +239,26 @@ function Chat(props: { host: HostEntry; sessionId: string }) {
         )
       }
     >
-      <Stack.Screen options={{ title: session ? chatName(session) : '' }} />
+      <Stack.Screen
+        options={{
+          title: session ? chatName(session) : '',
+          headerRight: () =>
+            session ? <HeaderButton icon={MoreHorizontal} label={t('chatMenu.title', 'Chat actions')} onPress={() => menu.open(session)} /> : null
+        }}
+      />
+      {menu.element}
+      {searching ? (
+        <SearchSheet
+          sessionId={sessionId}
+          api={api}
+          now={now}
+          onJump={(entryId) => transcriptRef.current?.reveal(entryId) ?? false}
+          onClose={() => setSearching(false)}
+        />
+      ) : null}
+      {branching ? (
+        <BranchesSheet branches={chat.branches} now={now} online={online} onSwitch={(entryId) => feed.activate(entryId)} onClose={() => setBranching(false)} />
+      ) : null}
       <ForkSheet
         visible={forkAt !== null}
         chatName={session ? chatName(session) : t('fork.thisChat', 'this chat')}
@@ -195,6 +274,7 @@ function Chat(props: { host: HostEntry; sessionId: string }) {
         }}
       />
       <ConnectionBar state={link} onPress={() => router.push({ pathname: '/h/[hostId]/connection', params: { hostId } })} />
+      {session?.incognito ? <IncognitoNotice harness={session.harness} onEnd={() => menu.archive(session)} /> : null}
       {chat.phase === 'failed' ? (
         <View style={styles.message}>
           <Notice tone="destructive" text={failureText(chat.error, t('chat.failedToLoad', 'Couldn’t load this chat.'))} />
@@ -206,6 +286,8 @@ function Chat(props: { host: HostEntry; sessionId: string }) {
         </View>
       ) : (
         <Transcript
+          ref={transcriptRef}
+          leading={<MemoryChip audit={audit.data} />}
           chat={chat}
           working={(turnActive || starting) && chat.asks.length === 0}
           turnActive={turnActive}
@@ -223,5 +305,6 @@ function Chat(props: { host: HostEntry; sessionId: string }) {
 }
 
 const styles = StyleSheet.create({
-  message: { flex: 1, padding: space.lg, gap: space.lg, justifyContent: 'center' }
+  message: { flex: 1, padding: space.lg, gap: space.lg, justifyContent: 'center' },
+  shelved: { padding: space.lg, gap: space.md }
 })

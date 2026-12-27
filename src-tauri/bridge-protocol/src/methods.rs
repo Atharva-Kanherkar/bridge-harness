@@ -227,6 +227,7 @@ methods![
     (ResumeLimitRecovery, "sessions", "resume_limit_recovery"),
     (ListArchivedChats, "sessions", "list_archived_chats"),
     (UnarchiveChat, "sessions", "unarchive_chat"),
+    (RenameChat, "sessions", "rename_chat"),
     // memory — explicit named-scope pins; not recall, not the router
     (SaveMemoryRecord, "memory", "save_memory_record"),
     (ListMemoryRecords, "memory", "list_memory_records"),

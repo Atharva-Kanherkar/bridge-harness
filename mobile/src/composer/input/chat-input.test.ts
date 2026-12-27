@@ -80,3 +80,22 @@ it('Retry sends the failed message as it was stored, with its photos and the cha
   await retryTurn(base.feed, prompt, 'steer')
   expect(calls).toEqual([['send', text.trim(), [{ mediaType: 'image/png', base64Data: 'aGk=' }], 'steer']])
 })
+
+it('`/btw` and `/side` open a side chat and never reach the agent', async () => {
+  const asked: unknown[][] = []
+  const { base, calls } = context({ aside: async (...args) => void asked.push(args) })
+  const photo = { id: 'p', uri: 'u', base64Data: 'aGk=', mediaType: 'image/png' }
+  expect(await sendFromChat(base, '/btw why is CI slow?', [photo])).toBeNull()
+  await sendFromChat(base, '/side and the cache?', [])
+  expect(asked).toEqual([
+    ['why is CI slow?', [photo]],
+    ['and the cache?', []]
+  ])
+  expect(calls).toEqual([])
+})
+
+it('`/btw` is an ordinary message where no side chat can open', async () => {
+  const { base, calls } = context()
+  await sendFromChat(base, '/btw hello', [])
+  expect(calls.map((call) => call[0])).toEqual(['resolveSlash', 'send'])
+})

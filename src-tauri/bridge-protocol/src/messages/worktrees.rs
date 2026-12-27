@@ -115,6 +115,15 @@ pub struct UnarchiveChatParams {
     pub session_id: String,
 }
 
+/// The person's own name for a chat. An empty title gives the naming back to
+/// Bridge.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RenameChatParams {
+    pub session_id: String,
+    pub title: String,
+}
+
 /// What archiving a chat did. Mirrors
 /// `bridge_core::worktree_registry::ArchiveChatResult`.
 ///

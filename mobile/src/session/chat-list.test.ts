@@ -58,6 +58,17 @@ it('groups chats by project, newest first, with loose ones last', () => {
   ])
 })
 
+it('lifts pinned chats out of their projects into a Pinned group, in pin order', () => {
+  const sections = chatSections(state, NOW, ['old', 'gone', 'loose'])
+  expect(sections.map((section) => [section.key, section.chats.map((chat) => chat.title)])).toEqual([
+    ['pinned', ['old', 'loose']],
+    ['p1', ['newest', 'in a worktree']],
+    ['workspace:folder', ['up but idle']]
+  ])
+  expect(sections[0]?.chats.every((chat) => chat.pinned)).toBe(true)
+  expect(sections[1]?.chats.some((chat) => chat.pinned)).toBe(false)
+})
+
 it('offers each project once, at its main checkout, and plain folders', () => {
   expect(projectChoices(state)).toEqual([
     { workspaceId: 'a', name: 'Alpha' },

@@ -8,7 +8,7 @@ import { AppText } from '../../components/AppText'
 import { t } from '../../i18n'
 import { radius, space, useTheme } from '../../theme'
 
-export type MenuAction = { key: string; label: string; icon: LucideIcon; onPress: () => void }
+export type MenuAction = { key: string; label: string; icon: LucideIcon; onPress: () => void; destructive?: boolean }
 
 export function ActionMenu(props: { visible: boolean; actions: readonly MenuAction[]; onClose: () => void }) {
   const { colors } = useTheme()
@@ -39,8 +39,8 @@ export function ActionMenu(props: { visible: boolean; actions: readonly MenuActi
                   { backgroundColor: pressed ? colors.selection : 'transparent' }
                 ]}
               >
-                <Icon size={18} color={colors.foreground} />
-                <AppText>{action.label}</AppText>
+                <Icon size={18} color={action.destructive ? colors.destructive : colors.foreground} />
+                <AppText tone={action.destructive ? 'destructive' : 'default'}>{action.label}</AppText>
               </Pressable>
             )
           })}

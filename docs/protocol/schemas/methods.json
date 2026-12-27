@@ -1276,6 +1276,13 @@
       "resultSchema": "unit-result.json"
     },
     {
+      "command": "rename_chat",
+      "domain": "sessions",
+      "method": "sessions/rename_chat",
+      "paramsSchema": "rename-chat-params.json",
+      "resultSchema": "unit-result.json"
+    },
+    {
       "command": "save_memory_record",
       "domain": "memory",
       "method": "memory/save_memory_record",

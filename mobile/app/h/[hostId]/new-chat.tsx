@@ -1,9 +1,14 @@
 // A new chat: where it runs, on which model, and its first message. What is
 // not picked under the message box is the Mac's own default.
 
+import { INCOGNITO_TEXT, harnessKeepsLine } from '@bridge/shared'
 import { Stack, useLocalSearchParams, useRouter } from 'expo-router'
+import { Eye, EyeOff } from 'lucide-react-native'
+import { useState } from 'react'
 import { StyleSheet, View } from 'react-native'
+import { AppText } from '../../../src/components/AppText'
 import { Button } from '../../../src/components/Button'
+import { HeaderButton } from '../../../src/components/HeaderButton'
 import { KeyboardScreen } from '../../../src/components/KeyboardScreen'
 import { Notice } from '../../../src/components/Notice'
 import { Screen } from '../../../src/components/Screen'
@@ -18,7 +23,8 @@ import { adapterDescriptors } from '../../../src/session/adapters'
 import { ConnectionBar } from '../../../src/session/ConnectionBar'
 import { sessionFeed } from '../../../src/session/session-feed'
 import type { HostEntry } from '../../../src/transport/hosts/host-registry'
-import { MacApi } from '../../../src/transport/rpc/methods'
+import { MacApi, type NewChatChoice } from '../../../src/transport/rpc/methods'
+import { space, useTheme } from '../../../src/theme'
 
 export default function NewChatScreen() {
   const router = useRouter()
@@ -55,9 +61,17 @@ function NewChat(props: { host: HostEntry }) {
     }
   })
 
+  const { colors } = useTheme()
+  const [incognito, setIncognito] = useState(false)
+  // An incognito chat is a plain direct chat outside any project, as on the Mac: no Run mode, no agent.
+  const choice: NewChatChoice = incognito
+    ? { ...controls.choice, target: { kind: 'direct' }, autoMode: false, createWorktree: false, incognito: true }
+    : controls.choice
+  const harness = choice.model?.harness ?? 'claude'
+
   const start = async (text: string, photos: readonly Photo[]): Promise<void> => {
     const api = new MacApi(host.connection)
-    const created = await api.createChat(controls.workspaceId, controls.choice)
+    const created = await api.createChat(incognito ? null : controls.workspaceId, choice)
     if (controls.speed) {
       // Speed is not a chat default: the chat takes it once it exists.
       await api.updateChatModel(created.id, { harness: created.harness, model: created.model ?? null, speed: controls.speed }).catch(() => undefined)
@@ -84,20 +98,49 @@ function NewChat(props: { host: HostEntry }) {
             onSend={start}
             accessory={controls.accessory}
           />
-          {controls.strip}
+          {incognito ? null : controls.strip}
         </>
       }
     >
-      <Stack.Screen options={{ title: t('chats.new', 'New chat') }} />
+      <Stack.Screen
+        options={{
+          title: incognito ? t('incognito.title', INCOGNITO_TEXT.title) : t('chats.new', 'New chat'),
+          headerRight: () => (
+            <HeaderButton
+              icon={incognito ? Eye : EyeOff}
+              label={incognito ? t('incognito.leave', INCOGNITO_TEXT.leave) : t('incognito.start', 'Incognito chat')}
+              onPress={() => setIncognito((on) => !on)}
+            />
+          )
+        }}
+      />
       <ConnectionBar
         state={link}
         onPress={() => router.push({ pathname: '/h/[hostId]/connection', params: { hostId: host.hostId } })}
       />
-      <View style={styles.body} />
+      <View style={styles.body}>
+        {incognito ? (
+          <View style={styles.intro}>
+            <View style={[styles.mark, { borderColor: colors.border, backgroundColor: colors.muted }]}>
+              <EyeOff size={20} color={colors.foreground} />
+            </View>
+            <AppText variant="heading" style={styles.center}>
+              {t('incognito.title', INCOGNITO_TEXT.title)}
+            </AppText>
+            <AppText tone="muted" style={styles.center}>
+              {`${t('incognito.intro', INCOGNITO_TEXT.intro)} ${harnessKeepsLine(harness)}`}
+            </AppText>
+            <Button variant="secondary" label={t('incognito.leave', INCOGNITO_TEXT.leave)} onPress={() => setIncognito(false)} />
+          </View>
+        ) : null}
+      </View>
     </KeyboardScreen>
   )
 }
 
 const styles = StyleSheet.create({
-  body: { flex: 1 }
+  body: { flex: 1, justifyContent: 'center', padding: space.xl },
+  intro: { alignItems: 'center', gap: space.md },
+  mark: { width: 40, height: 40, borderRadius: 20, borderWidth: StyleSheet.hairlineWidth, alignItems: 'center', justifyContent: 'center' },
+  center: { textAlign: 'center' }
 })

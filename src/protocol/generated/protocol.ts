@@ -189,6 +189,7 @@ export type BridgeMethod =
   | "sessions/resume_limit_recovery"
   | "sessions/list_archived_chats"
   | "sessions/unarchive_chat"
+  | "sessions/rename_chat"
   | "memory/save_memory_record"
   | "memory/list_memory_records"
   | "memory/delete_memory_record"
@@ -791,6 +792,7 @@ export const BRIDGE_METHODS = [
   { method: "sessions/resume_limit_recovery", domain: "sessions", command: "resume_limit_recovery" },
   { method: "sessions/list_archived_chats", domain: "sessions", command: "list_archived_chats" },
   { method: "sessions/unarchive_chat", domain: "sessions", command: "unarchive_chat" },
+  { method: "sessions/rename_chat", domain: "sessions", command: "rename_chat" },
   { method: "memory/save_memory_record", domain: "memory", command: "save_memory_record" },
   { method: "memory/list_memory_records", domain: "memory", command: "list_memory_records" },
   { method: "memory/delete_memory_record", domain: "memory", command: "delete_memory_record" },
@@ -1775,6 +1777,7 @@ export interface BridgeMethodParams {
   "config/save_chat_search_settings": SaveChatSearchSettingsParams;
   "sessions/list_archived_chats": ListArchivedChatsParams;
   "sessions/unarchive_chat": UnarchiveChatParams;
+  "sessions/rename_chat": RenameChatParams;
   "usage/summary": SummaryParams;
   "usage/list_price_overrides": undefined;
   "usage/set_price_override": SetPriceOverrideParams;
@@ -2138,6 +2141,7 @@ export interface BridgeMethodResults {
   "sessions/resume_limit_recovery": LimitRecoveryStatus;
   "sessions/list_archived_chats": ArchivedChatsResult;
   "sessions/unarchive_chat": UnitResult;
+  "sessions/rename_chat": UnitResult;
   "memory/save_memory_record": MemoryRecord;
   "memory/list_memory_records": ListMemoryRecordsResult;
   "memory/delete_memory_record": MemoryRecord;
@@ -10637,6 +10641,11 @@ export interface ArchivedChatsResult {
 
 export interface UnarchiveChatParams {
   sessionId: string;
+}
+
+export interface RenameChatParams {
+  sessionId: string;
+  title: string;
 }
 
 export interface SummaryParams {

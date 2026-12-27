@@ -9,6 +9,9 @@ import { friendlyError } from "../errors";
 import type { ChatLearning, MemoryRecord } from "../protocol/generated/protocol";
 import type { Session } from "../types";
 import { byRecency, chatName } from "./sidebarChats";
+import { canLearnFrom } from "../chatLearning";
+
+export { canLearnFrom };
 
 // Reading one chat for memory and taste because the person asked, and what it
 // taught. The reading runs in the background service: closing the window
@@ -19,11 +22,6 @@ export type LearnChat = { id: string; title: string };
 const POLL_MS = 1_000;
 const RETRY_MS = 3_000;
 const LISTED_CHATS = 30;
-
-/** Bridge learns from the person's own chats: never a private one, never an agent's. */
-export function canLearnFrom(chat: Pick<Session, "kind" | "incognito" | "parentSessionId">): boolean {
-  return !chat.incognito && !chat.parentSessionId && (!chat.kind || chat.kind === "direct" || chat.kind === "orchestrator");
-}
 
 /** Every chat that can be read, newest first. */
 export function learnableChats(sessions: readonly Session[]): LearnChat[] {

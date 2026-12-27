@@ -693,6 +693,7 @@ typed_methods![
     (SaveChatSearchSettings, SaveChatSearchSettingsParams, ChatSearchSettings),
     (ListArchivedChats, ListArchivedChatsParams, ArchivedChatsResult),
     (UnarchiveChat, UnarchiveChatParams, UnitResult),
+    (RenameChat, RenameChatParams, UnitResult),
     // token and cost usage
     (UsageSummary, SummaryParams, UsageSummaryResult),
     (ListUsagePriceOverrides, _, ListUsagePriceOverridesResult),

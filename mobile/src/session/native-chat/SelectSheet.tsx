@@ -1,8 +1,9 @@
-// Words picked out of one message: cite them in the composer, or copy them.
+// Words picked out of one message: cite them in the composer, ask a side chat
+// about them, or copy them.
 // The phone's text selection has no room for actions of its own, so the
 // message opens here, where a selection is something the app can read.
 
-import { citedTarget, type ReplyTarget } from '@bridge/shared'
+import { citedTarget, quoteSelection, type ReplyTarget } from '@bridge/shared'
 import { useState } from 'react'
 import { StyleSheet, TextInput, View } from 'react-native'
 import { AppText } from '../../components/AppText'
@@ -17,13 +18,15 @@ export function SelectSheet(props: {
   text: string
   entryId: string | undefined
   onCite?: ((target: ReplyTarget) => void) | undefined
+  /** Opens a side chat with the words quoted as its first message. */
+  onAskAside?: ((quoted: string) => void) | undefined
   onClose: () => void
 }) {
   const { colors } = useTheme()
   const [range, setRange] = useState({ start: 0, end: 0 })
   const { copied, copy } = useCopy()
   const picked = props.text.slice(Math.min(range.start, range.end), Math.max(range.start, range.end)).trim()
-  const { onCite } = props
+  const { onCite, onAskAside } = props
   return (
     <Sheet title={t('select.title', 'Select text')} visible={props.visible} onClose={props.onClose}>
       <AppText variant="caption" tone="muted">
@@ -47,6 +50,17 @@ export function SelectSheet(props: {
             disabled={!picked}
             onPress={() => {
               onCite(citedTarget(picked, props.entryId))
+              props.onClose()
+            }}
+          />
+        ) : null}
+        {onAskAside ? (
+          <Button
+            variant="secondary"
+            label={t('select.aside', 'Ask in side chat')}
+            disabled={!picked}
+            onPress={() => {
+              onAskAside(quoteSelection(picked))
               props.onClose()
             }}
           />

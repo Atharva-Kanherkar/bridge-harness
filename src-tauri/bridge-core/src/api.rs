@@ -8151,6 +8151,36 @@ pub fn unarchive_chat(core: &Arc<BridgeCore>, session_id: &str) -> Result<(), Br
     Ok(())
 }
 
+/// The longest name a person can give a chat, in characters.
+pub const MAX_CHAT_TITLE_CHARS: usize = 200;
+
+/// Stores `title` as the person's own name for the chat: with no recorded
+/// source it outranks every automatic title, so the namer never replaces it.
+/// An empty title clears it, and Bridge names the chat again.
+pub fn rename_chat(core: &Arc<BridgeCore>, session_id: &str, title: &str) -> Result<(), BridgeError> {
+    let title = title.split_whitespace().collect::<Vec<_>>().join(" ");
+    if title.chars().count() > MAX_CHAT_TITLE_CHARS {
+        return Err(BridgeError::Invalid(format!("A chat name can be at most {MAX_CHAT_TITLE_CHARS} characters.")));
+    }
+    {
+        let mut db = core.db.lock().unwrap();
+        let tx = db.transaction()?;
+        let stored = if title.is_empty() { None } else { Some(title.as_str()) };
+        let changed = tx.execute(
+            "UPDATE sessions SET title=?2,title_source=NULL,title_ladder=NULL,title_ladder_for=NULL WHERE id=?1",
+            params![session_id, stored],
+        )?;
+        if changed == 0 {
+            return Err(BridgeError::Invalid(format!("No chat {session_id}")));
+        }
+        let detail = if title.is_empty() { "Chat name given back to Bridge".to_string() } else { format!("Chat renamed to {title}") };
+        store::event(&tx, "user", "session.renamed", session_id, &detail)?;
+        tx.commit()?;
+    }
+    core.events.publish(CoreEvent::StateChangedScoped(crate::events::StateChangeScope::Sessions));
+    Ok(())
+}
+
 pub fn archive_chat(
     core: &Arc<BridgeCore>,
     session_id: &str,
@@ -10956,6 +10986,32 @@ mod tests {
         assert!(archived.is_some(), "marked archived");
         assert_eq!(stored, 1, "and still there");
         assert_eq!(session_count(&fixture.core), 1);
+    }
+
+    #[test]
+    fn a_renamed_chat_keeps_its_name_and_an_empty_one_gives_naming_back() {
+        let fixture = chat_fixture();
+        let read = |core: &std::sync::Arc<crate::BridgeCore>| -> (Option<String>, Option<String>, String) {
+            core.db.lock().unwrap().query_row(
+                "SELECT title,title_source,label FROM sessions WHERE id='chat'", [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            ).unwrap()
+        };
+        fixture.core.db.lock().unwrap().execute("UPDATE sessions SET title='Auto name',title_source='generated' WHERE id='chat'", []).unwrap();
+        super::rename_chat(&fixture.core, "chat", "  Release   checklist ").unwrap();
+        let (title, source, label) = read(&fixture.core);
+        assert_eq!(title.as_deref(), Some("Release checklist"));
+        assert_eq!(source, None);
+        assert_eq!(crate::session_titles::current_rank(title.as_deref(), &label, source.as_deref()), crate::session_titles::USER_RANK);
+        assert!(crate::session_titles::plan(&fixture.core.db.lock().unwrap(), "chat").unwrap().is_none(), "the namer leaves it alone");
+
+        super::rename_chat(&fixture.core, "chat", "   ").unwrap();
+        let (title, source, label) = read(&fixture.core);
+        assert_eq!((title.as_deref(), source.as_deref()), (None, None));
+        assert_eq!(crate::session_titles::current_rank(title.as_deref(), &label, source.as_deref()), 0);
+
+        assert!(super::rename_chat(&fixture.core, "chat", &"x".repeat(super::MAX_CHAT_TITLE_CHARS + 1)).is_err());
+        assert!(super::rename_chat(&fixture.core, "missing", "Name").is_err());
     }
 
     #[test]
