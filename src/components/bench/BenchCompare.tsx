@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useState } from "react";
 import { CircleAlert, GitCompareArrows, Info } from "lucide-react";
-import { Alert, AlertTitle } from "@/components/ui/alert";
+import { Alert, AlertAction, AlertTitle } from "@/components/ui/alert";
 import { SectionHeading } from "@/components/ui/app-page";
+import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { DataGrid, DataGridCell, DataGridHead, DataGridLabel, DataGridRow } from "@/components/ui/data-grid";
 import { PaneState } from "@/components/ui/pane";
@@ -49,18 +50,22 @@ export function BenchCompare({ base, runs, adapters, onBack, onRun }: {
   const [chosen, setChosen] = useState<string[]>(() => firstChosen(base, allowed));
   // A finished run never changes, so each one is read once.
   const [details, setDetails] = useState<ReadonlyMap<string, BenchRunDetail>>(new Map());
-  const [error, setError] = useState<string>();
+  const [failure, setFailure] = useState<{ missing: string; error: string }>();
+  const [attempt, setAttempt] = useState(0);
   const missing = chosen.filter(id => !details.has(id)).join(" ");
   useEffect(() => {
     if (!missing) return;
     let active = true;
     Promise.all(missing.split(" ").map(id => bridgeApi.benchRun(id))).then(found => {
       if (!active) return;
-      setError(undefined);
+      setFailure(undefined);
       setDetails(known => new Map([...known, ...found.map(detail => [detail.run.runId, detail] as const)]));
-    }, cause => { if (active) setError(friendlyError(cause, "Couldn't read these benchmarks.")); });
+    }, cause => { if (active) setFailure({ missing, error: friendlyError(cause, "Couldn't read these benchmarks.") }); });
     return () => { active = false; };
-  }, [missing]);
+  }, [missing, attempt]);
+  // A failure belongs to the runs it was reading; another choice drops it.
+  const error = failure && failure.missing === missing ? failure.error : undefined;
+  const retry = () => { setFailure(undefined); setAttempt(count => count + 1); };
   const ready = !missing && chosen.length > 1;
   const comparison = useMemo(() => ready ? compareRuns(chosen.map(id => details.get(id)!)) : undefined, [ready, chosen, details]);
   const name = (run: BenchRun) => `${modelName(adapters, run)}${run.effort ? `, ${run.effort}` : ""}`;
@@ -68,7 +73,7 @@ export function BenchCompare({ base, runs, adapters, onBack, onRun }: {
 
   return <AppScreen app="bench" crumbs={[{ label: "Benchmarks", onClick: onBack }, { label: modelName(adapters, base), onClick: onRun }, { label: "Compare" }]}>
     <ScreenHeading title="Compare" description="Only benchmarks over the same chats, from the same commits and with the same grader can sit side by side." />
-    {error && <Alert role="alert" variant="error" className="mb-5"><CircleAlert aria-hidden="true" /><AlertTitle>{error}</AlertTitle></Alert>}
+    {error && <Alert role="alert" variant="error" className="mb-5"><CircleAlert aria-hidden="true" /><AlertTitle>{error}</AlertTitle><AlertAction><Button variant="outline" onClick={retry}>Try again</Button></AlertAction></Alert>}
 
     {own || allowed.length === 0
       ? <PaneState icon={GitCompareArrows} plain title="Nothing to compare with">{own ? `This benchmark cannot be compared. ${own}.` : "Run another model on the same chats to see them side by side. Open this benchmark's More menu and choose Run again."}</PaneState>

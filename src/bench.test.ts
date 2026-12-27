@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  canBenchmark, compareRuns, estimateWords, incomparable, parseLimit, patchFiles, PHASE_LABEL, roughly, seconds, shareCard, shareText, successWords, suggestedLimitCents, VERDICT_LABEL,
+  canBenchmark, compareRuns, decidingTier, estimateWords, incomparable, parseLimit, patchFiles, PHASE_LABEL, roughly, seconds, shareCard, shareText, successWords, suggestedLimitCents, VERDICT_LABEL,
 } from "./bench";
 import { mockBenchRun, resetMockBench } from "./benchMock";
 import type { BenchEstimate, BenchPhase, BenchResult, BenchRun, BenchRunDetail, BenchTier, BenchTierStatus, BenchVerdict } from "./protocol/generated/protocol";
@@ -105,6 +105,22 @@ describe("the estimate in words", () => {
   it("reads a typed limit and refuses what is not one", () => {
     expect([parseLimit("2"), parseLimit("$2.50"), parseLimit(" 1 ")]).toEqual([200, 250, 100]);
     for (const text of ["", "0", "0.99", "-3", "1e3", "2.505", "two", "99999999", "NaN"]) expect(parseLimit(text), text).toBeNull();
+  });
+});
+
+describe("the tier a verdict comes from", () => {
+  const tiers = (...statuses: [BenchTier, BenchTierStatus][]) => statuses.map(([tier, status]) => ({ tier, status, summary: "" }));
+
+  it("is the failed one, not a stronger one that passed", () => {
+    expect(decidingTier({ verdict: "unresolved", tier: "reference_review", tiers: tiers(["checks", "passed"], ["hidden_tests", "failed"], ["reference_review", "passed"]) })).toBe("hidden_tests");
+    expect(decidingTier({ verdict: "unresolved", tier: "reference_review", tiers: tiers(["hidden_tests", "failed"], ["reference_review", "failed"]) })).toBe("reference_review");
+    expect(decidingTier({ verdict: "unresolved", tier: "hidden_tests", tiers: tiers(["hidden_tests", "failed"], ["reference_review", "unavailable"]) })).toBe("hidden_tests");
+  });
+
+  it("is the strongest that passed, and nothing without a verdict", () => {
+    expect(decidingTier({ verdict: "resolved", tier: "hidden_tests", tiers: tiers(["checks", "passed"], ["hidden_tests", "passed"], ["reference_review", "unavailable"]) })).toBe("hidden_tests");
+    expect(decidingTier({ verdict: "infra_error", tier: null, tiers: tiers(["checks", "unavailable"]) })).toBeNull();
+    expect(decidingTier({ verdict: null, tier: null, tiers: [] })).toBeNull();
   });
 });
 
