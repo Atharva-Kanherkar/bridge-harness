@@ -57,6 +57,7 @@ it('turns a workflow off, runs it now, and opens and stops its runs', async () =
   await settle()
   expect(view.text().indexOf('Nightly tests')).toBeLessThan(view.text().indexOf('Weekly digest'))
   expect(view.text()).toContain('Approve this workflow on your Mac before it can run.')
+  expect(view.text()).toContain('Nightly testsOn demand · Codex')
   expect((view.labelled('Weekly digest on') as HTMLInputElement).disabled).toBe(true)
   await view.press('Nightly tests on')
   await settle()

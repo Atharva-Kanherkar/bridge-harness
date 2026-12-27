@@ -125,7 +125,7 @@ function WorkflowCard(props: {
           <View style={styles.text}>
             <AppText numberOfLines={1}>{workflow.name}</AppText>
             <AppText variant="caption" tone="muted" numberOfLines={2}>
-              {[shortTrigger(workflow.trigger), next.label, harnessLabel(workflow.harness)].join(' · ')}
+              {[...new Set([shortTrigger(workflow.trigger), next.label]), harnessLabel(workflow.harness)].join(' · ')}
             </AppText>
           </View>
         </Pressable>
