@@ -823,7 +823,6 @@ describe("ChatModelControl effort control", () => {
       await act(async () => root.render(<ChatModelControl {...props} />));
       await openPicker();
       expect(panel().className).toContain("top-full");
-      expect(panel().style.top).toBe("36px");
       expect(listHeight()).toBe("296px");
     });
 
@@ -875,9 +874,21 @@ describe("ChatModelControl effort control", () => {
       expect(panel().style.left).toBe("-172px");
     });
 
-    // Lined up with the composer, the picker never reaches the panel that
-    // floats over the right side of a chat.
-    it("ends at its composer's right edge and clears its top", async () => {
+    it("runs past the pill's right edge when a narrow window leaves no room on its left", async () => {
+      vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue({
+        top: 450, bottom: 478, left: 160, right: 300, width: 140, height: 28, x: 160, y: 450, toJSON: () => ({}),
+      } as DOMRect);
+      Object.defineProperty(window, "innerWidth", { configurable: true, value: 400 });
+      Object.defineProperty(window, "innerHeight", { configurable: true, value: 800 });
+      await act(async () => root.render(<div data-composer-frame=""><ChatModelControl {...props} /></div>));
+      await act(async () => trigger().click());
+      // A 320px picker held 12px from the left edge ends at 332, 32 past the pill.
+      expect(panel().style.right).toBe("-32px");
+    });
+
+    // Ending at the pill, the picker is a short reach from it and never gets
+    // to the panel that floats over the right side of a chat.
+    it("ends at the pill's right edge and sits right above it, over the composer", async () => {
       const rect = (top: number, bottom: number, left: number, right: number) => ({ top, bottom, left, right, width: right - left, height: bottom - top, x: left, y: top, toJSON: () => ({}) }) as DOMRect;
       vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
         return this.hasAttribute("data-composer-frame") ? rect(600, 700, 100, 760) : rect(660, 688, 600, 740);
@@ -886,9 +897,10 @@ describe("ChatModelControl effort control", () => {
       Object.defineProperty(window, "innerHeight", { configurable: true, value: 800 });
       await act(async () => root.render(<div data-composer-frame=""><ChatModelControl {...props} /></div>));
       await act(async () => trigger().click());
-      // Right edge at 760: 600 (pill) - 160 + 320.
-      expect(panel().style.left).toBe("-160px");
-      expect(panel().style.bottom).toBe("96px");
+      expect(panel().style.right).toBe("0px");
+      expect(panel().style.left).toBe("auto");
+      expect(panel().style.bottom).toBe("");
+      expect(panel().className).toContain("bottom-full");
     });
   });
 

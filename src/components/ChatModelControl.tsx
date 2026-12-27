@@ -88,7 +88,6 @@ const LIST_HEIGHT = 296;
 const MIN_LIST_HEIGHT = 116;
 /** Below this the picker looks for more room on its other side. */
 const MIN_ROOM = THINKING_HEIGHT + 180;
-const GAP = 8;
 const VIEWPORT_MARGIN = 12;
 /** How long an unresolved model stays silent before the pill admits it is
  *  loading. Short enough to explain a slow read, long enough that a local one
@@ -186,23 +185,23 @@ export function ChatModelControl({ adapters, harness, model, disabled, disabledR
     // oxlint-disable-next-line react/set-state-in-effect -- ordered after the busy-edge effect on purpose
     if (!open && !disabled) { setPending(null); setQueued(null); }
   }, [open, disabled]);
-  // The picker lines up with the composer it belongs to, right edge to right
-  // edge and just clear of it, so nothing beside the chat can cover it. With
-  // no composer around it, it opens at the pill. Either way it stays inside
-  // the window and inside every pane that would clip it.
+  // The picker opens right at the pill, over the composer, so the pointer has
+  // little way to go. In a composer their right edges line up, which keeps it
+  // clear of panels beside the chat; elsewhere their left edges do. It stays
+  // inside the window and inside every pane that would clip it. It hangs from the
+  // edge it lines up with, since the pill changes width as the level does.
   const wrapper = useRef<HTMLDivElement>(null);
-  const [fit, setFit] = useState<{ side: "up" | "down"; room: number; left: number; offset: number } | null>(null);
+  const [fit, setFit] = useState<{ side: "up" | "down"; room: number; edge: { left: number } | { left: "auto"; right: number } } | null>(null);
   useResetOnChange([open], () => { if (!open) { setFit(null); setQuery(""); } });
   useLayoutEffect(() => {
     if (!open) return;
     const pill = wrapper.current;
     if (!pill) return;
-    const frame = pill.closest<HTMLElement>("[data-composer-frame]");
+    const inComposer = !!pill.closest("[data-composer-frame]");
     const measure = () => {
       const rect = pill.getBoundingClientRect();
       // No box (jsdom, detached) means nothing to fit to: keep the defaults.
       if (rect.width === 0 && rect.height === 0) { setFit(null); return; }
-      const anchor = frame?.getBoundingClientRect() ?? rect;
       let top = 0;
       let bottom = window.innerHeight;
       for (let parent = pill.parentElement; parent; parent = parent.parentElement) {
@@ -213,18 +212,15 @@ export function ChatModelControl({ adapters, harness, model, disabled, disabledR
           bottom = Math.min(bottom, bounds.bottom);
         }
       }
-      const above = Math.max(0, anchor.top - top - VIEWPORT_MARGIN);
-      const below = Math.max(0, bottom - anchor.bottom - VIEWPORT_MARGIN);
+      const above = Math.max(0, rect.top - top - VIEWPORT_MARGIN);
+      const below = Math.max(0, bottom - rect.bottom - VIEWPORT_MARGIN);
       const [room, other] = placement === "up" ? [above, below] : [below, above];
       const flipped = room < MIN_ROOM && other > room;
       const side = flipped ? (placement === "up" ? "down" : "up") : placement;
       const width = Math.min(PICKER_WIDTH, window.innerWidth - 2 * VIEWPORT_MARGIN);
-      const wanted = frame ? anchor.right - width : rect.left;
+      const wanted = inComposer ? rect.right - width : rect.left;
       const left = Math.max(VIEWPORT_MARGIN, Math.min(wanted, window.innerWidth - width - VIEWPORT_MARGIN));
-      setFit({
-        side, room: flipped ? other : room, left: left - rect.left,
-        offset: GAP + (side === "up" ? rect.bottom - anchor.top : anchor.bottom - rect.top),
-      });
+      setFit({ side, room: flipped ? other : room, edge: inComposer ? { left: "auto", right: rect.right - left - width } : { left: left - rect.left } });
     };
     measure();
     const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(measure);
@@ -414,8 +410,8 @@ export function ChatModelControl({ adapters, harness, model, disabled, disabledR
       <div className="fixed inset-0 z-30" onClick={closePicker} />
       <div
         ref={dialogRef} role="dialog" aria-label="Choose a model" onKeyDown={onPickerKeyDown}
-        className={cn("u-glass-popover absolute left-0 z-40 w-[320px] max-w-[calc(100vw-1.5rem)] overflow-hidden rounded-float", side === "down" ? "top-full mt-2" : "bottom-full mb-2")}
-        style={fit ? { left: fit.left, margin: 0, [side === "down" ? "top" : "bottom"]: fit.offset } : undefined}
+        className={cn("u-glass-popover absolute left-0 z-40 w-[320px] max-w-[calc(100vw-1.5rem)] overflow-hidden rounded-float", side === "down" ? "top-full mt-1.5" : "bottom-full mb-1.5")}
+        style={fit?.edge}
       >
         <ModelListPanel
           adapters={chatAdapters} accounts={accounts} roleLabel={roleLabel}
