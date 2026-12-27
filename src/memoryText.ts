@@ -19,6 +19,18 @@ export type Kind = typeof KINDS[number];
 const KIND_LABEL: Record<Kind, string> = { preference: "Preference", fact: "Fact", decision: "Decision", constraint: "Constraint" };
 const KIND_PLURAL: Record<Kind, string> = { preference: "Preferences", fact: "Facts", decision: "Decisions", constraint: "Constraints" };
 export const kindLabel = (kind: string) => KIND_LABEL[kind as Kind] ?? kind;
+
+export type RuleKind = "code_prefer" | "review_prefer" | "review_avoid";
+/** Who follows a rule, and how. */
+export const RULE_KIND: Record<RuleKind, string> = {
+  code_prefer: "Agents: do it this way",
+  review_prefer: "Reviews: raise this",
+  review_avoid: "Reviews: don't raise this",
+};
+export const ruleKindLabel = (kind: string) => RULE_KIND[kind as RuleKind] ?? kind;
+
+/** `project:owner/repo` as `owner/repo`; the account scope as every project. */
+export const placeLabel = (scopeKey: string) => scopeKey.startsWith("project:") ? scopeKey.slice("project:".length) : scopeKey === ACCOUNT_SCOPE ? "Every project" : scopeKey;
 export const kindPlural = (kind: string) => KIND_PLURAL[kind as Kind] ?? kind;
 export const KIND_OPTIONS = KINDS.map(kind => ({ value: kind as string, label: KIND_LABEL[kind] }));
 
