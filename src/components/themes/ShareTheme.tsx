@@ -4,7 +4,7 @@ import { lazy, Suspense, useContext, useEffect, useState } from "react";
 import { Copy } from "lucide-react";
 import { bridgeApi } from "../../api";
 import { friendlyError } from "../../errors";
-import { refreshLinkCard } from "../../linkCard";
+import { firstLinkCard, refreshLinkCard } from "../../linkCard";
 import type { ThemeFile, ThemeLibrary, ThemeListing } from "../../protocol/generated/protocol";
 import { useThemesState } from "../../themes/active";
 import { goingOut } from "../../themes/file";
@@ -44,9 +44,6 @@ interface Loaded {
   teams: ThemeList[];
   listings: ThemeListing[];
 }
-
-/** The longest a new link waits for its preview image. */
-const PREVIEW_MS = 8_000;
 
 /** Why a way is not open to this theme, or null when it is. */
 export function whyNot(way: Way, theme: ThemeFile, { artifact: { sharingPolicy, takedown }, teams }: Pick<Loaded, "artifact" | "teams">): string | null {
@@ -142,7 +139,7 @@ export function ShareTheme({ theme, onClose }: { theme: ThemeFile; onClose: () =
     setLoaded(now => now && { ...now, artifact });
     if (!on) return "The link is off. It opens nothing any more.";
     // Chat apps keep the first preview they see, so it is there before the link can be copied.
-    await Promise.race([refreshLinkCard(artifact), new Promise(resolve => setTimeout(resolve, PREVIEW_MS))]);
+    await firstLinkCard(artifact);
     return "The link is on.";
   }, on ? "Couldn't make the link." : "Couldn't turn the link off.");
   const copy = () => act("copy", async () => { await navigator.clipboard.writeText(publicUrl!); return "Link copied."; }, "Couldn't copy the link.");
