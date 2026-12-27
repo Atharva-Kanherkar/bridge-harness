@@ -32,6 +32,14 @@ const GENERIC = {
   "twitter:card": "summary_large_image",
 };
 
+/** A page whose card shows on /a/, and does not after `sql` ran. */
+const change = async (sql: string, options: Parameters<typeof seedArtifact>[0] = {}) => {
+  const seeded = await seedArtifact({ title: "Secret roadmap", ...options });
+  expect(metaOf(await (await get(`/a/${seeded.artifactId}`)).text())["og:title"]).toBe("Secret roadmap");
+  await env.DB.prepare(sql).bind(sql.includes("organizations") ? seeded.orgId : seeded.artifactId).run();
+  expect(metaOf(await (await get(`/a/${seeded.artifactId}`)).text()), sql).toMatchObject(GENERIC);
+};
+
 describe("link cards", () => {
   it("gives a public link the page's title, summary and the fallback image", async () => {
     const seeded = await seedArtifact({ title: "Launch plan", summary: "What ships in Q1" });
@@ -93,12 +101,6 @@ describe("link cards", () => {
   });
 
   it("goes back to the generic card when the public link stops counting", async () => {
-    const change = async (sql: string, options: Parameters<typeof seedArtifact>[0] = {}) => {
-      const seeded = await seedArtifact({ title: "Secret roadmap", ...options });
-      expect(metaOf(await (await get(`/a/${seeded.artifactId}`)).text())["og:title"]).toBe("Secret roadmap");
-      await env.DB.prepare(sql).bind(sql.includes("organizations") ? seeded.orgId : seeded.artifactId).run();
-      expect(metaOf(await (await get(`/a/${seeded.artifactId}`)).text()), sql).toMatchObject(GENERIC);
-    };
     await change("UPDATE artifacts SET public_link_role = NULL, public_token_hash = NULL, public_token_ciphertext = NULL WHERE id = ?1");
     await change("UPDATE artifacts SET current_version = NULL WHERE id = ?1");
     await change("UPDATE artifacts SET takedown_at = '2026-12-12T00:00:00.000Z', takedown_by = created_by WHERE id = ?1");
