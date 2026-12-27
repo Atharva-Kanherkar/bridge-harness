@@ -55,7 +55,7 @@ it('lists notes, searches them, captures a thought and starts a page', async () 
   expect(view.text()).not.toContain('Ship on Friday')
   await view.press('New page')
   await settle()
-  expect(mac.sent('notes/create_page')).toEqual([{ title: 'Untitled', content: '' }])
+  expect(mac.sent('notes/create_page')).toEqual([{ title: null, content: '' }])
   expect(pushed.at(-1)).toEqual({ pathname: '/h/[hostId]/notes/[noteId]', params: { hostId: 'mac', noteId: 'n3', edit: '1' } })
 })
 

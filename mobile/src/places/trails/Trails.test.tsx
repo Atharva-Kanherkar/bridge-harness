@@ -29,7 +29,7 @@ const trail = (id: string, title: string, state: string, fields: object = {}) =>
 })
 
 it('groups trails by what they need, reads again when they change, and opens one', async () => {
-  let trails = [trail('t1', 'Ship billing', 'inProgress'), trail('t2', 'Fix login', 'needsYou', { needsYouReason: 'A review waits' })]
+  let trails = [trail('t1', 'Ship billing', 'inProgress', { memberCount: 1 }), trail('t2', 'Fix login', 'needsYou', { needsYouReason: 'A review waits' })]
   const mac = fakeApi({ 'trails/list_trails': () => ({ trails }) })
   const view = await render(<TrailsList {...mac.place()} />)
   close = view.close
@@ -37,6 +37,7 @@ it('groups trails by what they need, reads again when they change, and opens one
   const text = view.text()
   expect(text.indexOf('Needs you')).toBeLessThan(text.indexOf('In progress'))
   expect(text).toContain('A review waits · Chats · 3 items')
+  expect(text).toMatch(/Ship billingChats · 1 item(?!s)/)
   trails = [...trails, trail('t3', 'Old work', 'shipped', { archivedAt: '2026-12-01T00:00:00Z' }), trail('t4', 'Docs', 'shipped')]
   await mac.notify('trails/changed')
   await settle()

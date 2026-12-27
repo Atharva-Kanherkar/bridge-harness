@@ -71,7 +71,11 @@ it('deletes a memory only once confirmed, and saves or rejects a waiting one', a
 })
 
 it('keeps a proposed taste rule and pauses one in use', async () => {
-  let rules = { proposed: [record('r1', 'Name tests after behavior', 'proposed')], active: [record('r2', 'No default exports', 'active')], paused: [] as object[] }
+  let rules = {
+    proposed: [record('r1', 'Name tests after behavior', 'proposed', { kind: 'code_prefer' })],
+    active: [record('r2', 'No default exports', 'active', { kind: 'review_avoid', scopeKey: 'project:acme/site' })],
+    paused: [] as object[]
+  }
   const mac = fakeApi({
     'taste/list_taste_rules': (params) => ({ rules: rules[params['status'] as keyof typeof rules] }),
     'memory/review_memory_records': (params) => {
@@ -87,6 +91,8 @@ it('keeps a proposed taste rule and pauses one in use', async () => {
   await view.press('Taste rules')
   await settle()
   expect(view.text()).toContain('Proposed rules')
+  expect(view.text()).toContain('Agents: do it this way · Every project')
+  expect(view.text()).toContain("Reviews: don't raise this · acme/site")
   await view.press('Keep')
   await settle()
   expect(view.text()).not.toContain('Proposed rules')

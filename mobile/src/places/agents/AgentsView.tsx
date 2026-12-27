@@ -111,6 +111,7 @@ export function AgentsView(props: HostPlace) {
       {signingIn ? (
         <SignInSheet
           api={api}
+          connection={host.connection}
           provider={signingIn.id}
           label={signingIn.label}
           online={online}

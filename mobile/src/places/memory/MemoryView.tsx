@@ -2,7 +2,7 @@
 // what waits for you, delete a memory, pause or resume a rule. Writing and
 // moving memories stay on the Mac.
 
-import { ACCOUNT_SCOPE, kindLabel, rowTitle } from '@bridge/shared'
+import { ACCOUNT_SCOPE, kindLabel, placeLabel, rowTitle, ruleKindLabel } from '@bridge/shared'
 import { Stack } from 'expo-router'
 import { useCallback, useState, type ReactNode } from 'react'
 import { Alert, StyleSheet, Switch, View } from 'react-native'
@@ -213,7 +213,7 @@ function Taste(props: HostPlace) {
       {list.data?.waiting.length ? (
         <Group title={t('taste.waiting', 'Proposed rules')}>
           {list.data.waiting.map((rule) => (
-            <Memory key={rule.id} record={rule}>
+            <Memory key={rule.id} record={rule} detail={ruleDetail(rule)}>
               <View style={styles.answers}>
                 <TextButton label={t('taste.drop', 'Drop')} tone="muted" disabled={!online || actions.busy !== null} onPress={() => void answer(rule, false)} />
                 <TextButton label={t('taste.keep', 'Keep')} disabled={!online || actions.busy !== null} onPress={() => void answer(rule, true)} />
@@ -228,7 +228,7 @@ function Taste(props: HostPlace) {
       {list.data?.rules.length ? (
         <Group title={t('taste.rules', 'Rules')} footer={t('taste.footer', 'A paused rule is kept but not given to your agents.')}>
           {list.data.rules.map((rule) => (
-            <Memory key={rule.id} record={rule}>
+            <Memory key={rule.id} record={rule} detail={ruleDetail(rule)}>
               <Switch
                 accessibilityLabel={t('taste.on', '{{title}} on', { title: rowTitle(rule.body).title })}
                 value={rule.status === 'active'}
@@ -243,14 +243,17 @@ function Taste(props: HostPlace) {
   )
 }
 
-function Memory(props: { record: MemoryRow; children: ReactNode }) {
+/** A taste rule says who follows it and where, as the desktop's rule row does. */
+const ruleDetail = (rule: MemoryRow): string => `${ruleKindLabel(rule.kind)} · ${placeLabel(rule.scopeKey)}`
+
+function Memory(props: { record: MemoryRow; detail?: string; children: ReactNode }) {
   const { title } = rowTitle(props.record.body)
   return (
     <View style={styles.memory}>
       <View style={styles.text}>
         <AppText numberOfLines={4}>{title}</AppText>
         <AppText variant="caption" tone="muted">
-          {kindLabel(props.record.kind)}
+          {props.detail ?? kindLabel(props.record.kind)}
         </AppText>
       </View>
       {props.children}

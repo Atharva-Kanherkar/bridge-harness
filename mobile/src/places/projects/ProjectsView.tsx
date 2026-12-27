@@ -61,7 +61,9 @@ export function ProjectsView(props: HostPlace) {
           ))}
           {project.chatCount > project.chats.length ? (
             <AppText variant="caption" tone="muted" style={styles.more}>
-              {t('projects.more', '{{count}} more chats in the chat list', { count: project.chatCount - project.chats.length })}
+              {project.chatCount - project.chats.length === 1
+                ? t('projects.moreOne', '1 more chat in the chat list')
+                : t('projects.more', '{{count}} more chats in the chat list', { count: project.chatCount - project.chats.length })}
             </AppText>
           ) : null}
           <Row icon={MessageSquarePlus} title={t('projects.newChat', 'New chat here')} chevron={false} onPress={() => newChat(project.workspaceId)} />

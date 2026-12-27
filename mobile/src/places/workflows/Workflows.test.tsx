@@ -3,7 +3,7 @@ import { afterEach, expect, it, vi } from 'vitest'
 import { fakeApi, settle } from '../../testing/mac-api'
 import { render } from '../../testing/render'
 import { pushed } from '../../testing/router'
-import { WorkflowsView } from './WorkflowsView'
+import { RUN_POLL_MS, WorkflowsView } from './WorkflowsView'
 
 vi.mock('expo-router', () => import('../../testing/router'))
 vi.mock('../../services', () => ({}))
@@ -93,4 +93,26 @@ it('says why a run did not start', async () => {
   await view.press('Run now')
   await settle()
   expect(view.text()).toContain('This workflow is over its budget.')
+})
+
+it('reads an active run until it ends, then shows it as the last run', async () => {
+  let status = 'running'
+  const mac = fakeApi({
+    'workflows/list_workflows': () => ({ workflows: [workflow('w1', 'Nightly tests', { lastRun: run('r1', status) })] }),
+    'workflows/list_workflow_runs': () => ({ runs: [run('r1', status)] })
+  })
+  const view = await render(<WorkflowsView {...mac.place()} />)
+  close = view.close
+  await settle()
+  await view.press('Nightly tests')
+  await settle()
+  expect(view.text()).toContain('Last run running')
+  status = 'succeeded'
+  await settle(RUN_POLL_MS + 100)
+  await settle()
+  expect(mac.sent('workflows/list_workflow_runs').length).toBeGreaterThanOrEqual(2)
+  expect(view.text()).toContain('Last run succeeded')
+  const reads = mac.sent('workflows/list_workflow_runs').length
+  await settle(RUN_POLL_MS + 100)
+  expect(mac.sent('workflows/list_workflow_runs')).toHaveLength(reads)
 })

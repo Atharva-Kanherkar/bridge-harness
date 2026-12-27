@@ -41,7 +41,7 @@ export function TrailsList(props: HostPlace) {
               subtitle={[
                 trail.needsYouReason,
                 stageLabel(trail.stage),
-                t('trails.members', '{{count}} items', { count: trail.memberCount }),
+                trail.memberCount === 1 ? t('trails.member', '1 item') : t('trails.members', '{{count}} items', { count: trail.memberCount }),
                 trail.lastEvent ? whenLabel(trail.lastEvent.at) : null
               ]
                 .filter(Boolean)

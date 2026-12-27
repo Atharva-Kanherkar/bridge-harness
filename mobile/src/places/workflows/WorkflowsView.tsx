@@ -5,7 +5,7 @@
 import { ACTIVE_RUN_STATUSES, costLine, harnessLabel, nextRunLabel, runAgo, runStamp, runStatusLabel, runTone, shortTrigger } from '@bridge/shared'
 import { Stack, useRouter } from 'expo-router'
 import { ChevronDown, ChevronRight, Play } from 'lucide-react-native'
-import { useCallback, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { Pressable, StyleSheet, Switch, View } from 'react-native'
 import { AppText } from '../../components/AppText'
 import { Button } from '../../components/Button'
@@ -23,6 +23,8 @@ import { useMacRead } from '../read'
 import { ReadState } from '../ReadState'
 
 const RUNS_SHOWN = 5
+/** While a run is active its list is read this often, as on the desktop. */
+export const RUN_POLL_MS = 2_000
 
 const TONE: Record<ReturnType<typeof runTone>, Tone | 'default'> = { ok: 'success', warn: 'warning', bad: 'destructive', idle: 'muted' }
 
@@ -38,6 +40,8 @@ export function WorkflowsView(props: HostPlace) {
     t('workflows.failed', 'Couldn’t load the workflows on this Mac.')
   )
   const update = (next: Workflow): void => workflows.replace((current) => (current ?? []).map((one) => (one.id === next.id ? next : one)))
+  const { reload } = workflows
+  const reloadAll = useCallback(() => void reload(), [reload])
   return (
     <Screen>
       <Stack.Screen options={{ title: t('workflows.title', 'Workflows') }} />
@@ -57,7 +61,7 @@ export function WorkflowsView(props: HostPlace) {
           open={open === workflow.id}
           onToggle={() => setOpen((current) => (current === workflow.id ? null : workflow.id))}
           onChanged={update}
-          onReload={() => void workflows.reload()}
+          onReload={reloadAll}
         />
       ))}
     </Screen>
@@ -164,13 +168,30 @@ function Runs(props: { api: MacApi; hostId: string; workflow: Workflow; online: 
     t('workflows.runsFailed', 'Couldn’t read this workflow’s runs.')
   )
   const [stopping, setStopping] = useState<string | null>(null)
+  const anyActive = runs.data?.some((run) => ACTIVE_RUN_STATUSES.includes(run.status)) ?? false
+  const { reload } = runs
+  const { onReload } = props
+  useEffect(() => {
+    if (!anyActive || !online) {
+      return
+    }
+    const timer = setInterval(() => void reload(), RUN_POLL_MS)
+    return () => clearInterval(timer)
+  }, [anyActive, online, reload])
+  // A run that ends changes the card's last run, so the list is read again.
+  const wasActive = useRef(false)
+  useEffect(() => {
+    if (wasActive.current && !anyActive) {
+      onReload()
+    }
+    wasActive.current = anyActive
+  }, [anyActive, onReload])
   const cost = costLine(workflow.averageRunCostMicrousd, workflow.monthlyCostEstimateMicrousd)
   const stop = async (run: WorkflowRunRow): Promise<void> => {
     setStopping(run.id)
     try {
       await api.cancelWorkflowRun(run.id)
       await runs.reload()
-      props.onReload()
     } finally {
       setStopping(null)
     }

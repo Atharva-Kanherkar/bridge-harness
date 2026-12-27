@@ -2,7 +2,7 @@
 // phone: its sign-in page and one-time code, its output, and a field for the
 // code or answer it asks for. Closing it stops the sign-in.
 
-import { plainProviderLoginOutput, providerLoginCode, providerLoginUrl } from '@bridge/shared'
+import { PROVIDER_LOGIN_SESSION, plainProviderLoginOutput, providerLoginCode, providerLoginTerminalId, providerLoginUrl } from '@bridge/shared'
 import { ExternalLink } from 'lucide-react-native'
 import { useEffect, useRef, useState } from 'react'
 import { Linking, StyleSheet, View } from 'react-native'
@@ -13,18 +13,22 @@ import { Notice } from '../../components/Notice'
 import { Sheet } from '../../composer/controls/Sheet'
 import { t } from '../../i18n'
 import { radius, space, useTheme } from '../../theme'
+import type { HostConnection } from '../../transport/connection/host-connection'
 import type { MacApi } from '../../transport/rpc/methods'
 import { Field } from '../Field'
 
-export const LOGIN_POLL_MS = 1_000
-/** The output tail shown; the URL and code are read from all of it. */
+/** The output kept, as on the desktop; the URL and code are read from all of it. */
+const KEPT_CHARS = 8_000
+/** The output tail shown. */
 const SHOWN_CHARS = 1_600
 
 type AuthState = 'signed_in' | 'signed_out' | 'unknown'
 type Phase = 'starting' | 'running' | 'exited' | 'signed-in' | 'failed'
+type TerminalEvent = { sessionId?: unknown; terminalId?: unknown; data?: unknown }
 
 export function SignInSheet(props: {
   api: MacApi
+  connection: HostConnection
   provider: string
   label: string
   online: boolean
@@ -33,24 +37,46 @@ export function SignInSheet(props: {
   onClose: () => void
 }) {
   const { colors } = useTheme()
-  const { api, provider, label } = props
-  const [terminal, setTerminal] = useState<{ workspaceId: string; terminalId: string } | null>(null)
+  const { api, connection, provider, label } = props
+  const terminalId = providerLoginTerminalId(provider)
   const [output, setOutput] = useState('')
   const [phase, setPhase] = useState<Phase>('starting')
   const [reply, setReply] = useState('')
   const [failure, setFailure] = useState<string | null>(null)
   const [checking, setChecking] = useState(false)
   const finished = useRef(false)
-  // The poll outlives renders; it checks with the newest props.
+  // The exit arrives in a stream callback; it checks with the newest props.
   const checkRef = useRef<(exited: boolean) => Promise<void>>(async () => {})
 
+  // The Mac streams the sign-in's output and never replays it, so the sheet
+  // listens before it starts the sign-in, as the desktop does.
   useEffect(() => {
     let alive = true
+    const mine = (event: unknown): event is TerminalEvent =>
+      (event as TerminalEvent).sessionId === PROVIDER_LOGIN_SESSION && (event as TerminalEvent).terminalId === terminalId
+    const stopOutput = connection.streams.add({
+      method: 'session-output',
+      onEvent: (event) => {
+        if (alive && mine(event) && typeof event.data === 'string') {
+          const data = event.data
+          setOutput((current) => (current + data).slice(-KEPT_CHARS))
+        }
+      }
+    })
+    const stopExit = connection.streams.add({
+      method: 'terminal-exited',
+      onEvent: (event) => {
+        if (alive && mine(event)) {
+          finished.current = true
+          setPhase('exited')
+          void checkRef.current(true)
+        }
+      }
+    })
     api.startLogin(provider).then(
-      (started) => {
+      () => {
         if (alive) {
-          setTerminal(started)
-          setPhase('running')
+          setPhase((current) => (current === 'starting' ? 'running' : current))
         }
       },
       (error: unknown) => {
@@ -62,40 +88,13 @@ export function SignInSheet(props: {
     )
     return () => {
       alive = false
+      stopOutput()
+      stopExit()
       if (!finished.current) {
         void api.cancelLogin(provider).catch(() => undefined)
       }
     }
-  }, [api, provider, label])
-
-  useEffect(() => {
-    if (!terminal || phase !== 'running') {
-      return
-    }
-    let alive = true
-    const read = (): void => {
-      api.terminalSnapshot(terminal.workspaceId, terminal.terminalId).then(
-        (snapshot) => {
-          if (!alive) {
-            return
-          }
-          setOutput(snapshot.ansi)
-          if (snapshot.record.status !== 'running' && snapshot.record.status !== 'starting') {
-            finished.current = true
-            setPhase('exited')
-            void checkRef.current(true)
-          }
-        },
-        () => {}
-      )
-    }
-    read()
-    const timer = setInterval(read, LOGIN_POLL_MS)
-    return () => {
-      alive = false
-      clearInterval(timer)
-    }
-  }, [api, terminal, phase])
+  }, [api, connection, provider, terminalId, label])
 
   const checkNow = async (exited = phase === 'exited'): Promise<void> => {
     setChecking(true)
@@ -119,11 +118,11 @@ export function SignInSheet(props: {
   })
 
   const send = async (): Promise<void> => {
-    if (!terminal || !reply.trim()) {
+    if (!reply.trim()) {
       return
     }
     try {
-      await api.writeTerminal(terminal.workspaceId, terminal.terminalId, `${reply.trim()}\r`)
+      await api.writeTerminal(PROVIDER_LOGIN_SESSION, terminalId, `${reply.trim()}\r`)
       setReply('')
     } catch (error) {
       setFailure(failureText(error, t('signIn.sendFailed', 'Couldn’t send your answer to {{label}}.', { label })))

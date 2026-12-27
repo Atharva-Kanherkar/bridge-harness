@@ -4,6 +4,7 @@
 import {
   MARKETPLACE_ALIASES,
   categoryLabel,
+  friendlyError,
   groupMarketplaceServices,
   harnessLabel,
   isUnnamedService,
@@ -15,12 +16,11 @@ import {
 
 export type ServiceRow = { service: MarketplaceService; category: string | null; installedIn: string[] }
 
-export function serviceRows(catalog: MarketplaceCatalog, query: string): ServiceRow[] {
-  const needle = query.trim().toLowerCase()
+/** Every service once, the most installed first. Slow on a large directory, so read once per catalog. */
+export function serviceRows(catalog: MarketplaceCatalog): ServiceRow[] {
   const variants = catalog.providers.filter((provider) => provider.available).flatMap((provider) => provider.variants)
   return groupMarketplaceServices(variants, MARKETPLACE_ALIASES)
     .filter((service) => !isUnnamedService(service))
-    .filter((service) => !needle || `${service.name} ${service.description ?? ''}`.toLowerCase().includes(needle))
     .sort((a, b) => servicePopularity(b) - servicePopularity(a) || a.name.localeCompare(b.name))
     .map((service) => {
       const category = serviceCategory(service)
@@ -32,7 +32,15 @@ export function serviceRows(catalog: MarketplaceCatalog, query: string): Service
     })
 }
 
-/** Providers whose catalog could not be read, by name, for a notice. */
-export function unreadProviders(catalog: MarketplaceCatalog): string[] {
-  return catalog.providers.filter((provider) => !provider.available && provider.error).map((provider) => harnessLabel(provider.provider))
+/** The rows whose name or description holds the words. */
+export function matchingRows(rows: readonly ServiceRow[], query: string): readonly ServiceRow[] {
+  const needle = query.trim().toLowerCase()
+  return needle ? rows.filter((row) => `${row.service.name} ${row.service.description ?? ''}`.toLowerCase().includes(needle)) : rows
+}
+
+/** Each provider whose plugins could not be read, in the desktop's words. */
+export function providerProblems(catalog: MarketplaceCatalog): string[] {
+  return catalog.providers.flatMap((provider) =>
+    provider.error ? [`${harnessLabel(provider.provider)}: ${friendlyError(provider.error, 'Couldn’t load its plugins.')}`] : []
+  )
 }

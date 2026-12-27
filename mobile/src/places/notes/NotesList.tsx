@@ -72,7 +72,7 @@ export function Notes(props: HostPlace) {
       await notes.reload()
     }, t('notes.captureFailed', 'Couldn’t save the note.'))
   const newPage = (): Promise<void> =>
-    act(async () => open((await api.createPage(t('notes.untitled', 'Untitled'), '')).id, true), t('notes.createFailed', 'Couldn’t start a page.'))
+    act(async () => open((await api.createPage(null, '')).id, true), t('notes.createFailed', 'Couldn’t start a page.'))
 
   return (
     <Screen scroll={false}>

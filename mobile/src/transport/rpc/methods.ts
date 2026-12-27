@@ -577,11 +577,6 @@ const WorkflowsShape = z.looseObject({ workflows: z.array(WorkflowShape) })
 const WorkflowRunsShape = z.looseObject({ runs: z.array(WorkflowRunShape) })
 const RunStartedShape = z.looseObject({ created: z.boolean(), run: WorkflowRunShape })
 const LoginShape = z.looseObject({ workspaceId: text, terminalId: text })
-const SnapshotShape = z.looseObject({
-  ansi: text,
-  sequence: count,
-  record: z.looseObject({ status: text, exitCode: count.nullish() })
-})
 const AttentionShape = z.looseObject({
   items: z.array(
     z.looseObject({
@@ -777,7 +772,6 @@ export const METHODS = {
   cancelWorkflowRun: { method: 'workflows/cancel_workflow_run', params: ['runId'], reply: anything },
   startLogin: { method: 'auth/start_provider_login', params: ['provider'], reply: LoginShape },
   cancelLogin: { method: 'auth/cancel_provider_login', params: ['provider'], reply: anything },
-  terminalSnapshot: { method: 'terminal/get_terminal_snapshot', params: ['workspaceId', 'terminalId'], reply: SnapshotShape },
   writeTerminal: { method: 'terminal/write_terminal', params: ['workspaceId', 'terminalId', 'data'], reply: anything },
   attention: { method: 'attention/list_attention', params: ['afterSequence', 'limit', 'unseenOnly'], reply: AttentionShape },
   health: { method: 'health/health', params: [], reply: HealthShape },
@@ -792,7 +786,6 @@ export type MemoryRow = z.infer<typeof MemoryRowShape>
 export type MemoryPage = z.infer<typeof MemoryPageShape>
 export type Workflow = z.infer<typeof WorkflowShape>
 export type WorkflowRunRow = z.infer<typeof WorkflowRunShape>
-export type TerminalText = z.infer<typeof SnapshotShape>
 export type AttentionPage = z.infer<typeof AttentionShape>
 export type AttentionRow = AttentionPage['items'][number]
 export type Adapter = z.infer<typeof AdapterShape>
@@ -1233,7 +1226,8 @@ export class MacApi {
     return this.call('readPage', { id })
   }
 
-  createPage(title: string, content: string): Promise<NoteRow> {
+  /** A page with no title takes its name from its first line, as on the desktop. */
+  createPage(title: string | null, content: string): Promise<NoteRow> {
     return this.call('createPage', { title, content })
   }
 
@@ -1335,9 +1329,6 @@ export class MacApi {
     await this.call('cancelLogin', { provider })
   }
 
-  terminalSnapshot(workspaceId: string, terminalId: string): Promise<TerminalText> {
-    return this.call('terminalSnapshot', { workspaceId, terminalId })
-  }
 
   async writeTerminal(workspaceId: string, terminalId: string, data: string): Promise<void> {
     await this.call('writeTerminal', { workspaceId, terminalId, data })

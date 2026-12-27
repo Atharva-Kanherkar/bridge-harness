@@ -61,7 +61,7 @@ it('browses plugins, searches them, and shows where one is installed without off
   const view = await render(<MarketplaceView {...mac.place()} />)
   close = view.close
   await settle()
-  expect(view.text()).toContain('Couldn’t read: Cursor')
+  expect(view.text()).toMatch(/Cursor: /)
   expect(view.text()).toContain('Installed in Claude')
   await view.type('Search plugins', 'issues')
   expect(view.text()).not.toContain('Lint helper')

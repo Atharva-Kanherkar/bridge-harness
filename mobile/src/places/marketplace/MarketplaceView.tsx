@@ -17,7 +17,7 @@ import { Field } from '../Field'
 import type { HostPlace } from '../HostRoute'
 import { useMacRead } from '../read'
 import { ReadState } from '../ReadState'
-import { serviceRows, unreadProviders, type ServiceRow } from './marketplace'
+import { matchingRows, providerProblems, serviceRows, type ServiceRow } from './marketplace'
 
 const SHOWN = 60
 
@@ -30,17 +30,18 @@ export function MarketplaceView(props: HostPlace) {
     online,
     t('market.failed', 'Couldn’t read the marketplace on this Mac.')
   )
-  const rows = useMemo(() => (catalog.data ? serviceRows(catalog.data, query) : []), [catalog.data, query])
-  const unread = catalog.data ? unreadProviders(catalog.data) : []
+  const all = useMemo(() => (catalog.data ? serviceRows(catalog.data) : []), [catalog.data])
+  const rows = useMemo(() => matchingRows(all, query), [all, query])
+  const problems = catalog.data ? providerProblems(catalog.data) : []
   return (
     <Screen>
       <Stack.Screen options={{ title: t('market.title', 'Marketplace') }} />
       <Field label={t('market.search', 'Search plugins')} value={query} onChange={setQuery} autoCorrect={false} autoCapitalize="none" />
       <Notice text={t('market.onMac', 'Install or remove a plugin in Bridge on your Mac.')} />
       <ReadState read={catalog} online={online} loading={t('market.loading', 'Reading the marketplace')} />
-      {unread.length ? (
-        <Notice tone="destructive" text={t('market.unread', 'Couldn’t read: {{providers}}', { providers: unread.join(', ') })} />
-      ) : null}
+      {problems.map((problem) => (
+        <Notice key={problem} tone="warning" text={problem} />
+      ))}
       {catalog.data && !rows.length ? <Notice text={t('market.none', 'No plugin matches that.')} /> : null}
       {rows.length ? (
         <Group>
