@@ -46,7 +46,7 @@ fn follower(fake: &Fake) -> (Follower<Fake, Fake>, ChannelReader) {
     let (frames, receiver, _) = bounded_frame_queue(QueueBudget::default());
     let follower = Follower {
         cloud: fake.clone(), note: fake.clone(), session_id: "chat".into(), repo: Some("octo/shop".into()),
-        model: Some("claude-opus-5-6".into()), effort: None, frames, seen: 3, working: false, ended: true,
+        model: Some("claude-opus-5-6".into()), effort: None, frames, seen: 3, working: false, ended: true, failures: 0, told: false,
     };
     (follower, ChannelReader::new(receiver))
 }
@@ -120,6 +120,28 @@ fn a_chat_that_waits_for_the_person_says_so() {
         follower.look().unwrap();
     }
     assert_eq!(fake.0.lock().unwrap().waiting, [true, true, false, false]);
+}
+
+#[test]
+fn a_chat_that_hears_nothing_says_why_once_and_catches_up() {
+    let signed_out = || Err(crate::cloud_sync::projects::SIGN_IN.into());
+    let said = json!({"type": "assistant", "message": {"content": [{"type": "text", "text": "Done"}]}});
+    let offline = || Err("offline".into());
+    let fake = Fake::default().then([signed_out(), signed_out(), view(true, &[(8, said.clone())]), view(true, &[])]).then((0..8).map(|_| offline())).then([view(false, &[])]);
+    let (mut follower, reader) = follower(&fake);
+    follower.begin();
+    let (_commands, inbox) = channel();
+    let watched = fake.clone();
+    std::thread::spawn(move || follower.run(&inbox, Duration::from_millis(1)));
+    while watched.paths().len() < 13 {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    drop(_commands);
+    let events: Vec<Value> = reader.lines().map(|line| serde_json::from_str(&line.unwrap()).unwrap()).collect();
+    let texts: Vec<&str> = events.iter().filter_map(|event| event["message"]["content"][0]["text"].as_str()).collect();
+    assert_eq!(texts, [SIGNED_OUT, "Done", OUT_OF_REACH]);
+    assert_eq!(kinds(&events).last(), Some(&"result"));
+    assert_eq!(fake.0.lock().unwrap().waiting[..2], [true, true], "the person has something to do");
 }
 
 #[test]

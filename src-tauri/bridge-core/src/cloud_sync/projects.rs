@@ -14,7 +14,7 @@ use crate::runtime::BridgeCore;
 use crate::BridgeError;
 
 const NOT_SET_UP: &str = "Cloud projects are not available in this version of Bridge.";
-const SIGN_IN: &str = "Sign in to Bridge to use cloud projects.";
+pub(crate) const SIGN_IN: &str = "Sign in to Bridge to use cloud projects.";
 const CONNECT: Duration = Duration::from_secs(10);
 /// Signing in to Claude on a cloud computer answers only once it is done.
 const ANSWER: Duration = Duration::from_secs(120);

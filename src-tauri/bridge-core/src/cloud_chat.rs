@@ -37,6 +37,10 @@ const LONGEST_PAUSE: Duration = Duration::from_secs(20);
 /// How long Stop waits for the cloud, so that the next message comes after it.
 const STOP_WAIT: Duration = Duration::from_secs(5);
 const SEND_TRIES: u32 = 3;
+/// Failed looks in a row before the chat says so: about a minute.
+const QUIET_FAILURES: u32 = 6;
+const SIGNED_OUT: &str = "You are signed out of Bridge, so this chat cannot hear from its cloud computer. The agent works on without this app. Sign in under Settings, Account, and the chat catches up by itself.";
+const OUT_OF_REACH: &str = "Bridge cannot reach the cloud right now. The agent works on without this app, and the chat catches up by itself.";
 
 pub(crate) fn install(connection: &mut Connection) -> Result<(), BridgeError> {
     let transaction = connection.transaction()?;
@@ -146,6 +150,8 @@ pub(crate) fn start(core: &Arc<BridgeCore>, launch: Launch<'_>) -> Result<Starte
         seen,
         working: false,
         ended: true,
+        failures: 0,
+        told: false,
     };
     if launch.working {
         follower.begin();
@@ -245,6 +251,10 @@ struct Follower<C, N> {
     working: bool,
     /// Whether the end of the last message's work was handed on.
     ended: bool,
+    /// Looks that failed since the last one that did not.
+    failures: u32,
+    /// Whether the chat was told that it hears nothing.
+    told: bool,
 }
 
 impl<C: Cloud, N: Note> Follower<C, N> {
@@ -267,12 +277,13 @@ impl<C: Cloud, N: Note> Follower<C, N> {
                 Err(RecvTimeoutError::Timeout) => match self.look() {
                     Ok(alive) => {
                         pause = look_every;
+                        (self.failures, self.told) = (0, false);
                         alive
                     }
                     // Out of reach is not over: the agent works on.
-                    Err(_) => {
+                    Err(problem) => {
                         pause = (pause * 2).min(LONGEST_PAUSE);
-                        true
+                        self.hears_nothing(&problem)
                     }
                 },
             };
@@ -288,6 +299,21 @@ impl<C: Cloud, N: Note> Follower<C, N> {
 
     fn hand_on(&self, line: &str) -> bool {
         self.frames.send_durable(format!("{line}\n")).is_ok()
+    }
+
+    /// Say once why nothing comes, or the chat looks busy for hours.
+    fn hears_nothing(&mut self, problem: &str) -> bool {
+        self.failures += 1;
+        let signed_out = problem == crate::cloud_sync::projects::SIGN_IN;
+        if signed_out {
+            self.note.waiting(true);
+        }
+        if self.told || !(signed_out || self.failures >= QUIET_FAILURES) {
+            return true;
+        }
+        self.told = true;
+        let text = if signed_out { SIGNED_OUT } else { OUT_OF_REACH };
+        self.hand_on(&json!({"type": "assistant", "message": {"id": format!("bridge-{}", uuid::Uuid::new_v4()), "role": "assistant", "content": [{"type": "text", "text": text}]}}).to_string())
     }
 
     fn begin(&mut self) -> bool {
