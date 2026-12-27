@@ -275,7 +275,7 @@ fn eval_model() -> Option<String> {
     std::env::var("BRIDGE_MEMORY_EVAL_MODEL").ok().filter(|model| !model.trim().is_empty())
 }
 
-fn eval_registry() -> std::sync::Arc<crate::adapters::AdapterRegistry> {
+pub(crate) fn eval_registry() -> std::sync::Arc<crate::adapters::AdapterRegistry> {
     let registry = std::sync::Arc::new(crate::adapters::AdapterRegistry::built_in().expect("adapters"));
     // Discovery runs in the background; give it a moment, as the notes eval does.
     std::thread::sleep(std::time::Duration::from_secs(8));
