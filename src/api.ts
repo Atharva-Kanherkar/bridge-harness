@@ -5713,7 +5713,7 @@ export const bridgeApi = {
     session.status = "working"; session.stopReason = null; session.activeTurnId = `mock-turn-${nextEventId}`;
     appendAgent(sessionId, "message.completed", { itemId: `user-${nextEventId}`, role: "user", status: "completed", text });
     if (session.cloud) {
-      mockCloudTurn(sessionId, {
+      mockCloudTurn(sessionId, text, {
         say: words => appendAgent(sessionId, "message.completed", { itemId: `assistant-${nextEventId}`, role: "assistant", status: "completed", text: words }),
         run: command => appendAgent(sessionId, "command.completed", { itemId: `command-${nextEventId}`, status: "completed", title: command, data: { type: "commandExecution", command, exitCode: 0, durationMs: 41_000 } }),
         wait: () => { session.status = "waiting"; emitState(); },

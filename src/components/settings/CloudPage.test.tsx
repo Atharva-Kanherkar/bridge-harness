@@ -34,7 +34,7 @@ async function mount() {
 }
 async function openProject() {
   await mount();
-  act(() => [...container.querySelectorAll("button")].find(entry => entry.textContent?.includes("acme/storefront"))?.click());
+  act(() => [...container.querySelectorAll("button")].find(entry => entry.textContent?.includes("Atharva-Kanherkar/bridge-harness"))?.click());
   await passing();
 }
 
@@ -53,25 +53,16 @@ afterEach(() => {
 });
 
 describe("Cloud settings", () => {
-  it("sets a project up once: GitHub, repository, Claude, keys", async () => {
+  it("connects GitHub, adds a project, and takes its keys and websites", async () => {
     resetCloudProjectsMock();
     await mount();
     await click("Connect");
     expect(opened).toHaveBeenCalledWith("https://github.com/login/oauth/authorize");
     expect(text()).toContain("7F3A-19CE");
     await passing(5_000);
-    await click("Add acme/storefront");
-    expect(text()).toContain("Getting a computer ready");
-
-    await passing(10_000);
-    await click("Open Claude");
-    expect(opened).toHaveBeenLastCalledWith(expect.stringContaining("https://claude.ai/oauth/"));
-    type("Code from Claude", "wrong");
-    await click("Continue");
-    expect(alert()).toContain("did not accept that code");
-    type("Code from Claude", "abc#def");
-    await click("Continue");
-    expect(text()).toContain("Ready");
+    expect(text()).toContain("The first cloud chat asks you to sign in");
+    await click("Add Atharva-Kanherkar/bridge-harness");
+    expect(text()).toContain("Not set up yet");
 
     type("Keys to add", "PAYMENTS_SECRET_KEY=not-a-real-key\nMAIL_API_KEY='also-not-real'");
     await click("Save 2 keys");
@@ -94,26 +85,31 @@ describe("Cloud settings", () => {
     expect(document.querySelector<HTMLTextAreaElement>('[aria-label="Keys to add"]:not(form)')?.value).toBe("MAIL_API_KEY=not-a-real-key");
   });
 
-  it("answers from here too, and only with the keys that were asked for", async () => {
-    resetCloudProjectsMock("waiting");
+  it("shows why the last build failed, and builds what the person saves", async () => {
+    resetCloudProjectsMock("failed");
     const call = vi.spyOn(bridgeApi, "callCloudProjects");
     await openProject();
-    await click("Paste a .env file");
-    type(".env file", "MAIL_API_KEY=not-a-real-key\nUNRELATED=private");
-    await click("Fill in the keys below");
-    await click("Save key");
-    expect(call).toHaveBeenCalledWith("post", expect.stringMatching(/\/keys$/), { values: { MAIL_API_KEY: "not-a-real-key" } });
-    expect(JSON.stringify(call.mock.calls)).not.toContain("private");
-    await click("Do not allow api.payments.example");
-    expect(text()).not.toContain("api.payments.example");
+    expect(text()).toContain("could not resolve dependency");
+    type("Install", "npm ci --legacy-peer-deps");
+    type("Terminals", "web: npm run dev\nworker: npm run jobs \\\n  --watch");
+    await passing(5_000);
+    await click("Save and build");
+    expect(call).toHaveBeenCalledWith("post", expect.stringMatching(/\/setup$/), { setup: expect.objectContaining({
+      install: "npm ci --legacy-peer-deps", start: expect.stringContaining("postgresql"),
+      terminals: [{ name: "web", command: "npm run dev" }, { name: "worker", command: "npm run jobs \\\n  --watch" }],
+    }) });
+    expect(text()).toContain("Building its setup");
+    expect(text()).not.toContain("Save and build");
+    await passing(10_000);
+    expect(text()).toContain("New chats start on the last build");
   });
 
-  it("shows why it stopped and can try again", async () => {
-    resetCloudProjectsMock("stopped");
-    await openProject();
-    expect(text()).toContain("The computer did not start.");
-    await click("Try again");
-    expect(text()).toContain("Getting a computer ready");
+  it("signs out of Claude", async () => {
+    resetCloudProjectsMock("ready");
+    await mount();
+    await click("Sign out");
+    await passing(100);
+    expect(text()).toContain("The first cloud chat asks you to sign in");
   });
 
   it("removes a project after asking", async () => {
@@ -123,7 +119,7 @@ describe("Cloud settings", () => {
     await passing(500);
     act(() => [...document.querySelectorAll<HTMLElement>('[role="dialog"] button')].find(entry => entry.textContent === "Remove")?.click());
     await passing(500);
-    expect(button("Add acme/storefront")).toBeTruthy();
+    expect(button("Add Atharva-Kanherkar/bridge-harness")).toBeTruthy();
   });
 
   it("explains an account that Bridge Cloud is not open to", async () => {

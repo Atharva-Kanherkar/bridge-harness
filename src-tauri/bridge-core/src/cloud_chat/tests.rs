@@ -63,7 +63,7 @@ fn kinds(events: &[Value]) -> Vec<&str> {
 
 fn view(working: bool, lines: &[(i64, Value)]) -> Answer {
     let lines: Vec<Value> = lines.iter().map(|(seq, line)| json!({"seq": seq, "line": line.to_string()})).collect();
-    Ok((200, json!({"working": working, "active": true, "project": {"phase": "working"}, "lines": lines})))
+    Ok((200, json!({"phase": "working", "working": working, "lines": lines})))
 }
 
 #[test]
@@ -113,8 +113,8 @@ fn a_chat_never_stays_busy_after_its_work_ended() {
 
 #[test]
 fn a_chat_that_waits_for_the_person_says_so() {
-    let waits = |phase: &str, active: bool| Ok((200, json!({"working": true, "active": active, "project": {"phase": phase}, "lines": []})));
-    let fake = Fake::default().then([waits("waiting", true), waits("signin", true), waits("working", true), waits("waiting", false)]);
+    let waits = |phase: &str| Ok((200, json!({"phase": phase, "working": true, "lines": []})));
+    let fake = Fake::default().then([waits("waiting"), waits("signin"), waits("working"), waits("building")]);
     let (mut follower, _reader) = follower(&fake);
     for _ in 0..4 {
         follower.look().unwrap();

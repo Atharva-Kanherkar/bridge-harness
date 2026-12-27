@@ -65,6 +65,7 @@ import { HealthWarnings } from "./components/HealthWarnings";
 import { DaemonConnectionBanner } from "./components/DaemonConnectionBanner";
 import { CloudChatNeeds } from "./components/cloud/CloudChatNeeds";
 import { CloudDraftNote } from "./components/cloud/CloudDraftNote";
+import { SET_UP_MESSAGE } from "./cloudProjects";
 import { ComposerContextStrip } from "./components/ComposerContextStrip";
 import { ProjectsScreen } from "./components/ProjectsScreen";
 import { NewProjectDialog } from "./components/NewProjectDialog";
@@ -6559,7 +6560,7 @@ function Welcome({ onOpenThemes, seed, onSeedTaken, defaultsLoading, adapters, a
         first load does not shift the centered hero. */}
     <div className="mt-1.5 min-h-5 px-2.5 text-left">
       {defaultsNotice ? <p role="status" className="text-caption text-muted-foreground">{defaultsNotice}</p> : defaultsLoading && <SkeletonRegion label="Loading project defaults" className="py-1"><Skeleton className="h-2.5 w-32" /></SkeletonRegion>}
-      {cloud && <CloudDraftNote onOpenSettings={onOpenCloudSettings} />}
+      {cloud && <CloudDraftNote workspaceId={workspace?.id ?? null} onSetUp={() => void onStartChat(SET_UP_MESSAGE)} onOpenSettings={onOpenCloudSettings} />}
       {failure && <p role="alert" className="text-caption text-destructive">{failure}</p>}
       <ComposerSuggestionStatus error={completion.error} onRetry={completion.retry} />
     </div>

@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from "react";
-import { Globe, KeyRound, MessageCircleQuestion } from "lucide-react";
+import { Globe, KeyRound } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { ListRow } from "@/components/ui/list-row";
@@ -7,27 +7,25 @@ import { SectionHeading } from "@/components/ui/app-page";
 import { Textarea } from "@/components/ui/textarea";
 import { parseEnvFile, type CloudRequest } from "../../cloudProjects";
 
-/** Everything the agent is waiting for: keys in one form, then websites, then questions. */
+/** Everything the agent is waiting for: keys in one form, then websites. */
 export function Needs({ requests, busy, onKeys, onAnswer }: {
   requests: readonly CloudRequest[];
   busy: boolean;
   onKeys: (values: Record<string, string>) => Promise<boolean>;
-  onAnswer: (requests: readonly CloudRequest[], text: string | null) => void;
+  onAnswer: (requests: readonly CloudRequest[], allow: boolean) => void;
 }) {
   const keys = requests.filter(request => request.kind === "key");
   const sites = requests.filter(request => request.kind === "site");
-  const questions = requests.filter(request => request.kind === "question");
   return <div className="space-y-9">
-    {keys.length > 0 && <KeyForm requests={keys} busy={busy} onKeys={onKeys} onSkip={request => onAnswer([request], null)} />}
+    {keys.length > 0 && <KeyForm requests={keys} busy={busy} onKeys={onKeys} onSkip={request => onAnswer([request], false)} />}
     {sites.length > 0 && <section aria-label="Websites">
       <SectionHeading title="Websites" count={sites.length} description="The agent's computer can only open what you allow."
-        action={sites.length > 1 && <Button disabled={busy} onClick={() => onAnswer(sites, "")}>Allow all</Button>} />
+        action={sites.length > 1 && <Button disabled={busy} onClick={() => onAnswer(sites, true)}>Allow all</Button>} />
       {sites.map(site => <ListRow key={site.id} icon={Globe} title={site.name} description={site.why} end={<>
-        <Button variant="ghost" disabled={busy} aria-label={`Do not allow ${site.name}`} onClick={() => onAnswer([site], null)}>Don't allow</Button>
-        <Button variant="outline" disabled={busy} aria-label={`Allow ${site.name}`} onClick={() => onAnswer([site], "")}>Allow</Button>
+        <Button variant="ghost" disabled={busy} aria-label={`Do not allow ${site.name}`} onClick={() => onAnswer([site], false)}>Don't allow</Button>
+        <Button variant="outline" disabled={busy} aria-label={`Allow ${site.name}`} onClick={() => onAnswer([site], true)}>Allow</Button>
       </>} />)}
     </section>}
-    {questions.map(question => <Question key={question.id} question={question} busy={busy} onAnswer={text => onAnswer([question], text)} />)}
   </div>;
 }
 
@@ -71,19 +69,5 @@ function KeyForm({ requests, busy, onKeys, onSkip }: {
       </div>
     </div>} />)}
     <Button type="submit" className="mt-3" disabled={busy || count === 0}>{count > 1 ? `Save ${count} keys` : "Save key"}</Button>
-  </form>;
-}
-
-function Question({ question, busy, onAnswer }: { question: CloudRequest; busy: boolean; onAnswer: (text: string | null) => void }) {
-  const [text, setText] = useState("");
-  return <form aria-label="Question" onSubmit={event => { event.preventDefault(); if (text.trim()) onAnswer(text); }}>
-    <ListRow rule="none" icon={MessageCircleQuestion} title="The agent asks" description={<div className="space-y-2">
-      <p className="whitespace-pre-wrap text-ui text-foreground">{question.why}</p>
-      <Textarea value={text} onChange={event => setText(event.target.value)} aria-label="Your answer" placeholder="Your answer" />
-      <div className="flex gap-1.5">
-        <Button type="submit" disabled={busy || !text.trim()}>Answer</Button>
-        <Button variant="ghost" disabled={busy} onClick={() => onAnswer(null)}>Let the agent decide</Button>
-      </div>
-    </div>} />
   </form>;
 }

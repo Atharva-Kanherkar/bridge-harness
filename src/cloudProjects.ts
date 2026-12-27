@@ -1,8 +1,11 @@
-import type { ChatView, HomeView, Phase, ProjectView } from "../shared/cloud-projects/view";
+import type { BuildView, ChatView, HomeView, Phase, ProjectView, Setup } from "../shared/cloud-projects/view";
 import { bridgeApi } from "./api";
 
-export type { ChatView, HomeView, Phase, ProjectView };
-export type CloudRequest = ProjectView["requests"][number];
+export type { ChatView, HomeView, Phase, ProjectView, Setup };
+export type CloudRequest = ChatView["requests"][number];
+
+/** What the "Set up" button of a new cloud chat sends. */
+export const SET_UP_MESSAGE = "Set up your environment for this repo.";
 
 /** What the server's refusals mean, in words that say what to do. */
 const REFUSALS: Readonly<Record<string, string>> = {
@@ -14,8 +17,8 @@ const REFUSALS: Readonly<Record<string, string>> = {
   computers_unavailable: "Cloud computers are not available right now.",
   code_refused: "Claude did not accept that code. Open the new link and copy the code again.",
   already_answered: "That was answered already.",
-  not_now: "The project moved on. Look again.",
-  not_found: "This cloud project no longer exists.",
+  not_now: "The chat moved on. Look again.",
+  not_found: "This is no longer in Bridge Cloud.",
   keys_unavailable: "Keys cannot be stored right now.",
 };
 const DETAILS: Readonly<Record<string, string>> = {
@@ -29,39 +32,45 @@ async function call<T>(verb: "get" | "post" | "delete", path: string, body?: unk
   const { status, body: answer } = await bridgeApi.callCloudProjects(verb, path, body);
   if (status < 400) return answer as T;
   const { error, detail } = (answer ?? {}) as { error?: string; detail?: string };
+  if (error === "bad_setup" && detail) throw new Error(`The setup was not saved: ${detail}.`);
   throw new Error(DETAILS[detail ?? ""] ?? REFUSALS[error ?? ""] ?? "Bridge Cloud did not answer as expected. Try again.");
 }
 
 const at = (id: string, action = "") => `/v1/projects/${id}${action && `/${action}`}`;
+const chat = (session: string, action = "") => `/v1/chats/${session}${action && `/${action}`}`;
 
 export const cloudProjects = {
   home: () => call<HomeView>("get", "/v1/home"),
   /** `more`: choose further repositories for a GitHub account that is already connected. */
   connectGitHub: (more: boolean) => call<{ url: string; code: string }>("post", "/v1/github/connect", { more }),
   create: (repo: number) => call<{ id: string }>("post", "/v1/projects", { repo }),
+  /** The next cloud chat asks for a new sign-in. */
+  signOutOfClaude: () => call<unknown>("post", "/v1/claude/forget"),
   read: (id: string) => call<ProjectView>("get", at(id)),
-  /** A chat's project, without the agent's lines: core reads those. */
-  chat: (session: string) => call<ChatView>("get", `/v1/chats/${session}`),
   remove: (id: string) => call<unknown>("delete", at(id)),
-  /** Without a code: a new sign-in link. */
-  signInToClaude: (id: string, code?: string) => call<ProjectView>("post", at(id, "claude"), code === undefined ? {} : { code }),
   setKeys: (id: string, values: Record<string, string | null>) => call<ProjectView>("post", at(id, "keys"), { values }),
-  /** `null` is a no: the agent goes on without it. */
-  answer: (id: string, request: number, text: string | null) => call<ProjectView>("post", at(id, "answer"), { request, text }),
   setSites: (id: string, sites: string[]) => call<ProjectView>("post", at(id, "sites"), { sites }),
-  retry: (id: string) => call<ProjectView>("post", at(id, "retry")),
+  /** Saves how computers are prepared, and builds one to copy. */
+  setSetup: (id: string, setup: Setup) => call<ProjectView>("post", at(id, "setup"), { setup }),
+  build: (id: string) => call<ProjectView>("post", at(id, "build")),
 };
 
-export const PHASE_LABEL: Readonly<Record<Phase, string>> = {
-  preparing: "Getting a computer ready",
-  signin: "Sign in to Claude",
-  setup: "The agent is setting it up",
-  waiting: "Needs you",
-  checking: "Checking the setup",
-  ready: "Ready",
-  working: "Working",
-  stopped: "Stopped",
+/** What a chat's agent waits for. The agent's lines are left out: core reads those. */
+export const cloudChat = {
+  read: (session: string) => call<ChatView>("get", chat(session)),
+  /** Without a code: a new sign-in link. */
+  signInToClaude: (session: string, code?: string) => call<ChatView>("post", chat(session, "claude"), code === undefined ? {} : { code }),
+  setKeys: (session: string, values: Record<string, string>) => call<ChatView>("post", chat(session, "keys"), { values }),
+  /** After a no, the agent goes on without it. */
+  answer: (session: string, request: number, allow: boolean) => call<ChatView>("post", chat(session, "answer"), { request, allow }),
 };
+
+/** How far a project's setup is, in a few words. */
+export function setupState(setUp: boolean, build: BuildView["state"] | null): string {
+  if (!setUp) return "Not set up yet";
+  if (build === "building") return "Building its setup";
+  return build === "failed" ? "The last build of its setup failed" : "Ready";
+}
 
 /** The values in a pasted `.env` file. A quoted value may span lines. */
 export function parseEnvFile(text: string): Record<string, string> {

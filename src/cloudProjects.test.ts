@@ -27,6 +27,8 @@ describe("what a refusal says", () => {
     await expect(cloudProjects.home()).rejects.toThrow("Claude did not accept that code");
     answers(400, { error: "invalid", detail: "too_large" });
     await expect(cloudProjects.home()).rejects.toThrow("too large to store");
+    answers(400, { error: "bad_setup", detail: "install must be text" });
+    await expect(cloudProjects.home()).rejects.toThrow("The setup was not saved: install must be text.");
     answers(502, null);
     await expect(cloudProjects.home()).rejects.toThrow("did not answer as expected");
   });

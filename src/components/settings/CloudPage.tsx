@@ -5,14 +5,11 @@ import { Dialog, DialogDescription, DialogFooter, DialogHeader, DialogPopup, Dia
 import { Input } from "@/components/ui/input";
 import { SkeletonRows } from "@/components/ui/skeleton";
 import { Textarea } from "@/components/ui/textarea";
-import { cloudProjects, parseEnvFile, PHASE_LABEL, type HomeView, type ProjectView } from "../../cloudProjects";
+import { cloudProjects, parseEnvFile, setupState, type HomeView, type ProjectView, type Setup } from "../../cloudProjects";
 import { friendlyError } from "../../errors";
 import { openInSystemBrowser } from "../../externalLinks";
-import { needsPerson, ProjectNeeds, useProjectAction } from "../cloud/ProjectNeeds";
-import { SettingsBlockRow, SettingsGroup, SettingsPage, SettingsRow, StatusPill, TextButton } from "./kit";
-
-/** A project without a chat yet is ready, and still has its setup before it. */
-const state = (phase: ProjectView["phase"], setUp: boolean) => phase === "ready" && !setUp ? "Ready for its first chat, which sets it up" : PHASE_LABEL[phase];
+import { useAction } from "../cloud/useAction";
+import { SaveBar, SettingsBlockRow, SettingsGroup, SettingsPage, SettingsRow, TextArea, TextButton } from "./kit";
 
 const LOOK_MS = 5_000;
 const REPOS_SHOWN = 8;
@@ -50,10 +47,11 @@ export function CloudPage() {
   const { value: home, error, look } = useWatched(readHome, "Couldn't load Bridge Cloud.");
   if (open) return <ProjectSettings key={open.id} id={open.id} repo={open.repo} onBack={() => { setOpen(null); void look(); }} />;
 
-  return <SettingsPage title="Cloud" description="Chats that work on a computer Bridge runs, so this one can sleep. Set a project up once, then choose Cloud under the message box of a new chat.">
+  return <SettingsPage title="Cloud" description="Chats that work on a computer Bridge runs, so this one can sleep. Choose Cloud under the message box of a new chat.">
     {error && <p role="alert" className="text-ui text-destructive">{error}</p>}
     {!home && !error && <SkeletonRows label="Loading Bridge Cloud" rows={3} lead="icon" trailing />}
     {home && <GitHub home={home} />}
+    {home?.github && <Claude signedIn={home.claude} onChange={() => void look()} />}
     {home?.github && <Projects home={home} repos={home.github.repos} onOpen={setOpen} />}
   </SettingsPage>;
 }
@@ -74,6 +72,14 @@ function GitHub({ home: { github, canConnect } }: { home: HomeView }) {
   </SettingsGroup>;
 }
 
+function Claude({ signedIn, onChange }: { signedIn: boolean; onChange: () => void }) {
+  const { busy, error, act } = useAction(onChange);
+  return <SettingsGroup label="Claude">
+    <SettingsRow label="Your Claude plan" description={<>{signedIn ? "Signed in. Every cloud chat works on it." : "The first cloud chat asks you to sign in, once for all of them."}{error && <span role="alert" className="block text-destructive">{error}</span>}</>}
+      control={signedIn && <Button variant="outline" disabled={busy} onClick={() => void act(async () => { await cloudProjects.signOutOfClaude(); })}>Sign out</Button>} />
+  </SettingsGroup>;
+}
+
 function Projects({ home: { projects }, repos, onOpen }: { home: HomeView; repos: NonNullable<HomeView["github"]>["repos"]; onOpen: (project: { id: string; repo: string }) => void }) {
   const [search, setSearch] = useState("");
   const [busy, setBusy] = useState(false);
@@ -87,8 +93,7 @@ function Projects({ home: { projects }, repos, onOpen }: { home: HomeView; repos
   }
   return <>
     {projects.length > 0 && <SettingsGroup label="Projects">
-      {projects.map(project => <SettingsRow key={project.id} lead={<GitBranch size={14} aria-hidden="true" />} label={project.repo} openLabel={project.repo} description={PHASE_LABEL[project.phase]}
-        adornment={project.needs > 0 && <StatusPill tone="warning">Needs you</StatusPill>} onOpen={() => onOpen(project)} />)}
+      {projects.map(project => <SettingsRow key={project.id} lead={<GitBranch size={14} aria-hidden="true" />} label={project.repo} openLabel={project.repo} description={setupState(project.setUp, project.build)} onOpen={() => onOpen(project)} />)}
     </SettingsGroup>}
     <SettingsGroup label="Add a project" note={found.length > REPOS_SHOWN ? `${found.length} repositories` : undefined}>
       <SettingsBlockRow>
@@ -106,20 +111,15 @@ function ProjectSettings({ id, repo, onBack }: { id: string; repo: string; onBac
   const read = useCallback(() => cloudProjects.read(id), [id]);
   const { value: project, error, change } = useWatched(read, "Couldn't reach the project.");
   const [removing, setRemoving] = useState(false);
-  return <SettingsPage title={repo} description={project ? state(project.phase, project.setUp !== null) : undefined} breadcrumb={[{ label: "Cloud", onClick: onBack }, { label: repo }]}>
+  return <SettingsPage title={repo} description={project ? setupState(project.setup !== null, project.build?.state ?? null) : undefined} breadcrumb={[{ label: "Cloud", onClick: onBack }, { label: repo }]}>
     {error && <p role="alert" className="text-ui text-destructive">{error}</p>}
     {!project && !error && <SkeletonRows label="Loading the project" rows={3} lead="icon" trailing />}
     {project && <>
-      <Trouble project={project} onChange={change} />
-      {needsPerson(project) && <section aria-label="Needs you"><ProjectNeeds project={project} onChange={change} /></section>}
       <Keys project={project} onChange={change} />
       <Websites project={project} onChange={change} />
-      {project.setUp && <SettingsGroup label="Setup" note="Written by the agent">
-        <SettingsRow label="The project runs in the cloud" description={project.setUp.summary} />
-        {project.setUp.skipped.map(skip => <SettingsRow key={skip.what} label={`Not working there: ${skip.what}`} description={skip.why} />)}
-      </SettingsGroup>}
+      <Environment project={project} onChange={change} />
       <SettingsGroup label="Remove">
-        <SettingsRow label="Remove this project" description="Deletes its computers, keys and Claude sign-in. The repository and its pull requests stay." control={<Button variant="destructive-ghost" onClick={() => setRemoving(true)}>Remove project</Button>} />
+        <SettingsRow label="Remove this project" description="Deletes its computers, keys and setup. The repository and its pull requests stay." control={<Button variant="destructive-ghost" onClick={() => setRemoving(true)}>Remove project</Button>} />
       </SettingsGroup>
     </>}
     <RemoveDialog open={removing} id={id} repo={repo} onClose={() => setRemoving(false)} onRemoved={onBack} />
@@ -131,17 +131,56 @@ interface Part {
   onChange: (project: ProjectView) => void;
 }
 
-function Trouble({ project, onChange }: Part) {
-  const { busy, error, act } = useProjectAction(onChange);
-  if (!project.problem) return null;
-  return <SettingsGroup>
-    <SettingsRow label="It stopped" description={<>{project.problem}{error && <span role="alert" className="block text-destructive">{error}</span>}</>}
-      control={project.phase === "stopped" && !project.setUp && <Button variant="outline" disabled={busy} onClick={() => void act(() => cloudProjects.retry(project.id))}>Try again</Button>} />
-  </SettingsGroup>;
+/** A terminal starts at `name: command`; the lines under it belong to it. */
+const terminalText = (terminals: Setup["terminals"]) => terminals.map(({ name, command }) => `${name}: ${command}`).join("\n");
+function readTerminals(text: string): Setup["terminals"] {
+  const terminals: Setup["terminals"] = [];
+  for (const line of text.split("\n")) {
+    const [, name, command] = /^([A-Za-z0-9_-]+):\s*(.*)$/.exec(line) ?? [];
+    const last = terminals.at(-1);
+    if (name !== undefined) terminals.push({ name, command });
+    else if (last) last.command += `\n${line}`;
+    else if (line.trim()) terminals.push({ name: "app", command: line });
+  }
+  return terminals.map(({ name, command }) => ({ name, command: command.trim() }));
+}
+
+const asDraft = (setup: Setup | null) => ({ install: setup?.install ?? "", start: setup?.start ?? "", terminals: terminalText(setup?.terminals ?? []), notes: setup?.notes ?? "" });
+type Draft = ReturnType<typeof asDraft>;
+const SCRIPTS: readonly { field: keyof Draft; label: string; description: string; rows: number }[] = [
+  { field: "install", label: "Install", description: "Runs once on a clean computer, in the repository. Every new chat starts on a copy of the result.", rows: 6 },
+  { field: "start", label: "Start", description: "Runs on each copy before the agent begins: services the app needs, such as a database.", rows: 3 },
+  { field: "terminals", label: "Terminals", description: "Programs that keep running, one on each line, as name: command.", rows: 3 },
+  { field: "notes", label: "Notes for the agent", description: "How to open the app, sign in and run its tests.", rows: 4 },
+];
+
+/** The project's setup, which an agent writes in a chat and a person may change here. */
+function Environment({ project: { id, setup, build }, onChange }: Part) {
+  const { busy, error, act } = useAction(onChange);
+  const [draft, setDraft] = useState<Draft | null>(null);
+  const saved = asDraft(setup);
+  const shown = draft ?? saved;
+  const dirty = SCRIPTS.some(({ field }) => shown[field] !== saved[field]);
+  const about = !setup ? "In a new cloud chat, press Set up and an agent writes this. You can also write it yourself."
+    : build?.state === "building" ? "Building. New chats use the last build that worked until it is done."
+    : build?.state === "failed" ? "The last build failed. New chats use the last build that worked, if there is one."
+    : "New chats start on the last build. It is built again when something changes.";
+  const save = () => act(() => cloudProjects.setSetup(id, { ...shown, terminals: readTerminals(shown.terminals) })).then(done => { if (done) setDraft(null); });
+  return <>
+    <SettingsGroup label="Environment">
+      <SettingsRow label={setupState(setup !== null, build?.state ?? null)} description={<>{about}{error && <span role="alert" className="block text-destructive">{error}</span>}</>}
+        control={setup && <Button variant="outline" disabled={busy || build?.state === "building"} onClick={() => void act(() => cloudProjects.build(id))}>Build now</Button>} />
+      {build?.tail && <SettingsBlockRow label="End of the build's output"><pre className="max-h-64 overflow-auto whitespace-pre-wrap font-mono text-caption text-muted-foreground">{build.tail}</pre></SettingsBlockRow>}
+      {SCRIPTS.map(({ field, label, description, rows }) => <SettingsBlockRow key={field} label={label} description={description}>
+        <TextArea label={label} rows={rows} value={shown[field]} disabled={busy} onChange={value => setDraft({ ...shown, [field]: value })} />
+      </SettingsBlockRow>)}
+    </SettingsGroup>
+    <SaveBar dirty={dirty} saving={busy} onSave={() => void save()} onDiscard={() => setDraft(null)} saveLabel="Save and build" />
+  </>;
 }
 
 function Keys({ project: { id, keys }, onChange }: Part) {
-  const { busy, error, act } = useProjectAction(onChange);
+  const { busy, error, act } = useAction(onChange);
   const [text, setText] = useState("");
   const values = parseEnvFile(text);
   const count = Object.keys(values).length;
@@ -163,7 +202,7 @@ function Keys({ project: { id, keys }, onChange }: Part) {
 }
 
 function Websites({ project: { id, sites }, onChange }: Part) {
-  const { busy, error, act } = useProjectAction(onChange);
+  const { busy, error, act } = useAction(onChange);
   const [site, setSite] = useState("");
   async function add(event: FormEvent) {
     event.preventDefault();
@@ -192,7 +231,7 @@ function RemoveDialog({ open, id, repo, onClose, onRemoved }: { open: boolean; i
   }
   return <Dialog open={open} onOpenChange={next => { if (!next) onClose(); }}>
     <DialogPopup>
-      <DialogHeader><DialogTitle>Remove {repo}?</DialogTitle><DialogDescription>Its computers, keys and Claude sign-in are deleted, and its cloud chats cannot go on. The repository and its pull requests stay.</DialogDescription></DialogHeader>
+      <DialogHeader><DialogTitle>Remove {repo}?</DialogTitle><DialogDescription>Its computers, keys and setup are deleted, and its cloud chats cannot go on. The repository and its pull requests stay.</DialogDescription></DialogHeader>
       {error && <p role="alert" className="px-6 text-meta text-destructive">{error}</p>}
       <DialogFooter>
         <Button variant="outline" onClick={onClose}>Cancel</Button>

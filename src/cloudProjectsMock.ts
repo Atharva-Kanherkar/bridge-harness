@@ -1,10 +1,10 @@
-// A stand-in for the projects server, for `bun run dev` and component tests:
-// a project gets ready as it is read, and its first chat waits for some answers.
+// A stand-in for the projects server, for `bun run dev` and component tests.
+// The first chat signs in to Claude; a setup chat asks for some answers.
 
-import type { ChatView, HomeView, Phase, ProjectView } from "../shared/cloud-projects/view";
+import type { ChatView, HomeView, ProjectView, Setup } from "../shared/cloud-projects/view";
+import { SET_UP_MESSAGE } from "./cloudProjects";
 import type { CloudProjectsAnswer, CloudProjectsVerb } from "./types";
 
-type Stored = { project: ProjectView; reads: number };
 /** How a turn of the stand-in agent shows in its chat. */
 export interface MockCloudTurn {
   say: (text: string) => void;
@@ -12,135 +12,159 @@ export interface MockCloudTurn {
   wait: () => void;
   finish: () => void;
 }
+interface Chat {
+  project: ProjectView;
+  phase: ChatView["phase"];
+  requests: ChatView["requests"];
+  text: string;
+  turn: MockCloudTurn | null;
+}
+
+/** What the stand-in starts from: nothing, GitHub alone, or a project whose setup was built. */
+export type MockCloudStart = "connected" | "ready" | "failed" | null;
 
 const REPOS = [
-  { id: 1, name: "acme/storefront", private: true },
+  { id: 1, name: "Atharva-Kanherkar/bridge-harness", private: true },
   { id: 2, name: "acme/api", private: true },
   { id: 3, name: "acme/website", private: false },
 ];
-const REQUESTS: ProjectView["requests"] = [
+const REQUESTS: ChatView["requests"] = [
   { id: 1, kind: "key", name: "PAYMENTS_SECRET_KEY", why: "Checkout cannot take a payment without it. A test key is enough: Dashboard, Developers, API keys." },
   { id: 2, kind: "key", name: "MAIL_API_KEY", why: "Order receipts are sent through the mail provider." },
   { id: 3, kind: "site", name: "api.payments.example", why: "The checkout page calls the payment provider." },
-  { id: 4, kind: "question", name: "", why: "The seed script makes an admin and a shopper. Which one should later agents sign in as?" },
 ];
+const SETUP: Setup = {
+  install: "sudo apt-get install -y postgresql\nnpm ci\nnpm run generate",
+  start: "sudo service postgresql start\nnpm run db:seed",
+  terminals: [{ name: "web", command: "npm run dev" }],
+  notes: "The shop opens on port 3000. Sign in as shopper@example.com. One test: npm test -- cart",
+};
 
 let github: HomeView["github"] = null;
-let projects: Stored[] = [];
-let chats = new Map<string, { stored: Stored; turn: MockCloudTurn | null }>();
+let claude = false;
+let projects: ProjectView[] = [];
+let chats = new Map<string, Chat>();
 
 /** Puts the stand-in at a step, for tests and screenshots. */
-export function resetCloudProjectsMock(phase: Phase | "connected" | null = null): void {
-  github = phase === null ? null : { login: "sam", repos: REPOS };
+export function resetCloudProjectsMock(start: MockCloudStart = null): void {
+  github = start === null ? null : { login: "sam", repos: REPOS };
+  claude = start === "ready" || start === "failed";
   projects = [];
   chats = new Map();
-  if (phase !== null && phase !== "connected") move(add(1), phase);
+  if (start === "ready" || start === "failed") {
+    Object.assign(add(1), { setup: SETUP, build: start === "ready" ? { state: "ready", at: 0 } : { state: "failed", at: 0, tail: "npm error code ERESOLVE\nnpm error could not resolve dependency" }, sites: ["api.payments.example"], keys: [{ name: "PAYMENTS_SECRET_KEY", at: 0 }] });
+  }
 }
 
-function add(repo: number): Stored {
-  const stored: Stored = {
-    project: {
-      id: String(projects.length + 1).padStart(20, "0"), repo: REPOS.find(entry => entry.id === repo)?.name ?? "acme/storefront", login: "sam", phase: "preparing",
-      problem: null, claudeLink: null, setUp: null, sites: [], keys: [], requests: [],
-    },
-    reads: 0,
-  };
-  projects.unshift(stored);
-  return stored;
+function add(repo: number): ProjectView {
+  const project: ProjectView = { id: String(projects.length + 1).padStart(20, "0"), repo: REPOS.find(entry => entry.id === repo)?.name ?? REPOS[0].name, login: "sam", setup: null, build: null, sites: [], keys: [] };
+  projects.unshift(project);
+  return project;
 }
 
-function move(stored: Stored, phase: Phase): void {
-  const { project } = stored;
-  stored.reads = 0;
-  project.phase = phase;
-  project.claudeLink = phase === "signin" ? "https://claude.ai/oauth/authorize?code=true" : null;
-  project.requests = phase === "waiting" ? structuredClone(REQUESTS) : [];
-  project.problem = phase === "stopped" ? "The computer did not start." : null;
-}
-
-/** A message to a cloud chat in mock mode. The first one sets the project up. */
-export function mockCloudTurn(session: string, turn: MockCloudTurn): void {
+/** A message to a cloud chat in mock mode. */
+export function mockCloudTurn(session: string, text: string, turn: MockCloudTurn): void {
   github ??= { login: "sam", repos: REPOS };
-  const stored = chats.get(session)?.stored ?? projects[0] ?? add(1);
-  chats.set(session, { stored, turn });
-  if (stored.project.setUp) return finish(session);
-  turn.say("This project is new here, so I set it up first: install it, run it and use it like a person would. That happens once. Then I start on your message.");
-  turn.run("npm ci");
-  turn.run("npm test");
-  turn.say("The shop runs and its tests pass. Checkout needs a few things from you.");
-  move(stored, "waiting");
+  const chat: Chat = { project: chats.get(session)?.project ?? projects[0] ?? add(1), phase: "working", requests: [], text, turn };
+  chats.set(session, chat);
+  if (claude) return work(chat);
+  chat.phase = "signin";
   turn.wait();
 }
 
-function finish(session: string): void {
-  const chat = chats.get(session);
-  if (!chat?.turn) return;
-  const { stored, turn } = chat;
-  chat.turn = null;
-  stored.project.setUp ??= { summary: "A shop with a web app and an API. Sign-in, search and a test checkout work.", skipped: [{ what: "Native app build", why: "It needs a Mac." }] };
-  move(stored, "ready");
-  turn.run("npm test -- cart");
-  turn.say("The cart dropped its last item when two tabs were open. It keeps it now.\n\nI opened [#128](https://github.com/acme/storefront/pull/128).");
-  turn.finish();
+function work(chat: Chat): void {
+  const { turn } = chat;
+  if (!turn) return;
+  if (chat.text !== SET_UP_MESSAGE) {
+    turn.run("npm test -- cart");
+    turn.say("The cart dropped its last item when two tabs were open. It keeps it now.\n\nI opened [#128](https://github.com/acme/storefront/pull/128).");
+    return done(chat);
+  }
+  turn.say("I read the README, the lockfile and the checks. The shop needs Node 22 and Postgres.");
+  turn.run("npm ci");
+  turn.say("It installs. Checkout and receipts need a few things from you.");
+  chat.phase = "waiting";
+  chat.requests = structuredClone(REQUESTS);
+  turn.wait();
 }
 
-/** Once nothing is open, the chat that waited goes on. */
-function settle(stored: Stored): void {
-  if (stored.project.phase !== "waiting" || stored.project.requests.length > 0) return;
-  move(stored, "ready");
-  for (const [session, chat] of chats) if (chat.stored === stored) finish(session);
+function done(chat: Chat): void {
+  chat.phase = "ready";
+  chat.turn?.finish();
+  chat.turn = null;
+}
+
+/** Once nothing is open, the setup chat goes on to its end. */
+function settle(chat: Chat): void {
+  if (chat.phase !== "waiting" || chat.requests.length > 0) return;
+  chat.turn?.run("npm run dev");
+  chat.turn?.run("bridge build");
+  chat.turn?.say("The setup is saved. New chats start on a computer that has it.");
+  Object.assign(chat.project, { setup: SETUP, build: { state: "ready", at: 0 } });
+  done(chat);
+}
+
+function keep(project: ProjectView, values: Record<string, string | null> = {}): void {
+  for (const [name, value] of Object.entries(values)) {
+    project.keys = project.keys.filter(key => key.name !== name);
+    if (value !== null) project.keys.push({ name, at: 0 });
+  }
 }
 
 const ok = (body: unknown): CloudProjectsAnswer => ({ status: 200, body: structuredClone(body) });
 const refuse = (status: number, error: string): CloudProjectsAnswer => ({ status, body: { error } });
 
+interface Given {
+  repo?: number;
+  code?: string;
+  values?: Record<string, string | null>;
+  request?: number;
+  allow?: boolean;
+  sites?: string[];
+  setup?: Setup;
+}
+
+function callChat(chat: Chat, action: string | undefined, body: Given): CloudProjectsAnswer {
+  if (action === "claude" && body.code) {
+    if (body.code === "wrong") return refuse(400, "code_refused");
+    claude = true;
+    chat.phase = "working";
+    work(chat);
+  } else if (action === "keys") {
+    keep(chat.project, body.values);
+    chat.requests = chat.requests.filter(request => request.kind !== "key" || !(request.name in (body.values ?? {})));
+    settle(chat);
+  } else if (action === "answer") {
+    const request = chat.requests.find(entry => entry.id === body.request);
+    if (!request) return refuse(409, "already_answered");
+    if (body.allow) chat.project.sites.push(request.name);
+    chat.requests = chat.requests.filter(entry => entry !== request);
+    settle(chat);
+  }
+  const { phase, requests } = chat;
+  return ok({ phase, working: chat.turn !== null, claudeLink: phase === "signin" ? "https://claude.com/cai/oauth/authorize?code=true" : null, requests, pr: null, lines: [] } satisfies ChatView);
+}
+
 export async function mockCallCloudProjects(verb: CloudProjectsVerb, path: string, given?: unknown): Promise<CloudProjectsAnswer> {
-  const body = (given ?? {}) as { repo?: number; code?: string; values?: Record<string, string | null>; request?: number; text?: string | null; sites?: string[] };
-  if (path === "/v1/home") return ok({ github, canConnect: true, projects: projects.map(({ project }) => ({ id: project.id, repo: project.repo, phase: project.phase, needs: project.requests.length + (project.phase === "signin" ? 1 : 0) })) } satisfies HomeView);
+  const body = (given ?? {}) as Given;
+  if (path === "/v1/home") return ok({ github, canConnect: true, claude, projects: projects.map(({ id, repo, setup, build }) => ({ id, repo, setUp: setup !== null, build: build?.state ?? null })) } satisfies HomeView);
+  if (path === "/v1/claude/forget") { claude = false; return ok({}); }
   if (path === "/v1/github/connect") {
     github = { login: "sam", repos: REPOS };
     return ok({ url: "https://github.com/login/oauth/authorize", code: "7F3A-19CE" });
   }
-  if (path === "/v1/projects") return ok({ id: add(body.repo ?? 1).project.id });
-  const chat = chats.get(/^\/v1\/chats\/([\w-]+)$/.exec(path)?.[1] ?? "");
-  if (chat) return ok({ project: chat.stored.project, active: true, working: chat.turn !== null, pr: null, lines: [] } satisfies ChatView);
-  const [, id, action] = /^\/v1\/projects\/(\w+)(?:\/(\w+))?$/.exec(path) ?? [];
-  const stored = projects.find(entry => entry.project.id === id);
-  if (!stored) return refuse(404, "not_found");
-  const { project } = stored;
-  if (verb === "delete") { projects = projects.filter(entry => entry !== stored); return ok({ removed: true }); }
-  switch (action) {
-    case undefined:
-      if (project.phase === "preparing" && ++stored.reads >= 2) move(stored, "signin");
-      break;
-    case "claude":
-      if (body.code === "wrong") return refuse(400, "code_refused");
-      if (body.code) move(stored, "ready");
-      break;
-    case "keys":
-      for (const [name, value] of Object.entries(body.values ?? {})) {
-        project.keys = project.keys.filter(key => key.name !== name);
-        if (value !== null) project.keys.push({ name, at: 0 });
-        project.requests = project.requests.filter(request => request.kind !== "key" || request.name !== name);
-      }
-      settle(stored);
-      break;
-    case "answer": {
-      const request = project.requests.find(entry => entry.id === body.request);
-      if (!request) return refuse(409, "already_answered");
-      if (request.kind === "site" && body.text !== null) project.sites.push(request.name);
-      project.requests = project.requests.filter(entry => entry !== request);
-      settle(stored);
-      break;
-    }
-    case "sites":
-      project.sites = body.sites ?? [];
-      break;
-    case "retry":
-      move(stored, "preparing");
-      break;
-    default:
-      return refuse(404, "not_found");
-  }
+  if (path === "/v1/projects") return ok({ id: add(body.repo ?? 1).id });
+  const [, kind, id, action] = /^\/v1\/(chats|projects)\/([\w-]+)(?:\/(\w+))?$/.exec(path) ?? [];
+  const chat = kind === "chats" ? chats.get(id) : undefined;
+  if (chat) return callChat(chat, action, body);
+  const project = projects.find(entry => entry.id === id);
+  if (!project) return refuse(404, "not_found");
+  if (verb === "delete") { projects = projects.filter(entry => entry !== project); return ok({ removed: true }); }
+  if (action === "keys") keep(project, body.values);
+  if (action === "sites") project.sites = body.sites ?? [];
+  if (action === "setup") project.setup = body.setup ?? null;
+  if (action === "setup" || action === "build") project.build = { state: "building", at: 0 };
+  // The next look finds the build done.
+  else if (!action && project.build?.state === "building") { const seen = ok(project); project.build = { state: "ready", at: 0 }; return seen; }
   return ok(project);
 }

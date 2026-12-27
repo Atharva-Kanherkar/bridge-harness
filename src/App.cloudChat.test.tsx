@@ -54,7 +54,7 @@ async function settle(ms: number) {
 }
 const byLabel = (label: string) => [...container.querySelectorAll<HTMLButtonElement>("button")]
   .find(button => button.getAttribute("aria-label") === label);
-const composer = () => container.querySelector<HTMLTextAreaElement>("textarea[placeholder]:not([aria-label='Your answer'])")!;
+const composer = () => container.querySelector<HTMLTextAreaElement>("textarea[placeholder]")!;
 const text = () => container.textContent ?? "";
 
 async function type(field: HTMLTextAreaElement | HTMLInputElement, value: string) {
@@ -79,36 +79,45 @@ async function send(words: string) {
 }
 
 describe("cloud chat", () => {
-  it("is an ordinary chat, with the agent's requests above the composer", async () => {
+  const button = (name: string) => [...container.querySelectorAll("button")].find(entry => entry.textContent === name);
+  const card = () => container.querySelector('[aria-label="The agent needs you"]');
+
+  it("sets the project up in an ordinary chat, with the agent's requests above the composer", async () => {
     const create = vi.spyOn(bridgeApi, "createConfiguredChatSession");
     await click(byLabel("New Chat"));
     await choosePlace(/^Cloud/);
     expect(container.querySelector('[data-auto-mode="auto"]')).toBeNull();
     expect(container.querySelector('[role="radiogroup"][aria-label="Chat mode"]')).toBeNull();
-    await send("The cart drops its last item");
+    expect(text()).toContain("no cloud environment yet");
+    await click(button("Set up"));
+    await settle(120);
 
     expect(create).toHaveBeenCalledTimes(1);
     expect(create.mock.calls[0][0]).toMatchObject({ workspaceId: "demo-1", cloud: true, overrides: { target: { kind: "direct" }, createWorktree: false, model: { harness: "claude" } } });
     expect(create.mock.calls[0][0].reservedId).toBeUndefined();
     expect(container.querySelector("[data-chat-location]")?.textContent).toMatch(/· Cloud$/);
-    expect(text()).toContain("The cart drops its last item");
-    expect(text()).toContain("I set it up first");
+    expect(text()).toContain("Set up your environment for this repo.");
 
-    const card = () => container.querySelector('[aria-label="The agent needs you"]');
+    expect(card()?.textContent).toContain("Sign in to Claude");
+    await type(card()!.querySelector<HTMLInputElement>('input[aria-label="Code from Claude"]')!, "abc#def");
+    await click([...card()!.querySelectorAll("button")].find(entry => entry.textContent === "Continue"));
     expect(card()?.textContent).toContain("PAYMENTS_SECRET_KEY");
     await type(card()!.querySelector<HTMLInputElement>('input[aria-label="PAYMENTS_SECRET_KEY"]')!, "not-a-real-key");
     await type(card()!.querySelector<HTMLInputElement>('input[aria-label="MAIL_API_KEY"]')!, "not-a-real-key");
-    await click([...card()!.querySelectorAll("button")].find(button => button.textContent === "Save 2 keys"));
+    await click([...card()!.querySelectorAll("button")].find(entry => entry.textContent === "Save 2 keys"));
     await click(byLabel("Allow api.payments.example"));
-    await type(card()!.querySelector<HTMLTextAreaElement>('textarea[aria-label="Your answer"]')!, "The shopper");
-    await click([...card()!.querySelectorAll("button")].find(button => button.textContent === "Answer"));
 
     expect(card()).toBeNull();
-    expect(text()).toContain("It keeps it now.");
+    expect(text()).toContain("The setup is saved.");
     expect(text()).not.toContain("not-a-real-key");
-    await send("Also add a test");
-    expect(text()).toContain("Also add a test");
+    await send("The cart drops its last item");
+    expect(text()).toContain("It keeps it now.");
     expect(create).toHaveBeenCalledTimes(1);
+
+    await click(byLabel("New Chat"));
+    await choosePlace(/^Cloud/);
+    expect(text()).toContain("The agent works on its own computer");
+    expect(button("Set up")).toBeUndefined();
   });
 
   it("goes back to an ordinary chat here", async () => {

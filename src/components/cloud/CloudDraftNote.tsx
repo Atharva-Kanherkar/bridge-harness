@@ -1,23 +1,38 @@
 import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
+import { bridgeApi } from "../../api";
 import { cloudProjects, type HomeView } from "../../cloudProjects";
 import { friendlyError } from "../../errors";
 
-/** Under a new cloud chat: whether Bridge Cloud can take it, and the way to its settings. */
-export function CloudDraftNote({ onOpenSettings }: { onOpenSettings: () => void }) {
-  const [home, setHome] = useState<HomeView | null>(null);
+type Project = HomeView["projects"][number];
+
+/** Under a new cloud chat: what its computer starts with, and the one step that would make it better. */
+export function CloudDraftNote({ workspaceId, onSetUp, onOpenSettings }: { workspaceId: string | null; onSetUp: () => void; onOpenSettings: () => void }) {
+  const [found, setFound] = useState<{ home: HomeView; project: Project | undefined } | null>(null);
   const [error, setError] = useState<string>();
   useEffect(() => {
     let live = true;
-    cloudProjects.home().then(
-      found => { if (live) setHome(found); },
+    Promise.all([cloudProjects.home(), workspaceId ? bridgeApi.githubStatus(workspaceId).catch(() => null) : null]).then(
+      ([home, github]) => {
+        if (!live) return;
+        const repo = github?.repository ? `${github.repository.owner}/${github.repository.name}`.toLowerCase() : null;
+        setFound({ home, project: home.projects.find(entry => entry.repo.toLowerCase() === repo) });
+        setError(undefined);
+      },
       cause => { if (live) setError(friendlyError(cause, "Couldn't reach Bridge Cloud.")); },
     );
     return () => { live = false; };
-  }, []);
-  const missing = home !== null && home.github === null;
-  return <p role="status" className="flex flex-wrap items-center gap-x-2 text-caption text-muted-foreground">
-    <span className={error ? "text-destructive" : undefined}>{error ?? (missing ? "Connect GitHub once before the first cloud chat." : "The agent works on a computer Bridge runs and asks here when it needs you.")}</span>
-    {!error && <Button variant="link" size="inline" onClick={onOpenSettings}>{missing ? "Set up Cloud" : "Cloud settings"}</Button>}
-  </p>;
+  }, [workspaceId]);
+
+  if (error) return <Note><span className="text-destructive">{error}</span></Note>;
+  if (!found) return null;
+  const settings = <Button variant="link" size="inline" onClick={onOpenSettings}>Cloud settings</Button>;
+  if (!found.home.github) return <Note>Connect GitHub once before the first cloud chat.<Button variant="link" size="inline" onClick={onOpenSettings}>Set up Cloud</Button></Note>;
+  if (!found.project?.setUp) return <Note>This project has no cloud environment yet. An agent can set it up, so that chats start ready.<Button variant="link" size="inline" disabled={!workspaceId} onClick={onSetUp}>Set up</Button></Note>;
+  if (found.project.build === "building") return <Note>The environment is being built. A chat you start now begins without it.{settings}</Note>;
+  if (found.project.build === "failed") return <Note>The last build of the environment failed.{settings}</Note>;
+  return <Note>The agent works on its own computer and asks here when it needs you.{settings}</Note>;
 }
+
+const Note = ({ children }: { children: React.ReactNode }) =>
+  <p role="status" className="flex flex-wrap items-center gap-x-2 text-caption text-muted-foreground">{children}</p>;

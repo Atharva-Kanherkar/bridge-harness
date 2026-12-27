@@ -1260,41 +1260,47 @@ old code keeps serving in between. A migration is never rolled back.
 
 ## Cloud projects
 
-`projects/` is a Worker of its own, `bridge-projects-<env>`: a person connects a
-repository, an agent sets it up on a computer Bridge runs, and a bot opens the
-pull requests. It shares no data with the API above; it only checks the same
-WorkOS tokens. The types it shares with the app are in `shared/cloud-projects/`.
+`projects/` is a Worker of its own, `bridge-projects-<env>`. It gives each cloud
+chat a computer, and a bot opens the pull requests. It shares no data with the
+API above; it only checks the same WorkOS tokens. The types it shares with the
+app are in `shared/cloud-projects/`.
 
 | Durable Object | Holds |
 | --- | --- |
-| `Account` (one per person) | the GitHub connection, the projects, which project each chat belongs to |
-| `Project` (one per project) | its keys (encrypted), sites, recipe and chats; drives its computers from an alarm |
-| `Operator` (one) | the GitHub App's credentials (encrypted) |
+| `Account` (one per person) | the GitHub connection, the projects, the sign-in to Claude (encrypted) |
+| `Project` (one per repository) | keys (encrypted), websites, the setup and its builds |
+| `Chat` (one per chat) | the conversation, the branch, the pull request and the chat's own computer |
+| `Operator` (one) | the GitHub App's credentials (encrypted) and the plain computer |
 
 In the app a cloud chat is an ordinary Claude chat. The app sends each message
 to `POST /v1/chats/:chat`, where `:chat` is its own chat id, and reads what the
 agent wrote from `GET /v1/chats/:chat?after=`, in the format the Claude CLI
 prints (`bridge-core/src/cloud_chat.rs`). A project comes into being with the
-first message about its repository, or in Settings, under Cloud. That first
-message has the agent set the project up before it does what the message asks.
-Each chat has a branch and a Claude session of its own. One chat has the
-project's computer at a time; the others wait.
+first chat about its repository, or in Settings, under Cloud.
+
+**Setup and builds.** A setup is an `install` script, a `start` script,
+`terminals` and notes. An agent writes it when a chat asks for it, and a person
+can edit it in Settings. A build runs `install` on a clean computer and saves
+the disk. Each new chat starts on a copy of the last build that worked, and then
+runs `start` and the terminals. A build runs when the setup or a key changes,
+when a person asks, and once a day while the project is used and its default
+branch moved. A failed build changes nothing for new chats. Without a build, a
+chat starts on the plain computer.
 
 What the agent may do:
 
 - **Ask.** The `bridge` command on the computer (`src/computer/bridge.py.txt`)
-  asks for a key, a website or an answer, hands in the recipe, and asks for a
-  pull request. The Worker reads those requests; the computer cannot call it.
+  asks for a key or a website, saves the setup and asks for a pull request. The
+  Worker reads those requests; the computer cannot call it.
 - **Open websites on the list.** Package registries, toolchains and GitHub
   for reading (`src/sites.ts`), plus what the person allowed.
 - **Not push.** The Worker reads the commit, refuses key values, workflow files
   and links, and the bot opens the pull request. It never merges.
-- **Not mark its own work.** A setup counts when the recipe works on an empty
-  computer with only the repository, the recipe and the keys.
 
-Keys are in memory on the computer (`/run/bridge`), never on its disk, and are
-removed from everything the agent writes. The agent itself can read them, so
-give it test keys.
+Keys and the sign-in to Claude are in memory on the computer (`/run/bridge`) and
+are removed from everything the agent writes. A build gets the keys, not the
+sign-in. The agent and the scripts can read the keys and could write them to the
+disk, so use test keys.
 
 `src/prompts.ts` is the same for every project. It names no project, framework
 or service, and a test keeps it so.

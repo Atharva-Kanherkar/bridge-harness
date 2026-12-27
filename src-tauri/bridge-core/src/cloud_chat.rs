@@ -82,18 +82,11 @@ pub fn start_maintenance(core: Arc<BridgeCore>) {
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
 struct ChatView {
+    phase: String,
     working: bool,
-    active: bool,
-    project: ProjectView,
     lines: Vec<ChatLine>,
     /// The last line written before a message started new work.
     from: Option<i64>,
-}
-
-#[derive(Debug, Default, Deserialize)]
-#[serde(default)]
-struct ProjectView {
-    phase: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -368,7 +361,7 @@ impl<C: Cloud, N: Note> Follower<C, N> {
                 return Ok(self.hand_on(&json!({"type": "result", "subtype": "success", "result": ""}).to_string()));
             }
             if view.working {
-                self.note.waiting(view.active && matches!(view.project.phase.as_str(), "signin" | "waiting"));
+                self.note.waiting(matches!(view.phase.as_str(), "signin" | "waiting"));
             }
             return Ok(true);
         }
