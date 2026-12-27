@@ -748,6 +748,25 @@ fn shutdown_waits_for_a_replaced_process() {
     assert!(log.feeds.is_empty(), "every warm process is gone");
 }
 
+/// The shutdown waits for a spawn still in flight, which lands superseded and
+/// is stopped before the shutdown returns.
+#[test]
+fn shutdown_waits_for_a_spawn_in_flight() {
+    let world = world();
+    world.gate.close();
+    prewarm(&world, &direct(), None);
+    world.gate.wait_entered(1);
+    let core = world.core.clone();
+    let retired = std::thread::spawn(move || core.retire());
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(!retired.is_finished());
+    world.gate.open();
+    retired.join().unwrap();
+    let log = world.log.lock().unwrap();
+    assert_eq!(log.count("warm-1 stop"), 1, "{:?}", log.events);
+    assert!(log.feeds.is_empty(), "every warm process is gone");
+}
+
 /// T3
 #[test]
 fn cancel_stops_only_its_own_outstanding_reservation() {

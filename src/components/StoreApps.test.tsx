@@ -105,6 +105,23 @@ describe("the Store's Apps tab", () => {
     expect(button("More for Store"), "the Store cannot be turned off").toBeNull();
   });
 
+  it("lists a beta app as off, and turns it on only when asked", async () => {
+    let launcher: readonly string[] = [];
+    function Launcher() {
+      launcher = enabledApps(useApps()).map(app => app.id);
+      return null;
+    }
+    await render(<><MarketplaceScreen /><Launcher /></>);
+    const row = () => host.querySelector('[data-app="bench"]');
+    expect(row()?.getAttribute("data-enabled")).toBe("false");
+    expect(row()?.textContent).toContain("Beta");
+    expect(launcher).not.toContain("bench");
+    await click(button("Turn Bench on"));
+    expect(launcher).toContain("bench");
+    await manage("Bench", "Turn Bench off");
+    expect(launcher).not.toContain("bench");
+  });
+
   it("opens an app", async () => {
     const onOpenApp = vi.fn();
     await render(<MarketplaceScreen onOpenApp={onOpenApp} />);

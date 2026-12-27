@@ -2,7 +2,7 @@ import { briefingOptions, isBriefing, wireServerName, workflowDeniedServers } fr
 import { readOnlyOptions } from "./read-only.mjs";
 
 /** The `bridge` server's tools that only read or display. */
-export const BRIDGE_READ_TOOLS = ["mcp__bridge__html_preview", "mcp__bridge__html_render", "mcp__bridge__notes_search", "mcp__bridge__notes_read", "mcp__bridge__memory_search", "mcp__bridge__settings_read", "mcp__bridge__themes_read", "mcp__bridge__chats_search", "mcp__bridge__chats_read", "mcp__bridge__chats_history", "mcp__bridge__artifacts_list", "mcp__bridge__artifacts_open", "mcp__bridge__notes_comments_read", "mcp__bridge__device_list", "mcp__bridge__device_screenshot", "mcp__bridge__device_ui", "mcp__bridge__device_logs"];
+export const BRIDGE_READ_TOOLS = ["mcp__bridge__html_preview", "mcp__bridge__html_render", "mcp__bridge__notes_search", "mcp__bridge__notes_read", "mcp__bridge__memory_search", "mcp__bridge__settings_read", "mcp__bridge__themes_read", "mcp__bridge__chats_search", "mcp__bridge__chats_read", "mcp__bridge__chats_history", "mcp__bridge__artifacts_list", "mcp__bridge__artifacts_open", "mcp__bridge__notes_comments_read", "mcp__bridge__device_list", "mcp__bridge__device_screenshot", "mcp__bridge__device_ui", "mcp__bridge__device_logs", "mcp__bridge__slack_channels", "mcp__bridge__slack_messages"];
 /** The `bridge-org` server's read-only tools: scoped by Bridge Cloud to the signed-in person. */
 export const BRIDGE_ORG_READ_TOOLS = ["mcp__bridge-org__org_overview", "mcp__bridge-org__list_people", "mcp__bridge-org__person_usage", "mcp__bridge-org__team_usage", "mcp__bridge-org__repository_usage", "mcp__bridge-org__plan_pressure", "mcp__bridge-org__seats", "mcp__bridge-org__decisions", "mcp__bridge-org__sessions", "mcp__bridge-org__search_prompts", "mcp__bridge-org__sql_select"];
 /** The `bridge` server's tools whose only effect waits for the person's review:
@@ -198,13 +198,40 @@ export const WORKFLOW_ESCAPE_TOOLS = [
   "DesignSync", "EnterWorktree", "ExitWorktree",
 ];
 
+const PUBLISHES = /\bgit\b[^\n;|&]*\s(?:commit|push)\b|\bgh\s+(?:pr|api|release|repo)\b/;
+
+const decided = (permissionDecision, permissionDecisionReason) => ({
+  continue: true,
+  hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision, permissionDecisionReason },
+});
+
+/** Nobody is there to answer a question, so a command that the sandbox would
+ * stop fails, and a Mac without a sandbox runs none. The person's settings stay
+ * out: their allow rules and excluded commands would open it again. */
+const jobSandbox = (cwd) => ({
+  enabled: true,
+  failIfUnavailable: true,
+  autoAllowBashIfSandboxed: true,
+  allowUnsandboxedCommands: false,
+  network: { allowedDomains: [], strictAllowlist: true },
+  filesystem: {
+    denyRead: [
+      "~/.ssh", "~/.aws", "~/.gnupg", "~/.kube", "~/.docker", "~/.azure", "~/.config/gh", "~/.config/gcloud",
+      "~/.netrc", "~/.npmrc", "~/.git-credentials", "~/.cargo/credentials.toml", "~/.claude", "~/.codex",
+      "~/Library/Keychains", "~/Library/Application Support", "~/Library/Messages", "~/Library/Mail",
+    ],
+    // Bridge keeps worktrees under Application Support.
+    allowRead: cwd ? [cwd] : [],
+  },
+});
+
 /** PreToolUse runs before user allow rules, including on native subagents.
  * File and shell tools keep Isolated permissions; MCP is always refused. */
-function worktreeWorkflowOptions() {
+function worktreeWorkflowOptions(sandboxed, cwd) {
   const escapes = new Set(WORKFLOW_ESCAPE_TOOLS);
   return {
     ...permissionOptions("Isolated"),
-    settingSources: ["user"],
+    ...(sandboxed ? { sandbox: jobSandbox(cwd), settingSources: [] } : { settingSources: ["user"] }),
     skills: "all",
     plugins: [],
     mcpServers: {},
@@ -212,14 +239,17 @@ function worktreeWorkflowOptions() {
     tools: WORKTREE_WORKFLOW_TOOLS,
     disallowedTools: ["mcp__*", "Task", "Agent"],
     hooks: {
-      PreToolUse: [{ hooks: [async (input = {}) => (input.tool_name?.startsWith("mcp__") || escapes.has(input.tool_name)) ? {
-        continue: true,
-        hookSpecificOutput: {
-          hookEventName: "PreToolUse",
-          permissionDecision: "deny",
-          permissionDecisionReason: "Worktree workflows cannot use connectors or delegate to native agents.",
-        },
-      } : { continue: true }] }],
+      PreToolUse: [{ hooks: [async (input = {}) => {
+        if (input.tool_name?.startsWith("mcp__") || escapes.has(input.tool_name)) {
+          return decided("deny", "Worktree workflows cannot use connectors or delegate to native agents.");
+        }
+        if (!sandboxed || input.tool_name !== "Bash") return { continue: true };
+        // The sandbox holds every command, so the question Claude Code still
+        // asks about one it cannot parse, such as `echo $?`, adds nothing.
+        return PUBLISHES.test(input.tool_input?.command ?? "")
+          ? decided("deny", "Bridge commits, pushes and opens the draft pull request when this job ends. Leave your changes in the folder and finish the report.")
+          : decided("allow", "Runs in the job's sandbox.");
+      }] }],
     },
   };
 }
@@ -243,7 +273,7 @@ export function buildOptions({ sessionId, model, cwd, resume, instructions, writ
   // not a stricter write mode, so it does not layer on top of one — see
   // briefing.mjs and bridge-core/src/briefing_policy.rs.
   const authority = briefing?.workflow?.worktree === true
-    ? worktreeWorkflowOptions()
+    ? worktreeWorkflowOptions(briefing.workflow.sandbox === true, cwd)
     : isBriefing({ briefing })
     ? briefingOptions(briefing, mcpServers, ask, projectTrusted)
     : {

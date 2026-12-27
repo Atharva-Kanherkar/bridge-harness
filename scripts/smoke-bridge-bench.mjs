@@ -34,8 +34,16 @@ try {
   };
   const button = (name, exact = true) => page.getByRole("button", { name, exact });
 
+  // Bench is in beta: the picker does not offer it until it is on.
   await page.goto(base, { timeout: 60_000 });
   await page.getByRole("button", { name: /^New Chat/ }).first().click({ timeout: 60_000 });
+  await page.getByRole("button", { name: /^(Chat|Orchestrator) model: / }).first().click();
+  await page.getByRole("dialog", { name: "Choose a model" }).waitFor();
+  assert.equal(await button("Benchmark this model").count(), 0, "a beta app is offered before it is on");
+  await page.evaluate(() => localStorage.setItem("bridge.apps.mock.v1", JSON.stringify({ off: [], on: ["bench"], pins: [] })));
+
+  await page.goto(base);
+  await page.getByRole("button", { name: /^New Chat/ }).first().click();
 
   // From the model picker, the setup opens with that model and spends nothing.
   await page.getByRole("button", { name: /^(Chat|Orchestrator) model: / }).first().click();

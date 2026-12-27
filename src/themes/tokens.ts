@@ -9,6 +9,7 @@ import palettes from "./palettes.json";
 import { contrast, distinct, fadeFrom, flatten, hardestLevel, hexOf, lastLevel, luminance, over, quietLine, readableInk, readableOn, rgbOf, settleSurfaces, strongestWash, TEXT_CONTRAST, visibleEdge, weakestFade, worstContrast, type Pole, type Rgb } from "./readable";
 
 const VENDOR = "a vendor's own mark, the same in every theme";
+const LEVEL = "the level slider, lit in the provider's own color";
 const DATA = "a chart color, picked so series stay apart";
 const PREVIEW = "a picture of Bridge's own light or dark look";
 
@@ -16,6 +17,7 @@ const PREVIEW = "a picture of Bridge's own light or dark look";
 export const EXEMPT: Readonly<Record<string, string>> = {
   scrim: "it only darkens what is behind a dialog",
   "control-shadow": "a shadow",
+  ...Object.fromEntries(["level", "level-hot", "level-knob", "level-knob-ink", "level-glow", "level-glow-deep"].map(name => [name, LEVEL])),
   ...Object.fromEntries(["harness-claude", "harness-codex", "harness-opencode", "antigravity-blue", "antigravity-red", "antigravity-yellow", "antigravity-green", "cursor-facet-darkest", "cursor-facet-mid", "cursor-facet-light", "cursor-facet-lighter", "cursor-facet-lightest"].map(name => [name, VENDOR])),
   ...Object.fromEntries(["chart-codex", "chart-cursor", "chart-claude", "chart-opencode", "chart-antigravity", "ctx-1", "ctx-2", "ctx-3", "ctx-4", "ctx-5", "ctx-6"].map(name => [name, DATA])),
   ...Object.fromEntries(["paper", "graphite"].flatMap(look => ["sidebar", "canvas", "line", "head", "field"].map(part => [`preview-${look}-${part}`, PREVIEW]))),

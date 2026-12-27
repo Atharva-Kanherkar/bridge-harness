@@ -14,6 +14,9 @@ a summary that gives nothing about their code away.
 ## Functional expectations
 
 ### Reaching it
+- Bench is in beta. On a fresh install it is off: the launcher, the model picker
+  and the chat menu do not offer it, and core refuses to start a run. Turning it
+  on in the Store brings all of them, and stays on across restarts.
 - Bench is a built-in app: in the launcher, the Store and the pins, and listed
   by core under the same id.
 - The model picker offers "Benchmark this model" on a harness Bridge can

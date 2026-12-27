@@ -34,8 +34,7 @@ export function AccessControl({ policy, disabled, onChange, collapseLabel }: {
   disabled?: boolean;
   onChange: (mode: AccessMode) => void;
   /** In the composer's controls row: a narrow composer shows only the shield,
-   *  and the tooltip names the mode. Opt-in, because the model picker's
-   *  footer sits inside the same composer and always has room for the words. */
+   *  and the tooltip names the mode. */
   collapseLabel?: boolean;
 }) {
   const menu = useMenuPanel<HTMLButtonElement>({ width: 220, height: 88 });

@@ -35,6 +35,8 @@ export type BuiltinApp = {
   slots: readonly AppSlot[];
   /** Extra words the launcher matches, beyond the name. */
   keywords: readonly string[];
+  /** Still being tried out: off until the person turns it on in the Store. */
+  beta?: boolean;
 };
 
 /** One mark per app, used everywhere the app is named: the sidebar, the
@@ -61,7 +63,7 @@ export const BUILTIN_APPS: readonly BuiltinApp[] = [
   { id: "trails", name: "Trails", description: "One page per piece of work: its chats, notes, PRs and drafts", icon: APP_GLYPHS.trails, view: "trails", slots: ["screen"], keywords: ["work", "issue", "plan", "continuity"] },
   { id: "pulls", name: "Pulls", description: "Pull requests across your repositories", icon: APP_GLYPHS.pulls, view: "pulls", slots: ["screen", "dock"], keywords: ["github", "pr", "review", "source control"] },
   { id: "reviews", name: "Reviews", description: "Every PR review, what needs you, and how each reviewer does", icon: APP_GLYPHS.reviews, view: "reviews", slots: ["screen"], keywords: ["code review", "pull request", "findings", "reviewer", "greptile"] },
-  { id: "bench", name: "Bench", description: "Test a model on work from your own finished chats", icon: APP_GLYPHS.bench, view: "bench", slots: ["screen"], keywords: ["benchmark", "eval", "compare models", "score", "grade"] },
+  { id: "bench", name: "Bench", description: "Test a model on work from your own finished chats", icon: APP_GLYPHS.bench, view: "bench", slots: ["screen"], keywords: ["benchmark", "eval", "compare models", "score", "grade"], beta: true },
   { id: "workflows", name: "Workflows", description: "Runs that repeat on a schedule", icon: APP_GLYPHS.workflows, view: "workflows", slots: ["screen"], keywords: ["automation", "schedule", "runs"] },
   { id: "memory", name: "Memory", description: "What Bridge remembers about you", icon: APP_GLYPHS.memory, view: "memory", slots: ["screen"], keywords: ["remember", "proposals", "facts"] },
   { id: "mission-control", name: "Mission Control", description: "Every agent on one board", icon: APP_GLYPHS["mission-control"], view: "mission-control", slots: ["screen"], keywords: ["board", "grid", "overview"] },

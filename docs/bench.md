@@ -59,9 +59,17 @@ Two runs compare only when `comparisonKey` is equal: the same tasks, start
 commits, grader version, judge and tiers. With an equal `taskSetKey` their test
 results still compare.
 
+## Beta
+
+Bench is in beta and starts off. Nothing in the app offers it, and
+`bench/start_bench` refuses, until the person turns it on in the Store, under
+"Built into Bridge". The list of beta apps is `BETA` in
+`src-tauri/bridge-core/src/apps/builtin.rs`; `beta` in `src/apps/registry.ts`
+and `src/appsMock.ts` say the same to the frontend.
+
 ## In the app
 
-Bench opens from the launcher, from "Benchmark this model" in the model picker,
+Once it is on, Bench opens from the launcher, from "Benchmark this model" in the model picker,
 or from "Select for a benchmark" in a chat's menu. The setup shows the estimate,
 and nothing is spent before "Start benchmark". The picker offers it only for the
 harnesses above. From a chat it starts with that project's chats; "All projects"
@@ -86,5 +94,5 @@ bridge bench --json --data-dir "$DIR" --workspace <id> \
   --harness claude --model claude-haiku-5-5 --limit 5 --budget-cents 200
 ```
 
-It prints the estimate, a line for each step, and the finished run. It spends
+Turn the beta on first. It prints the estimate, a line for each step, and the finished run. It spends
 real tokens, up to the budget.

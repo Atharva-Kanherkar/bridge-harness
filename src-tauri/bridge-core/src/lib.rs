@@ -299,6 +299,8 @@ pub mod bridge_account;
 pub mod cloud_sync;
 pub mod companion;
 pub mod phone_link;
+pub mod slack_bot;
+mod web_socket;
 pub mod taste;
 pub mod team_telemetry;
 pub mod limit_recovery;
