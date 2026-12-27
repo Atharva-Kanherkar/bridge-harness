@@ -185,3 +185,20 @@ test("a pull request needs committed work and real pictures", async () => {
   assert.match((await bridge(["pr", "--title", "x", "--body", body])).stderr, /not committed/);
   assert.deepEqual(await readdir(home).then(names => names.includes(".bridge")), false);
 });
+
+const hasTmux = await run("tmux", ["-V"]).then(() => true, () => false);
+test("the sign-in is read although Claude quits right after showing it", { skip: !hasTmux && "tmux is not installed" }, async () => {
+  const source = await readFile(path.join(import.meta.dirname, "../src/computer.ts"), "utf8");
+  const command = begins => source.match(new RegExp(`'(${begins}.*)',\\n`))[1];
+  const token = `sk-ant-oat01-${"not-a-real-token-".repeat(4)}`;
+  await writeFile(
+    path.join(home, "bin/claude"),
+    `#!/bin/sh\necho "https://claude.com/authorize?x=1"\nread -r code\n[ "$code" = "good#code" ] || { echo "OAuth error: 400"; sleep 5; exit; }\necho "${token}"\nsleep 0.1\n`,
+  );
+  await chmod(path.join(home, "bin/claude"), 0o755);
+  const env = code => ({ env: environment({ CODE: code, TMUX_TMPDIR: home, SHELL: "/bin/sh", TERM: "xterm" }) });
+  for (const [code, seen] of [["good#code", token], ["bad#code", "OAuth error"]]) {
+    assert.equal((await run("bash", ["-c", command("tmux kill-session")], env(code))).stdout, "https://claude.com/authorize?x=1\n");
+    assert.equal((await run("bash", ["-c", command("tmux send-keys")], env(code))).stdout, `${seen}\n`);
+  }
+});

@@ -142,10 +142,11 @@ git config user.email "$E"
     if (output.code !== 0) throw new ComputerError(0, "checkout_failed");
   }
 
+  /** Claude quits half a second after it shows the token, so the window has to stay open after it. */
   async startSignIn(): Promise<string> {
     const { out } = await this.sprites.run(
       this.name,
-      'tmux kill-session -t login 2>/dev/null; tmux new-session -d -x 1500 -y 50 -s login "BROWSER=/bin/true claude setup-token"; for i in $(seq 40); do sleep 0.5; tmux capture-pane -p -J -t login | grep -oE "https://[^ ]+" | head -1 | grep . && break; done',
+      'tmux kill-session -t login 2>/dev/null; tmux new-session -d -x 1500 -y 50 -s login "BROWSER=/bin/true claude setup-token; sleep 60"; for i in $(seq 40); do sleep 0.5; tmux capture-pane -p -J -t login | grep -oE "https://[^ ]+" | head -1 | grep . && break; done',
       { timeoutMs: 40_000 },
     );
     const link = out.trim();
@@ -158,7 +159,7 @@ git config user.email "$E"
     if (!LOGIN_CODE.test(code)) return null;
     const { out } = await this.sprites.run(
       this.name,
-      'tmux send-keys -l -t login "$CODE"; sleep 0.5; tmux send-keys -t login Enter; for i in $(seq 20); do sleep 1; tmux capture-pane -p -J -t login | grep -oE "sk-ant-oat[A-Za-z0-9_-]+" | head -1 | grep . && break; done; tmux kill-session -t login 2>/dev/null',
+      'tmux send-keys -l -t login "$CODE"; sleep 0.5; tmux send-keys -t login Enter; for i in $(seq 60); do sleep 0.5; tmux capture-pane -p -J -t login | grep -oE "sk-ant-oat[A-Za-z0-9_-]+|OAuth error" | head -1 | grep . && break; done; tmux kill-session -t login 2>/dev/null',
       { env: { CODE: code }, timeoutMs: 45_000 },
     );
     return CLAUDE_TOKEN.exec(out)?.[0] ?? null;
