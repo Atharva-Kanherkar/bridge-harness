@@ -411,7 +411,7 @@ fn only_the_dialed_address_passes_as_an_origin() {
 #[test]
 fn the_allowlists_leave_management_out() {
     for method in PHONE_METHODS {
-        for refused in ["phone", "companion", "account", "keys", "sync", "workflows", "settings", "auth"] {
+        for refused in ["phone", "companion", "slack", "account", "keys", "sync", "workflows", "settings", "auth"] {
             assert_ne!(method.domain(), refused, "{}", method.as_str());
         }
     }

@@ -685,17 +685,25 @@ pub const HANDSHAKE_METHOD: &str = "protocol/handshake";
 /// 1.145 client still pairs and never calls them; a 1.145 daemon refuses a
 /// 1.146 client.
 ///
-/// **1.147 adds Bridge Cloud projects**: `sync/call_cloud_projects`, and
+/// **1.147 connects a Slack bot**: `slack/slack_status`, `slack/connect_slack`,
+/// `slack/disconnect_slack`, `slack/slack_directory`, `slack/set_slack_channel`,
+/// `slack/set_slack_person` and `slack/set_slack_team_key`. Additive: a 1.146 client still pairs and never
+/// calls them; a 1.146 daemon refuses a 1.147 client.
+///
+/// **1.148 adds Bridge Cloud projects**: `sync/call_cloud_projects`, and
 /// `cloud` on a new chat and on `Session`. Additive:
-/// a 1.146 client still pairs and never calls it; a 1.146 daemon refuses a
-/// 1.147 client.
+/// a 1.147 client still pairs and never calls it; a 1.147 daemon refuses a
+/// 1.148 client.
 pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {
     major: 1,
     minor: CLOUD_PROJECTS_MINOR,
 };
 
 /// The minor that added projects an agent sets up on a computer Bridge runs.
-pub const CLOUD_PROJECTS_MINOR: u32 = 147;
+pub const CLOUD_PROJECTS_MINOR: u32 = 148;
+
+/// The minor that added the Slack bot's connection.
+pub const SLACK_BOT_MINOR: u32 = 147;
 
 /// The minor that added where a memory came from and what a new chat knows.
 pub const MEMORY_STORY_MINOR: u32 = 146;
@@ -2575,12 +2583,24 @@ mod tests {
     }
 
     #[test]
-    fn cloud_projects_are_additive_over_1_146() {
+    fn the_slack_bot_is_additive_over_1_146() {
         let before = ProtocolVersion { major: 1, minor: MEMORY_STORY_MINOR };
+        let slack = ProtocolVersion { major: 1, minor: SLACK_BOT_MINOR };
+        assert_eq!(SLACK_BOT_MINOR, MEMORY_STORY_MINOR + 1);
+        assert!(slack.accepts(before), "a 1.146 client never calls the Slack methods");
+        assert!(!before.accepts(slack), "a 1.147 client calls slack/slack_status");
+        for method in ["slack/slack_status", "slack/connect_slack", "slack/disconnect_slack", "slack/slack_directory", "slack/set_slack_channel", "slack/set_slack_person", "slack/set_slack_team_key"] {
+            assert!(MethodName::parse(method).is_some(), "{method}");
+        }
+    }
+
+    #[test]
+    fn cloud_projects_are_additive_over_1_147() {
+        let before = ProtocolVersion { major: 1, minor: SLACK_BOT_MINOR };
         let projects = ProtocolVersion { major: 1, minor: CLOUD_PROJECTS_MINOR };
-        assert_eq!(CLOUD_PROJECTS_MINOR, MEMORY_STORY_MINOR + 1);
-        assert!(projects.accepts(before), "a 1.146 client has no Cloud screen");
-        assert!(!before.accepts(projects), "a 1.147 client calls sync/call_cloud_projects");
+        assert_eq!(CLOUD_PROJECTS_MINOR, SLACK_BOT_MINOR + 1);
+        assert!(projects.accepts(before), "a 1.147 client never starts a cloud chat");
+        assert!(!before.accepts(projects), "a 1.148 client calls sync/call_cloud_projects");
         assert!(MethodName::parse("sync/call_cloud_projects").is_some());
     }
 }

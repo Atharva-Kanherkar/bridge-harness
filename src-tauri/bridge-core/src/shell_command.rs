@@ -235,9 +235,9 @@ pub fn run(
         return Err(BridgeError::Invalid("Type a command after !".into()));
     }
     crate::live_turn::ensure_session_not_archived(core, session_id)?;
-    if crate::workflow_run::is_workflow_session(&core.db.lock().unwrap_or_else(PoisonError::into_inner), session_id) {
+    if crate::slack_bot::chats::is_unattended(&core.db.lock().unwrap_or_else(PoisonError::into_inner), session_id) {
         return Err(BridgeError::Invalid(
-            "A workflow run is read-only, so it cannot run your commands. Use Continue in chat first.".into(),
+            "A workflow run or Slack chat cannot run your commands. Fork it to a normal chat first.".into(),
         ));
     }
     let cwd = core.session_workspace_root(session_id).ok_or_else(|| {

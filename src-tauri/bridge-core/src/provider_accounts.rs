@@ -463,6 +463,20 @@ pub struct AccountLaunch {
 }
 
 impl AccountLaunch {
+    /// Claude on `key` alone: a config folder of its own, and none of the
+    /// person's sign-in.
+    pub(crate) fn claude_api_key(key: &str, config_dir: &Path) -> Self {
+        let secret = |value: &str| Zeroizing::new(value.to_owned());
+        Self {
+            harness: Cow::Borrowed("claude"),
+            set: vec![
+                (Cow::Borrowed("ANTHROPIC_API_KEY"), secret(key)),
+                (Cow::Borrowed("CLAUDE_CONFIG_DIR"), secret(&config_dir.to_string_lossy())),
+            ],
+            removed: CLAUDE_ACCOUNT_OVERRIDES.iter().map(|name| Cow::Borrowed(*name)).collect(),
+        }
+    }
+
     #[cfg(test)]
     pub(crate) fn for_tests(harness: &'static str, set: &[(&'static str, &str)]) -> Self {
         let set = set.iter().map(|(name, value)| (Cow::Borrowed(*name), Zeroizing::new((*value).to_owned()))).collect();
