@@ -41,6 +41,12 @@ fn a_judge_is_never_of_the_models_family_or_of_an_unknown_one() {
     let mut signed_out = all.clone();
     signed_out[1].available = false;
     assert_eq!(pick(&signed_out, "claude", "claude-haiku-5-5"), None);
+    for (available, compatible) in [(false, true), (true, false)] {
+        let mut withdrawn = [installed("claude", "claude-opus-5-5")];
+        let option = &mut withdrawn[0].models[0];
+        (option.available, option.compatible) = (available, compatible);
+        assert_eq!(pick(&withdrawn, "codex", "gpt-5.1"), None, "a default the harness cannot run judges nothing");
+    }
 }
 
 #[test]
@@ -60,6 +66,23 @@ fn a_chat_without_usage_counts_as_the_median() {
     let nothing = estimate(&[with(None, None)], &opus, None, &pricing);
     assert_eq!((nothing.tokens, nothing.cost_microusd, nothing.guessed_tasks), (0, None, 1), "unknown is not free");
     assert_eq!(estimate(&[with(Some(1), None)], &model("opencode", "lmstudio/mystery"), None, &pricing).cost_microusd, None);
+    assert_eq!(estimate(&[with(Some(0), None)], &opus, None, &pricing).guessed_tasks, 1, "a chat that used nothing recorded nothing");
+    assert_eq!(median(vec![5, 1, 4, 2, 3]), Some(3));
+}
+
+#[test]
+fn every_kind_of_token_is_paid_for() {
+    let none = OriginalUsage::default();
+    for usage in [
+        OriginalUsage { input: 1_000_000, ..none },
+        OriginalUsage { cache_read: 1_000_000, ..none },
+        OriginalUsage { cache_write: 1_000_000, ..none },
+        OriginalUsage { output: 1_000_000, ..none },
+    ] {
+        let one = Task { original_usage: Some(usage), ..task("t", "s") };
+        let estimate = estimate(&[one], &model("claude", "claude-opus-5-5"), None, &Pricing::bundled_only());
+        assert!(estimate.cost_microusd.unwrap() > 0, "{usage:?}");
+    }
 }
 
 #[test]

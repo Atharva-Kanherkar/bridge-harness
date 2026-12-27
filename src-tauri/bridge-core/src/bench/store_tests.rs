@@ -66,6 +66,19 @@ fn only_one_run_runs_at_a_time() {
 }
 
 #[test]
+fn a_run_refused_for_another_reason_does_not_say_one_is_running() {
+    let (_dir, db) = db();
+    save_tasks(&db, &[task("t", "s")], "now").unwrap();
+    let refused = insert_run(&db, &NewRun { budget_cents: 0, ..new_run("one", &["t"]) }, "1").unwrap_err();
+    assert!(!refused.to_string().contains(ALREADY_RUNNING), "{refused}");
+}
+
+#[test]
+fn every_kind_of_token_counts_in_the_total() {
+    assert_eq!(task("t", "s").original_usage.unwrap().total(), 1_300);
+}
+
+#[test]
 fn a_run_whose_task_is_gone_inserts_nothing() {
     let (_dir, db) = db();
     assert!(insert_run(&db, &new_run("one", &["missing"]), "1").is_err());
