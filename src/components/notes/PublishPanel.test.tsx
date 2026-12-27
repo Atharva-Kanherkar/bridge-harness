@@ -184,7 +184,7 @@ it("says which versions an agent published, and for whom (A6)", async () => {
 });
 
 it("draws the link card after any publish and after a restore, not only a new version", async () => {
-  vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({ fillRect() {}, fillText() {}, measureText: (text: string) => ({ width: text.length * 10 }) } as never);
+  vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({ createLinearGradient: () => ({ addColorStop() {} }), fillRect() {}, fillText() {}, measureText: (text: string) => ({ width: text.length * 10 }) } as never);
   vi.spyOn(HTMLCanvasElement.prototype, "toDataURL").mockReturnValue("data:image/png;base64,iVBORw0KGgo=");
   const put = vi.spyOn(bridgeApi, "putArtifactOgImage");
   const { id } = await mount();

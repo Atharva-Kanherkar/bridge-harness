@@ -44,7 +44,7 @@ class MarkerCache {
     return new Response(body, { status: response.status });
   }
   purge(tag: string): void {
-    for (const [key, entry] of this.entries) if (entry.tag === tag) this.entries.delete(key);
+    for (const [key, entry] of this.entries) if (entry.tag.split(",").includes(tag)) this.entries.delete(key);
   }
 }
 
@@ -462,8 +462,8 @@ describe("invites and the viewer API", () => {
     const invite = () => env.DB.prepare("SELECT accepted_at FROM artifact_email_invites WHERE artifact_id = ?1").bind(seeded.artifactId).first<{ accepted_at: string | null }>();
     const grantRow = () => env.DB.prepare("SELECT role FROM artifact_grants WHERE artifact_id = ?1 AND principal_id = ?2").bind(seeded.artifactId, reader).first<{ role: string }>();
     const signedOut = await get(`/i/${token}`);
-    expect(signedOut.status).toBe(302);
-    expect(signedOut.headers.get("location")).toBe(`/auth/start?next=${encodeURIComponent(`/i/${token}`)}`);
+    expect(signedOut.status).toBe(200);
+    expect(bootOf(await signedOut.text())).toEqual({ mode: "signed_out", signIn: `/auth/start?next=${encodeURIComponent(`/i/${token}`)}` });
     workosUser(reader, "Cy@example.org");
     const cookie = await sessionFor(reader);
     // A probe or a link preview with the reader's cookies uses nothing up.

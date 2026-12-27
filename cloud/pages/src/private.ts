@@ -5,7 +5,7 @@ import { INVITE_TOKEN } from "../../src/artifact-tokens";
 import { loadGoverned } from "../../src/artifacts";
 import { ownerAccess, sessionRevoked } from "../../src/directory";
 import { HttpError } from "../../src/http";
-import { atLeast, getCloudPage, grantRole, highest, inheritedRole, primary, type PageRole } from "../../src/page-access";
+import { atLeast, getCloudPage, grantRole, highest, inheritedRole, linkCounts, primary, type PageRole } from "../../src/page-access";
 import {
   addComment,
   commentFacts,
@@ -19,11 +19,11 @@ import {
   type CommentScope,
 } from "../../src/page-comments";
 import { BODY_BYTES as STORAGE_BODY_BYTES, deleteStorage, readStorage, writeStorage, type StorageAnswer, type StorageCaller } from "../../src/page-storage";
-import { RATE_LIMITS, rateLimit, type RateLimitName } from "../../src/rate-limit";
+import { ipKey, RATE_LIMITS, rateLimit, type RateLimitName } from "../../src/rate-limit";
 import { readJson } from "../../src/validate";
 import { readSession, sameOrigin, signInPath } from "./auth";
 import type { PagesEnv } from "./env";
-import { genericCard, renderShell, viewerTemplate } from "./html";
+import { cardText, fallbackImage, genericCard, inviteCard, renderShell, signedOutOgImage, viewerTemplate, type Card } from "./html";
 import { ASSET_CSP, DATA_CSP, INVITE_CSP, PRIVATE_CACHE, SECURITY_HEADERS, sandboxOrigin, viewerCsp } from "./http";
 import { assetOf, versionImages } from "./public";
 import { TICKET_COOKIE, TICKET_TTL_S, clearCookie, readCookie, setCookie, sign, verify, type ArtifactTicket, type WebSession } from "./tickets";
@@ -54,6 +54,9 @@ export interface ArtifactMarker {
   allowViewerSharedStorage?: boolean;
   title: string;
   summary: string;
+  /** Anyone may read the page through its public link now. Absent in a marker cached before link previews: no. */
+  publicLink?: boolean;
+  ogImageHash?: string | null;
 }
 
 export interface PersonMarker {
@@ -98,6 +101,8 @@ async function readMarker(env: PagesEnv, marker: Marker): Promise<ArtifactMarker
     if (!loaded) return { live: false, takedown: false, grantEpoch: -1, orgId: null, currentVersion: null, allowViewerHistory: false, allowViewerSharedStorage: false, title: "", summary: "" };
     const { artifact } = loaded;
     return {
+      publicLink: artifact.public_link_role === "viewer" && artifact.current_version !== null && artifact.takedown_at === null && linkCounts(loaded.policy),
+      ogImageHash: artifact.og_image_hash,
       live: true,
       takedown: artifact.takedown_at !== null,
       grantEpoch: artifact.grant_epoch,
@@ -131,8 +136,11 @@ async function readMarker(env: PagesEnv, marker: Marker): Promise<ArtifactMarker
 export async function markerResponse(env: PagesEnv, parts: string[]): Promise<Response> {
   const marker = parseMarker(parts);
   if (!marker) return new Response("Not found", { status: 404, headers: { "cache-control": "no-store" } });
-  return new Response(JSON.stringify(await readMarker(env, marker)), {
-    headers: { "content-type": "application/json", "cache-control": MARKER_CACHE, "cache-tag": markerTag(marker) },
+  const read = await readMarker(env, marker);
+  // The organization's policy decides whether a public link counts, so its change drops an artifact's marker too.
+  const org = "orgId" in read && read.orgId !== null ? `,org:${read.orgId}` : "";
+  return new Response(JSON.stringify(read), {
+    headers: { "content-type": "application/json", "cache-control": MARKER_CACHE, "cache-tag": `${markerTag(marker)}${org}` },
   });
 }
 
@@ -297,11 +305,24 @@ function ticketCookies(headers: Headers, artifactId: string, ticket: string | nu
 const GENERIC_TITLE = "Bridge Page";
 
 /** The viewer page with boot data. A refused or signed-out reader sees the generic title only. */
-async function page(env: PagesEnv, request: Request, url: URL, status: number, title: string, boot: Record<string, unknown>, cookies: (headers: Headers) => void, csp = viewerCsp(sandboxOrigin(env.SANDBOX_ORIGIN))): Promise<Response> {
+async function page(env: PagesEnv, request: Request, url: URL, status: number, title: string, boot: Record<string, unknown>, cookies: (headers: Headers) => void, { csp = viewerCsp(sandboxOrigin(env.SANDBOX_ORIGIN)), card = genericCard(env.PAGES_ORIGIN ?? url.origin) }: { csp?: string; card?: Card } = {}): Promise<Response> {
   const template = await viewerTemplate(env, url.origin);
   const headers = privateHeaders({ "content-type": "text/html; charset=utf-8", "content-security-policy": csp });
   cookies(headers);
-  return new Response(request.method === "HEAD" ? null : renderShell(template.html, { title, card: genericCard(env.PAGES_ORIGIN ?? url.origin), boot }), { status, headers });
+  return new Response(request.method === "HEAD" ? null : renderShell(template.html, { title, card, boot }), { status, headers });
+}
+
+/**
+ * What a signed-out reader, such as a chat app drawing a preview, may be told
+ * about an artifact: its card while its public link is on, since anyone may
+ * read the page then, and nothing otherwise. The token is never named. Past
+ * the limit it is nothing too, so a run through made-up ids learns no more.
+ */
+async function openMarker(env: PagesEnv, request: Request, artifactId: string): Promise<ArtifactMarker | null> {
+  if (!ARTIFACT_ID.test(artifactId)) return null;
+  if (env.RL_PUBLIC_MISS && !(await env.RL_PUBLIC_MISS.limit({ key: ipKey(request) })).success) return null;
+  const marker = await fetchMarker<ArtifactMarker>(env, { kind: "a", artifactId });
+  return marker?.publicLink === true ? marker : null;
 }
 
 function dataNotFound(cookies: (headers: Headers) => void = () => {}): Response {
@@ -315,11 +336,27 @@ export async function privateRoute(request: Request, env: PagesEnv, url: URL, pa
   const [artifactId = "", kind, file, extra] = parts;
   const isPage = kind === undefined || (kind === "v" && file !== undefined && extra === undefined);
   const session = await readSession(env, request);
+  if (kind === "og" && file !== undefined && extra === undefined) {
+    const marker = await openMarker(env, request, artifactId);
+    if (!marker?.ogImageHash || file !== `${marker.ogImageHash}.png`) return dataNotFound();
+    const object = await env.PAGES_BUCKET.get(`artifacts/${artifactId}/og/${file}`);
+    if (!object) return dataNotFound();
+    const headers = privateHeaders({ "content-type": "image/png", "content-security-policy": ASSET_CSP, "cross-origin-resource-policy": "cross-origin" });
+    return new Response(request.method === "HEAD" ? null : object.body, { headers });
+  }
   if (!session) {
     if (!isPage) return dataNotFound();
-    // Nothing about the artifact, not even whether it exists.
-    const next = url.pathname;
-    return page(env, request, url, 200, GENERIC_TITLE, { mode: "signed_out", signIn: signInPath(next) }, () => {});
+    // Nothing about a private artifact, not even whether it exists.
+    const marker = await openMarker(env, request, artifactId);
+    const origin = env.PAGES_ORIGIN ?? url.origin;
+    const card = marker
+      ? {
+          title: cardText(marker.title, 120) || "Untitled",
+          description: cardText(marker.summary, 200),
+          image: marker.ogImageHash ? signedOutOgImage(origin, artifactId, marker.ogImageHash) : fallbackImage(origin),
+        }
+      : undefined;
+    return page(env, request, url, 200, GENERIC_TITLE, { mode: "signed_out", signIn: signInPath(url.pathname) }, () => {}, { card });
   }
   if (!ARTIFACT_ID.test(artifactId) || extra !== undefined) {
     return isPage ? page(env, request, url, 404, GENERIC_TITLE, { mode: "no_access", canRequest: false }, () => {}) : dataNotFound();
@@ -459,8 +496,13 @@ export async function inviteRoute(request: Request, env: PagesEnv, url: URL, tok
     return new Response("Forbidden", { status: 403, headers: privateHeaders({ "content-type": "text/plain; charset=utf-8" }) });
   }
   const session = await readSession(env, request);
-  if (!session) return new Response(null, { status: request.method === "POST" ? 303 : 302, headers: privateHeaders({ location: signInPath(url.pathname) }) });
-  if (request.method === "GET") return page(env, request, url, 200, GENERIC_TITLE, { mode: "invite" }, () => {}, INVITE_CSP);
+  const card = inviteCard(env.PAGES_ORIGIN ?? url.origin);
+  if (!session) {
+    if (request.method === "POST") return new Response(null, { status: 303, headers: privateHeaders({ location: signInPath(url.pathname) }) });
+    // A page and not a redirect: a chat app would show the sign-in provider's preview.
+    return page(env, request, url, 200, GENERIC_TITLE, { mode: "signed_out", signIn: signInPath(url.pathname) }, () => {}, { card });
+  }
+  if (request.method === "GET") return page(env, request, url, 200, GENERIC_TITLE, { mode: "invite" }, () => {}, { csp: INVITE_CSP, card });
   // Each accept asks WorkOS and the primary, so token probes are metered.
   const limited = await overLimit(env.RL_INVITE, "RL_INVITE", session.personId);
   if (limited) return limited;

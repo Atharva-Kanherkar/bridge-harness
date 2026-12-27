@@ -25,9 +25,10 @@ function metaOf(html: string): Record<string, string> {
 const bootOf = (html: string) => JSON.parse(html.match(/id="bridge-boot">(.*?)<\/script>/)?.[1] ?? "null") as Record<string, unknown>;
 
 const GENERIC = {
-  "og:title": "Bridge Page",
-  "og:description": "Sign in to view this shared page in Bridge.",
-  "og:image": `${ORIGIN}/og-default.png`,
+  "og:site_name": "Bridge",
+  "og:title": "A private page",
+  "og:description": "Sign in to Bridge to read it.",
+  "og:image": `${ORIGIN}/og-private.png`,
   "twitter:card": "summary_large_image",
 };
 
@@ -40,12 +41,12 @@ describe("link cards", () => {
       "og:type": "article",
       "og:title": "Launch plan",
       "og:description": "What ships in Q1",
-      "og:image": `${ORIGIN}/og-default.png`,
+      "og:image": `${ORIGIN}/og-default.png?v=2`,
       "og:image:width": "1200",
       "og:image:height": "630",
       "twitter:card": "summary_large_image",
       "twitter:title": "Launch plan",
-      "twitter:image": `${ORIGIN}/og-default.png`,
+      "twitter:image": `${ORIGIN}/og-default.png?v=2`,
     });
   });
 
@@ -68,8 +69,8 @@ describe("link cards", () => {
     expect(meta["og:description"]).toHaveLength(200);
   });
 
-  it("gives every /a/ page the generic card, even signed in and with a public link on", async () => {
-    const seeded = await seedArtifact({ title: "Secret roadmap", summary: "Acquisition of Initech" });
+  it("gives a page with no public link the generic card, signed out and in", async () => {
+    const seeded = await seedArtifact({ title: "Secret roadmap", summary: "Acquisition of Initech", link: false });
     const signedOut = await (await get(`/a/${seeded.artifactId}`)).text();
     const signedIn = await (await get(`/a/${seeded.artifactId}`, { headers: { cookie: await sessionFor(seeded.personId) } })).text();
     for (const html of [signedOut, signedIn]) {
@@ -79,6 +80,35 @@ describe("link cards", () => {
       expect(Object.values(meta).join(" ")).not.toMatch(/Secret roadmap|Initech/);
     }
     expect(signedOut).not.toMatch(/Secret roadmap|Initech/);
+    // The same answer as for an id that names nothing.
+    expect(metaOf(await (await get(`/a/art_${"z".repeat(24)}`)).text())).toEqual(metaOf(signedOut));
+  });
+
+  it("shows a page's own card on /a/ while anyone may read it, and never the token", async () => {
+    const seeded = await seedArtifact({ title: "Launch plan", summary: "What ships in Q1" });
+    const html = await (await get(`/a/${seeded.artifactId}`)).text();
+    expect(metaOf(html)).toMatchObject({ "og:title": "Launch plan", "og:description": "What ships in Q1", "og:image": `${ORIGIN}/og-default.png?v=2` });
+    expect(html).not.toContain(seeded.token);
+    expect(bootOf(html), "reading it here still takes signing in").toEqual({ mode: "signed_out", signIn: expect.stringContaining("/auth/start") });
+  });
+
+  it("goes back to the generic card when the public link stops counting", async () => {
+    const change = async (sql: string, options: Parameters<typeof seedArtifact>[0] = {}) => {
+      const seeded = await seedArtifact({ title: "Secret roadmap", ...options });
+      expect(metaOf(await (await get(`/a/${seeded.artifactId}`)).text())["og:title"]).toBe("Secret roadmap");
+      await env.DB.prepare(sql).bind(sql.includes("organizations") ? seeded.orgId : seeded.artifactId).run();
+      expect(metaOf(await (await get(`/a/${seeded.artifactId}`)).text()), sql).toMatchObject(GENERIC);
+    };
+    await change("UPDATE artifacts SET public_link_role = NULL, public_token_hash = NULL, public_token_ciphertext = NULL WHERE id = ?1");
+    await change("UPDATE artifacts SET current_version = NULL WHERE id = ?1");
+    await change("UPDATE artifacts SET takedown_at = '2026-12-12T00:00:00.000Z', takedown_by = created_by WHERE id = ?1");
+    await change(`UPDATE organizations SET policy = '{"artifacts":"on","artifact_audiences":["people"]}' WHERE id = ?1`, { org: true, policy: { artifacts: "on", artifact_audiences: ["people", "public_link"] } });
+  });
+
+  it("gives an invite link a card of its own that names nothing", async () => {
+    const response = await get(`/i/ainv_${"x".repeat(43)}`);
+    expect(response.status).toBe(200);
+    expect(metaOf(await response.text())).toMatchObject({ ...GENERIC, "og:title": expect.stringContaining("invited"), "og:description": "Sign in to open it." });
   });
 });
 
@@ -197,14 +227,18 @@ async function withImage() {
 }
 
 describe("the captured preview image (A10 part 3)", () => {
-  it("names the link's own image in the card, and keeps /a/ generic", async () => {
+  it("names the link's own image in the card, and under /a/ without the token", async () => {
     const { seeded, sha } = await withImage();
     const meta = metaOf(await (await get(`/p/${seeded.token}`)).text());
     expect(meta["og:image"]).toBe(`${ORIGIN}/p/${seeded.token}/og/${sha}.png`);
     expect(meta["twitter:image"]).toBe(`${ORIGIN}/p/${seeded.token}/og/${sha}.png`);
-    const cookie = await sessionFor(seeded.personId);
-    const generic = metaOf(await (await get(`/a/${seeded.artifactId}`, { headers: { cookie } })).text());
-    expect(generic["og:image"]).toBe(`${ORIGIN}/og-default.png`);
+    const path = `/a/${seeded.artifactId}/og/${sha}.png`;
+    expect(metaOf(await (await get(`/a/${seeded.artifactId}`)).text())["og:image"]).toBe(`${ORIGIN}${path}`);
+    const image = await get(path);
+    expect([image.status, image.headers.get("content-type")]).toEqual([200, "image/png"]);
+    expect((await get(`/a/${seeded.artifactId}/og/${"0".repeat(64)}.png`)).status).toBe(404);
+    await env.DB.prepare("UPDATE artifacts SET public_link_role = NULL, public_token_hash = NULL, public_token_ciphertext = NULL WHERE id = ?1").bind(seeded.artifactId).run();
+    expect((await get(path)).status, "gone with the link").toBe(404);
   });
 
   it("serves the image to any origin's unfurler, and only the current one", async () => {

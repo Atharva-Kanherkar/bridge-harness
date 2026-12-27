@@ -20,8 +20,8 @@ const COLOR_LITERAL_ALLOWLIST = new Set([
   // Excalidraw writes it; data, not a UI colour.
   "components/notes/editor/drawingScene.ts",
   // A public link's preview image (A10): pixels in a PNG other sites show,
-  // always the light paper card whatever theme the person uses.
-  "linkCard.ts",
+  // the same dark scene card whatever theme the person uses.
+  "notePicture.ts",
   // The color picker names an example of a color to type.
   "components/themes/ThemeEditor.tsx",
   // The colors VS Code draws with when a theme leaves them out, and sample
