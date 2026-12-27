@@ -252,3 +252,13 @@ describe("dual-provider installation", () => {
     expect(failedVariants(variants, results).map(item => item.provider)).toEqual(["claude"]);
   });
 });
+
+describe("groupMarketplaceServices at catalog size", () => {
+  it("groups a directory of thousands of plugins without comparing every pair", () => {
+    const variants = Array.from({ length: 20_000 }, (_, index) => variant("claude", `plugin-${index}`, { name: `Plugin ${index}`, repository: `https://github.com/acme/${index % 50}`, publisher: "Acme" }));
+    const started = performance.now();
+    const services = groupMarketplaceServices(variants);
+    expect(services).toHaveLength(50);
+    expect(performance.now() - started).toBeLessThan(2_000);
+  });
+});
