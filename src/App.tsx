@@ -13,7 +13,7 @@ import { decideForestPoll, EMPTY_FOREST_KEYS, SAFETY_NET_POLL_INTERVAL, type For
 import { FIRST_HISTORY_PAGE, HistoryCursors, OLDER_HISTORY_PAGE, RECONNECT_PAGES, detailsMatchHistory, foldHistory, forestFromHistory, historyFromSnapshot, joinsHeld, newestHistorySequence, withDetails } from "./sessionHistory";
 import { useEarlierHistory } from "./earlierHistory";
 import { useSessionStops } from "./sessionStop";
-import { type ClipboardEvent, type ComponentProps, lazy, Suspense, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { type ClipboardEvent, type ComponentProps, lazy, Suspense, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { appendFileMention, appendFileMentions, applyFileMention as insertFileMention, fileMentionQuery } from "./fileMentions";
 import { useChatChangedFiles } from "./chatChangedFiles";
@@ -46,7 +46,9 @@ import { type ComposerAttachment, imageFilesFromClipboard, prepareImage } from "
 import { appshotAttachment, appshotCaret, appshotField, appshotTargetKey, appshotTargetOf, hasPicture, pendingAttachments, resolveAppshotDestination, type AppshotEvent, type AppshotTarget } from "./appshots";
 import { deliverAppshot, useAppshotInbox } from "./appshotInbox";
 import { scrollBehavior } from "./motion";
-import { ComposerDrafts, EMPTY_DRAFT, mergeFailedAttachments, mergeFailedReply, mergeFailedSend, mergeFailedText, restoreFailedTurnAttachments, restoreFailedTurnText, withoutSent, withoutSentAttachments, withoutSentReply, withoutSentText, type ComposerDraft } from "./composerDrafts";
+import { ComposerDrafts, EMPTY_DRAFT, isEmptyDraft, NEW_CHAT_DRAFT, mergeFailedAttachments, mergeFailedReply, mergeFailedSend, mergeFailedText, restoreFailedTurnAttachments, restoreFailedTurnText, withoutSent, withoutSentAttachments, withoutSentReply, withoutSentText, type ComposerDraft } from "./composerDrafts";
+import type { NewChatChoices } from "./draftFile";
+import { indexedDbDraftImages } from "./draftImages";
 import { formatReplyPrompt, parseReplyPrompt, replyTargetFor, withReplyEntry, type ReplyTarget } from "./replyTo";
 import { openExternalUrl, openInSystemBrowser, setInternalLinkRouter, type LinkClick } from "./externalLinks";
 import { parseNoteLink } from "./noteLinks";
@@ -315,17 +317,11 @@ const emptyState: BridgeState = { projects: [], workspaces: [], sessions: [], ev
 const liveStatuses: SessionStatus[] = ["working", "waiting", "ready"];
 
 // A new chat remains an unstarted draft. Only explicit overrides live here;
-// inherited values are resolved by the host for the selected workspace.
-type NewChatDraft = {
-  overrides?: ChatDefaults;
-  workspaceId: string | null;
-  carryFromSessionId?: string;
+// inherited values are resolved by the host for the selected workspace. The
+// choices are saved with the unsent words they were made for.
+type NewChatDraft = NewChatChoices & {
   /** Start the chat on a trail, carrying these brief items first. */
   trailCarry?: { trailId: string; items: string[] };
-  /** The first tool choice. It commits with the create of the chat, or the create fails. */
-  toolSelection?: ChatToolSelection | null;
-  /** Whether the new chat starts in Auto mode (plan-approval gate before unattended execution). */
-  autoMode?: boolean;
   /** A temporary direct chat outside any project: Bridge erases it when it ends. */
   incognito?: boolean;
 };
@@ -515,6 +511,11 @@ function AppContent() {
     setFirstRunMark(armFirstRun());
     if (setup) acceptModelSetup(setup);
   }, [acceptModelSetup]);
+  // The pending unstarted new chat, if any. Non-null ⇒ the empty-state surface is a
+  // draft: the choices are held here and the session is created on first submit.
+  const [newChatDraft, setNewChatDraft] = useState<NewChatDraft | null>(null);
+  /** Changes when the new-chat composer must start over from the saved draft. */
+  const [welcomeRun, setWelcomeRun] = useState(0);
   const [attachments, setAttachments] = useState<ComposerAttachment[]>([]);
   // The earlier agent reply the next message answers. Part of the chat's
   // draft, so it waits with that chat's words when another chat is opened.
@@ -527,34 +528,56 @@ function AppContent() {
   const selectedSessionIdRef = useRef(selectedSessionId);
   selectedSessionIdRef.current = selectedSessionId;
   // Drafts belong to their chat. The composer's state is the draft of the chat
-  // that owns it (`draftOwnerRef`); every other chat's draft waits in `drafts`
-  // until that chat is opened again. One composer shared by every chat used to
-  // carry half-written text and pasted images into whichever chat was opened
-  // next, and Enter sent them there.
-  //
-  // A layout effect, so the swap lands before paint: the chat never shows
-  // another chat's draft, even for a frame.
-  const drafts = useRef(new ComposerDrafts()).current;
-  const draftOwnerRef = useRef(selectedSessionId);
+  // that owns it (`draftOwnerRef`), copied to `drafts` as it changes; every
+  // other chat's draft waits there until that chat is opened again. One
+  // composer shared by every chat used to carry half-written text and pasted
+  // images into whichever chat was opened next, and Enter sent them there.
+  const [drafts] = useState(() => new ComposerDrafts({ machine: shownMachine()?.id, images: indexedDbDraftImages() }));
+  const [draftsReady, setDraftsReady] = useState(() => !drafts.awaitsImages);
+  const draftIds = useSyncExternalStore(drafts.subscribe, drafts.ids);
+  const refusedImages = useSyncExternalStore(drafts.subscribe, drafts.withRefusedImages);
+  const draftOwnerRef = useRef<string | undefined>(undefined);
   const liveDraftRef = useRef<ComposerDraft>(EMPTY_DRAFT);
   liveDraftRef.current = { text: composer, attachments, ...(replyTo ? { replyTo } : {}) };
+  // The text from the ref, not this render: the composer hands App its
+  // keystrokes in a transition, so a chat opened mid-word can render before
+  // the last ones land.
+  const holdOpenDraft = useCallback(() => {
+    if (draftOwnerRef.current) drafts.put(draftOwnerRef.current, { ...liveDraftRef.current, text: composerDraftRef.current.text });
+  }, [drafts]);
+  // A layout effect, so the swap lands before paint: the chat never shows
+  // another chat's draft, even for a frame.
   useLayoutEffect(() => {
-    const previous = draftOwnerRef.current;
-    if (previous === selectedSessionId) return;
+    if (!draftsReady) return;
+    holdOpenDraft();
+    if (draftOwnerRef.current === selectedSessionId) return;
     draftOwnerRef.current = selectedSessionId;
-    // The text from the ref, not this render: the composer hands App its
-    // keystrokes in a transition, so a chat opened mid-word can render before
-    // the last ones land.
-    if (previous) drafts.put(previous, { ...liveDraftRef.current, text: composerDraftRef.current.text });
-    const next = selectedSessionId ? drafts.take(selectedSessionId) : EMPTY_DRAFT;
+    drafts.flush();
+    const next = selectedSessionId ? drafts.peek(selectedSessionId) : EMPTY_DRAFT;
     setComposer(next.text);
     setAttachments(next.attachments);
     setReplyTo(next.replyTo);
     setComposerSelection(undefined);
     refreshReferences(next.text);
-    // Only a change of chat swaps the draft; `drafts` and `setComposer` never
-    // change identity.
-  }, [selectedSessionId, drafts, setComposer]);
+    // `refreshReferences` is new on every render and must not run the swap.
+  }, [selectedSessionId, composer, attachments, replyTo, drafts, draftsReady, holdOpenDraft, setComposer]);
+  const draftSessionsRef = useLatest(state.sessions);
+  useEffect(() => {
+    // Reads the chat list when it saves: a chat not listed yet may turn out to be incognito.
+    drafts.maySave = id => id === NEW_CHAT_DRAFT || draftSessionsRef.current.some(item => item.id === id && !item.incognito);
+    let open = true;
+    void drafts.loadImages().then(() => { if (open) setDraftsReady(true); });
+    const save = () => { holdOpenDraft(); drafts.flush(); };
+    const saveWhenHidden = () => { if (document.visibilityState === "hidden") save(); };
+    window.addEventListener("pagehide", save);
+    document.addEventListener("visibilitychange", saveWhenHidden);
+    return () => {
+      open = false;
+      window.removeEventListener("pagehide", save);
+      document.removeEventListener("visibilitychange", saveWhenHidden);
+      save();
+    };
+  }, [drafts, draftSessionsRef, holdOpenDraft]);
   // A draft is only worth holding while its chat exists.
   useEffect(() => {
     if (stateLoaded && drafts.size) drafts.retain(new Set(state.sessions.map(item => item.id)));
@@ -1132,12 +1155,15 @@ function AppContent() {
   // The chosen color themes live in the core, and any window can change them.
   useEffect(() => themes.start(), []);
   useEffect(() => { setNavOpen(false); setRecallOpen(false); setHighlightEntryId(null); }, [view, selectedSessionId]);
-  // Navigating away from an unstarted draft discards it silently — nothing was
-  // created, so there is nothing to clean up (#350). A draft only lives on the
-  // single-chat empty surface (workspace view, no session selected).
-  useEffect(() => {
-    if (selectedSessionId || view !== "workspace" || paradigm !== "single") setNewChatDraft(null);
-  }, [selectedSessionId, view, paradigm]);
+  // The choices of an unstarted chat only live on the single-chat empty surface
+  // (workspace view, no session selected). Leaving it drops them, unless words
+  // wait with them: those come back with their choices.
+  const newChatOpen = !selectedSessionId && view === "workspace" && paradigm === "single";
+  const savedNewChatRef = useLatest(savedNewChat);
+  useLayoutEffect(() => {
+    if (!newChatOpen) setNewChatDraft(null);
+    else if (stateLoaded && draftsReady && !newChatDraft) setNewChatDraft(savedNewChatRef.current());
+  }, [newChatOpen, newChatDraft, stateLoaded, draftsReady, savedNewChatRef]);
   useEffect(() => {
     if (view !== "memory") setMemoryDraft(null);
   }, [view]);
@@ -2039,9 +2065,6 @@ function AppContent() {
   const [worktreeOn, setWorktreeOn] = useState(false);
   const [welcomeWorkspaceId, setWelcomeWorkspaceId] = useState<string | null>(null);
   const [newProjectOpen, setNewProjectOpen] = useState(false);
-  // The pending unstarted new chat, if any. Non-null ⇒ the empty-state surface is a
-  // draft: the choices are held here and the session is created on first submit.
-  const [newChatDraft, setNewChatDraft] = useState<NewChatDraft | null>(null);
   /** The speed picked on the new-chat screen, applied to the chat it creates. */
   const [draftSpeed, setDraftSpeed] = useState<string | null>(null);
   // The harness/model the last new chat was confirmed on. Read once at mount and
@@ -2200,17 +2223,42 @@ function AppContent() {
     setState(current => upsertSession(current, result.session));
     setAutoRevisionTarget(current => (current?.sessionId === currentSessionId ? null : current));
   }, [currentSessionId]);
-  /** Point an open draft at another folder. An isolated worktree chosen for a
+  /** Point a draft at another folder. An isolated worktree chosen for a
    *  repository cannot follow it to a plain folder, where the core refuses it. */
-  function retargetNewChatDraft(workspaceId: string, workspaces: readonly Workspace[] = state.workspaces) {
+  function retargeted(draft: NewChatDraft, workspaceId: string, workspaces: readonly Workspace[]): NewChatDraft {
     const repository = !!workspaces.find(item => item.id === workspaceId)?.projectId;
+    if (repository || draft.overrides?.createWorktree !== true) return { ...draft, workspaceId, incognito: false };
+    const overrides = { ...draft.overrides };
+    delete overrides.createWorktree;
+    return { ...draft, workspaceId, overrides, incognito: false };
+  }
+  function retargetNewChatDraft(workspaceId: string, workspaces: readonly Workspace[] = state.workspaces) {
+    const saved = savedNewChat(workspaces);
     setNewChatDraft(current => {
-      if (!current) return current;
-      if (repository || current.overrides?.createWorktree !== true) return { ...current, workspaceId, incognito: false };
-      const overrides = { ...current.overrides };
-      delete overrides.createWorktree;
-      return { ...current, workspaceId, overrides, incognito: false };
+      const draft = current ?? saved;
+      return draft && retargeted(draft, workspaceId, workspaces);
     });
+  }
+  /** The choices waiting with an unsent new chat. One made for a project that
+   *  is gone moves to the person's usual one. */
+  function savedNewChat(workspaces: readonly Workspace[] = state.workspaces): NewChatDraft | null {
+    const saved = drafts.peek(NEW_CHAT_DRAFT).newChat;
+    if (!saved?.workspaceId || workspaces.some(item => item.id === saved.workspaceId)) return saved ?? null;
+    const fallback = resolveNewChatWorkspaceId({ activeWorkspaceId: welcomeWorkspaceId, lastWorkspaceId: readLastWorkspaceId(), workspaces: [...workspaces] });
+    return fallback ? retargeted(saved, fallback, workspaces) : { ...saved, workspaceId: null };
+  }
+  /** Show the new-chat screen with these choices. Incognito words stay behind:
+   *  only leaving incognito on purpose turns them into an ordinary draft. */
+  function showNewChat(draft: NewChatDraft) {
+    if (newChatDraft?.incognito) setWelcomeRun(run => run + 1);
+    setNewChatDraft(draft);
+    setSelectedSessionId(undefined);
+  }
+  /** Take what a created chat used out of the new chat's draft. */
+  function consumeNewChatDraft(text: string, sentAttachments: ComposerAttachment[] = []) {
+    const current = drafts.peek(NEW_CHAT_DRAFT);
+    drafts.put(NEW_CHAT_DRAFT, { ...withoutSent(current, { text, attachments: sentAttachments }), newChat: current.newChat });
+    drafts.flush();
   }
 
   // The first-run guide. Every step is read from recorded state: a project,
@@ -3194,6 +3242,7 @@ function AppContent() {
         // another session became active while the create awaited.
         if (created) pendingWelcomeMessageRef.current = { sessionId: created.id, text:firstMessage, attachments: initialAttachments };
         const fresh = next;
+        if (fromDraftSurface && !draft.incognito) consumeNewChatDraft(text, initialAttachments);
         setState(current => fresh ?? addSession(current, created));
         setNewChatDraft(null);
         if (created) {
@@ -3227,8 +3276,7 @@ function AppContent() {
     if (message) return submitNewChatDraft(draft, message, alreadyLocked);
     setView("workspace"); setParadigm("single");
     draftSettings.reload();
-    setNewChatDraft(draft);
-    setSelectedSessionId(undefined);
+    showNewChat((harnessOverride || carryFromSessionId ? null : savedNewChat()) ?? draft);
     chatPrewarm.arm();
     return undefined;
   }
@@ -3492,7 +3540,7 @@ function AppContent() {
       await openAside(adapter, shortcut.rest, session.id);
       return { kind: "opened" };
     }
-    await openNewChat(shortcut.rest, adapter, alreadyLocked);
+    if (await openNewChat(shortcut.rest, adapter, alreadyLocked)) consumeNewChatDraft(text);
     return { kind: "opened" };
   }
 
@@ -3592,7 +3640,7 @@ function AppContent() {
   // resolved project needs this: it updates workspace state but creates no
   // session, so <Welcome> stays mounted and would otherwise keep showing the
   // URL that was just resolved. Every other path either creates a session
-  // (which unmounts <Welcome> and discards the draft anyway) or fails
+  // (which unmounts <Welcome> and takes the sent words out of its draft) or fails
   // (leaving the draft in place so the user can fix and resubmit it) —
   // both already behaved correctly before this flag existed.
   async function startChatOrShortcut(text?: string, initialAttachments: ComposerAttachment[] = []): Promise<boolean> {
@@ -3648,10 +3696,21 @@ function AppContent() {
         await openNewChat(undefined, undefined, true);
         return;
       }
-      openWorkspaceDraft(workspaceId);
+      reopenNewChat(workspaceId);
     } finally {
       newChatPendingRef.current = false;
     }
+  }
+
+  // An unsent new chat comes back as it was, in its own project. Without one,
+  // a new chat opens in `workspaceId`.
+  function reopenNewChat(workspaceId: string) {
+    const saved = savedNewChat();
+    if (!saved) { openWorkspaceDraft(workspaceId); return; }
+    draftSettings.reload();
+    setView("workspace"); setParadigm("single");
+    showNewChat(saved);
+    chatPrewarm.arm();
   }
 
   // Same unstarted-draft flow as `startChatInCurrentRepo`, but for a
@@ -3670,12 +3729,13 @@ function AppContent() {
   }
 
   // Open an unstarted workspace draft (#350) — no row until the first submit.
+  // Unsent words move to this project with their other choices.
   function openWorkspaceDraft(workspaceId: string) {
     draftSettings.reload();
     setView("workspace"); setParadigm("single");
     setWelcomeWorkspaceId(workspaceId);
-    setNewChatDraft({ workspaceId });
-    setSelectedSessionId(undefined);
+    const saved = savedNewChat();
+    showNewChat(saved ? retargeted(saved, workspaceId, state.workspaces) : { workspaceId });
     chatPrewarm.arm();
   }
 
@@ -3758,8 +3818,8 @@ function AppContent() {
       const workspaceId = explicitWorkspaceId ?? pendingWorkspaceId;
       if (!workspaceId) return;
       setView("workspace");setParadigm("single");setWelcomeWorkspaceId(workspaceId);
-      setNewChatDraft({workspaceId,overrides:{createWorktree}});
-      setSelectedSessionId(undefined);closeModal();setPendingWorkspaceId(undefined);
+      showNewChat({workspaceId,overrides:{createWorktree}});
+      closeModal();setPendingWorkspaceId(undefined);
       return undefined;
     } finally {
       if (!alreadyLocked) newChatPendingRef.current = false;
@@ -3815,10 +3875,12 @@ function AppContent() {
       const archived = workspaceForFolder((await bridgeApi.listArchivedProjects()).projects, value);
       if (archived) {
         const restored = await bridgeApi.unarchiveProject(archived.id);
-        setState(await bridgeApi.state());
+        const next = await bridgeApi.state();
+        setState(next);
         setArchiveNotice({ title: "Project restored", message: unarchiveProjectNote(archived.title, restored), retained: false });
         writeLastWorkspaceId(archived.id);
         setWelcomeWorkspaceId(archived.id);
+        retargetNewChatDraft(archived.id, next.workspaces);
         setSelectedSessionId(undefined);
         setView("workspace");
         setParadigm("single");
@@ -3865,7 +3927,7 @@ function AppContent() {
   function acceptOnboardedProject(next: BridgeState) {
     const created = next.workspaces.find(item => !state.workspaces.some(workspace => workspace.id === item.id));
     setState(next);
-    if (created) { writeLastWorkspaceId(created.id); setWelcomeWorkspaceId(created.id); setSelectedSessionId(undefined); setView("workspace"); setParadigm("single"); }
+    if (created) { writeLastWorkspaceId(created.id); setWelcomeWorkspaceId(created.id); retargetNewChatDraft(created.id, next.workspaces); setSelectedSessionId(undefined); setView("workspace"); setParadigm("single"); }
   }
   async function connectFolder(workspaceId: string) {
     setError(undefined);
@@ -4819,8 +4881,7 @@ function AppContent() {
     draftSettings.reload();
     setView("workspace"); setParadigm("single");
     if (restored.workspaceId) setWelcomeWorkspaceId(restored.workspaceId);
-    setNewChatDraft({ workspaceId: restored.workspaceId, overrides: { ...(restored.workspaceId ? {} : { target: { kind: "direct" as const } }), ...(model ? { model, effort: launch.effort } : {}) } });
-    setSelectedSessionId(undefined);
+    showNewChat({ workspaceId: restored.workspaceId, overrides: { ...(restored.workspaceId ? {} : { target: { kind: "direct" as const } }), ...(model ? { model, effort: launch.effort } : {}) } });
     chatPrewarm.arm();
     setAppChatRequest(request + missingConnectionNote(restored.missing));
   };
@@ -4990,7 +5051,7 @@ function AppContent() {
   // Until the sidebar is there: a machine that stopped answering must not be
   // the only one this window can show.
   const machineMenu = <div className="absolute bottom-3 left-3 z-10 w-56"><MachineMenu /></div>;
-  if (!health || !modelSetup || !stateLoaded) return startupError
+  if (!health || !modelSetup || !stateLoaded || !draftsReady) return startupError
     ? <div className="relative grid h-[100dvh] place-items-center overflow-hidden bg-background text-muted-foreground">{startupBanner}<div role="alert" className="relative z-10 flex max-w-md items-center gap-2 px-6 text-center text-xs"><X size={14} className="text-destructive" aria-hidden="true" />{friendlyError(startupError, "Bridge couldn't finish starting. Restart Bridge to try again.")}</div>{machineMenu}</div>
     : <>{startupBanner}<AppShellSkeleton />{machineMenu}</>;
   const hasExistingBridgeData = state.projects.length > 0 || state.workspaces.length > 0 || visibleSessions.length > 0;
@@ -5053,8 +5114,8 @@ function AppContent() {
   const accessControl = <><AccessControl {...accessModeProps} collapseLabel />
     <ChatOptionsControl key={session?.id ?? "new-chat"} settings={effectiveSettings} disabled={busy} tools={chatTools} agents={draftAgents} onNewChat={session && workspace ? () => openWorkspaceDraft(workspace.id) : undefined} onInputChange={input => {if(session) void changeChatOptions(effectiveSettings?.access ?? "ask",input);else patchDraft({activeTurnInput:input});}} onOpenDefaults={() => {setSettingsSection("chatDefaults");setView("settings");}} onContinue={session ? () => {
       const source=session.id;const workspaceId=session.workspaceId;
-      setNewChatDraft({workspaceId:workspaceId ?? null,carryFromSessionId:source,overrides:effectiveSettings ? defaultsFromSettings(effectiveSettings) : {}});
-      setWelcomeWorkspaceId(workspaceId ?? null);setSelectedSessionId(undefined);setView("workspace");
+      showNewChat({workspaceId:workspaceId ?? null,carryFromSessionId:source,overrides:effectiveSettings ? defaultsFromSettings(effectiveSettings) : {}});
+      setWelcomeWorkspaceId(workspaceId ?? null);setView("workspace");
     } : undefined} />
   </>;
   // Account quota lives in the sidebar rail, reading the same provider
@@ -5156,6 +5217,12 @@ function AppContent() {
     onDismiss: () => setSearchReturn(undefined),
   } : undefined;
 
+  const unsentNewChat = {
+    drafts,
+    onOpen: () => reopenNewChat(resolvedWelcomeWorkspaceId ?? ""),
+    onDiscard: () => { drafts.put(NEW_CHAT_DRAFT, EMPTY_DRAFT); drafts.flush(); },
+  };
+
   const sidebarSelection = deriveSidebarSelection({
     view,
     paradigm,
@@ -5196,6 +5263,8 @@ function AppContent() {
       sendingChatIds={sendingChatIds}
       subagents={subagents}
       unread={unread.byChat}
+      draftIds={draftIds}
+      newChatDraft={draftIds.has(NEW_CHAT_DRAFT) && (!newChatOpen || newChatDraft?.incognito) ? unsentNewChat : undefined}
       pullRequests={sidebarPrs}
       trails={trailSummaries}
       onOpenTrail={openTrail}
@@ -5619,6 +5688,11 @@ function AppContent() {
                     <span>{fallbackNotice}</span>
                   </div>
                 </div>}
+                {refusedImages.has(session.id) && <div data-own-look="" className="mx-auto mb-2 flex max-w-conversation justify-center px-4 sm:px-6">
+                  <div className="u-glass-soft inline-flex items-center gap-2 h-[30px] px-3.5 rounded-full text-muted-foreground text-xs" role="status">
+                    <span>{IMAGE_NOT_SAVED}</span>
+                  </div>
+                </div>}
                 {agentDispatchNotice && <div data-own-look="" className="mx-auto mb-2 flex max-w-conversation justify-center px-4 sm:px-6">
                   <div className="u-glass-soft inline-flex items-center gap-2 min-h-[30px] px-3.5 rounded-full text-muted-foreground text-xs" role="status">
                     <Bot size={12} aria-hidden="true" />
@@ -5885,6 +5959,10 @@ function AppContent() {
           </SessionDock>
         </section>
       </> : <Welcome
+        key={`new-chat-${welcomeRun}`}
+        drafts={drafts}
+        choices={newChatDraft}
+        imagesRefused={refusedImages.has(NEW_CHAT_DRAFT)}
         onOpenThemes={openThemes}
         seed={appChatRequest}
         onSeedTaken={takeAppChatRequest}
@@ -6229,9 +6307,16 @@ function localAccountName(...paths: Array<string | null | undefined>): string {
 }
 
 const NEW_CHAT_VOICE_OWNER = "new-chat";
+const IMAGE_NOT_SAVED = "This image can't be saved with your draft. Send it before you close Bridge.";
 const NO_OVERRIDES = {};
 
-function Welcome({ onOpenThemes, seed, onSeedTaken, defaultsLoading, adapters, accounts, account, harness, model, knownLabel, loading, slashCommands, suggestionSettings, effort, onSelectEffort, speed, onSelectSpeed, onSelectModel, busy, canStartChat, onStartChat, harnessShortcutFailure, onDraftChange, onNewWorkspace, onHealthChange, workspaces, workspace, projectName, worktree, sessionKind, onSelectSessionKind, autoMode, onSelectAutoMode, incognito, onLeaveIncognito, voiceProvider = "local", voiceProviderLabel: welcomeVoiceProviderLabel, branches, currentBranch, branchBusy, branchError, onSelectWorkspace, onRequestBranches, onSelectBranch, onToggleWorktree, accessControl, modelDefaults, onSetUpAgents, onBenchmark, selectedAgent, defaultsNotice, onVoiceSetup, firstRun }: {
+function Welcome({ drafts, choices, imagesRefused, onOpenThemes, seed, onSeedTaken, defaultsLoading, adapters, accounts, account, harness, model, knownLabel, loading, slashCommands, suggestionSettings, effort, onSelectEffort, speed, onSelectSpeed, onSelectModel, busy, canStartChat, onStartChat, harnessShortcutFailure, onDraftChange, onNewWorkspace, onHealthChange, workspaces, workspace, projectName, worktree, sessionKind, onSelectSessionKind, autoMode, onSelectAutoMode, incognito, onLeaveIncognito, voiceProvider = "local", voiceProviderLabel: welcomeVoiceProviderLabel, branches, currentBranch, branchBusy, branchError, onSelectWorkspace, onRequestBranches, onSelectBranch, onToggleWorktree, accessControl, modelDefaults, onSetUpAgents, onBenchmark, selectedAgent, defaultsNotice, onVoiceSetup, firstRun }: {
+  /** Holds this composer's words and images while another screen is open. */
+  drafts: ComposerDrafts;
+  /** The project, model and mode picked for this chat, saved with its words. */
+  choices: NewChatChoices | null;
+  /** An attached image could not be saved. */
+  imagesRefused: boolean;
   onOpenThemes: () => void;
   /** The first-run guide, while it is open; the screen supplies the rest. */
   firstRun?: Omit<ComponentProps<typeof FirstRunGuide>, "showAddProject" | "canUseExample" | "onAddProject" | "onUseExample">;
@@ -6309,16 +6394,42 @@ function Welcome({ onOpenThemes, seed, onSeedTaken, defaultsLoading, adapters, a
   const heroLines = useMemo(() => projectGreetingLines(heroProject), [heroProject]);
   const sessionModeHintId = useId();
   const autoModeHintId = useId();
-  const [draft, setDraftValue] = useState("");
+  const [initialDraft] = useState(() => incognito ? EMPTY_DRAFT : drafts.peek(NEW_CHAT_DRAFT));
+  const [draft, setDraftValue] = useState(initialDraft.text);
+  const [attachments, setAttachments] = useState<ComposerAttachment[]>(initialDraft.attachments);
   // Same revisioned draft as the chat composer: dictation must see edits that
   // land between its start and its transcript.
-  const draftRef = useRef({ text: "", revision: 0 });
+  const draftRef = useRef({ text: initialDraft.text, revision: 0 });
+  const toHold = useLatest({ attachments, choices, incognito, workspaceId: workspace?.id ?? null });
+  const holdDraft = useCallback(() => {
+    const { attachments, choices, incognito, workspaceId } = toHold.current;
+    if (incognito) return;
+    const newChat = choices ?? drafts.peek(NEW_CHAT_DRAFT).newChat ?? { workspaceId };
+    drafts.put(NEW_CHAT_DRAFT, { text: draftRef.current.text, attachments, newChat });
+  }, [drafts, toHold]);
   const setDraft = useCallback((change: string | ((current: string) => string)) => {
     const current = draftRef.current;
     const text = typeof change === "function" ? change(current.text) : change;
     draftRef.current = { text, revision: current.revision + 1 };
     setDraftValue(text);
-  }, []);
+    // Held now, not after a render: keystrokes arrive in a transition, and a
+    // chat opened mid-word unmounts this composer before that one commits.
+    holdDraft();
+  }, [holdDraft]);
+  // Turning the open composer incognito takes its words out of the saved draft.
+  // Leaving incognito hands them back, after any draft that was waiting.
+  const wasIncognito = useRef(incognito);
+  useLayoutEffect(() => {
+    const left = wasIncognito.current && !incognito;
+    const entered = !wasIncognito.current && incognito;
+    wasIncognito.current = incognito;
+    if (entered) drafts.put(NEW_CHAT_DRAFT, EMPTY_DRAFT);
+    const waiting = drafts.peek(NEW_CHAT_DRAFT);
+    if (left && !isEmptyDraft(waiting)) {
+      setAttachments(current => mergeFailedAttachments(current, waiting.attachments));
+      setDraft(current => mergeFailedText(current, waiting.text));
+    } else holdDraft();
+  }, [draft, attachments, choices, incognito, drafts, holdDraft, setDraft]);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
   useEffect(() => {
     if (seed === null || seed === undefined) return;
@@ -6379,7 +6490,6 @@ function Welcome({ onOpenThemes, seed, onSeedTaken, defaultsLoading, adapters, a
     requestWelcomeCaret(inserted.text, inserted.caret);
     setSlashDismissed(true);
   };
-  const [attachments, setAttachments] = useState<ComposerAttachment[]>([]);
   useAppshotInbox(appshotTargetKey({ kind: "newChat" }), arrived => setAttachments(current => [...current, ...arrived]));
   const [composerError, setComposerError] = useState<string>();
   const agent = selectedAgent;
@@ -6545,6 +6655,7 @@ function Welcome({ onOpenThemes, seed, onSeedTaken, defaultsLoading, adapters, a
     <div className="mt-1.5 min-h-5 px-2.5 text-left">
       {defaultsNotice ? <p role="status" className="text-caption text-muted-foreground">{defaultsNotice}</p> : defaultsLoading && <SkeletonRegion label="Loading project defaults" className="py-1"><Skeleton className="h-2.5 w-32" /></SkeletonRegion>}
       {failure && <p role="alert" className="text-caption text-destructive">{failure}</p>}
+      {imagesRefused && <p role="status" className="text-caption text-muted-foreground">{IMAGE_NOT_SAVED}</p>}
       <ComposerSuggestionStatus error={completion.error} onRetry={completion.retry} />
     </div>
     </div>
