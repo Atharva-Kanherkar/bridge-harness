@@ -4,12 +4,12 @@ import bridge from "../src/computer/bridge.py.txt";
 import prepare from "../src/computer/prepare.sh.txt";
 import { readState, seal, signState, textToBase64, unseal } from "../src/crypto";
 import { toPkcs8 } from "../src/github";
-import { answersPrompt, carryOnPrompt, failedCheckPrompt, followUpPrompt, setupPrompt, taskPrompt, unfinishedPrompt } from "../src/prompts";
+import { carryOnPrompt, failedBuildPrompt, firstPrompt, givenPrompt, refusedPrompt } from "../src/prompts";
 import { checkPullRequest, mediaSection, type PullRequest } from "../src/pull-request";
-import { dotenv, parseRecipe, shellExports } from "../src/recipe";
 import { keyIn, redact } from "../src/redact";
+import { parseSetup, shellExports } from "../src/setup";
 import { networkRules, parseSite } from "../src/sites";
-import { PNG, pkcs1, RECIPE } from "./world";
+import { PNG, pkcs1, SETUP } from "./world";
 
 const SECRET = btoa("0123456789abcdef0123456789abcdef");
 
@@ -76,6 +76,10 @@ describe("sites", () => {
     for (const bad of ["*", "*.com", "com", "localhost", "10.0.0.1", "169.254.169.254", "[::1]", "a.internal", "exa mple.com", "example.com:80", "*.*.com", ""]) expect(parseSite(bad), bad).toBeNull();
   });
 
+  it("gives the plain computer, which has no project, nothing to fetch", () => {
+    expect(networkRules(null, []).filter(rule => rule.domain === "github.com")).toEqual([{ domain: "github.com", action: "allow", methods: ["GET", "HEAD"] }]);
+  });
+
   it("lets a computer read GitHub, fetch its own repository and push nowhere", () => {
     const rules = networkRules("octo/shop", ["api.example.com"]).filter(rule => rule.domain === "github.com");
     expect(rules).toEqual([
@@ -87,24 +91,24 @@ describe("sites", () => {
   });
 });
 
-describe("the recipe", () => {
-  it("accepts a complete one", () => expect(parseRecipe(RECIPE)).toEqual({ recipe: RECIPE }));
+describe("the setup", () => {
+  it("accepts a complete one, and one with nothing but an install", () => {
+    expect(parseSetup(SETUP)).toEqual({ setup: SETUP });
+    expect(parseSetup({ install: "make deps\n" })).toEqual({ setup: { install: "make deps", start: "", terminals: [], notes: "" } });
+  });
 
   it.each([
     ["not an object", []],
-    ["an unknown field", { ...RECIPE, secrets: ["x"] }],
-    ["nothing that shows it works", { ...RECIPE, tests: [], proof: [] }],
-    ["proof without an app", { ...RECIPE, services: [] }],
-    ["a key file outside the project", { ...RECIPE, keyFiles: [{ path: "../.ssh/config", keys: {} }] }],
-    ["a key file at an absolute path", { ...RECIPE, keyFiles: [{ path: "/etc/passwd", keys: {} }] }],
-    ["a key file inside .git", { ...RECIPE, keyFiles: [{ path: ".git/config", keys: {} }] }],
-    ["a key file with an unlisted key", { ...RECIPE, keyFiles: [{ path: ".env", keys: { A: "OTHER" } }] }],
-    ["a key that is not a variable name", { ...RECIPE, keys: [{ name: "A B", why: "x" }] }],
-  ])("refuses %s", (_, recipe) => expect(parseRecipe(recipe)).toHaveProperty("problem"));
+    ["an unknown field", { ...SETUP, secrets: ["x"] }],
+    ["nothing to do", { notes: "x" }],
+    ["a script that is not text", { ...SETUP, install: ["make deps"] }],
+    ["a terminal without a command", { ...SETUP, terminals: [{ name: "web" }] }],
+    ["a terminal whose name means something to a shell", { ...SETUP, terminals: [{ name: "$(x)", command: "x" }] }],
+    ["a script without end", { ...SETUP, start: "x".repeat(70_000) }],
+  ])("refuses %s", (_, setup) => expect(parseSetup(setup)).toHaveProperty("problem"));
 
-  it("writes key files that a shell and a dotenv reader read the same way", () => {
-    expect(dotenv({ A: "plain", B: 'with "quotes" and $HOME', C: "it's $5" })).toBe(`A=plain\nB='with "quotes" and $HOME'\nC="it's \\$5"\n`);
-    expect(shellExports({ A: "$(touch x) it's" })).toBe(`export A='$(touch x) it'\\''s'\n`);
+  it("exports keys so that nothing in one runs", () => {
+    expect(shellExports([["A", "$(touch x) it's"]])).toBe(`export A='$(touch x) it'\\''s'\n`);
   });
 });
 
@@ -147,7 +151,7 @@ describe("the pull request gate", () => {
 });
 
 describe("what the agent is told", () => {
-  const all = [setupPrompt(), taskPrompt({ ...RECIPE, notes: "" }, ""), carryOnPrompt, followUpPrompt(""), unfinishedPrompt, failedCheckPrompt("", "", 1, ""), answersPrompt([]), bridge, prepare].join("\n");
+  const all = [firstPrompt(null, false, ""), firstPrompt(SETUP, true, ""), carryOnPrompt, givenPrompt("key", ""), refusedPrompt("site", ""), failedBuildPrompt(1, ""), bridge, prepare].join("\n");
 
   it("is the same for every project: it names no repository, framework or outside service", () => {
     const named = /\b(?:next\.?js|react|vue|django|rails|laravel|express|supabase|firebase|clerk|auth0|stripe|openai|gemini|cloudflare|wrangler|vercel|netlify|aws|postgres|mysql|redis|mongo\w*|docker|chrome extension)\b/gi;
@@ -155,7 +159,7 @@ describe("what the agent is told", () => {
   });
 
   it("offers every command the computer has", () => {
-    for (const command of ["need-key", "need-site", "ask", "recipe", "run", "pr"]) {
+    for (const command of ["need-key", "need-site", "save-setup", "pr"]) {
       expect(all).toContain(`bridge ${command}`);
       expect(bridge).toContain(`"${command}":`);
     }

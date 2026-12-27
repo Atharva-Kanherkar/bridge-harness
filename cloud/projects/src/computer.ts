@@ -2,25 +2,22 @@ import bridge from "./computer/bridge.py.txt";
 import prepare from "./computer/prepare.sh.txt";
 import { base64ToBytes, textToBase64 } from "./crypto";
 import type { ChangedFile } from "./pull-request";
-import { dotenv, shellExports, type Recipe } from "./recipe";
+import { shellExports } from "./setup";
 import type { KeyValues } from "./redact";
 import { ComputerError, type ExecOptions, type Output, type Sprites } from "./sprites";
+import type { Setup } from "../../../shared/cloud-projects/view";
 
 export type Request =
   | { id: string; kind: "key" | "site"; name: string; why: string }
-  | { id: string; kind: "question"; why: string }
-  | { id: string; kind: "recipe"; recipe: unknown }
+  | { id: string; kind: "setup"; setup: unknown }
   | { id: string; kind: "pr"; title: string; body: string; media: { path: string; name: string; of?: string | null; hidden?: boolean }[] }
   | { id: string; kind: "unreadable" };
 
-export interface Step {
-  part: "install" | "services" | "tests" | "proof";
-  at: number;
-  name: string;
-  running?: boolean;
-  code?: number;
-  seconds?: number;
-  tail?: string;
+/** How the install script of a setup went. */
+export interface Built {
+  code: number;
+  seconds: number;
+  tail: string;
 }
 
 export interface Look {
@@ -32,15 +29,19 @@ export interface Look {
   exit: number | null;
   stderr: string;
   alive: boolean;
-  steps: { steps: Step[]; finished: boolean } | null;
 }
 
 const LOGIN_LINK = /^https:\/\/(claude\.ai|claude\.com|platform\.claude\.com|console\.anthropic\.com)\/\S+$/;
 const LOGIN_CODE = /^[A-Za-z0-9_#.~-]{10,400}$/;
+/** What `claude setup-token` prints once, good for a year on any computer. */
+export const CLAUDE_TOKEN = /sk-ant-oat[A-Za-z0-9_-]{20,}/;
 const SETTINGS = JSON.stringify({ includeCoAuthoredBy: false, attribution: { commit: "", pr: "" } });
 
-/** Tells one version of the program on the computer from another. */
-export const PROGRAM = [...bridge].reduce((sum, char) => Math.imul(sum ^ char.charCodeAt(0), 16777619), 2166136261);
+const mark = (text: string) => [...text].reduce((sum, char) => Math.imul(sum ^ char.charCodeAt(0), 16777619), 2166136261) >>> 0;
+/** Tells one version of the program on a computer from another. */
+export const PROGRAM = mark(bridge);
+/** Tells one version of the plain computer every project starts from, from another. */
+export const PLAIN = mark(prepare).toString(16);
 
 /** The provider takes at most 64 variables of 8 KB each. */
 const PIECE = 7_500;
@@ -57,6 +58,16 @@ function pieces(content: string): Record<string, string> {
   return Object.fromEntries(Array.from({ length: count }, (_, at) => [`BRIDGE_PUT_${at}`, encoded.slice(at * PIECE, (at + 1) * PIECE)]));
 }
 
+export interface Checkout {
+  repo: string;
+  token: string;
+  sha: string;
+  branch: string;
+  author: { name: string; email: string };
+  main: string;
+  shallow: boolean;
+}
+
 /** How one turn of the agent runs. */
 export interface TurnOptions {
   session: string | null;
@@ -64,7 +75,7 @@ export interface TurnOptions {
   effort: string | null;
 }
 
-/** One of a project's computers, by what Bridge does with it. */
+/** A computer, by what Bridge does with it. */
 export class Computer {
   constructor(
     private readonly sprites: Sprites,
@@ -110,7 +121,7 @@ export class Computer {
    * Puts the repository at `sha` in ~/project. The token is in this one
    * command's environment and in nothing Git writes down.
    */
-  async checkout(repo: string, token: string, sha: string, branch: string, author: { name: string; email: string }, main: string, shallow: boolean): Promise<void> {
+  async checkout({ repo, token, sha, branch, author, main, shallow }: Checkout): Promise<void> {
     const command = `set -e
 export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $T" GIT_TERMINAL_PROMPT=0
 mkdir -p ~/project ~/.claude ~/.bridge
@@ -134,7 +145,7 @@ git config user.email "$E"
   async startSignIn(): Promise<string> {
     const { out } = await this.sprites.run(
       this.name,
-      'tmux kill-session -t login 2>/dev/null; tmux new-session -d -x 1500 -y 50 -s login "BROWSER=/bin/true claude auth login --claudeai"; for i in $(seq 40); do sleep 0.5; tmux capture-pane -p -J -t login | grep -oE "https://[^ ]+" | head -1 | grep . && break; done',
+      'tmux kill-session -t login 2>/dev/null; tmux new-session -d -x 1500 -y 50 -s login "BROWSER=/bin/true claude setup-token"; for i in $(seq 40); do sleep 0.5; tmux capture-pane -p -J -t login | grep -oE "https://[^ ]+" | head -1 | grep . && break; done',
       { timeoutMs: 40_000 },
     );
     const link = out.trim();
@@ -142,32 +153,24 @@ git config user.email "$E"
     return link;
   }
 
-  async finishSignIn(code: string): Promise<boolean> {
-    if (!LOGIN_CODE.test(code)) return false;
+  /** The person's sign-in to Claude as a token, or null when Claude did not take the code. */
+  async finishSignIn(code: string): Promise<string | null> {
+    if (!LOGIN_CODE.test(code)) return null;
     const { out } = await this.sprites.run(
       this.name,
-      'tmux send-keys -l -t login "$CODE"; sleep 0.5; tmux send-keys -t login Enter; for i in $(seq 15); do sleep 1; claude auth status 2>/dev/null | grep -q \'"loggedIn": true\' && echo yes && break; done; tmux kill-session -t login 2>/dev/null',
+      'tmux send-keys -l -t login "$CODE"; sleep 0.5; tmux send-keys -t login Enter; for i in $(seq 20); do sleep 1; tmux capture-pane -p -J -t login | grep -oE "sk-ant-oat[A-Za-z0-9_-]+" | head -1 | grep . && break; done; tmux kill-session -t login 2>/dev/null',
       { env: { CODE: code }, timeoutMs: 45_000 },
     );
-    return out.includes("yes");
+    return CLAUDE_TOKEN.exec(out)?.[0] ?? null;
   }
 
-  async signedIn(): Promise<boolean> {
-    return (await this.sprites.run(this.name, "claude auth status")).out.includes('"loggedIn": true');
+  /** The keys, and the sign-in to Claude for a computer an agent works on. In memory only. */
+  async giveKeys(keys: KeyValues, claude: string | null): Promise<void> {
+    await this.must("bridge _keys", { env: pieces(JSON.stringify({ shell: shellExports(keys), claude })) });
   }
 
-  /** The keys, in memory only, and the project's key files pointing at them. */
-  async giveKeys(keys: KeyValues, recipe: Recipe | null): Promise<void> {
-    const all = Object.fromEntries(keys);
-    const files = (recipe?.keyFiles ?? []).map(file => {
-      const values = Object.fromEntries(Object.entries(file.keys).flatMap(([name, key]) => (keys.has(key) ? [[name, keys.get(key) ?? ""]] : [])));
-      return { path: file.path, text: `${file.text}${file.text && !file.text.endsWith("\n") ? "\n" : ""}${dotenv(values)}` };
-    });
-    await this.must("bridge _keys", { env: pieces(JSON.stringify({ env: dotenv(all), shell: shellExports(all), files })) });
-  }
-
-  async giveRecipe(recipe: Recipe): Promise<void> {
-    await this.put({ "~/.bridge/recipe.json": { text: JSON.stringify(recipe, null, 2) } });
+  async giveSetup(setup: Setup): Promise<void> {
+    await this.put({ "~/.bridge/setup.json": { text: JSON.stringify(setup) } });
   }
 
   async startTurn(prompt: string, { session, model, effort }: TurnOptions, seconds: number): Promise<void> {
@@ -175,22 +178,18 @@ git config user.email "$E"
     await this.must('bridge _turn "$SECONDS_LEFT" "$SESSION" "$MODEL" "$EFFORT"', { env: { SECONDS_LEFT: String(seconds), SESSION: session ?? "-", MODEL: model ?? "-", EFFORT: effort ?? "-" } });
   }
 
-  /** Puts the open branch's unfinished work aside. */
-  async leaveBranch(): Promise<void> {
-    await this.must("bridge _leave");
-  }
-
-  async openBranch(branch: string): Promise<void> {
-    await this.must('bridge _back "$BRANCH"', { env: { BRANCH: branch } });
-  }
-
   async stopTurn(): Promise<void> {
     await this.must("bridge _stop");
   }
 
-  async startSteps(parts: Step["part"][]): Promise<void> {
-    await this.must("rm -f ~/.bridge/steps.json");
-    await this.background(`bridge _steps ${parts.join(" ")}`);
+  async startBuild(): Promise<void> {
+    await this.must("rm -f ~/.bridge/build.json");
+    await this.background("bridge _build");
+  }
+
+  /** Null while the install script still runs. */
+  async built(): Promise<Built | null> {
+    return JSON.parse((await this.must("bridge _built")).out) as Built | null;
   }
 
   async look(offset: number): Promise<Look> {

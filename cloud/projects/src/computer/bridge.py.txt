@@ -3,14 +3,11 @@
 
   bridge need-key NAME "why, and where to get it"   ask the person for a secret value
   bridge need-site DOMAIN "why"                     ask to open a website this computer cannot reach
-  bridge ask "question"                             ask the person something only they can answer
-  bridge recipe FILE.json                           hand in how to set up and run this project
-  bridge run install|services|tests|proof [FILE]    run a part of the recipe the way Bridge runs it
-  bridge pr --title T --body FILE [--media FILE]... open the pull request, or update the one this task opened
+  bridge save-setup FILE.json                       save how computers for this project are prepared
+  bridge pr --title T --body FILE [--media FILE]... open the pull request, or update the one this chat opened
 
-Keys the person gave are in /run/bridge/keys.env (NAME=value lines) and
-/run/bridge/keys.sh (the same, for a shell to source). New ones appear there
-while you work.
+Keys the person gave are environment variables. One given while you work is in
+/run/bridge/keys.sh, for a shell to source.
 """
 import base64
 import json
@@ -32,8 +29,8 @@ MEDIA_KINDS = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".mp4", ".webm"}
 MEDIA_LIMIT = 7_000_000
 TEXT_LIMIT = 16_000
 LINES_LIMIT = 1_000_000
-COMMAND_SECONDS = 1500
-READY_SECONDS = 240
+INSTALL_SECONDS = 90 * 60
+START_SECONDS = 300
 
 
 def fail(message):
@@ -75,17 +72,17 @@ def send_and_wait(kind, seconds, **fields):
     fail("Bridge did not answer. Try once more.")
 
 
-LATER = "Work on whatever does not need the answer. When nothing is left, end your turn: this conversation continues when the person has answered."
+LATER = "Work on whatever does not need it. When nothing is left, end your turn: this conversation continues when the person has answered."
 
 
 def need_key(args):
     if len(args) != 2 or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,99}", args[0]) or not args[1].strip():
         fail('usage: bridge need-key NAME "why, and where to get it"')
     if args[0] in key_names():
-        print(f"{args[0]} is already in {KEYS}/keys.env.")
+        print(f"{args[0]} is already in {KEYS}/keys.sh.")
         return
     send("key", name=args[0], why=args[1][:1000])
-    print(f"Asked. Once given, {args[0]} appears in {KEYS}/keys.env. {LATER}")
+    print(f"Asked. Once given, {args[0]} appears in {KEYS}/keys.sh. {LATER}")
 
 
 def need_site(args):
@@ -93,13 +90,6 @@ def need_site(args):
         fail('usage: bridge need-site DOMAIN "why"')
     send("site", name=args[0][:260], why=args[1][:1000])
     print(f"Asked. The site opens here as soon as the person allows it. {LATER}")
-
-
-def ask(args):
-    if len(args) != 1 or not args[0].strip():
-        fail('usage: bridge ask "question"')
-    send("question", why=args[0][:2000])
-    print(f"Asked. {LATER}")
 
 
 def key_names():
@@ -116,18 +106,14 @@ def git(*args, cwd=PROJECT, raw=False):
     return done.stdout if raw else done.stdout.decode(errors="replace")
 
 
-def recipe(args):
+def save_setup(args):
     if len(args) != 1:
-        fail("usage: bridge recipe FILE.json")
+        fail("usage: bridge save-setup FILE.json")
     try:
         value = json.loads(Path(args[0]).read_text())
     except (OSError, ValueError) as error:
-        fail(f"cannot read the recipe: {error}")
-    for file in value.get("keyFiles", []) if isinstance(value, dict) else []:
-        path = file.get("path") if isinstance(file, dict) else None
-        if isinstance(path, str) and subprocess.run(["git", "ls-files", "--error-unmatch", "--", path], cwd=PROJECT, capture_output=True).returncode == 0:
-            fail(f"{path} is part of the repository, so keys cannot be written to it")
-    send_and_wait("recipe", 120, recipe=value)
+        fail(f"cannot read the setup: {error}")
+    send_and_wait("setup", 120, setup=value)
 
 
 def preview(path):
@@ -181,10 +167,6 @@ def with_keys(command):
     return ["bash", "-lc", f"set -a; [ -f {KEYS}/keys.sh ] && . {KEYS}/keys.sh; set +a\n{command}"]
 
 
-def plain(command):
-    return ["bash", "-lc", command]
-
-
 def tail(path, size=6000):
     try:
         with open(path, "rb") as file:
@@ -208,68 +190,6 @@ def run_logged(argv, log, seconds):
             return 124
 
 
-def answers(command):
-    try:
-        return subprocess.run(with_keys(command), cwd=PROJECT, stdin=subprocess.DEVNULL, capture_output=True, timeout=30).returncode == 0
-    except subprocess.TimeoutExpired:
-        return False
-
-
-def start_service(service, log):
-    if answers(service["ready"]):
-        return 0
-    with open(log, "wb") as out:
-        job = subprocess.Popen(with_keys(service["start"]), cwd=PROJECT, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT, start_new_session=True)
-    end = time.time() + READY_SECONDS
-    while time.time() < end:
-        if answers(service["ready"]):
-            return 0
-        if job.poll() not in (None, 0):
-            return job.returncode
-        time.sleep(1)
-    with open(log, "ab") as out:
-        out.write(f"\nnot ready after {READY_SECONDS} seconds: {service['ready']}\n".encode())
-    return 124
-
-
-def run_part(value, part, report):
-    logs = STATE / "logs"
-    logs.mkdir(parents=True, exist_ok=True)
-    for at, entry in enumerate(value.get(part, [])):
-        name = entry["name"] if part == "services" else entry
-        started = time.time()
-        log = logs / f"{part}-{at}.log"
-        report({"part": part, "at": at, "name": name[:300], "running": True})
-        if part == "services":
-            code = start_service(entry, log)
-        else:
-            code = run_logged(plain(entry) if part == "install" else with_keys(entry), log, COMMAND_SECONDS)
-        step = {"part": part, "at": at, "name": name[:300], "code": code, "seconds": round(time.time() - started, 1)}
-        if code:
-            step["tail"] = tail(log)
-        report(step)
-        if code:
-            return step
-    return None
-
-
-def run(args):
-    if not 1 <= len(args) <= 2 or args[0] not in ("install", "services", "tests", "proof"):
-        fail("usage: bridge run install|services|tests|proof [FILE.json]")
-    path = Path(args[1]) if len(args) == 2 else STATE / "recipe.json"
-    value = read_json(path)
-    if not isinstance(value, dict):
-        fail(f"there is no recipe at {path}")
-
-    def report(step):
-        if "code" in step:
-            print(f"{'ok  ' if step['code'] == 0 else 'FAIL'} {step['seconds']:>7}s  {step['name']}", flush=True)
-
-    broken = run_part(value, args[0], report)
-    if broken:
-        fail(f"exit {broken['code']}\n{broken['tail']}")
-
-
 # What follows is run by Bridge, not by the agent.
 
 
@@ -288,22 +208,37 @@ def trust_network():
         subprocess.run(["certutil", "-d", f"sql:{store}", *action], stdin=subprocess.DEVNULL, capture_output=True)
 
 
-def steps(parts):
-    """Runs parts of the recipe on the empty computer and keeps a list of what happened."""
+def build():
+    """Runs the install script of the project's setup, on the computer that later ones are copied from."""
     trust_network()
-    value = read_json(STATE / "recipe.json", {})
-    done = []
+    setup = read_json(STATE / "setup.json", {})
+    log = STATE / "logs" / "install.log"
+    log.parent.mkdir(parents=True, exist_ok=True)
+    (STATE / "build.json").unlink(missing_ok=True)
+    started = time.time()
+    code = run_logged(with_keys(f"set -eo pipefail\n{setup.get('install', '')}"), log, INSTALL_SECONDS)
+    write(STATE / "build.json", json.dumps({"code": code, "seconds": round(time.time() - started), "tail": tail(log)}))
 
-    def report(step):
-        if done and done[-1].get("running"):
-            done.pop()
-        done.append(step)
-        write(STATE / "steps.json", json.dumps({"steps": done, "finished": False}))
 
-    for part in parts:
-        if run_part(value, part, report):
-            break
-    write(STATE / "steps.json", json.dumps({"steps": done, "finished": True}))
+def built():
+    print(json.dumps(read_json(STATE / "build.json")))
+
+
+def start_app():
+    """Once each time this computer comes up: the start script, then every terminal in a tmux window."""
+    setup, marker = read_json(STATE / "setup.json"), KEYS / "started"
+    if not isinstance(setup, dict) or marker.exists():
+        return
+    write(marker, "")
+    logs = STATE / "logs"
+    logs.mkdir(parents=True, exist_ok=True)
+    if setup.get("start"):
+        run_logged(with_keys(setup["start"]), logs / "start.log", START_SECONDS)
+    for at, terminal in enumerate(setup.get("terminals", [])):
+        script = STATE / "terminals" / f"{at}.sh"
+        write(script, f"cd {PROJECT}\nset -a; [ -f {KEYS}/keys.sh ] && . {KEYS}/keys.sh; set +a\n{terminal['command']}\n")
+        place = ["new-window", "-d", "-t", "app"] if at else ["new-session", "-d", "-s", "app", "-x", "200", "-y", "50"]
+        subprocess.run(["tmux", *place, "-n", terminal["name"], f"bash -l {script}; echo \"[ended: $?]\"; exec bash"], stdin=subprocess.DEVNULL, capture_output=True)
 
 
 def trimmed(value):
@@ -367,7 +302,6 @@ def poll(args):
         "exit": int(code.read_text() or 1) if code.exists() and not outbox else None,
         "stderr": tail(error, 600) if code.exists() else "",
         "alive": alive(),
-        "steps": read_json(STATE / "steps.json"),
     }))
 
 
@@ -406,29 +340,18 @@ def put():
 
 
 def keys():
-    """Puts the person's keys in memory, and links the project's key files to them."""
+    """Puts the person's keys and their Claude sign-in in memory."""
     if not os.path.ismount(KEYS):
         subprocess.run(["sudo", "mkdir", "-p", str(KEYS)], check=True)
         subprocess.run(["sudo", "mount", "-t", "tmpfs", "-o", f"size=16m,mode=0700,uid={os.getuid()},gid={os.getgid()}", "tmpfs", str(KEYS)], check=True)
     sent = given()
-    write(KEYS / "keys.env", sent["env"])
     write(KEYS / "keys.sh", sent["shell"])
-    for at, file in enumerate(sent["files"]):
-        target = PROJECT / file["path"]
-        held = KEYS / "files" / str(at)
-        write(held, file["text"])
-        parent = target.parent
-        parent.mkdir(parents=True, exist_ok=True)
-        if PROJECT.resolve() not in (parent.resolve(), *parent.resolve().parents):
-            continue
-        if target.is_dir() and not target.is_symlink():
-            continue
-        target.unlink(missing_ok=True)
-        target.symlink_to(held)
+    if sent.get("claude"):
+        write(KEYS / "claude", sent["claude"])
 
 
 def turn(args):
-    """Starts the agent on the prompt in turn/prompt, on its own, and returns at once.
+    """Starts the app and then the agent on the prompt in turn/prompt, on their own, and returns at once.
 
     SECONDS SESSION MODEL EFFORT, where "-" leaves the choice to the agent."""
     folder = STATE / "turn"
@@ -442,17 +365,22 @@ def turn(args):
             sys.exit(2)
         if value != "-":
             options += [flag, value]
-    command = ["timeout", "--signal=INT", "--kill-after=30", str(seconds), "claude", "-p", "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}',
+    command = ["bash", "-c", f'set -a; [ -f {KEYS}/keys.sh ] && . {KEYS}/keys.sh; set +a; exec "$@"', "bash", "timeout", "--signal=INT", "--kill-after=30", str(seconds), "claude", "-p", "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}',
                "--dangerously-skip-permissions", "--output-format", "stream-json", "--verbose", *options]
     env = {key: value for key, value in os.environ.items() if not key.startswith(("BRIDGE_", "ANTHROPIC_", "CLAUDE"))}
     env |= {"ENABLE_CLAUDEAI_MCP_SERVERS": "false", "DISABLE_AUTOUPDATER": "1"}
+    if (KEYS / "claude").is_file():
+        env["CLAUDE_CODE_OAUTH_TOKEN"] = (KEYS / "claude").read_text().strip()
     trust_network()
-    if os.fork():
+    child = os.fork()
+    if child:
+        write(folder / "pid", str(child))
         return
     os.setsid()
     with open(folder / "prompt", "rb") as given, open(folder / "events.jsonl", "wb") as out, open(folder / "stderr", "wb") as error:
         for stream, fd in ((given, 0), (error, 1), (error, 2)):
             os.dup2(stream.fileno(), fd)
+        start_app()
         job = subprocess.Popen(command, cwd=PROJECT, env=env, stdin=given, stdout=out, stderr=error)
         write(folder / "pid", str(job.pid))
         code = job.wait()
@@ -465,25 +393,6 @@ def stop():
         os.kill(int((STATE / "turn" / "pid").read_text()), signal.SIGINT)
     except (OSError, ValueError):
         pass
-
-
-def leave():
-    """Puts a chat's unfinished work aside in a commit of its own, so another chat can use this computer."""
-    branch = git("branch", "--show-current").strip()
-    git("add", "-A")
-    commit = git("-c", "user.name=bridge", "-c", "user.email=bridge@localhost", "commit-tree", git("write-tree").strip(), "-p", "HEAD", "-m", "unfinished work").strip()
-    git("update-ref", f"refs/unfinished/{branch}", commit)
-    git("reset", "-q", "--hard")
-
-
-def come_back(args):
-    """Opens a chat's branch again, with the work it had not committed."""
-    branch = args[0]
-    git("switch", "-q", "--discard-changes", branch)
-    git("clean", "-fdq")
-    if subprocess.run(["git", "rev-parse", "-q", "--verify", f"refs/unfinished/{branch}"], cwd=PROJECT, capture_output=True).returncode == 0:
-        git("read-tree", "-u", "--reset", f"refs/unfinished/{branch}")
-        git("reset", "-q")
 
 
 def pack(args):
@@ -511,9 +420,9 @@ def media(args):
     sys.stdout.buffer.write(path.read_bytes())
 
 
-AGENT = {"need-key": need_key, "need-site": need_site, "ask": ask, "recipe": recipe, "run": run, "pr": pull_request}
-BRIDGE = {"_poll": poll, "_reply": reply, "_turn": turn, "_pack": pack, "_media": media, "_steps": steps, "_back": come_back}
-BARE = {"_put": put, "_keys": keys, "_stop": stop, "_leave": leave}
+AGENT = {"need-key": need_key, "need-site": need_site, "save-setup": save_setup, "pr": pull_request}
+BRIDGE = {"_poll": poll, "_reply": reply, "_turn": turn, "_pack": pack, "_media": media}
+BARE = {"_put": put, "_keys": keys, "_stop": stop, "_build": build, "_built": built}
 
 
 def main():
@@ -527,6 +436,7 @@ def main():
         BARE[name]()
     else:
         print(__doc__)
+        sys.exit(0 if name in ("help", "--help", "-h") else 2)
 
 
 main()

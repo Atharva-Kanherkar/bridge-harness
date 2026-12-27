@@ -39,7 +39,7 @@ const allow = (domain: string): NetworkRule => ({ domain, action: "allow" });
  * Package registries, the system's packages, reading GitHub, and Claude, plus what the person approved. On github.com only reads pass, and a
  * fetch of the project's own repository: `git push` is a POST and is refused.
  */
-export function networkRules(repo: string, approved: readonly string[]): NetworkRule[] {
+export function networkRules(repo: string | null, approved: readonly string[]): NetworkRule[] {
   return [
     { include: "package-registries" },
     { include: "os-packages" },
@@ -48,7 +48,7 @@ export function networkRules(repo: string, approved: readonly string[]): Network
     ...BROWSER_DOWNLOADS.map(allow),
     { domain: "storage.googleapis.com", action: "allow", methods: ["GET", "HEAD"], paths: ["/chrome-for-testing-public/*"] },
     { domain: "github.com", action: "allow", methods: ["GET", "HEAD"] },
-    { domain: "github.com", action: "allow", methods: ["POST"], paths: [`/${repo}/git-upload-pack`, `/${repo}.git/git-upload-pack`] },
+    ...(repo ? [{ domain: "github.com", action: "allow" as const, methods: ["POST"], paths: [`/${repo}/git-upload-pack`, `/${repo}.git/git-upload-pack`] }] : []),
     ...["codeload.github.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com", "raw.githubusercontent.com"].map(domain => ({
       domain,
       action: "allow" as const,

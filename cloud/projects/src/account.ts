@@ -1,4 +1,5 @@
 import { DurableObject } from "cloudflare:workers";
+import { seal, unseal } from "./crypto";
 import type { Env } from "./env";
 import type { Connection, Repo } from "./github";
 
@@ -11,7 +12,13 @@ interface Pending {
   expiresAt: number;
 }
 
-/** One person: the repositories they proved they can push to, and their projects. */
+/** A sign-in to Claude. `at` tells it from the one before it. */
+export interface Claude {
+  token: string;
+  at: number;
+}
+
+/** One person: the repositories they proved they can push to, their projects and their sign-in to Claude. */
 export class Account extends DurableObject<Env> {
   begin(id: string, ttlMs: number): void {
     this.ctx.storage.kv.put("pending", { id, connection: null, expiresAt: Date.now() + ttlMs } satisfies Pending);
@@ -66,18 +73,26 @@ export class Account extends DurableObject<Env> {
     return id;
   }
 
-  /** The project a chat belongs to. It never changes. */
-  chat(id: string): string | null {
-    return this.ctx.storage.kv.get<string>(`chat:${id}`) ?? null;
-  }
-
-  addChat(id: string, project: string): void {
-    this.ctx.storage.kv.put(`chat:${id}`, project);
-  }
-
-  removeProject(id: string, repo: string, chats: string[]): void {
+  removeProject(id: string, repo: string): void {
     this.ctx.storage.kv.delete(`repo:${repo.toLowerCase()}`);
-    for (const chat of chats) this.ctx.storage.kv.delete(`chat:${chat}`);
     this.ctx.storage.kv.put("projects", this.projects().filter(entry => entry !== id));
+  }
+
+  hasClaude(): boolean {
+    return this.ctx.storage.kv.get("claude") !== undefined;
+  }
+
+  async claude(): Promise<Claude | null> {
+    const kept = this.ctx.storage.kv.get<{ sealed: string; at: number }>("claude");
+    return kept ? { token: await unseal(this.env.KEY_SECRET, this.ctx.id.toString(), "claude", kept.sealed), at: kept.at } : null;
+  }
+
+  async keepClaude(token: string): Promise<void> {
+    this.ctx.storage.kv.put("claude", { sealed: await seal(this.env.KEY_SECRET, this.ctx.id.toString(), "claude", token), at: Date.now() });
+  }
+
+  /** Forgets the sign-in, or only the one kept at `at`: a chat may find an old one refused after a new one came. */
+  dropClaude(at?: number): void {
+    if (at === undefined || this.ctx.storage.kv.get<{ at: number }>("claude")?.at === at) this.ctx.storage.kv.delete("claude");
   }
 }

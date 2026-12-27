@@ -1,15 +1,18 @@
 import { parseAllowlist, verifyCaller } from "../../src/auth";
 import { badRequest, errorResponse, HttpError, json, notFound, unauthorized } from "../../src/http";
 import { account } from "./account";
+import { chat } from "./chat";
 import { connect, connectRoute, isOneOf } from "./connect";
 import { randomHex } from "./crypto";
 import type { Env } from "./env";
 import type { Repo } from "./github";
 import { operator } from "./operator";
-import { project, type Reply } from "./project";
+import { project } from "./project";
+import type { Reply } from "./reply";
 import type { HomeView } from "../../../shared/cloud-projects/view";
 
 export { Account } from "./account";
+export { Chat } from "./chat";
 export { Operator } from "./operator";
 export { Project } from "./project";
 
@@ -41,11 +44,12 @@ const answer = ({ status, body }: Reply) => json(status, body);
 
 async function home(env: Env, person: string): Promise<Response> {
   const mine = account(env, person);
-  const [connection, ids, app] = await Promise.all([mine.connection(), mine.projects(), operator(env).app()]);
+  const [connection, ids, app, claude] = await Promise.all([mine.connection(), mine.projects(), operator(env).app(), mine.hasClaude()]);
   const projects = (await Promise.all(ids.map(id => project(env, id).brief()))).filter(entry => entry !== null);
   const view: HomeView = {
     github: connection && { login: connection.login, repos: connection.repos.map(({ id, name, private: hidden }) => ({ id, name, private: hidden })) },
     canConnect: app !== null || isOneOf(env.OPERATORS, person),
+    claude,
     projects,
   };
   return json(200, view);
@@ -88,27 +92,43 @@ const choice = (value: unknown): string | null => {
   return value;
 };
 
+const keyValues = ({ values }: Record<string, unknown>): Record<string, string | null> => {
+  if (typeof values !== "object" || values === null || !Object.values(values).every(value => value === null || typeof value === "string")) throw badRequest("values");
+  return values as Record<string, string | null>;
+};
+
 async function chatRoute(request: Request, env: Env, url: URL, person: string, id: string, action: string | undefined): Promise<Response> {
   if (!ID.test(id)) throw notFound();
-  const mine = account(env, person);
-  const known = await mine.chat(id);
+  const target = chat(env, person, id);
   if (request.method === "GET" && !action) {
-    if (!known) throw notFound();
     const after = url.searchParams.get("after");
-    return answer(await project(env, known).readChat(person, id, after === null ? null : Math.max(0, Number.parseInt(after, 10) || 0)));
+    return answer(await target.read(person, after === null ? null : Math.max(0, Number.parseInt(after, 10) || 0)));
   }
   if (request.method !== "POST") throw new HttpError(405, "method_not_allowed");
-  if (action === "stop") {
-    if (!known) throw notFound();
-    return answer(await project(env, known).stopChat(person, id));
-  }
-  if (action) throw notFound();
   const body = await readBody(request);
-  const message = { id: field(body, "message"), text: field(body, "text"), model: choice(body.model), effort: choice(body.effort) };
-  if (!ID.test(message.id)) throw badRequest("message");
-  const target = known ?? (await projectOf(env, person, field(body, "repo")));
-  if (!known) await mine.addChat(id, target);
-  return answer(await project(env, target).send(person, id, message));
+  switch (action) {
+    case undefined: {
+      const message = { id: field(body, "message"), text: field(body, "text"), model: choice(body.model), effort: choice(body.effort) };
+      if (!ID.test(message.id)) throw badRequest("message");
+      if (!(await target.started())) {
+        const owner = await projectOf(env, person, field(body, "repo"));
+        await project(env, owner).addChat(id);
+        await target.begin({ id, owner: person, project: owner });
+      }
+      return answer(await target.send(person, message));
+    }
+    case "stop":
+      return answer(await target.stop(person));
+    case "answer":
+      if (typeof body.allow !== "boolean") throw badRequest("allow");
+      return answer(await target.answer(person, Number(body.request), body.allow));
+    case "keys":
+      return answer(await target.setKeys(person, keyValues(body)));
+    case "claude":
+      return answer(await target.signIn(person, body.code === undefined ? null : field(body, "code")));
+    default:
+      throw notFound();
+  }
 }
 
 async function projectRoute(request: Request, env: Env, person: string, id: string, action: string | undefined): Promise<Response> {
@@ -122,21 +142,16 @@ async function projectRoute(request: Request, env: Env, person: string, id: stri
   if (request.method !== "POST") throw new HttpError(405, "method_not_allowed");
   const body = await readBody(request);
   switch (action) {
-    case "claude":
-      return answer(await target.signIn(person, body.code === undefined ? null : field(body, "code")));
-    case "keys": {
-      const { values } = body;
-      if (typeof values !== "object" || values === null || !Object.values(values).every(value => value === null || typeof value === "string")) throw badRequest("values");
-      return answer(await target.setKeys(person, values as Record<string, string | null>));
-    }
-    case "answer":
-      return answer(await target.answer(person, Number(body.request), body.text === null ? null : field(body, "text")));
+    case "keys":
+      return answer(await target.setKeys(person, keyValues(body), null));
     case "sites": {
       if (!Array.isArray(body.sites) || !body.sites.every(site => typeof site === "string")) throw badRequest("sites");
       return answer(await target.setSites(person, body.sites));
     }
-    case "retry":
-      return answer(await target.retry(person));
+    case "setup":
+      return answer(await target.setSetup(person, body.setup));
+    case "build":
+      return answer(await target.buildNow(person));
     default:
       throw notFound();
   }
@@ -162,6 +177,10 @@ async function route(request: Request, env: Env): Promise<Response> {
       await account(env, person).disconnect();
       return json(200, {});
     }
+  }
+  if (second === "claude" && third === "forget" && fourth === undefined && request.method === "POST") {
+    await account(env, person).dropClaude();
+    return json(200, {});
   }
   if (second === "chats" && third) return chatRoute(request, env, url, person, third, fourth);
   if (second === "projects") {

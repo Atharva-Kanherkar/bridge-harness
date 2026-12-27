@@ -21,10 +21,11 @@
     "bindings": [
       { "name": "ACCOUNT", "class_name": "Account" },
       { "name": "PROJECT", "class_name": "Project" },
+      { "name": "CHAT", "class_name": "Chat" },
       { "name": "OPERATOR", "class_name": "Operator" }
     ]
   },
-  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Account", "Project", "Operator"] }],
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Account", "Project", "Operator"] }, { "tag": "v2", "new_sqlite_classes": ["Chat"] }],
   "env": {
     "preview": {
       "name": "bridge-projects-preview",
@@ -39,6 +40,7 @@
         "bindings": [
           { "name": "ACCOUNT", "class_name": "Account" },
           { "name": "PROJECT", "class_name": "Project" },
+          { "name": "CHAT", "class_name": "Chat" },
           { "name": "OPERATOR", "class_name": "Operator" }
         ]
       }

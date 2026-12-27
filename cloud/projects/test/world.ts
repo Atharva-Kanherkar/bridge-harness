@@ -5,8 +5,9 @@ import { vi } from "vitest";
 import { resetAuthCache } from "../../src/auth";
 import { base64ToBytes, bytesToBase64, textToBase64 } from "../src/crypto";
 import type { ChangedFile } from "../src/pull-request";
+import type { Built } from "../src/computer";
 import type { NetworkRule } from "../src/sites";
-import type { ChatView, HomeView, ProjectView } from "../../../shared/cloud-projects/view";
+import type { ChatView, HomeView, ProjectView, Setup } from "../../../shared/cloud-projects/view";
 
 const CLIENT = "client_projects_test";
 const ISSUER = `https://api.workos.com/user_management/${CLIENT}`;
@@ -22,16 +23,23 @@ export interface Turn {
 }
 
 interface Machine {
+  /** The saved computer it is a copy of. */
+  from: string | null;
   rules: NetworkRule[];
-  env: string;
   shell: string;
-  files: { path: string; text: string }[];
-  recipe: string | null;
+  claude: string | null;
+  setup: Setup | null;
   checkouts: string[];
 }
 
+interface Doing {
+  turn: Turn | null;
+  handled: Set<string>;
+  built: Built | null;
+}
+
 /** Any answer, by the fields the tests read from it. */
-type Answered = HomeView & ProjectView & ChatView & { url: string; code: string; id: string; error: string; removed: boolean };
+type Answered = HomeView & Omit<ProjectView, "build"> & ChatView & { url: string; code: string; id: string; error: string; removed: boolean };
 
 const decode = (given: Record<string, string>) => {
   let text = "";
@@ -50,13 +58,16 @@ export class World {
   /** Every exec command, to prove that no secret is ever part of one. */
   readonly commands: string[] = [];
   turns: Turn[] = [];
+  private readonly chats = new Set<number>();
   changes: { files: ChangedFile[] } | { problem: string } = { files: [] };
-  steps: { part: string; code: number; tail?: string }[][] = [];
-  signedIn = false;
+  /** How the next builds go. After these, every build works. */
+  builds: Built[] = [];
+  /** The newest commit of the default branch. */
+  newest = BASE_SHA;
   repos: unknown[] = [REPO];
   /** Answers the next computer calls with this status. */
   failing = 0;
-  private readonly state = new Map<string, { turn: Turn | null; handled: Set<string>; steps: unknown }>();
+  private readonly state = new Map<string, Doing>();
   private key!: { privateKey: CryptoKey; jwk: Record<string, unknown> };
   private pem = "";
 
@@ -92,7 +103,7 @@ export class World {
     if (path.startsWith("/user/installations/5/repositories")) return Response.json({ repositories: this.repos });
     if (path.startsWith("/app/installations/5/access_tokens")) return Response.json({ token: `ghs-${JSON.stringify(body?.permissions).includes("write") ? "write" : "read"}` }, { status: 201 });
     if (method === "DELETE") return new Response(null, { status: 204 });
-    if (path.includes("/git/ref/heads/")) return Response.json({ object: { sha: BASE_SHA } });
+    if (path.includes("/git/ref/heads/")) return Response.json({ object: { sha: this.newest } });
     if (method === "GET" && path.includes("/git/commits/")) return Response.json({ tree: { sha: "b".repeat(40) } });
     if (method === "PATCH" && path.includes("/git/refs/heads/")) return body?.force === false ? sha() : Response.json({ message: "Reference does not exist" }, { status: 422 });
     if (path.endsWith("/pulls") || /\/pulls\/\d+$/.test(path)) return Response.json({ number: 12, html_url: "https://github.com/octo/shop/pull/12" });
@@ -110,12 +121,12 @@ export class World {
       this.make(String(body?.name));
       return Response.json({}, { status: 201 });
     }
-    if (action === "fork") {
-      this.make(String(body?.new_sprite_name));
-      return Response.json({}, { status: 201 });
-    }
     const machine = this.machines.get(name);
     if (!machine) return Response.json({ code: "not_found" }, { status: 404 });
+    if (action === "fork") {
+      this.make(String(body?.new_sprite_name), name);
+      return Response.json({}, { status: 201 });
+    }
     if (method === "DELETE" && !action) this.machines.delete(name);
     if (action === "policy/network") machine.rules = body?.rules as NetworkRule[];
     if (action !== "exec") return Response.json({});
@@ -126,43 +137,35 @@ export class World {
     return new Response(`${JSON.stringify({ type: "exec", exit_status: code, stdout: textToBase64(out), stderr: "" })}\n`);
   }
 
-  private make(name: string): void {
-    this.machines.set(name, { rules: [], env: "", shell: "", files: [], recipe: null, checkouts: [] });
-    this.state.set(name, { turn: null, handled: new Set(), steps: null });
+  private make(name: string, from: string | null = null): void {
+    this.machines.set(name, { from, rules: [], shell: "", claude: null, setup: null, checkouts: [] });
+    this.state.set(name, { turn: null, handled: new Set(), built: null });
   }
 
   private exec(name: string, machine: Machine, command: string, given: Record<string, string>): { code?: number; out?: string } {
     const state = this.state.get(name);
     if (!state) return { code: 1 };
     if (command.startsWith("cat ~/.bridge/prepared")) return { out: "0\n--\n" };
-    if (command.includes("claude auth login")) return { out: "https://claude.ai/oauth/authorize?code=true\n" };
-    if (command.includes("send-keys")) {
-      this.signedIn = given.CODE === "good-code-123";
-      return { out: this.signedIn ? "yes" : "" };
-    }
-    if (command === "claude auth status") return { out: this.signedIn ? '"loggedIn": true' : "" };
+    if (command.includes("claude setup-token")) return { out: "https://claude.com/cai/oauth/authorize?code=true\n" };
+    if (command.includes("send-keys")) return { out: given.CODE === "good-code-123" ? CLAUDE : "" };
     if (command.includes("git fetch")) machine.checkouts.push(given.BR ?? "");
-    if (command === "bridge _leave") machine.checkouts.push("(leave)");
-    if (command.startsWith("bridge _back")) machine.checkouts.push(given.BRANCH ?? "");
     if (command === "bridge _keys") {
-      const files = JSON.parse(decode(given)) as Pick<Machine, "env" | "shell" | "files">;
-      Object.assign(machine, { env: files.env, shell: files.shell, files: files.files });
+      const { shell, claude } = JSON.parse(decode(given)) as { shell: string; claude: string | null };
+      Object.assign(machine, { shell, claude: claude ?? machine.claude });
     }
     if (command === "bridge _put") {
       for (const [path, { text }] of Object.entries(JSON.parse(decode(given)) as Record<string, { text: string }>)) {
         if (path.endsWith("/prompt")) this.prompts.push(text);
-        if (path.endsWith("/recipe.json")) machine.recipe = text;
+        if (path.endsWith("/setup.json")) machine.setup = JSON.parse(text) as Setup;
       }
     }
+    if (given.JOB === "bridge _build") state.built = this.builds.shift() ?? { code: 0, seconds: 40, tail: "" };
+    if (command === "bridge _built") return { out: JSON.stringify(state.built) };
     if (command.startsWith("bridge _turn")) {
       this.sessions.push(given.SESSION === "-" ? null : (given.SESSION ?? null));
       this.models.push(`${given.MODEL} ${given.EFFORT}`);
       state.turn = this.turns.shift() ?? { exit: 0 };
       state.handled.clear();
-    }
-    if (given.JOB?.startsWith("bridge _steps")) {
-      const planned = this.steps.shift() ?? [];
-      state.steps = { finished: true, steps: planned.map((step, at) => ({ at, name: `${step.part} command`, seconds: 1, ...step })) };
     }
     if (command.startsWith("bridge _poll")) return { out: JSON.stringify(this.look(state)) };
     if (command.startsWith("bridge _reply")) {
@@ -174,13 +177,13 @@ export class World {
     return {};
   }
 
-  private look(state: { turn: Turn | null; handled: Set<string>; steps: unknown }): unknown {
+  private look(state: Doing): unknown {
     const outbox = (state.turn?.outbox ?? []).filter(request => !state.handled.has(String(request.id)));
     const said = [{ type: "system", subtype: "init", session_id: `5e551011-${this.sessions.length}` }, ...(state.turn?.lines ?? []), ...(state.turn?.lines?.some(line => line.type === "result") ? [] : [{ type: "result", subtype: "success", result: "Done" }])];
     const lines = state.handled.has("seen") ? [] : said.map(line => JSON.stringify(line));
     state.handled.add("seen");
     const exit = outbox.length === 0 ? (state.turn?.exit ?? 0) : null;
-    return { offset: 1, lines, outbox, exit, stderr: "", alive: exit === null, steps: state.steps };
+    return { offset: 1, lines, outbox, exit, stderr: "", alive: exit === null };
   }
 
   // What a person's app does.
@@ -212,15 +215,32 @@ export class World {
     await this.browse("https://projects.test/github/confirm", { method: "POST", body: new URLSearchParams({ state }) });
   }
 
-  /** Runs the project's alarms until it waits for somebody. */
-  async settle(id: string): Promise<ProjectView> {
-    const stub = env.PROJECT.getByName(id);
+  /** Lets everything that happens on its own happen, until `rests` says so. */
+  private async until(rests: () => Promise<boolean>): Promise<void> {
     for (let round = 0; round < 400; round++) {
-      await runDurableObjectAlarm(stub);
-      const seen = await this.project(id);
-      if (["signin", "waiting", "ready", "stopped"].includes(seen.phase)) return seen;
+      const { projects } = (await this.call<HomeView>("GET", "/v1/home")).body;
+      await runDurableObjectAlarm(env.OPERATOR.getByName("operator"));
+      for (const { id } of projects) await runDurableObjectAlarm(env.PROJECT.getByName(id));
+      for (const chat of this.chats) await runDurableObjectAlarm(this.chatObject(chat));
+      if (await rests()) return;
     }
-    throw new Error("the project never came to rest");
+    throw new Error("it never came to rest");
+  }
+
+  chatObject(chat: number) {
+    return env.CHAT.getByName(`user_owner/${chatId(chat)}`);
+  }
+
+  /** Until a chat waits for the person. */
+  async settle(chat: number): Promise<ChatView> {
+    await this.until(async () => ["signin", "waiting", "ready"].includes((await this.chat(chat)).phase));
+    return this.chat(chat);
+  }
+
+  /** Until a project's build is over. */
+  async built(id: string): Promise<ProjectView> {
+    await this.until(async () => (await this.project(id)).build?.state !== "building");
+    return this.project(id);
   }
 
   async project(id: string): Promise<ProjectView> {
@@ -229,6 +249,7 @@ export class World {
 
   /** Writes in a chat of `octo/shop`. */
   async say(chat: number, text: string, more: Record<string, unknown> = {}): Promise<{ status: number; body: Answered }> {
+    this.chats.add(chat);
     return this.call("POST", `/v1/chats/${chatId(chat)}`, { repo: REPO.full_name, message: crypto.randomUUID(), text, ...more });
   }
 
@@ -245,44 +266,47 @@ export class World {
     });
   }
 
-  /** A project that waits for the sign-in to Claude. */
-  async start(): Promise<string> {
-    await this.connect();
-    const { body } = await this.call("POST", "/v1/projects", { repo: REPO.id });
-    await this.settle(body.id);
-    return body.id;
+  /** What a person does about a chat. */
+  act(chat: number, action: string, body: unknown = {}): Promise<{ status: number; body: Answered }> {
+    return this.call("POST", `/v1/chats/${chatId(chat)}/${action}`, body);
   }
 
-  /** A project that chat 1 had set up, with one key. */
+  /** A chat with one message, waiting for the sign-in to Claude. Gives the project's id. */
+  async start(text = "Hello"): Promise<string> {
+    await this.connect();
+    await this.say(1, text);
+    await this.settle(1);
+    return (await this.call("GET", "/v1/home")).body.projects[0]?.id ?? "";
+  }
+
+  /** A project with one key and a setup that was built. Chat 1 made it, and the person is signed in. */
   async ready(): Promise<string> {
-    const id = await this.start();
-    await this.say(1, "Hello");
+    const id = await this.start("Set up your environment for this repo.");
     await this.call("POST", `/v1/projects/${id}/keys`, { values: { SHOP_KEY: "shop-secret-value" } });
-    this.turns = [{ outbox: [{ id: "1-a", kind: "recipe", recipe: RECIPE }] }];
-    await this.call("POST", `/v1/projects/${id}/claude`, { code: "good-code-123" });
-    await this.settle(id);
+    this.turns = [{ outbox: [{ id: "1-a", kind: "setup", setup: SETUP }] }];
+    await this.act(1, "claude", { code: "good-code-123" });
+    await this.settle(1);
     return id;
+  }
+
+  /** The computer whose name starts so. */
+  machine(start: string): Machine & { name: string } {
+    const found = [...this.machines].findLast(([name]) => name.startsWith(start));
+    if (!found) throw new Error(`no computer called ${start}`);
+    return { name: found[0], ...found[1] };
   }
 }
 
 export const chatId = (at: number) => `00000000-0000-4000-8000-${String(at).padStart(12, "0")}`;
 
-export const RECIPE = {
-  summary: "A small shop.",
-  install: ["make deps"],
-  services: [{ name: "web", start: "make serve", ready: "curl -f localhost:3000" }],
-  tests: ["make test"],
-  proof: ["node /opt/bridge/proof/shop.js"],
-  keys: [{ name: "SHOP_KEY", why: "takes payments" }],
-  keyFiles: [{ path: "config/.env", keys: { PAYMENT_KEY: "SHOP_KEY" }, text: "PORT=3000" }],
-  notes: "Open port 3000.",
-  skipped: [],
-};
+/** Shaped like what Claude's program prints, and good for nothing. */
+export const CLAUDE = `sk-ant-${"oat01"}-not-a-real-token-only-for-tests`;
 
-export const machineOf = (world: World, id: string) => {
-  const machine = world.machines.get(`bridge-${id}`);
-  if (!machine) throw new Error("the project has no computer");
-  return machine;
+export const SETUP: Setup = {
+  install: "make deps",
+  start: "make database",
+  terminals: [{ name: "web", command: "make serve" }],
+  notes: "Open port 3000.",
 };
 
 /** GitHub's own key format, from the one Web Crypto exports: the same key without its prefix. */

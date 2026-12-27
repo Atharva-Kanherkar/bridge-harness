@@ -1,13 +1,16 @@
 import type { Account } from "./account";
+import type { Chat } from "./chat";
 import type { Operator } from "./operator";
 import type { Project } from "./project";
 
 export interface Env {
   /** One per person: their GitHub connection and the list of their projects. */
   ACCOUNT: DurableObjectNamespace<Account>;
-  /** One per project: its computers, runs, questions and keys. */
+  /** One per project: its setup, keys and websites. */
   PROJECT: DurableObjectNamespace<Project>;
-  /** Exactly one: the GitHub App this deployment acts as. */
+  /** One per chat: its computer, conversation and pull request. */
+  CHAT: DurableObjectNamespace<Chat>;
+  /** Exactly one: the GitHub App this deployment acts as, and the plain computer it copies. */
   OPERATOR: DurableObjectNamespace<Operator>;
   /** Comma-separated WorkOS client ids whose tokens this Worker accepts. */
   WORKOS_CLIENT_IDS: string;

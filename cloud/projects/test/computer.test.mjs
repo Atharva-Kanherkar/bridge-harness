@@ -37,12 +37,10 @@ const look = async (offset = 0) => JSON.parse((await bridge(["_poll", String(off
 test("asks reach Bridge once and leave the outbox when handled", async () => {
   assert.equal((await bridge(["need-key", "API_KEY", "to pay"])).code, 0);
   assert.equal((await bridge(["need-site", "api.example.com", "to pay"])).code, 0);
-  assert.equal((await bridge(["ask", "Which plan?"])).code, 0);
   const { outbox } = await look();
   assert.deepEqual(outbox.map(({ id: _id, ...request }) => request), [
     { kind: "key", name: "API_KEY", why: "to pay" },
     { kind: "site", name: "api.example.com", why: "to pay" },
-    { kind: "question", why: "Which plan?" },
   ]);
   for (const { id } of outbox) await bridge(["_reply", id]);
   assert.deepEqual((await look()).outbox, []);
@@ -52,17 +50,17 @@ test("browsers trust the certificate the computer has now, not the one it had wh
   const log = path.join(home, "certutil.log");
   await writeFile(path.join(home, "bin/certutil"), `#!/bin/sh\necho "$@" >> ${log}\ncase "$*" in *" -N "*) touch ${home}/.pki/nssdb/cert9.db;; esac\n`);
   await chmod(path.join(home, "bin/certutil"), 0o755);
-  await bridge(["_steps", "install"]);
+  await bridge(["_build"]);
   await assert.rejects(readFile(log), "nothing to trust on a computer without its own certificate");
   await writeFile(path.join(home, "network.pem"), "certificate");
-  await bridge(["_steps", "install"]);
-  await bridge(["_steps", "install"]);
+  await bridge(["_build"]);
+  await bridge(["_build"]);
   const done = (await readFile(log, "utf8")).trim().split("\n").map(line => line.split(" ")[2]);
   assert.deepEqual(done, ["-N", "-A", "-D", "-A"]);
 });
 
 test("refuses malformed asks without telling Bridge", async () => {
-  for (const args of [["need-key", "a b", "x"], ["need-key", "A"], ["need-site", "http://x", "y"], ["need-site", "10.0.0.1", "y"], ["ask"], ["recipe", "missing.json"]]) {
+  for (const args of [["need-key", "a b", "x"], ["need-key", "A"], ["need-site", "http://x", "y"], ["need-site", "10.0.0.1", "y"], ["ask", "x"], ["save-setup", "missing.json"]]) {
     assert.notEqual((await bridge(args)).code, 0, args.join(" "));
   }
   assert.deepEqual((await look()).outbox, []);
@@ -70,25 +68,15 @@ test("refuses malformed asks without telling Bridge", async () => {
 
 test("a request that waits gets Bridge's answer and its exit code", async () => {
   await git("init", "-q");
-  await writeFile(path.join(home, "recipe.json"), '{"summary":"x"}');
-  const waiting = bridge(["recipe", path.join(home, "recipe.json")]);
+  await writeFile(path.join(home, "setup.json"), '{"install":"x"}');
+  const waiting = bridge(["save-setup", path.join(home, "setup.json")]);
   let outbox = [];
   while (outbox.length === 0) ({ outbox } = await look());
-  assert.deepEqual(outbox[0].recipe, { summary: "x" });
+  assert.deepEqual(outbox[0].setup, { install: "x" });
   await bridge(["_reply", outbox[0].id], { BRIDGE_REPLY: JSON.stringify({ ok: false, message: "Not accepted." }) });
   const { code, stdout } = await waiting;
   assert.equal(code, 1);
   assert.equal(stdout.trim(), "Not accepted.");
-});
-
-test("a key file that belongs to the repository is refused", async () => {
-  await git("init", "-q");
-  await writeFile(path.join(home, "project/.env"), "A=1");
-  await git("add", ".");
-  await writeFile(path.join(home, "recipe.json"), JSON.stringify({ keyFiles: [{ path: ".env" }] }));
-  const { code, stderr } = await bridge(["recipe", path.join(home, "recipe.json")]);
-  assert.equal(code, 1);
-  assert.match(stderr, /part of the repository/);
 });
 
 test("a turn runs the agent on its own, without Bridge's settings, and reports what it did", async () => {
@@ -128,61 +116,39 @@ exit 3
   assert.doesNotMatch(await readFile(path.join(home, "env"), "utf8"), /ANTHROPIC_API_KEY|BRIDGE_PUT/);
 });
 
-test("steps stop at the first failure and keep the end of its output", async () => {
-  const recipe = { install: ["echo one", "echo broken; exit 4", "echo never"] };
-  await bridge(["_put"], { BRIDGE_PUT_0: btoa(JSON.stringify({ "~/.bridge/recipe.json": { text: JSON.stringify(recipe) } })) });
-  await bridge(["_steps", "install", "tests"]);
-  const { steps } = await look();
-  assert.equal(steps.finished, true);
-  assert.deepEqual(steps.steps.map(({ name, code, tail }) => ({ name, code, tail })), [
-    { name: "echo one", code: 0, tail: undefined },
-    { name: "echo broken; exit 4", code: 4, tail: "broken\n" },
-  ]);
-});
+const put = files => bridge(["_put"], { BRIDGE_PUT_0: btoa(JSON.stringify(files)) });
 
-test("keys are exported to tests and services, and not to install", async () => {
+test("a build runs the install with the keys, stops at its first failure and keeps the end of its output", async () => {
   await mkdir(path.join(home, "keys"));
   await writeFile(path.join(home, "keys/keys.sh"), "export SHOP_KEY='it'\\''s $5'\n");
-  const recipe = {
-    install: ['test -z "$SHOP_KEY"'],
-    services: [{ name: "web", start: 'echo "$SHOP_KEY" > "$HOME/up"; sleep 20', ready: 'test -f "$HOME/up"' }],
-    tests: [`test "$SHOP_KEY" = "it's \\$5"`],
+  const build = async install => {
+    await put({ "~/.bridge/setup.json": { text: JSON.stringify({ install }) } });
+    await bridge(["_build"]);
+    return JSON.parse((await bridge(["_built"])).stdout);
   };
-  await writeFile(path.join(home, "recipe.json"), JSON.stringify(recipe));
-  for (const part of ["install", "services", "tests"]) {
-    const { code, stderr } = await bridge(["run", part, path.join(home, "recipe.json")]);
-    assert.equal(code, 0, `${part}: ${stderr}`);
-  }
-  assert.equal(await readFile(path.join(home, "up"), "utf8"), "it's $5\n");
+  assert.equal((await bridge(["_built"])).stdout.trim(), "null");
+  const { code, tail } = await build('echo one\ntest "$SHOP_KEY" = "it\'s \\$5"\necho two');
+  assert.deepEqual({ code, tail }, { code: 0, tail: "one\ntwo\n" });
+  const broken = await build("echo one\n(exit 4)\necho never");
+  assert.deepEqual({ code: broken.code, tail: broken.tail }, { code: 4, tail: "one\n" });
 });
 
-test("a chat finds its branch the way it left it", async () => {
-  const at = name => path.join(home, "project", name);
-  await git("init", "-q", "-b", "bridge/one");
-  await writeFile(at(".gitignore"), "cache\n");
-  for (const name of ["kept.txt", "gone.txt"]) await writeFile(at(name), "start");
-  await git("add", ".");
-  await git("commit", "-qm", "start");
-  const status = async () => (await git("status", "--porcelain")).stdout;
-  await writeFile(at("kept.txt"), "changed");
-  await writeFile(at("new.txt"), "new");
-  await writeFile(at("cache"), "ignored");
-  await rm(at("gone.txt"));
-  const before = await status();
-
-  assert.equal((await bridge(["_leave"])).code, 0);
-  assert.equal(await status(), "");
-  await git("switch", "-q", "-c", "bridge/two");
-  await writeFile(at("two.txt"), "two");
-  assert.equal((await bridge(["_leave"])).code, 0);
-
-  assert.equal((await bridge(["_back", "bridge/one"])).code, 0);
-  assert.equal(await status(), before);
-  assert.equal(await readFile(at("kept.txt"), "utf8"), "changed");
-  assert.equal(await readFile(at("cache"), "utf8"), "ignored");
-  assert.equal((await git("log", "--oneline")).stdout.trim().split("\n").length, 1);
-  assert.equal((await bridge(["_back", "bridge/two"])).code, 0);
-  assert.equal(await status(), "?? two.txt\n");
+test("the app starts once, before the agent, with the keys", async () => {
+  const log = path.join(home, "order");
+  await mkdir(path.join(home, "keys"));
+  await writeFile(path.join(home, "keys/keys.sh"), "export SHOP_KEY='five'\n");
+  await writeFile(path.join(home, "keys/claude"), "a-sign-in");
+  const tool = (name, script) => writeFile(path.join(home, "bin", name), `#!/bin/sh\n${script}\n`, { mode: 0o755 });
+  await tool("claude", `echo "agent $SHOP_KEY $CLAUDE_CODE_OAUTH_TOKEN" >> ${log}`);
+  await tool("timeout", 'shift 3\nexec "$@"');
+  await tool("tmux", `echo "tmux $1 $*" | sed 's/^tmux \\([a-z-]*\\) .* -n \\([a-z]*\\) .*/\\1 \\2/' >> ${log}`);
+  const setup = { install: "", start: `echo "start $SHOP_KEY" >> ${log}`, terminals: [{ name: "web", command: "x" }, { name: "worker", command: "y" }] };
+  await put({ "~/.bridge/setup.json": { text: JSON.stringify(setup) }, "~/.bridge/turn/prompt": { text: "Do it" } });
+  for (let turn = 0; turn < 2; turn++) {
+    assert.equal((await bridge(["_turn", "60", "-", "-", "-"])).code, 0);
+    while ((await look()).exit === null);
+  }
+  assert.deepEqual((await readFile(log, "utf8")).trim().split("\n"), ["start five", "new-session web", "new-window worker", "agent five a-sign-in", "agent five a-sign-in"]);
 });
 
 test("packs what the commits changed, with links marked as links", async () => {
