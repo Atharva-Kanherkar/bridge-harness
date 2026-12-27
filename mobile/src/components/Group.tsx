@@ -11,7 +11,7 @@ export function Group(props: { title?: string; footer?: string; plain?: boolean;
   return (
     <View style={styles.group}>
       {props.title ? (
-        <AppText variant="section" tone="muted" style={styles.title}>
+        <AppText variant="section" tone="muted" style={[styles.title, props.plain ? styles.plainTitle : null]}>
           {props.title}
         </AppText>
       ) : null}
@@ -39,6 +39,7 @@ export function Group(props: { title?: string; footer?: string; plain?: boolean;
 const styles = StyleSheet.create({
   group: { gap: space.sm },
   title: { paddingHorizontal: space.lg, textTransform: 'uppercase' },
+  plainTitle: { paddingHorizontal: 0 },
   card: { borderRadius: radius.lg, borderWidth: StyleSheet.hairlineWidth, overflow: 'hidden' },
   separator: { height: StyleSheet.hairlineWidth, marginLeft: space.lg },
   footer: { paddingHorizontal: space.lg }
