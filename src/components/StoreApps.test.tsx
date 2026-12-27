@@ -55,7 +55,7 @@ describe("the Store's Apps tab", () => {
     const catalog = vi.spyOn(bridgeApi, "marketplaceCatalog");
     await render(<MarketplaceScreen />);
     const names = [...host.querySelectorAll('[aria-label="Installed apps"] [data-slot="list-row-title"]')].map(node => node.textContent);
-    expect(names).toEqual(["Notes", "Trails", "Pulls", "Reviews", "Workflows", "Memory", "Mission Control", "Terminals", "Usage", "Projects", "Agents", "Outgoing"]);
+    expect(names).toEqual(["Notes", "Trails", "Pulls", "Reviews", "Bench", "Workflows", "Memory", "Mission Control", "Terminals", "Usage", "Projects", "Agents", "Outgoing"]);
     expect(host.querySelector('[aria-label="Store sections"] [aria-selected="true"]')?.textContent).toBe("Apps");
     expect(catalog).not.toHaveBeenCalled();
     expect(await offered("Outgoing"), "a card-only app has nothing to open or pin").toEqual(["Turn Outgoing off"]);
@@ -103,6 +103,23 @@ describe("the Store's Apps tab", () => {
     await click(button("Turn Notes on"));
     expect(launcher).toContain("notes");
     expect(button("More for Store"), "the Store cannot be turned off").toBeNull();
+  });
+
+  it("lists a beta app as off, and turns it on only when asked", async () => {
+    let launcher: readonly string[] = [];
+    function Launcher() {
+      launcher = enabledApps(useApps()).map(app => app.id);
+      return null;
+    }
+    await render(<><MarketplaceScreen /><Launcher /></>);
+    const row = () => host.querySelector('[data-app="bench"]');
+    expect(row()?.getAttribute("data-enabled")).toBe("false");
+    expect(row()?.textContent).toContain("Beta");
+    expect(launcher).not.toContain("bench");
+    await click(button("Turn Bench on"));
+    expect(launcher).toContain("bench");
+    await manage("Bench", "Turn Bench off");
+    expect(launcher).not.toContain("bench");
   });
 
   it("opens an app", async () => {

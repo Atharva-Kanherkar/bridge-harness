@@ -867,3 +867,63 @@ describe("BridgeSidebar chat menu early compaction", () => {
     await bridgeApi.saveEarlyCompactionSettings(claude.id, null);
   });
 });
+
+describe("picking chats for a benchmark", () => {
+  let host: HTMLDivElement;
+  let root: Root;
+  beforeEach(() => {
+    (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    localStorage.setItem(CHAT_VIEW_KEY, DATE_VIEW);
+    host = document.createElement("div");
+    document.body.append(host);
+    root = createRoot(host);
+  });
+  afterEach(async () => {
+    await act(async () => root.unmount());
+    host.remove();
+  });
+  const chats = [session("one", { title: "First" }), session("two", { title: "Second" }), session("hidden", { title: "Quiet", incognito: true })];
+  const mount = (over: Partial<BridgeSidebarProps>) => act(async () => root.render(<BridgeSidebar {...props({ chats, ...over })} />));
+  const button = (name: string) => [...document.querySelectorAll<HTMLButtonElement>("button")].find(item => (item.getAttribute("aria-label") ?? item.textContent)?.trim() === name);
+  const row = (id: string) => host.querySelector<HTMLButtonElement>(`[data-chat-row="${id}"] button`)!;
+  const menu = async (title: string) => { await act(async () => button(`Chat actions for ${title}`)!.click()); return [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find(item => item.textContent?.startsWith("Select for a benchmark")); };
+  const begin = async (title: string) => { const item = await menu(title); await act(async () => item!.click()); };
+
+  it("toggles rows instead of opening them, then hands over the picked ones", async () => {
+    const onBenchmarkChats = vi.fn(), onOpenSession = vi.fn();
+    await mount({ onBenchmarkChats, onOpenSession });
+    await begin("First");
+    expect(row("one").getAttribute("aria-checked")).toBe("true");
+    expect(row("two").getAttribute("aria-checked")).toBe("false");
+    expect(button("Chat actions for First")).toBeUndefined();
+    await act(async () => row("two").click());
+    await act(async () => row("one").click());
+    await act(async () => row("one").click());
+    expect(onOpenSession).not.toHaveBeenCalled();
+    expect(host.textContent).toContain("2 picked");
+    await act(async () => button("Benchmark")!.click());
+    expect(onBenchmarkChats).toHaveBeenCalledWith(["two", "one"]);
+    // Back to a list that opens chats.
+    await act(async () => row("two").click());
+    expect(onOpenSession).toHaveBeenCalledWith("two");
+  });
+
+  it("leaves on Escape, and cannot start with nothing picked", async () => {
+    const onBenchmarkChats = vi.fn();
+    await mount({ onBenchmarkChats });
+    await begin("First");
+    await act(async () => row("one").click());
+    expect(button("Benchmark")!.disabled).toBe(true);
+    await act(async () => document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
+    expect(button("Benchmark")).toBeUndefined();
+    expect(row("one").hasAttribute("aria-checked")).toBe(false);
+    expect(onBenchmarkChats).not.toHaveBeenCalled();
+  });
+
+  it("is not offered on an incognito chat, or where the host has no benchmarks", async () => {
+    await mount({ onBenchmarkChats: vi.fn() });
+    expect(await menu("Quiet")).toBeUndefined();
+    await mount({ onBenchmarkChats: undefined });
+    expect(await menu("Second")).toBeUndefined();
+  });
+});

@@ -214,6 +214,7 @@ import type { ArchivedReadTarget } from "./components/settings/ArchivedChatsPage
 import type { ArchiveReadRequest } from "./components/SettingsScreen";
 import { useResetOnChange } from "./useResetOnChange";
 import { projectGreetingLines, welcomeHeadline } from "./greetings";
+import { useRotatingHeadline } from "./greetingSettings";
 import { StreamingGreeting } from "./components/StreamingGreeting";
 import { useThemePreference } from "./theme";
 import { startAppPreferenceSync } from "./appPreferences";
@@ -263,6 +264,7 @@ import { RowButton } from "@/components/ui/row";
 import { Tip } from "@/components/ui/tooltip";
 import { createBridgeQueryClient } from "./queryClient";
 import { useUiStore } from "./uiStore";
+import type { BenchRequest } from "./bench";
 import { useBridgeServerState } from "./serverState";
 import { startPresenceTracking } from "./screenTime";
 
@@ -271,6 +273,7 @@ const MarketplaceScreen = lazy(() => import("./components/MarketplaceScreen").th
 const AgentsScreen = lazy(() => import("./components/AgentsScreen").then(module => ({ default: module.AgentsScreen })));
 const UsageScreen = lazy(() => import("./components/UsageScreen").then(module => ({ default: module.UsageScreen })));
 const ReviewsScreen = lazy(() => import("./components/reviews/ReviewsScreen").then(module => ({ default: module.ReviewsScreen })));
+const BenchPage = lazy(() => import("./components/BenchPage").then(module => ({ default: module.BenchPage })));
 const NotesScreen = lazy(() => import("./components/NotesScreen").then(module => ({ default: module.NotesScreen })));
 import { NotesScreenSkeleton } from "./components/notes/NotesSkeleton";
 import { Skeleton, SkeletonPanel, SkeletonRegion, SkeletonRows } from "@/components/ui/skeleton";
@@ -741,6 +744,19 @@ function AppContent() {
 
   // Sidebar "Learn from this chat": the window reads it and shows what it taught.
   const [learnFrom, setLearnFrom] = useState<LearnChat | null>(null);
+  // Bench opens on its setup, from the model picker or chats picked in the
+  // sidebar. Opened from the launcher it has no request and lists its runs.
+  const [benchRequest, setBenchRequest] = useState<BenchRequest | null>(null);
+  const openBench = useCallback((request: Omit<BenchRequest, "key">) => {
+    setBenchRequest(current => ({ ...request, key: (current?.key ?? 0) + 1 }));
+    setView("bench");
+  }, []);
+  const clearBenchRequest = useCallback(() => setBenchRequest(null), []);
+  const benchmarkModel = useCallback((harness: Harness, model: string, effort: string | null, workspaceId?: string) => openBench({ harness, model, effort: effort ?? undefined, workspaceId }), [openBench]);
+  const benchProjectName = useCallback((workspaceId: string) => {
+    const workspace = state.workspaces.find(item => item.id === workspaceId);
+    return state.projects.find(project => project.id === workspace?.projectId)?.name ?? workspace?.title;
+  }, [state.workspaces, state.projects]);
 
   // Sidebar "Fork chat…": the dialog needs an entry to fork at, so resolve the
   // chat's head first. A chat with no messages has nothing to fork.
@@ -4394,6 +4410,8 @@ function AppContent() {
   const renameSidebarProjectGroup = useCallback((id: string, name: string) => reportLayout(renameProjectGroup(id, name)), [reportLayout]);
   const deleteSidebarProjectGroup = useCallback((id: string) => reportLayout(deleteProjectGroup(id)), [reportLayout]);
   const launcherApps = useMemo(() => enabledApps(coreApps), [coreApps]);
+  // Bench is in beta: nothing offers it until it is on in the Store.
+  const benchOn = launcherApps.some(app => app.id === "bench");
   const personalApps = usePersonalApps();
   const launcherPersonal = useMemo(() => enabledPersonal(personalApps), [personalApps]);
   const pins = useMemo(() => pinsOf(coreApps, personalApps), [coreApps, personalApps]);
@@ -5247,6 +5265,7 @@ function AppContent() {
       onForkChat={chat => void forkChatFromSidebar(chat)}
       onSaveChatAsWorkflow={chat => void saveChatAsWorkflow(chat)}
       onLearnFromChat={chat => setLearnFrom({ id: chat.id, title: chatName(chat) })}
+      onBenchmarkChats={benchOn ? sessionIds => openBench({ sessionIds }) : undefined}
       pinnedChatIds={chatLayout.pinned}
       chatOrder={chatLayout.order}
       onArrangeChats={arrangeSidebarChats}
@@ -5358,7 +5377,7 @@ function AppContent() {
           else setView("workspace");
         }}
         onError={setError}
-      /> : view === "workflows" ? <Suspense fallback={<AppScreenLoading app="workflows" />}><WorkflowsScreen projects={state.projects} onContinueInChat={result => { setState(result.state); openSession(result.sessionId); }} initialDraft={workflowDraft} onDraftOpened={clearWorkflowDraft} focusRun={focusWorkflowRun} onRunFocused={clearFocusWorkflowRun} /></Suspense> : view === "marketplace" ? <Suspense fallback={<AppScreenLoading app="store" />}><MarketplaceScreen onOpenApp={openApp} /></Suspense> : view === "personal-app" && personalAppId ? <PersonalAppSurface key={personalAppId} appId={personalAppId} onOpenSettings={() => { setSettingsSection("permissions"); setView("settings"); }} /> : view === "usage" ? <Suspense fallback={<AppScreenLoading app="usage" />}><UsageScreen onError={setError} onOpenMeter={openMeter} insightRequest={insightRequest} /></Suspense> : view === "reviews" ? <Suspense fallback={<AppScreenLoading app="reviews" />}><ReviewsScreen focusJob={reviewFocus} onJobFocused={clearReviewFocus} onOpenChat={sessionId => openSession(sessionId)} /></Suspense> : view === "pulls" ? <PullsScreen
+      /> : view === "workflows" ? <Suspense fallback={<AppScreenLoading app="workflows" />}><WorkflowsScreen projects={state.projects} onContinueInChat={result => { setState(result.state); openSession(result.sessionId); }} initialDraft={workflowDraft} onDraftOpened={clearWorkflowDraft} focusRun={focusWorkflowRun} onRunFocused={clearFocusWorkflowRun} /></Suspense> : view === "marketplace" ? <Suspense fallback={<AppScreenLoading app="store" />}><MarketplaceScreen onOpenApp={openApp} /></Suspense> : view === "personal-app" && personalAppId ? <PersonalAppSurface key={personalAppId} appId={personalAppId} onOpenSettings={() => { setSettingsSection("permissions"); setView("settings"); }} /> : view === "usage" ? <Suspense fallback={<AppScreenLoading app="usage" />}><UsageScreen onError={setError} onOpenMeter={openMeter} insightRequest={insightRequest} /></Suspense> : view === "reviews" ? <Suspense fallback={<AppScreenLoading app="reviews" />}><ReviewsScreen focusJob={reviewFocus} onJobFocused={clearReviewFocus} onOpenChat={sessionId => openSession(sessionId)} /></Suspense> : view === "bench" ? <Suspense fallback={<AppScreenLoading app="bench" />}><BenchPage adapters={adapters} projectName={benchProjectName} request={benchRequest} onRequestOpened={clearBenchRequest} onOpenChat={sessionId => openSession(sessionId)} /></Suspense> : view === "pulls" ? <PullsScreen
         workspaces={state.workspaces}
         projects={state.projects}
         onJumpToFile={jumpFromPulls}
@@ -5767,7 +5786,7 @@ function AppContent() {
                     header={<ChatWorkShelf sessionId={session.id} harness={session.harness} prs={chatPrs.prs} onOpen={showWorkInDock} onFix={draftPullRequestFix} />}
                     leading={contextRing}
                     modelControl={composerHasModelPicker
-                      ? <ChatModelControl adapters={composerAdapters} accounts={composerAccounts} account={session.account ?? null} harness={session.harness} model={session.model ?? null} disabled={busy || turnActive} disabledReason={turnActive ? "Wait for the current response before switching models" : undefined} onChange={(harness, model, account) => void changeChatModel(harness, model, account)} compact roleLabel={session.kind === "orchestrator" ? "Orchestrator" : "Chat"} effort={session.effort} onEffortChange={effort => void changeChatEffort(effort)} speed={session.speed ?? null} onSpeedChange={speed => void changeChatSpeed(speed)} onRefresh={async () => { await bridgeApi.refreshModelCatalogs(); await invalidateHealth(); }} defaults={inCloud ? undefined : homeSettings} onSetUp={openAgentSettings} />
+                      ? <ChatModelControl adapters={composerAdapters} accounts={composerAccounts} account={session.account ?? null} harness={session.harness} model={session.model ?? null} disabled={busy || turnActive} disabledReason={turnActive ? "Wait for the current response before switching models" : undefined} onChange={(harness, model, account) => void changeChatModel(harness, model, account)} compact roleLabel={session.kind === "orchestrator" ? "Orchestrator" : "Chat"} effort={session.effort} onEffortChange={effort => void changeChatEffort(effort)} speed={session.speed ?? null} onSpeedChange={speed => void changeChatSpeed(speed)} onRefresh={async () => { await bridgeApi.refreshModelCatalogs(); await invalidateHealth(); }} defaults={inCloud ? undefined : homeSettings} onSetUp={openAgentSettings} onBenchmark={benchOn ? (harness, model, effort) => benchmarkModel(harness, model, effort, hasRepo ? workspace?.id : undefined) : undefined} />
                       : <ComposerHarnessLabel harness={session.harness} />}
                     accessControl={accessControl}
                     footer={<ComposerContextStrip
@@ -5903,6 +5922,7 @@ function AppContent() {
         onOpenCloudSettings={openCloudSettings}
         modelDefaults={draftAgent || inCloud ? undefined : homeSettings}
         onSetUpAgents={openAgentSettings}
+        onBenchmark={benchOn ? benchmarkModel : undefined}
         onVoiceSetup={() => { setSettingsSection("voice"); setView("settings"); }}
         adapters={adapters}
         harness={welcomeHarness}
@@ -6242,7 +6262,7 @@ function localAccountName(...paths: Array<string | null | undefined>): string {
 const NEW_CHAT_VOICE_OWNER = "new-chat";
 const NO_OVERRIDES = {};
 
-function Welcome({ onOpenThemes, seed, onSeedTaken, defaultsLoading, adapters, accounts, account, harness, model, knownLabel, loading, slashCommands, suggestionSettings, effort, onSelectEffort, speed, onSelectSpeed, onSelectModel, busy, canStartChat, onStartChat, harnessShortcutFailure, onDraftChange, onNewWorkspace, onHealthChange, workspaces, workspace, projectName, worktree, sessionKind, onSelectSessionKind, autoMode, onSelectAutoMode, incognito, onLeaveIncognito, voiceProvider = "local", voiceProviderLabel: welcomeVoiceProviderLabel, branches, currentBranch, branchBusy, branchError, onSelectWorkspace, onRequestBranches, onSelectBranch, onToggleWorktree, accessControl, modelDefaults, onSetUpAgents, selectedAgent, defaultsNotice, onVoiceSetup, firstRun, cloud, onChooseCloud, onOpenCloudSettings }: {
+function Welcome({ onOpenThemes, seed, onSeedTaken, defaultsLoading, adapters, accounts, account, harness, model, knownLabel, loading, slashCommands, suggestionSettings, effort, onSelectEffort, speed, onSelectSpeed, onSelectModel, busy, canStartChat, onStartChat, harnessShortcutFailure, onDraftChange, onNewWorkspace, onHealthChange, workspaces, workspace, projectName, worktree, sessionKind, onSelectSessionKind, autoMode, onSelectAutoMode, incognito, onLeaveIncognito, voiceProvider = "local", voiceProviderLabel: welcomeVoiceProviderLabel, branches, currentBranch, branchBusy, branchError, onSelectWorkspace, onRequestBranches, onSelectBranch, onToggleWorktree, accessControl, modelDefaults, onSetUpAgents, onBenchmark, selectedAgent, defaultsNotice, onVoiceSetup, firstRun, cloud, onChooseCloud, onOpenCloudSettings }: {
   onOpenThemes: () => void;
   /** The first-run guide, while it is open; the screen supplies the rest. */
   firstRun?: Omit<ComponentProps<typeof FirstRunGuide>, "showAddProject" | "canUseExample" | "onAddProject" | "onUseExample">;
@@ -6315,12 +6335,14 @@ function Welcome({ onOpenThemes, seed, onSeedTaken, defaultsLoading, adapters, a
   cloud: boolean;
   onChooseCloud: (cloud: boolean) => void;
   onOpenCloudSettings: () => void;
+  onBenchmark?: (harness: Harness, model: string, effort: string | null) => void;
 }) {
   // Names the owning project in the hero when one is selected, dotted-underlined.
   // Falls back to the workspace title only when it has no distinct project.
   const heroProject = projectName ?? workspace?.title;
   const greeting = welcomeHeadline(heroProject);
-  const heroLines = useMemo(() => projectGreetingLines(heroProject), [heroProject]);
+  const [rotatingHeadline] = useRotatingHeadline();
+  const heroLines = useMemo(() => rotatingHeadline ? projectGreetingLines(heroProject) : [], [heroProject, rotatingHeadline]);
   const sessionModeHintId = useId();
   const autoModeHintId = useId();
   const [draft, setDraftValue] = useState("");
@@ -6457,7 +6479,7 @@ function Welcome({ onOpenThemes, seed, onSeedTaken, defaultsLoading, adapters, a
     {incognito ? <IncognitoIntro harness={harness} onLeave={onLeaveIncognito} disabled={busy} /> : <h1 className="mb-7 text-balance text-center font-display text-2xl font-medium leading-tight tracking-tight text-foreground sm:text-3xl">
       {heroLines.length
         ? <StreamingGreeting key={heroProject} lines={heroLines} projectClassName="font-semibold" />
-        : greeting.headline}
+        : greeting.parts.map((part, index) => <span key={index} className={part.kind === "project" ? "font-semibold" : undefined}>{part.text}</span>)}
     </h1>}
     {firstRun && !incognito && <FirstRunGuide
       {...firstRun}
@@ -6531,7 +6553,7 @@ function Welcome({ onOpenThemes, seed, onSeedTaken, defaultsLoading, adapters, a
       disabled={busy}
       // The unstarted draft is a real chat-in-waiting: let the model be chosen
       // before the first message, the same picker the session composer uses.
-      modelControl={<ChatModelControl adapters={cloud ? adapters.filter(adapter => adapter.id === "claude") : adapters} accounts={agent ? undefined : accounts} account={account} harness={harness} model={model} knownLabel={knownLabel} loading={loading} disabled={busy || !canStartChat} onChange={onSelectModel} effort={effort} allowedEfforts={agent ? WORKER_EFFORTS : undefined} onEffortChange={onSelectEffort} speed={speed} onSpeedChange={agent ? undefined : onSelectSpeed} compact roleLabel="Chat" onRefresh={async () => { await bridgeApi.refreshModelCatalogs(); }} defaults={modelDefaults} onSetUp={onSetUpAgents} restartNote={false} />}
+      modelControl={<ChatModelControl adapters={cloud ? adapters.filter(adapter => adapter.id === "claude") : adapters} accounts={agent ? undefined : accounts} account={account} harness={harness} model={model} knownLabel={knownLabel} loading={loading} disabled={busy || !canStartChat} onChange={onSelectModel} effort={effort} allowedEfforts={agent ? WORKER_EFFORTS : undefined} onEffortChange={onSelectEffort} speed={speed} onSpeedChange={agent ? undefined : onSelectSpeed} compact roleLabel="Chat" onRefresh={async () => { await bridgeApi.refreshModelCatalogs(); }} defaults={modelDefaults} onSetUp={onSetUpAgents} restartNote={false} onBenchmark={onBenchmark} />}
       accessControl={accessControl}
       // ComposerFrame insets the footer to align with the inner column;
       // the mode toggle stays flush with the composer's right edge.

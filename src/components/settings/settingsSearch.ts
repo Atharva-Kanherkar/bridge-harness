@@ -38,6 +38,7 @@ export const SETTINGS_ROWS: RegistryRow[] = [
   { page: "general", id: "zoom", label: "Window zoom", description: "Scale the whole window" },
   { page: "general", id: "show-thinking", label: "Show thinking", description: "Draw or hide the model's reasoning text in the transcript" },
   { page: "general", id: "edit-activity", label: "Open edit activity automatically", description: "Open short Activity sections with file diffs in the transcript" },
+  { page: "general", id: "rotating-headline", label: "Rotating headline", description: "Cycle through different prompts above the message box in a new chat" },
   { page: "general", id: "tool-calls", label: "Tool calls in chat", description: "Show all, hide successful, hide all, or Zen: final answers only" },
   { page: "general", id: "caret", label: "Caret", description: "The composer cursor: type, blinking, smooth motion, width and color" },
   { page: "general", id: "caret-type", label: "Caret type", description: "Cursor shape: line, thin line, block, block outline, underline, thin underline" },
@@ -124,6 +125,11 @@ export const SETTINGS_ROWS: RegistryRow[] = [
 
   { page: "updates", id: "beta-builds", label: "Beta nightly builds", description: "Opt in to signed nightly updates" },
   { page: "updates", id: "check-updates", label: "Check for updates", description: "Check the selected channel now" },
+];
+
+/** Rows the Models page draws only while Bridge Bench, a beta, is on. */
+export const BENCH_ROWS: RegistryRow[] = [
+  { page: "models", id: "bench-search", label: "Search for counterexamples", description: "Benchmarks, experimental, off by default" },
 ];
 
 /** Rows the Account page draws only while signed in with sync available, so

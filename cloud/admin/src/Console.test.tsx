@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { Console } from "./Console";
+import { AREAS } from "./areas";
+import { Console, SCREENS } from "./Console";
 import { emptyBoard, peopleList, personUsage } from "./test/boards";
 import { apiFor, byText, cleanup, click, FakeCloud, inDialog, refusal, render, type } from "./test/harness";
 
@@ -13,7 +14,9 @@ function cloudWith(owners: object[]) {
     .on("GET /v1/organizations/org_1/teams", { teams: [] })
     .on("GET /v1/organizations/org_1/people", { people: [] })
     .on("GET /v1/organizations/org_1/telemetry/overview", emptyBoard())
-    .on("GET /v1/organizations/org_1/telemetry/teams", { teams: [], next_cursor: null });
+    .on("GET /v1/organizations/org_1/telemetry/teams", { teams: [], next_cursor: null })
+    .on("GET /v1/organizations/org_2/telemetry/overview", emptyBoard())
+    .on("GET /v1/organizations/org_2/telemetry/teams", { teams: [], next_cursor: null });
 }
 
 /** My usage's reads, for a person with nothing sent yet. */
@@ -25,7 +28,15 @@ function usageCloud(cloud: FakeCloud): FakeCloud {
     .on("GET /v1/organizations/org_1/decisions/mine", { seats: [], requests: [], plans: {} });
 }
 
-const navLabels = (host: HTMLElement) => [...host.querySelectorAll('nav[aria-label="Console"] a')].map((link) => link.textContent);
+const linksOf = (host: HTMLElement, nav: string) => [...host.querySelectorAll(`nav[aria-label="${nav}"] a`)].map((link) => link.textContent);
+/** The places in the sidebar. */
+const navLabels = (host: HTMLElement) => linksOf(host, "Console");
+/** Every address the sidebar's places and the open place's tabs lead to. */
+const navPaths = (host: HTMLElement) => [...host.querySelectorAll("nav a")].map((link) => link.getAttribute("href"));
+const currentPlace = (host: HTMLElement) => host.querySelector('nav[aria-label="Console"] a[aria-current="page"]')?.textContent;
+const currentTab = (host: HTMLElement) => host.querySelector('nav:not([aria-label="Console"]) a[aria-current="page"]')?.textContent;
+const switcher = () => document.querySelector<HTMLElement>('[aria-label^="Organization: "]')!;
+const menuItems = () => [...document.querySelectorAll<HTMLElement>('[role="menu"][aria-label="Organizations"] [role^="menuitem"]')];
 
 beforeEach(() => window.history.replaceState(null, "", "/"));
 afterEach(cleanup);
@@ -67,7 +78,7 @@ describe("console shell", () => {
     );
     const host = await render(<Console api={apiFor(cloud)} email="ada@acme.test" onSignOut={() => {}} />);
     expect(window.location.pathname).toBe("/org_1/overview");
-    expect(navLabels(host)).toEqual(["Overview", "People", "Sessions", "Team usage", "Repositories", "Outcomes", "Budgets", "Insights", "Playbooks", "My usage"]);
+    expect(navLabels(host)).toEqual(["Overview", "Usage", "Budgets", "Insights", "Playbooks", "My usage"]);
     expect(cloud.count("GET /v1/organizations/org_1/policy")).toBe(0);
   });
 
@@ -85,8 +96,9 @@ describe("console shell", () => {
       window.history.replaceState(null, "", "/org_1/seats");
       const host = await render(<Console api={apiFor(cloud)} email="ada@acme.test" onSignOut={() => {}} />);
       expect(window.location.pathname).toBe(home);
-      expect(navLabels(host)).not.toContain("Seats");
-      expect(navLabels(host)).not.toContain("Plan decisions");
+      expect(navLabels(host)).not.toContain("Spend");
+      expect(navPaths(host)).not.toContain("/org_1/seats");
+      expect(navPaths(host)).not.toContain("/org_1/decisions");
       expect(cloud.count("GET /v1/organizations/org_1/seats")).toBe(0);
       expect(cloud.count("GET /v1/organizations/org_1/decisions")).toBe(0);
       await cleanup();
@@ -101,9 +113,8 @@ describe("console shell", () => {
       window.history.replaceState(null, "", path);
       const host = await render(<Console api={apiFor(cloud)} email="ada@acme.test" onSignOut={() => {}} />);
       expect(window.location.pathname, path).toBe("/org_1/me");
-      expect(navLabels(host)).not.toContain("Team usage");
-      expect(navLabels(host)).not.toContain("Repositories");
-      expect(navLabels(host)).not.toContain("Budgets");
+      expect(navLabels(host)).toEqual(["Sessions", "Playbooks", "My usage"]);
+      expect(navPaths(host)).toEqual(["/org_1/sessions", "/org_1/playbooks", "/org_1/me"]);
       expect(cloud.sent.some((sent) => sent.path.includes("/team-usage") || sent.path.includes("/repository-usage") || sent.path.endsWith("/budgets"))).toBe(false);
       await cleanup();
     }
@@ -118,13 +129,16 @@ describe("console shell", () => {
     const host = await render(<Console api={apiFor(cloud)} email="ada@acme.test" onSignOut={() => {}} />);
     expect(window.location.pathname).toBe("/org_1/people");
     expect(host.querySelector("h1")?.textContent).toBe("People");
-    expect(host.querySelector('nav a[aria-current="page"]')?.textContent).toBe("People");
+    expect(currentPlace(host)).toBe("Usage");
+    expect(currentTab(host)).toBe("People");
+    expect(linksOf(host, "Usage")).toEqual(["People", "Teams", "Repositories", "Sessions", "Outcomes"]);
     await cleanup();
 
     window.history.replaceState(null, "", "/org_1/people/p_bo");
     const page = await render(<Console api={apiFor(cloud)} email="ada@acme.test" onSignOut={() => {}} />);
     expect(page.querySelector("h1")?.textContent).toBe("Bo");
-    expect(page.querySelector('nav a[aria-current="page"]')?.textContent).toBe("People");
+    expect(currentPlace(page)).toBe("Usage");
+    expect(currentTab(page)).toBe("People");
   });
 
   it("sends a member who opens People or a person's page to My usage", async () => {
@@ -226,41 +240,27 @@ describe("console shell", () => {
     const host = await render(<Console api={apiFor(cloud)} email="ada@acme.test" onSignOut={() => {}} />);
     expect(window.location.pathname).toBe("/org_1/overview");
     expect(host.querySelector("h1")?.textContent).toBe("Overview");
-    expect(host.querySelector('[aria-label="Organization"]')).toBeNull();
-    expect(host.querySelector('nav a[aria-current="page"]')?.textContent).toBe("Overview");
-    expect(navLabels(host)).toEqual([
-      "Overview",
-      "People",
-      "Sessions",
-      "Team usage",
-      "Repositories",
-      "Outcomes",
-      "Budgets",
-      "Insights",
-      "Playbooks",
-      "My usage",
-      "Teams",
-      "Members",
-      "Seats",
-      "Ingest keys",
-      "Plan decisions",
-      "Sign-in and directory",
-      "Artifacts",
-      "Policy",
-      "Rules",
-      "Skills",
-      "Audit log",
-      "Settings",
-    ]);
+    expect(currentPlace(host)).toBe("Overview");
+    expect(navLabels(host)).toEqual(["Overview", "Usage", "Spend", "Insights", "Guidance", "Organization", "Settings", "My usage"]);
+    // One screen in the place, so there are no tabs to choose from.
+    expect(currentTab(host)).toBeUndefined();
+  });
+
+  it("places every screen once, so none is without a way in", () => {
+    const placed = AREAS.flatMap((area) => area.screens.map((screen) => screen.slug));
+    expect([...placed].sort()).toEqual(SCREENS.map((screen) => screen.slug).sort());
   });
 
   it("offers a picker when this person administers several organizations", async () => {
     const cloud = cloudWith([org("org_1", "Acme", "org_owner"), org("org_2", "Globex", "org_admin"), org("org_3", "Initech", "member")]);
     window.history.replaceState(null, "", "/org_1/teams");
-    const host = await render(<Console api={apiFor(cloud)} email="ada@acme.test" onSignOut={() => {}} />);
-    const picker = host.querySelector<HTMLElement>('[aria-label="Organization"]');
-    expect(picker?.textContent).toContain("Acme");
-    picker?.click();
+    await render(<Console api={apiFor(cloud)} email="ada@acme.test" onSignOut={() => {}} />);
+    expect(switcher().textContent).toBe("Acme");
+    await click(switcher());
+    expect(menuItems().map((item) => item.textContent)).toEqual(["Acme", "Globex", "New organization"]);
+    await click(menuItems()[1]!);
+    expect(window.location.pathname).toBe("/org_2/overview");
+    expect(switcher().textContent).toBe("Globex");
   });
 
   it("offers New organization to an admin, and Cancel sends nothing", async () => {
@@ -285,18 +285,20 @@ describe("console shell", () => {
     await render(<Console api={apiFor(cloud)} email="ada@acme.test" onSignOut={() => {}} />);
     expect(window.location.pathname).toBe("/org_1/overview");
 
-    await click(byText("New organization"));
+    await click(switcher());
+    await click(byText("New organization", '[role="menuitem"]'));
     expect(document.querySelector('[data-slot="dialog-popup"]')?.textContent).toContain("New organization");
     await click(inDialog("Cancel"));
     expect(document.querySelector('[data-slot="dialog-popup"]')).toBeNull();
     expect(cloud.writes()).toEqual([]);
 
-    await click(byText("New organization"));
+    await click(switcher());
+    await click(byText("New organization", '[role="menuitem"]'));
     await type(document.querySelector<HTMLInputElement>("#org-name")!, "Globex");
     await click(inDialog("Create organization"));
     expect(cloud.writes().map((sent) => [sent.path, sent.body])).toEqual([["/v1/organizations", { name: "Globex" }]]);
     expect(window.location.pathname).toBe("/org_new/teams");
     expect(document.querySelector('[data-slot="dialog-popup"]')).toBeNull();
-    expect(document.querySelector('[aria-label="Organization"]')?.textContent).toContain("Globex");
+    expect(switcher().textContent).toBe("Globex");
   });
 });

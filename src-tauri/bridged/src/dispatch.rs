@@ -2767,7 +2767,7 @@ mod tests {
         let core = core(fixture.path());
         let mut events = core.events.subscribe();
         let listed = dispatch(&core, MethodName::ListApps, None).unwrap();
-        assert_eq!(listed["apps"].as_array().unwrap().len(), 13);
+        assert_eq!(listed["apps"].as_array().unwrap().len(), 14);
         assert_eq!(listed["apps"][0]["manifest"]["id"], "notes");
         assert_eq!(listed["apps"][0]["pinned"], Value::Null);
         assert!(dispatch(&core, MethodName::ListApps, Some(json!({}))).is_err(), "list_apps takes no parameters");
@@ -2784,6 +2784,16 @@ mod tests {
         let store = dispatch(&core, MethodName::SetAppEnabled, Some(json!({"id": "store", "enabled": false}))).unwrap_err();
         assert!(store.message.contains("The Store cannot be turned off."), "{}", store.message);
         assert!(dispatch(&core, MethodName::SetAppPinned, Some(json!({"id": "notes", "pinned": true, "x": 1}))).is_err());
+    }
+
+    #[test]
+    fn a_benchmark_starts_only_once_the_beta_is_on() {
+        let fixture = tempfile::tempdir().unwrap();
+        let core = core(fixture.path());
+        let start = || dispatch(&core, MethodName::StartBench, Some(json!({"taskIds": [], "harness": "codex", "model": "m", "budgetCents": 0}))).unwrap_err().message;
+        assert!(start().contains("Bench is in beta"), "{}", start());
+        dispatch(&core, MethodName::SetAppEnabled, Some(json!({"id": "bench", "enabled": true}))).unwrap();
+        assert!(start().contains("Set a budget above zero."), "{}", start());
     }
 
     #[test]

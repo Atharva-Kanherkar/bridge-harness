@@ -8,6 +8,7 @@ import { alignTurns, answeredPending, attachedWindowLabels, attachmentUris, comp
 import { isToolLive } from "../transcript/toolCall";
 import { LAUNCH_STEPS, humanizeApprovalReason, humanizeCheckKind, humanizeCheckStatus, humanizeLaunchFailure, humanizeResolution, launchFailureStep } from "../humanize";
 import { projectGreetingLines, welcomeHeadline, type GreetingPart } from "../greetings";
+import { useRotatingHeadline } from "../greetingSettings";
 import { StreamingGreeting } from "./StreamingGreeting";
 import { InterruptedMarker, isInterrupted, type CutOffReview } from "./InterruptedMarker";
 import type { AutoSandboxSetup, AgentEvent, ApprovalDecision, CompletionSummary, ContinuationFidelity, Session, SessionEntry, SessionStartupPhase, WorkerRepositoryBinding } from "../types";
@@ -2283,7 +2284,8 @@ function isStreamingText(status?: string): boolean {
 function GreetingEmpty({ projectName }: { projectName?: string }) {
   // The same plain question the new-chat screen asks, naming the project.
   const greeting = welcomeHeadline(projectName);
-  const lines = useMemo(() => projectGreetingLines(projectName), [projectName]);
+  const [rotatingHeadline] = useRotatingHeadline();
+  const lines = useMemo(() => rotatingHeadline ? projectGreetingLines(projectName) : [], [projectName, rotatingHeadline]);
   return <Empty title={greeting.headline} parts={greeting.parts} lines={lines} />;
 }
 

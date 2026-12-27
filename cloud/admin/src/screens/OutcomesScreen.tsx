@@ -4,9 +4,9 @@ import { SkeletonRegion, SkeletonRows } from "@/components/ui/skeleton";
 import { cn } from "@/lib/utils";
 import type { OutcomeFigures, Outcomes } from "../api";
 import type { ScreenProps } from "../Console";
-import { AppLink, Heading, Notice } from "../ui";
+import { AppLink, Figure, Figures, Heading, Notice } from "../ui";
 import { formatCost, formatCount, harnessName, RANGES, type Range, rangeOf } from "../usage";
-import { Card } from "./OverviewScreen";
+
 
 /**
  * Outcomes (Team Dashboard 17): what the agent work turned into. Pull requests
@@ -42,7 +42,6 @@ export function OutcomesScreen({ api, org }: ScreenProps) {
   const filters = (
     <SelectField
       label="Range"
-      size="sm"
       className="w-36"
       value={String(days)}
       options={RANGES.map((value) => ({ value: String(value), label: `Last ${value} days` }))}
@@ -114,15 +113,15 @@ export function formatMergeTime(hours: number | null): string {
 
 function Tiles({ totals }: { totals: OutcomeFigures }) {
   return (
-    <dl aria-label="Outcome figures" className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-      <Card label="PRs linked" value={formatCount(totals.prs)} />
-      <Card label="Merged" value={formatCount(totals.merged)} note={`${formatCount(totals.closed)} closed, ${formatCount(totals.open)} open`} />
-      <Card label="Merge rate" value={rate(totals.merge_rate)} />
-      <Card label="Median time to merge" value={formatMergeTime(totals.median_hours_to_merge)} />
-      <Card label="Billed per merged PR" value={money(totals.billed_per_merged_microusd)} note="API keys" />
-      <Card label="API-equivalent per merged PR" value={money(totals.api_equivalent_per_merged_microusd)} note="at list API prices, not billed" />
-      <Card label="Findings per reviewed PR" value={findings(totals.findings_per_reviewed)} note={`${formatCount(totals.reviewed)} reviewed by Bridge`} />
-    </dl>
+    <Figures label="Outcome figures">
+      <Figure label="PRs linked" value={formatCount(totals.prs)} />
+      <Figure label="Merged" value={formatCount(totals.merged)} note={`${formatCount(totals.closed)} closed, ${formatCount(totals.open)} open`} />
+      <Figure label="Merge rate" value={rate(totals.merge_rate)} />
+      <Figure label="Median time to merge" value={formatMergeTime(totals.median_hours_to_merge)} />
+      <Figure label="Billed per merged PR" value={money(totals.billed_per_merged_microusd)} note="API keys" />
+      <Figure label="API-equivalent per merged PR" value={money(totals.api_equivalent_per_merged_microusd)} note="at list API prices, not billed" />
+      <Figure label="Findings per reviewed PR" value={findings(totals.findings_per_reviewed)} note={`${formatCount(totals.reviewed)} reviewed by Bridge`} />
+    </Figures>
   );
 }
 

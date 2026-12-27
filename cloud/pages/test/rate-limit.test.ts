@@ -32,11 +32,18 @@ describe("public misses", () => {
     expect(spy).toHaveBeenCalledOnce();
   });
 
-  it("leaves private pages, health and the viewer's files alone", async () => {
+  it("leaves health and the viewer's files alone", async () => {
     const spy = vi.spyOn(env.RL_PUBLIC_MISS as RateLimit, "limit").mockResolvedValue({ success: false });
     expect((await get("/health")).status).toBe(200);
-    expect((await get(`/a/art_${"a".repeat(24)}`)).status).not.toBe(429);
     expect(spy).not.toHaveBeenCalled();
+  });
+
+  it("never refuses a signed-out /a/ page past the limit, and tells it nothing", async () => {
+    const seeded = await seedArtifact({ title: "Launch plan" });
+    vi.spyOn(env.RL_PUBLIC_MISS as RateLimit, "limit").mockResolvedValue({ success: false });
+    const response = await get(`/a/${seeded.artifactId}`);
+    expect(response.status).toBe(200);
+    expect(await response.text()).not.toContain("Launch plan");
   });
 });
 

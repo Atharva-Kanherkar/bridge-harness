@@ -70,8 +70,13 @@ model calls the person starts.
   passing tier and no failing tier. No usable tier is `infra_error`.
 - An empty replay diff is `unresolved`.
 - The result carries the strongest tier that ran. No wording or field says
-  "proved". The `proof` tier and `counterexample` verdict are not accepted by
-  this version.
+  "proved", and the wire refuses `proved` as a tier and as a verdict.
+- `proof` (experimental, `benchProof`, off by default): runs last and only when
+  nothing has failed. A judge of another family writes tests from the request
+  and never gets the accepted change. A test whose quote is not in the person's
+  messages, or whose path is unsafe or taken, is refused. Passing on the
+  accepted change and failing on the replay is `counterexample`, which overrides
+  every pass. No usable test is `unavailable`, and the earlier verdict stands.
 - A judge reply that is not valid JSON, or that asserts a pass without reasons,
   does not count as a pass.
 
@@ -121,7 +126,7 @@ model calls the person starts.
 - One live replay on a small repository with a real model.
 
 ## Not covered here, and said so in the pull request
-- The `proof` tier and `counterexample` verdict.
+- How often the search blames a correct replay. That needs paid runs.
 - Router label export.
 - Mutation testing.
 - Repeated-run flip rate and the judge and simulator eval rates, which need

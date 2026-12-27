@@ -69,7 +69,7 @@ export function DeleteAgentData({
     <div className="flex flex-col gap-3 border-t border-border pt-5">
       <Notice error={notice} tone="success" />
       <div className="flex flex-wrap items-start justify-between gap-4">
-        <div className="min-w-0 basis-96">
+        <div className="min-w-0 max-w-2xl flex-1 basis-96">
           <h2 className="text-ui font-medium">{own ? "Delete my agent data" : "Delete agent data"}</h2>
           <p className="mt-1 text-meta text-muted-foreground">
             {owner

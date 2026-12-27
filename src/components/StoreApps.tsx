@@ -38,6 +38,7 @@ type Row = {
   /** The app opens a screen; card-only apps have none. */
   opens: AppId | null;
   slots: string[];
+  beta?: boolean;
   summary: AppSummary | undefined;
 };
 
@@ -51,6 +52,7 @@ function rows(apps: readonly AppSummary[] | null): Row[] {
     icon: app.icon,
     opens: app.id,
     slots: app.slots.map(slot => SLOT_LABELS[slot]),
+    beta: app.beta,
     summary: byId.get(app.id),
   }));
   const cards: Row[] = CARD_APPS.map(app => ({
@@ -70,8 +72,9 @@ function rows(apps: readonly AppSummary[] | null): Row[] {
 const APP_LIST = "grid gap-x-10 @min-[760px]/main:grid-cols-2";
 
 /** Reads with an app's name: pinned, off, or where it shows instead of a screen. */
-function RowState({ pinned, off, note }: { pinned?: boolean; off?: boolean; note?: string }) {
+function RowState({ pinned, off, beta, note }: { pinned?: boolean; off?: boolean; beta?: boolean; note?: string }) {
   return <>
+    {beta && <span className="text-meta text-foreground/60">Beta</span>}
     {pinned && <Pinned size={12} strokeWidth={1.6} className="shrink-0 text-foreground/60" aria-label="Pinned" />}
     {off && <span className="text-meta text-foreground/60">Off</span>}
     {note && <span className="text-meta text-foreground/60">{note}</span>}
@@ -122,13 +125,13 @@ export function StoreApps({ query = "", onOpenApp }: { query?: string; onOpenApp
       <ScreenHeading title="Built into Bridge" description="Open an app or manage it from its menu." className="mb-3 mt-10" />
       <ul aria-label="Installed apps" className={APP_LIST}>
         {shown.map(row => {
-          const enabled = row.summary?.enabled ?? true;
+          const enabled = row.summary?.enabled ?? !row.beta;
           const pinned = row.summary?.pinned !== null && row.summary?.pinned !== undefined;
           const canDisable = row.summary?.canDisable ?? true;
           const opens = row.opens && enabled && onOpenApp ? row.opens : null;
           return <li key={row.id} data-app={row.id} data-enabled={enabled ? "true" : "false"} className="min-w-0">
             <AppRow icon={row.icon} title={row.name} description={row.description} off={!enabled}
-              badge={<RowState pinned={pinned} off={!enabled} note={row.opens ? undefined : row.slots[0]} />}
+              badge={<RowState pinned={pinned} off={!enabled} beta={row.beta} note={row.opens ? undefined : row.slots[0]} />}
               onOpen={opens ? () => onOpenApp!(opens) : undefined}
               end={<>
                 {!enabled && <Button variant="outline" aria-label={`Turn ${row.name} on`} onClick={() => void power(row, enabled)}><Power aria-hidden="true" />Turn on</Button>}

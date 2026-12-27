@@ -1,7 +1,7 @@
 // The preview image of a theme's public link: a new chat in the theme's colors,
 // with its picture behind it. It is drawn and not taken from the window: the
 // window shows the person's own projects, and anyone can open a public link.
-import { CARD_HEIGHT, CARD_WIDTH, pngOf, SANS } from "../linkCard";
+import { CARD_HEIGHT, CARD_WIDTH, MAX_LINK_PICTURE, pngOf, SANS } from "../linkCard";
 import type { ThemeAppearance, ThemeFile, ThemePicture } from "../protocol/generated/protocol";
 import { drawnPicture, paletteFrom } from "./active";
 import { halvesOf } from "./draft";
@@ -10,8 +10,6 @@ import { pictureUrl } from "./pictures";
 import { rgbOf } from "./readable";
 import { shadeOf } from "./shade";
 
-/** What Bridge Cloud takes, in bytes. */
-export const MAX_LINK_PICTURE = 500 * 1024;
 /**
  * How the picture is made to fit, best first. Film grain hardly gets smaller in
  * a PNG. `step` keeps fewer shades of each color, which grain hides; `soften`
@@ -29,14 +27,14 @@ const WINDOW = 1440;
 
 type Colors = Readonly<Record<string, string>>;
 
-function layer(doc: Document, width: number, height: number): CanvasRenderingContext2D | null {
+export function layer(doc: Document, width: number, height: number): CanvasRenderingContext2D | null {
   const context = Object.assign(doc.createElement("canvas"), { width, height }).getContext("2d", { willReadFrequently: true });
   if (context) context.imageSmoothingQuality = "high";
   return context;
 }
 
 /** `image` over the whole layer, cut where `picture` says, as `object-fit: cover` does it. */
-function cover(to: CanvasRenderingContext2D, image: HTMLImageElement, { x, y }: ThemePicture): void {
+export function cover(to: CanvasRenderingContext2D, image: HTMLImageElement, { x, y }: Pick<ThemePicture, "x" | "y">): void {
   const { width, height } = to.canvas;
   const scale = Math.max(width / image.naturalWidth, height / image.naturalHeight);
   const [across, down] = [image.naturalWidth * scale, image.naturalHeight * scale];

@@ -1728,6 +1728,9 @@ pub fn bench_estimate(core: &Arc<BridgeCore>, params: &wire::BenchEstimateParams
 }
 
 pub fn start_bench(core: &Arc<BridgeCore>, params: &wire::StartBenchParams) -> Result<wire::BenchRunResult, BridgeError> {
+    if !core.with_read(|db| crate::apps::registry::is_enabled(db, "bench"))? {
+        return Err(BridgeError::Invalid("Bench is in beta. Turn it on in the Store first.".into()));
+    }
     Ok(wire::BenchRunResult { run: crate::bench::runner::start(core, params)? })
 }
 

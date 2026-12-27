@@ -13,6 +13,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { SelectField } from "@/components/ui/select";
 import { pendingClass, SkeletonRegion, SkeletonRows } from "@/components/ui/skeleton";
+import { Tip } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
 import type { Api, Invitation, InviteInput, PersonRow, Role, Team } from "../api";
 import type { ScreenProps } from "../Console";
@@ -193,7 +194,7 @@ function PendingInvitations({
       ) : null}
       <ul className="divide-y divide-border rounded-card border border-border" aria-label="Pending invitations">
         {invitations.map((invitation) => (
-          <li key={invitation.id} className="flex flex-wrap items-start gap-3 px-4 py-3">
+          <li key={invitation.id} className="flex flex-wrap items-center gap-3 px-4 py-3">
             <div className="min-w-0 flex-1 basis-64">
               <span className="text-ui font-medium">{invitation.email}</span>
               <p className="text-meta text-muted-foreground">{invitationTerms(invitation)}</p>
@@ -241,6 +242,18 @@ function PendingInvitations({
   );
 }
 
+/** Who else manages this person. What that means for a change is on hover, and read out in full. */
+function ManagedBadge({ note, children }: { note: string; children: string }) {
+  return (
+    <Tip label={note}>
+      <span className="inline-flex">
+        <Badge variant="outline">{children}</Badge>
+        <span className="sr-only">. {note}</span>
+      </span>
+    </Tip>
+  );
+}
+
 /** The member rows, apart from the search box so a keystroke does not redraw a thousand of them. */
 const MemberRows = memo(function MemberRows({
   people,
@@ -270,40 +283,38 @@ const MemberRows = memo(function MemberRows({
         const roleLocked = self || person.directory_managed || ownerOnly;
         const removable = !self && !person.directory_managed && !person.managed && !ownerOnly;
         return (
-          <li key={person.person_id} className="flex flex-wrap items-start gap-3 px-4 py-3">
+          <li key={person.person_id} className="flex flex-wrap items-center gap-x-6 gap-y-3 px-4 py-3">
             <div className="min-w-0 flex-1 basis-64">
               <div className="flex flex-wrap items-center gap-2">
                 <span className="text-ui font-medium">{label}</span>
-                {person.directory_managed ? <Badge variant="outline">From your directory</Badge> : null}
-                <AppLink href={`/${org.id}/people/${encodeURIComponent(person.person_id)}`} className="text-meta text-muted-foreground">
-                  Agent usage
-                </AppLink>
+                {person.directory_managed ? (
+                  <ManagedBadge note={DIRECTORY_NOTE}>From your directory</ManagedBadge>
+                ) : person.managed && !self ? (
+                  <ManagedBadge note={MANAGED_NOTE}>Managed</ManagedBadge>
+                ) : null}
               </div>
-              {person.email && person.email !== label ? (
-                <p className="text-meta text-muted-foreground">{person.email}</p>
-              ) : null}
-              <p className="text-meta text-muted-foreground">
-                {person.teams.length
-                  ? person.teams.map((team) => `${team.name} (${ROLE_LABELS[team.role] ?? team.role})`).join(", ")
-                  : "No team"}
+              <p className="flex flex-wrap gap-x-4 text-meta text-muted-foreground">
+                {person.email && person.email !== label ? <span>{person.email}</span> : null}
+                <span>
+                  {person.teams.length
+                    ? person.teams.map((team) => `${team.name} (${ROLE_LABELS[team.role] ?? team.role})`).join(", ")
+                    : "No team"}
+                </span>
               </p>
-              {person.directory_managed ? (
-                <p className="text-meta text-muted-foreground">{DIRECTORY_NOTE}</p>
-              ) : person.managed && !self ? (
-                <p className="text-meta text-muted-foreground">{MANAGED_NOTE}</p>
-              ) : null}
               {rowError?.person === person.person_id ? <Notice error={rowError.error} /> : null}
             </div>
-            <div className={cn("flex items-center gap-2", pendingClass(busy === person.person_id))}>
+            <AppLink href={`/${org.id}/people/${encodeURIComponent(person.person_id)}`} className="text-ui text-muted-foreground">
+              Agent usage
+            </AppLink>
+            <div className={cn("flex min-w-32 items-center justify-end gap-2", pendingClass(busy === person.person_id))}>
               {roleLocked ? (
-                <span className="text-ui text-muted-foreground">{ROLE_LABELS[person.role] ?? person.role}</span>
+                <span className="px-3 text-ui text-muted-foreground">{ROLE_LABELS[person.role] ?? person.role}</span>
               ) : (
                 <SelectField
                   label={`Role for ${label}`}
                   value={person.role}
                   onChange={(next) => void onRole(person, next as Role)}
                   options={roleChoices.map((role) => ({ value: role, label: ROLE_LABELS[role] ?? role }))}
-                  size="sm"
                 />
               )}
               {removable ? (
@@ -377,28 +388,28 @@ export function PeopleScreen({ api, org, selfId }: ScreenProps) {
       <Heading
         id="people-title"
         title="Members"
-        description="Everyone in the organization, their role, and the teams they are in. Their agent usage is under People."
+        description="Everyone in the organization, their role, and the teams they are in. What they do with agents is under Usage."
         action={<Button onClick={() => setInviting(true)}>Invite</Button>}
       />
-      <div className="mb-4 flex flex-col gap-2">
+      <div className="mb-4 flex flex-col gap-2 empty:hidden">
         <Notice error={error} />
         <Notice error={notice} tone="success" />
       </div>
       {people ? (
         <div className="mb-4 flex max-w-sm flex-col gap-2" role="search" aria-label="Search members">
-          <Label htmlFor="members-search">Find people</Label>
+          <Label htmlFor="members-search" className="sr-only">Find people</Label>
           <Input
             id="members-search"
             type="search"
             autoComplete="off"
-            placeholder="Name or email"
+            placeholder="Find people by name or email"
             value={search}
             onChange={(event) => setSearch(event.target.value)}
             onKeyDown={(event) => {
               if (event.key === "Escape") setSearch("");
             }}
           />
-          <p className="text-meta text-muted-foreground" aria-live="polite">
+          <p className="text-meta text-muted-foreground empty:hidden" aria-live="polite">
             {needle ? matchSummary(shown.length, people.length, shownInvitations.length, search.trim()) : null}
           </p>
         </div>

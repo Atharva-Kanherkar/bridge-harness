@@ -8,7 +8,7 @@ import type { ScreenProps } from "../Console";
 import { durationLabel, startedLabel } from "../sessions";
 import { levelName } from "../telemetry";
 import { OUTSIDE_LABEL } from "../ledgers";
-import { AppLink, Heading, Notice } from "../ui";
+import { AppLink, Figure, Figures, Heading, Notice } from "../ui";
 import { formatCost, formatCount, formatDuration, formatTokens, harnessName, NOT_MEASURED } from "../usage";
 
 /**
@@ -87,14 +87,14 @@ export function SessionTimelineScreen({
         }`}
         action={back}
       />
-      <dl aria-label="Session figures" className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
+      <Figures label="Session figures">
         <Figure label="Turns" value={formatCount(session.turns)} />
         <Figure label="Tokens" value={formatTokens(session.tokens_total)} />
         <Figure label="Estimated cost" value={formatCost(session.estimated_microusd)} />
         <Figure label="Duration" value={durationLabel(session.duration_ms)} />
         <Figure label="Tool calls" value={`${formatCount(session.tool_calls)}${session.tool_failures > 0 ? ` (${formatCount(session.tool_failures)} failed)` : ""}`} />
         <Figure label="Denied" value={formatCount(session.denials)} />
-      </dl>
+      </Figures>
       <LevelNote level={level} content={page.head.content} orgId={org.id} admin={admin} />
       <Notice error={error} />
       <Timeline
@@ -109,15 +109,6 @@ export function SessionTimelineScreen({
         </div>
       ) : null}
     </section>
-  );
-}
-
-function Figure({ label, value }: { label: string; value: string }) {
-  return (
-    <div className="flex flex-col gap-1 rounded-card border border-border px-3 py-2">
-      <dt className="text-meta text-muted-foreground">{label}</dt>
-      <dd className={cn("text-ui font-medium tabular-nums", value === NOT_MEASURED && "font-normal text-muted-foreground")}>{value}</dd>
-    </div>
   );
 }
 
@@ -374,7 +365,6 @@ function TextRow({
         {event.has_text ? (
           <Button
             variant="ghost"
-           
             aria-expanded={open}
             aria-controls={open ? panel : undefined}
             className={pendingClass(busy) || undefined}

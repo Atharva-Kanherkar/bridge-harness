@@ -5,10 +5,10 @@ import { SelectField } from "@/components/ui/select";
 import { pendingClass, SkeletonRegion, SkeletonRows } from "@/components/ui/skeleton";
 import type { BoardMetric, RepoFigures, RepositoryPage, SessionListRow } from "../api";
 import type { ScreenProps } from "../Console";
-import { Card, failureRate, personHref, Section } from "../rollups";
+import { failureRate, personHref } from "../rollups";
 import { sessionHref, startedLabel } from "../sessions";
 import { OutsideMark } from "../ledgers";
-import { AppLink, Heading, Notice } from "../ui";
+import { AppLink, Figure, Figures, Heading, Notice, Section } from "../ui";
 import { formatCost, formatCount, formatTokens, harnessName, RANGES, type Range, rangeOf } from "../usage";
 import { formatMetric, metricValue, TRACK, TrendChart } from "./OverviewScreen";
 
@@ -78,16 +78,16 @@ function FigureTable({ label, first, rows }: { label: string; first: string; row
 function Kpis({ page }: { page: RepositoryPage }) {
   const row = page.figures;
   return (
-    <dl aria-label="Key figures" className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-      <Card label="People" value={formatCount(row.people)} />
-      <Card label="Sessions" value={formatCount(row.sessions)} />
-      <Card label="Tokens" value={formatTokens(row.tokens)} />
-      <Card label="Billed spend" value={money(row.billed_microusd)} note="API keys" />
-      <Card label="API-equivalent value" value={money(row.api_equivalent_microusd)} note="Subscriptions at list price, not billed" />
-      {page.level >= 2 ? <Card label="Tool failures" value={failureRate(row)} /> : null}
-      {page.level >= 2 ? <Card label="Linked pull requests" value={formatCount(row.prs ?? 0)} /> : null}
-      {row.unpriced_turns > 0 ? <Card label="Unpriced turns" value={formatCount(row.unpriced_turns)} /> : null}
-    </dl>
+    <Figures label="Key figures">
+      <Figure label="People" value={formatCount(row.people)} />
+      <Figure label="Sessions" value={formatCount(row.sessions)} />
+      <Figure label="Tokens" value={formatTokens(row.tokens)} />
+      <Figure label="Billed spend" value={money(row.billed_microusd)} note="API keys" />
+      <Figure label="API-equivalent value" value={money(row.api_equivalent_microusd)} note="Subscriptions at list price, not billed" />
+      {page.level >= 2 ? <Figure label="Tool failures" value={failureRate(row)} /> : null}
+      {page.level >= 2 ? <Figure label="Linked pull requests" value={formatCount(row.prs ?? 0)} /> : null}
+      {row.unpriced_turns > 0 ? <Figure label="Unpriced turns" value={formatCount(row.unpriced_turns)} /> : null}
+    </Figures>
   );
 }
 
@@ -191,7 +191,6 @@ export function RepositoryScreen({ api, org, repo }: ScreenProps & { repo: strin
   const filters = (
     <SelectField
       label="Range"
-      size="sm"
       className="w-36"
       value={String(days)}
       options={RANGES.map((value) => ({ value: String(value), label: `Last ${value} days` }))}
@@ -265,7 +264,6 @@ export function RepositoryScreen({ api, org, repo }: ScreenProps & { repo: strin
               {page.next_cursor ? (
                 <Button
                   variant="outline"
-                 
                   className={pendingClass(busy === key) || undefined}
                   disabled={stale || busy !== null}
                   onClick={() => void more()}

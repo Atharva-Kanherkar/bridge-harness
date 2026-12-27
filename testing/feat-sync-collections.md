@@ -47,7 +47,8 @@ production already run it.
   | `chat.create_worktree` | `chat_defaults` (application) | `createWorktree` |
   | `chat.active_turn_input` | `chat_defaults` (application) | `activeTurnInput` |
 
-- Stays local: `allowOpencodeAppCourier` (lets personal apps reach servers
+- Stays local: `benchProof` (makes benchmarks spend more on this Mac),
+  `allowOpencodeAppCourier` (lets personal apps reach servers
   only OpenCode connects to; a security choice made per Mac), chat defaults
   `target` (can name a local agent), `model` and `effort` (a machine's model
   install and login), `access` (execution authority is never imported), every

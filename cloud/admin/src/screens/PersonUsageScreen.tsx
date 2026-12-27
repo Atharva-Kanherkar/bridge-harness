@@ -9,7 +9,7 @@ import { sessionHref } from "../sessions";
 import { levelName } from "../telemetry";
 import { FindingsPanel } from "../FindingsPanel";
 import { CostLedgerCards, OutsideMark } from "../ledgers";
-import { AppLink, Heading, Notice } from "../ui";
+import { AppLink, Figure, Figures, Heading, Notice, Section } from "../ui";
 import {
   compareNullable,
   formatAccount,
@@ -85,28 +85,6 @@ function byHarness(trend: PersonUsage["trend"]) {
   return [...out.values()].sort((a, b) => compareNullable(a.harness, b.harness));
 }
 
-function Card({ label, value, note }: { label: string; value: string; note?: string }) {
-  return (
-    <div className="rounded-card border border-border px-4 py-3">
-      <dt className="text-meta text-muted-foreground">{label}</dt>
-      <dd className="mt-1 text-ui font-semibold tabular-nums">{value}</dd>
-      {note ? <dd className="text-meta text-muted-foreground">{note}</dd> : null}
-    </div>
-  );
-}
-
-function Section({ title, action, children }: { title: string; action?: ReactNode; children: ReactNode }) {
-  return (
-    <section aria-label={title} className="flex flex-col gap-3 rounded-card border border-border p-4">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <h2 className="text-ui font-semibold">{title}</h2>
-        {action}
-      </div>
-      {children}
-    </section>
-  );
-}
-
 function Table({ label, head, children }: { label: string; head: string[]; children: ReactNode }) {
   return (
     <div className="overflow-x-auto">
@@ -132,16 +110,16 @@ const FIRST = "py-1.5 pr-3";
 function Kpis({ usage }: { usage: PersonUsage }) {
   const { kpis } = usage;
   return (
-    <dl aria-label="Key figures" className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-      <Card label="Sessions" value={formatCount(kpis.sessions)} note="That called a model" />
-      <Card label="Turns" value={formatCount(kpis.turns)} />
-      <Card label="Tokens" value={formatTokens(kpis.tokens)} />
-      <Card label="Billed spend" value={formatCost(kpis.billed_microusd)} note="API keys" />
-      <Card label="API-equivalent value" value={formatCost(kpis.api_equivalent_microusd)} note="Subscriptions at list price, not billed" />
-      <Card label="Active minutes" value={formatCount(kpis.active_minutes)} />
-      <Card label="Active days" value={formatCount(kpis.active_days)} note="Days with a turn" />
-      {kpis.unpriced_turns > 0 ? <Card label="Unpriced turns" value={formatCount(kpis.unpriced_turns)} /> : null}
-    </dl>
+    <Figures label="Key figures">
+      <Figure label="Sessions" value={formatCount(kpis.sessions)} note="That called a model" />
+      <Figure label="Turns" value={formatCount(kpis.turns)} />
+      <Figure label="Tokens" value={formatTokens(kpis.tokens)} />
+      <Figure label="Billed spend" value={formatCost(kpis.billed_microusd)} note="API keys" />
+      <Figure label="API-equivalent value" value={formatCost(kpis.api_equivalent_microusd)} note="Subscriptions at list price, not billed" />
+      <Figure label="Active minutes" value={formatCount(kpis.active_minutes)} />
+      <Figure label="Active days" value={formatCount(kpis.active_days)} note="Days with a turn" />
+      {kpis.unpriced_turns > 0 ? <Figure label="Unpriced turns" value={formatCount(kpis.unpriced_turns)} /> : null}
+    </Figures>
   );
 }
 
@@ -344,10 +322,10 @@ function Pressure({ usage }: { usage: PersonUsage }) {
                 </p>
               ) : (
                 <>
-                  <dl className="grid grid-cols-2 gap-2">
-                    <Card label="7-day peak" value={formatPercent(weekPeak)} />
-                    <Card label="5-hour limit hits" value={entry.five_hour_hits === null ? NOT_MEASURED : formatCount(entry.five_hour_hits)} />
-                  </dl>
+                  <Figures>
+                    <Figure label="7-day peak" value={formatPercent(weekPeak)} />
+                    <Figure label="5-hour limit hits" value={entry.five_hour_hits === null ? NOT_MEASURED : formatCount(entry.five_hour_hits)} />
+                  </Figures>
                   <PeakBars entry={entry} from={usage.from} to={usage.to} />
                   {entry.weekly.length > 0 ? (
                     <ul aria-label={`${harnessName(entry.harness)} weekly peaks`} className="flex flex-wrap gap-x-4 gap-y-1 text-meta text-muted-foreground">
@@ -544,7 +522,6 @@ export function PersonUsageView({
   const filters = (
     <SelectField
       label="Range"
-      size="sm"
       className="w-36"
       value={String(days)}
       options={RANGES.map((value) => ({ value: String(value), label: `Last ${value} days` }))}
