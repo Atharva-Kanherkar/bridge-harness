@@ -190,6 +190,12 @@
     --color-harness-claude: var(--harness-claude);
     --color-harness-codex: var(--harness-codex);
     --color-harness-opencode: var(--harness-opencode);
+    /* The level slider's one colour, set by `data-level-tone` on it and on the
+       text that names its level. */
+    --color-level: var(--level);
+    --color-level-hot: var(--level-hot);
+    --color-level-knob: var(--level-knob);
+    --color-level-knob-ink: var(--level-knob-ink);
     /* Chart series, one per harness. Validated as a categorical palette in
        both appearances (lightness band, chroma floor, CVD and normal-vision
        separation, contrast) — worn only by marks, never by text. */
@@ -432,6 +438,14 @@
     --sidebar-primary: #18181a;
     --sidebar-primary-foreground: #fafaf9;
     --sidebar-ring: #5b63d3;
+
+    /* The level slider in a neutral tone; a provider's is a data-level-tone. */
+    --level: #75706b;
+    --level-hot: #4d4844;
+    --level-knob: #fffdfb;
+    --level-knob-ink: #7a5a4a;
+    --level-glow: linear-gradient(100deg, #9b958f, #6d6762 30%, #35312e 58%, #7d7771 80%, #aaa49e);
+    --level-glow-deep: linear-gradient(100deg, #6d6762, #4d4844 30%, #242120 58%, #5a5550 80%, #35312e);
 }
 
 /* ── Dark · graphite ──────────────────────────────────────────────────────── */
@@ -565,6 +579,10 @@
     --sidebar-primary: #ffffff;
     --sidebar-primary-foreground: #0b0b0c;
     --sidebar-ring: #5f95c4;
+
+    --level: #8f8983;
+    --level-hot: #d8d2cc;
+    --level-knob: #f8efe8;
 }
 
 /* Omarchy paints the palette and `--radius`; the standard's steps keep their
@@ -743,6 +761,28 @@ html[data-native-fullscreen] .u-traffic-inset {
     box-shadow:
       0 16px 40px -18px color-mix(in srgb, #000 45%, transparent),
       0 2px 8px -4px color-mix(in srgb, #000 22%, transparent);
+  }
+
+  /* The level slider lit at its last level: a wide gradient drifting under the
+     stars. The deep one belongs to a gated level past the last stop. */
+  .u-level-glow,
+  .u-level-glow-deep {
+    background-image: var(--level-glow);
+    background-size: 220% 100%;
+    animation: level-drift 9s ease-in-out infinite alternate;
+  }
+
+  .u-level-glow-deep {
+    background-image: var(--level-glow-deep);
+  }
+
+  /* The held level's name fills from the left while the knob is held. */
+  .u-level-hold {
+    color: transparent;
+    background: linear-gradient(var(--level-hot), var(--level-hot)) left / 0% 100% no-repeat var(--color-muted-foreground);
+    -webkit-background-clip: text;
+    background-clip: text;
+    animation: level-hold 1100ms linear forwards;
   }
 
   .u-overlay-strong,
@@ -991,6 +1031,51 @@ html[data-native-fullscreen] .u-traffic-inset {
 
 /* ── Motion ─────────────────────────────────────────────────────────────────
    Entrances are short and directional; nothing loops except live-state hints. */
+
+/* Level slider tones over the neutral one in :root. The one place a provider's
+   colour fills a control: the slider's fill, its glow and the name of its last
+   level. */
+[data-level-tone="claude"] {
+  --level: #d97745;
+  --level-hot: #b04e22;
+  --level-glow: linear-gradient(100deg, #f08a68, #d9713c 28%, #5c2a14 55%, #c9642f 78%, #f0a45c);
+  --level-glow-deep: linear-gradient(100deg, #7d2a1f, #a83a28 30%, #4a1712 58%, #8f3122 80%, #5c1d16);
+}
+
+[data-level-tone="codex"] {
+  --level: #3f74f0;
+  --level-hot: #6a3fd0;
+  --level-glow: linear-gradient(100deg, #a583f5, #7a4fe0 30%, #2c1466 58%, #5b35c4 80%, #8f6bf0);
+}
+
+[data-level-tone="antigravity"] {
+  --level: #b04fd8;
+  --level-hot: #9a35a0;
+  --level-glow: linear-gradient(100deg, #ee8fe0, #b04fd8 30%, #4a1764 58%, #8d3bb8 80%, #e59bf0);
+}
+
+.dark [data-level-tone="claude"] {
+  --level: #d97745;
+  --level-hot: #f0a070;
+}
+
+.dark [data-level-tone="codex"] {
+  --level: #3f74f0;
+  --level-hot: #b79bff;
+}
+
+.dark [data-level-tone="antigravity"] {
+  --level: #b04fd8;
+  --level-hot: #ee8fe0;
+}
+
+@keyframes level-drift {
+  to { background-position: 100% 0; }
+}
+
+@keyframes level-hold {
+  to { background-size: 100% 100%; }
+}
 
 @keyframes home-rise {
   from { opacity: 0; transform: translateY(8px); }

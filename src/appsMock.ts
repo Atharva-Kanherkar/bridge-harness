@@ -7,7 +7,7 @@ import type { AppBadge, AppManifest, AppSlot, AppSummary, ListAppsResult, ListPe
 const STATE_KEY = "bridge.apps.mock.v1";
 const MAX_PINS = 3;
 
-type Spec = { id: string; name: string; description: string; slots: AppSlot[]; tools?: [string, boolean][]; events?: string[]; memory?: string[]; canDisable?: boolean };
+type Spec = { id: string; name: string; description: string; slots: AppSlot[]; tools?: [string, boolean][]; events?: string[]; memory?: string[]; canDisable?: boolean; beta?: boolean };
 
 // Mirrors `bridge-core/src/apps/builtin.rs`. `appsMock.test.ts` keeps the ids
 // in step with the frontend registry.
@@ -16,7 +16,7 @@ const SPECS: Spec[] = [
   { id: "trails", name: "Trails", description: "One page per piece of work: its chats, notes, PRs and drafts", slots: ["screen"] },
   { id: "pulls", name: "Pulls", description: "Pull requests across your repositories", slots: ["screen", "dock"] },
   { id: "reviews", name: "Reviews", description: "Every PR review, what needs you, and how each reviewer does", slots: ["screen"] },
-  { id: "bench", name: "Bench", description: "Test a model on work from your own finished chats", slots: ["screen"] },
+  { id: "bench", name: "Bench", description: "Test a model on work from your own finished chats", slots: ["screen"], beta: true },
   { id: "workflows", name: "Workflows", description: "Runs that repeat on a schedule", slots: ["screen"] },
   { id: "memory", name: "Memory", description: "What Bridge remembers about you", slots: ["screen"], tools: [["memory_search", false], ["memory_propose", false]] },
   { id: "mission-control", name: "Mission Control", description: "Every agent on one board", slots: ["screen"] },
@@ -55,12 +55,15 @@ function manifest(spec: Spec): AppManifest {
   };
 }
 
-type State = { off: string[]; pins: string[]; deleted?: boolean };
+/** `on` holds the beta apps that were turned on: they start off. */
+type State = { off: string[]; on?: string[]; pins: string[]; deleted?: boolean };
+
+const isOff = ({ off, on = [] }: State, id: string) => off.includes(id) || (!on.includes(id) && SPECS.some(spec => spec.id === id && spec.beta));
 
 function read(): State {
   try {
     const parsed = JSON.parse(localStorage.getItem(STATE_KEY) ?? "null") as Partial<State> | null;
-    if (parsed && Array.isArray(parsed.off) && Array.isArray(parsed.pins)) return { off: parsed.off, pins: parsed.pins, deleted: parsed.deleted === true };
+    if (parsed && Array.isArray(parsed.off) && Array.isArray(parsed.pins)) return { off: parsed.off, on: Array.isArray(parsed.on) ? parsed.on : [], pins: parsed.pins, deleted: parsed.deleted === true };
   } catch {
     // Storage blocked or corrupt: start fresh.
   }
@@ -86,10 +89,11 @@ function emit() {
 export type MockBadgeCounts = Partial<Record<"workflows" | "memory" | "trails", number>>;
 
 export function mockListApps(counts: MockBadgeCounts = {}): ListAppsResult {
-  const { off, pins } = state();
+  const current = state();
+  const { off, pins } = current;
   return {
     apps: SPECS.map(spec => {
-      const enabled = !off.includes(spec.id);
+      const enabled = !isOff(current, spec.id);
       const count = counts[spec.id as keyof MockBadgeCounts];
       const badge: AppBadge | null = enabled && count !== undefined ? { count } : null;
       const position = pins.indexOf(spec.id);
@@ -125,7 +129,7 @@ export function mockSetAppPinned(id: string, pinned: boolean, counts?: MockBadge
   let pins = current.pins.filter(pin => SPECS.some(item => item.id === pin) || personalApps().some(app => app.id === pin));
   if (pinned && !pins.includes(id)) {
     if (!app.slots.includes("screen") && !app.slots.includes("dock")) throw new Error(`${app.name} has no screen to pin to the sidebar.`);
-    if (current.off.includes(id)) throw new Error(`Turn ${app.name} on before pinning it.`);
+    if (isOff(current, id)) throw new Error(`Turn ${app.name} on before pinning it.`);
     if (pins.length >= MAX_PINS) throw new Error(`You can pin ${MAX_PINS} apps. Unpin one first.`);
     pins = [...pins, id];
   } else if (!pinned) {
@@ -142,10 +146,12 @@ export function mockSetAppEnabled(id: string, enabled: boolean, counts?: MockBad
   const app = spec(id);
   if (!enabled && app.canDisable === false) throw new Error(`The ${app.name} cannot be turned off.`);
   const current = state();
-  const off = enabled ? current.off.filter(item => item !== id) : current.off.includes(id) ? current.off : [...current.off, id];
+  const off = enabled ? current.off.filter(item => item !== id) : isOff(current, id) || SPECS.some(item => item.id === id && item.beta) ? current.off : [...current.off, id];
+  const wasOn = current.on ?? [];
+  const on = [...wasOn.filter(item => item !== id), ...(enabled && SPECS.some(item => item.id === id && item.beta) ? [id] : [])];
   const pins = enabled ? current.pins : current.pins.filter(pin => pin !== id);
-  if (off.join() !== current.off.join() || pins.join() !== current.pins.join()) {
-    write({ ...current, off, pins });
+  if (off.join() !== current.off.join() || on.join() !== wasOn.join() || pins.join() !== current.pins.join()) {
+    write({ ...current, off, on, pins });
     emit();
   }
   return mockListApps(counts);

@@ -684,10 +684,18 @@ pub const HANDSHAKE_METHOD: &str = "protocol/handshake";
 /// `memory/get_memory_story` and `memory/get_new_chat_memories`. Additive: a
 /// 1.145 client still pairs and never calls them; a 1.145 daemon refuses a
 /// 1.146 client.
+///
+/// **1.147 connects a Slack bot**: `slack/slack_status`, `slack/connect_slack`,
+/// `slack/disconnect_slack`, `slack/slack_directory`, `slack/set_slack_channel`,
+/// `slack/set_slack_person` and `slack/set_slack_team_key`. Additive: a 1.146 client still pairs and never
+/// calls them; a 1.146 daemon refuses a 1.147 client.
 pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {
     major: 1,
-    minor: MEMORY_STORY_MINOR,
+    minor: SLACK_BOT_MINOR,
 };
+
+/// The minor that added the Slack bot's connection.
+pub const SLACK_BOT_MINOR: u32 = 147;
 
 /// The minor that added where a memory came from and what a new chat knows.
 pub const MEMORY_STORY_MINOR: u32 = 146;
@@ -2562,6 +2570,18 @@ mod tests {
         assert!(stories.accepts(before), "a 1.145 client never asks for a story");
         assert!(!before.accepts(stories), "a 1.146 client reads memory/get_memory_story");
         for method in ["memory/get_memory_sources", "memory/get_memory_story", "memory/get_new_chat_memories"] {
+            assert!(MethodName::parse(method).is_some(), "{method}");
+        }
+    }
+
+    #[test]
+    fn the_slack_bot_is_additive_over_1_146() {
+        let before = ProtocolVersion { major: 1, minor: MEMORY_STORY_MINOR };
+        let slack = ProtocolVersion { major: 1, minor: SLACK_BOT_MINOR };
+        assert_eq!(SLACK_BOT_MINOR, MEMORY_STORY_MINOR + 1);
+        assert!(slack.accepts(before), "a 1.146 client never calls the Slack methods");
+        assert!(!before.accepts(slack), "a 1.147 client calls slack/slack_status");
+        for method in ["slack/slack_status", "slack/connect_slack", "slack/disconnect_slack", "slack/slack_directory", "slack/set_slack_channel", "slack/set_slack_person", "slack/set_slack_team_key"] {
             assert!(MethodName::parse(method).is_some(), "{method}");
         }
     }

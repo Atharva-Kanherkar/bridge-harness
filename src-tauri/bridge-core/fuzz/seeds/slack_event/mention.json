@@ -1,0 +1,1 @@
+{"type":"events_api","envelope_id":"e2","payload":{"event_id":"Ev2","team_id":"T1","is_ext_shared_channel":true,"event":{"type":"app_mention","user":"U1","channel":"C1","ts":"2.1","thread_ts":"1.1","text":"<@UBOT> hi","assistant_thread":{"action_token":"tok"}}}}
