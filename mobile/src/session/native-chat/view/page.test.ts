@@ -13,10 +13,10 @@ describe('full-screen pages', () => {
   })
 
   it('load the Mermaid release the Mac bundles', () => {
-    const installed = JSON.parse(readFileSync(path.resolve(__dirname, '../../../../../node_modules/mermaid/package.json'), 'utf8')) as {
-      version: string
-    }
-    expect(MERMAID_URL).toContain(`mermaid@${installed.version}/`)
+    const lock = readFileSync(path.resolve(__dirname, '../../../../../bun.lock'), 'utf8')
+    const installed = /"mermaid": \["mermaid@([^"]+)"/.exec(lock)?.[1]
+    expect(installed).toBeDefined()
+    expect(MERMAID_URL).toContain(`mermaid@${installed}/`)
   })
 
   it('put the policy and the theme ahead of the agent markup', () => {
