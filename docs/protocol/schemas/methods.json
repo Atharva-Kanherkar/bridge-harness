@@ -114,6 +114,13 @@
       "resultSchema": "continued-imported-chat.json"
     },
     {
+      "command": "continue_native_session",
+      "domain": "imports",
+      "method": "imports/continue_native_session",
+      "paramsSchema": "continue-native-session-params.json",
+      "resultSchema": "continued-imported-chat.json"
+    },
+    {
       "command": "github_status",
       "domain": "github",
       "method": "github/github_status",
@@ -4162,7 +4169,7 @@
   ],
   "protocolVersion": {
     "major": 1,
-    "minor": 150
+    "minor": 151
   },
   "reserved": {
     "cancel": "$/cancel",

@@ -10,7 +10,7 @@ use std::{
 };
 use uuid::Uuid;
 
-const LATEST_SCHEMA_VERSION: i64 = 156;
+const LATEST_SCHEMA_VERSION: i64 = 157;
 pub(crate) const MIGRATION_BACKUP_TIMESTAMP_FORMAT: &str = "%Y%m%dT%H%M%S%fZ";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1191,6 +1191,8 @@ fn run_migrations(connection: &mut Connection, path: &Path) -> Result<Option<Pat
             155 => crate::memory_packet::install_bounded_audit_retention(&transaction)?,
             // Images that wait in the queue with their message.
             156 => crate::session_input::install_images(&transaction)?,
+            // A copy waiting to be made is not a session Bridge ran.
+            157 => crate::external_import::install_pending_fork_identity(&transaction)?,
             _ => {
                 return Err(BridgeError::Invalid(format!(
                     "unknown schema migration {version}"

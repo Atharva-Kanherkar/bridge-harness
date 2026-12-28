@@ -1396,7 +1396,7 @@ mod t3code {
         write(&claude.join("projects/wanted.jsonl"), "{}");
         fs::create_dir_all(claude.join("projects/-work-x/wanted.jsonl")).unwrap();
         let roots = vec![claude.clone()];
-        let work = claude_import::job_work_for_sessions(&roots, &HashSet::from(["wanted", "wanted2"])).unwrap();
+        let work = claude_import::job_work_for_sessions(&roots, &HashSet::from(["wanted", "wanted2"]), false).unwrap();
         let mut found: Vec<String> = work
             .artifacts
             .iter()
@@ -1405,6 +1405,8 @@ mod t3code {
         found.sort();
         assert_eq!(found, vec!["/projects/-work-api/wanted2.jsonl", "/projects/-work-shop/wanted.jsonl"]);
         assert!(work.artifacts.iter().all(|artifact| artifact.kind == CandidateKind::Conversation));
+        let asked_for = claude_import::job_work_for_sessions(&roots, &HashSet::from(["wanted2"]), true).unwrap();
+        assert_eq!(asked_for.artifacts.len(), 2, "a chat a person asks for comes over from a temporary folder too");
     }
 
     #[test]
@@ -1420,10 +1422,12 @@ mod t3code {
         rollout(3, "/work/shop");
         let ids = [id(1), id(2)];
         let wanted: HashSet<&str> = ids.iter().map(String::as_str).collect();
-        let work = codex_import::job_work_for_threads(&[codex.clone()], &wanted).unwrap();
+        let work = codex_import::job_work_for_threads(&[codex.clone()], &wanted, false).unwrap();
         assert_eq!(work.artifacts.len(), 1);
         assert!(work.artifacts[0].canonical_source_ref.ends_with(&format!("{}.jsonl", id(1))));
         assert_eq!(work.left_out, 1, "the background run is counted, not listed");
+        let asked_for = codex_import::job_work_for_threads(&[codex.clone()], &wanted, true).unwrap();
+        assert_eq!(asked_for.artifacts.len(), 2, "a thread a person asks for comes over from a temporary folder too");
     }
 
     #[test]

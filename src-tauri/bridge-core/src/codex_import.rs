@@ -1069,10 +1069,12 @@ pub fn rollout_thread_id(path: &Path) -> Option<String> {
 
 /// The job's work for named threads only (T3 Code knows its threads' Codex
 /// ids): the rollouts whose file name ends with one of them. Only those are
-/// opened. Background runs are left out as in [`job_work`].
+/// opened. Background runs are left out as in [`job_work`], unless
+/// `temporary` asks for them too.
 pub fn job_work_for_threads(
     roots: &[PathBuf],
     threads: &HashSet<&str>,
+    temporary: bool,
 ) -> Result<crate::claude_import::JobWork, BridgeError> {
     let mut artifacts = Vec::new();
     let mut left_out = 0u64;
@@ -1080,9 +1082,10 @@ pub fn job_work_for_threads(
         if !rollout_thread_id(&path).is_some_and(|id| threads.contains(id.as_str())) {
             continue;
         }
-        if rollout::read_meta(&path)
-            .and_then(|meta| meta.cwd)
-            .is_some_and(|cwd| is_temp_folder(&cwd))
+        if !temporary
+            && rollout::read_meta(&path)
+                .and_then(|meta| meta.cwd)
+                .is_some_and(|cwd| is_temp_folder(&cwd))
         {
             left_out += 1;
             continue;

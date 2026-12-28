@@ -139,6 +139,8 @@ import { decide, TOAST_QUEUE_MAX, type Presence } from "./attentionPolicy";
 import { useAttentionFeed } from "./useAttentionFeed";
 import { useBannerOwner } from "./useBannerOwner";
 import { LimitRecoveryBanner } from "./components/LimitRecoveryBanner";
+import { HandoffNotice, HandoffToast, type HandoffArrival } from "./components/HandoffNotice";
+import type { HandoffCopy } from "./handoff";
 import { useUnreadSummary } from "./useUnreadSummary";
 import { useWindowFocused } from "./useWindowFocused";
 import { attentionCopy, attentionToastKey } from "./attentionCopy";
@@ -1304,6 +1306,8 @@ function AppContent() {
   }, [session?.id, session?.kind]);
   const continuation = session?.kind === "imported" && importContinuation?.sessionId === session.id
     ? continuationNotice(importContinuation.plan, importedSource?.tool) : undefined;
+  const [handoffCopies, setHandoffCopies] = useState<HandoffCopy[]>([]);
+  const handoffCopy = handoffCopies.find(copy => copy.sessionId === session?.id);
 
   // The dock is a workspace possession: width, active pane, and expand state
   // belong to the tree being worked on, so direct chats key by session instead.
@@ -1588,6 +1592,7 @@ function AppContent() {
   const [trailOffer, setTrailOffer] = useState<TrailGroupingPreview>();
   const [trailId, setTrailId] = useState<string | null>(null);
   const [linkedTheme, setLinkedTheme] = useState<LinkedTheme | null>(null);
+  const [handoffArrival, setHandoffArrival] = useState<HandoffArrival | null>(null);
   const [trailToasts, setTrailToasts] = useState<TrailToast[]>([]);
   // A chat (its menu) or a note (its page's menu) on its way onto a trail.
   const [addToTrail, setAddToTrail] = useState<{ member: TrailMemberRef; title: string; workspaceId: string | null } | null>(null);
@@ -4650,10 +4655,31 @@ function AppContent() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [dispatchDock]);
 
+  // `/bridge` in another agent: bring that chat over and open the copy.
+  async function openHandoff({ harness, nativeSessionId }: HandoffArrival) {
+    const arrival = { harness, nativeSessionId };
+    const isThis = (current: HandoffArrival | null) => current?.harness === harness && current.nativeSessionId === nativeSessionId;
+    setHandoffArrival(arrival);
+    try {
+      const continued = await bridgeApi.continueNativeSession(harness, nativeSessionId);
+      setState(await bridgeApi.state());
+      openSessionRef.current(continued.sessionId);
+      if (continued.mode !== "native") {
+        const copy: HandoffCopy = { sessionId: continued.sessionId, harness, nativeSessionId, reason: continued.reason ?? undefined };
+        setHandoffCopies(current => [...current.filter(item => item.sessionId !== copy.sessionId), copy]);
+      }
+      setHandoffArrival(current => isThis(current) ? null : current);
+    } catch (reason) {
+      const error = friendlyError(reason, "Bridge couldn't open this chat.");
+      setHandoffArrival(current => isThis(current) ? { ...arrival, error } : current);
+    }
+  }
+
   // Command-line launches (desktop actions, notifications, the Omarchy bar).
   const launchRef = useRef<(launch: LaunchRequest) => void>(() => {});
   launchRef.current = launch => {
     if (launch.kind === "open") openSession(launch.sessionId);
+    else if (launch.kind === "continue") void openHandoff(launch);
     else if (launch.kind === "approvals") {
       const waiting = approvalTarget(visibleSessions);
       if (waiting) openSession(waiting);
@@ -5553,6 +5579,7 @@ function AppContent() {
                   </div>
                 </div>}
                 {!isWorkerView && <LimitRecoveryBanner sessionId={session.id} sessionStatus={session.status} adapters={adapters} onError={message => setError(message)} />}
+                {handoffCopy && <HandoffNotice key={session.id} copy={handoffCopy} session={session} entries={forest?.entries ?? []} onDismiss={() => setHandoffCopies(current => current.filter(item => item !== handoffCopy))} />}
                 {continuation && <div data-own-look="" className="mx-auto mb-2 flex max-w-conversation justify-center px-4 sm:px-6">
                   <div data-import-continuation={importContinuation?.plan.mode} className="u-glass-soft flex max-w-full items-start gap-2 rounded-card px-3.5 py-2 text-xs text-muted-foreground" role="status">
                     <History size={12} className="mt-0.5 shrink-0" aria-hidden="true" />
@@ -6006,6 +6033,11 @@ function AppContent() {
         linkedTheme.undo().catch(error => setError(friendlyError(error, "Couldn't put your theme back.")));
       }}
       onDismiss={() => setLinkedTheme(null)}
+    />}
+    {handoffArrival && <HandoffToast
+      arrival={handoffArrival}
+      onRetry={() => void openHandoff(handoffArrival)}
+      onDismiss={() => setHandoffArrival(null)}
     />}
     {importToast && <ImportToast
       job={importToast}

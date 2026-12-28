@@ -341,6 +341,10 @@ pub fn dispatch(
             let p: wire::ImportContinuationParams = decode(method, params)?;
             reply(api::import_continuation(core, &p))
         }
+        MethodName::ContinueNativeSession => {
+            let p: wire::ContinueNativeSessionParams = decode(method, params)?;
+            reply(api::continue_native_session(core, &p))
+        }
         MethodName::ContinueImportedChat => {
             let p: wire::ContinueImportedChatParams = decode(method, params)?;
             reply(api::continue_imported_chat(core, &p))

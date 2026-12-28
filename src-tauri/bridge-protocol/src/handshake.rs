@@ -707,10 +707,17 @@ pub const HANDSHAKE_METHOD: &str = "protocol/handshake";
 /// `redirected` and `afterCheckpoint` dispositions, and
 /// `sessions/discard_queued_input` removes it. Additive: a 1.149 client still
 /// pairs and never sends either; a 1.149 daemon refuses a 1.150 client.
+///
+/// **1.151 continues another agent's chat by its own id**:
+/// `imports/continue_native_session`. Additive: a 1.150 client still pairs and
+/// never calls it; a 1.150 daemon refuses a 1.151 client.
 pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {
     major: 1,
-    minor: QUEUED_FOLLOW_UP_MINOR,
+    minor: CONTINUE_NATIVE_MINOR,
 };
+
+/// The minor that added continuing another agent's chat by its own id.
+pub const CONTINUE_NATIVE_MINOR: u32 = 151;
 
 /// The minor that added Send now and Remove for one queued follow-up.
 pub const QUEUED_FOLLOW_UP_MINOR: u32 = 150;
@@ -2597,6 +2604,16 @@ mod tests {
         assert!(actions.accepts(before), "a 1.149 client never names a queued row");
         assert!(!before.accepts(actions), "a 1.150 client calls sessions/discard_queued_input");
         assert!(MethodName::parse("sessions/discard_queued_input").is_some());
+    }
+
+    #[test]
+    fn continuing_a_native_session_is_additive_over_1_150() {
+        let before = ProtocolVersion { major: 1, minor: QUEUED_FOLLOW_UP_MINOR };
+        let continues = ProtocolVersion { major: 1, minor: CONTINUE_NATIVE_MINOR };
+        assert_eq!(CONTINUE_NATIVE_MINOR, QUEUED_FOLLOW_UP_MINOR + 1);
+        assert!(continues.accepts(before), "a 1.150 client never names another agent's chat");
+        assert!(!before.accepts(continues), "a 1.151 client calls imports/continue_native_session");
+        assert!(MethodName::parse("imports/continue_native_session").is_some());
     }
 
     #[test]

@@ -35,7 +35,7 @@ fn fixture() -> Fixture {
     fs::create_dir_all(transcript.parent().unwrap()).unwrap();
     let lines = [
         json!({"type":"user","uuid":"u1","sessionId":SESSION,"timestamp":"2026-11-01T10:00:00Z","cwd":cwd_text,"message":{"role":"user","content":"fix the login"}}),
-        json!({"type":"assistant","uuid":"a1","sessionId":SESSION,"timestamp":"2026-11-01T10:00:05Z","cwd":cwd_text,"message":{"role":"assistant","content":[{"type":"text","text":"Fixed: the token was read before it was set."}]}}),
+        json!({"type":"assistant","uuid":"a1","sessionId":SESSION,"timestamp":"2026-11-01T10:00:05Z","cwd":cwd_text,"message":{"role":"assistant","model":"claude-retired-1","content":[{"type":"text","text":"Fixed: the token was read before it was set."}]}}),
     ];
     fs::write(&transcript, lines.iter().map(|line| line.to_string()).collect::<Vec<_>>().join("\n")).unwrap();
 
@@ -519,3 +519,286 @@ fn a_codex_account_chat_continues_signed_in_with_that_account() {
     assert_eq!(plan, Plan { mode: NATIVE, reason: None, native: Some(("thread-w".into(), Some("work".into()))) });
 }
 
+
+impl Fixture {
+    fn continue_native(&self, session: &str) -> Result<(String, Plan), BridgeError> {
+        let homes = SignInHomes::claude_only(&self.own_login());
+        let roots = vec![self.home.clone()];
+        continue_native_in(&self.core, "claude", session, &homes, &|_| roots.clone())
+    }
+    fn say_more(&self) {
+        let cwd = self.cwd.to_string_lossy().into_owned();
+        let more = json!({"type":"user","uuid":"u2","parentUuid":"a1","sessionId":SESSION,"timestamp":"2026-11-01T10:05:00Z","cwd":cwd,"message":{"role":"user","content":"now the logout"}});
+        let mut text = fs::read_to_string(self.transcript()).unwrap();
+        text.push('\n');
+        text.push_str(&more.to_string());
+        fs::write(self.transcript(), text).unwrap();
+    }
+    fn head(&self, id: &str) -> (Option<String>, String) {
+        self.core.db.lock().unwrap().query_row(
+            "SELECT s.provider_session_id,h.restoration_mode FROM sessions s JOIN session_heads h ON h.session_id=s.id WHERE s.id=?1",
+            params![id], |row| Ok((row.get(0)?, row.get(1)?)),
+        ).unwrap()
+    }
+    fn marked_as_bridges_own(&self) -> bool {
+        self.core.db.lock().unwrap().query_row(
+            "SELECT EXISTS(SELECT 1 FROM bridge_native_sessions WHERE native_key=?1)",
+            params![format!("claude:{SESSION}")], |row| row.get(0),
+        ).unwrap()
+    }
+    /// What the first start records once the agent has copied its session.
+    fn fork_started(&self, id: &str, new_session: &str) {
+        let db = self.core.db.lock().unwrap();
+        db.execute("UPDATE sessions SET provider_session_id=?2 WHERE id=?1", params![id, new_session]).unwrap();
+        db.execute("UPDATE session_heads SET restoration_mode='native',native_provider_session_id=?2 WHERE session_id=?1", params![id, new_session]).unwrap();
+    }
+}
+
+#[test]
+fn a_native_chat_continues_as_a_pending_fork_and_the_original_is_only_read() {
+    let fixture = fixture();
+    let before = fs::read(fixture.transcript()).unwrap();
+    let (id, plan) = fixture.continue_native(SESSION).unwrap();
+    assert_eq!(plan.mode, FORK);
+    assert_eq!(fixture.head(&id), (Some(SESSION.into()), "native_fork".into()));
+    assert_eq!(fixture.entries(&id).len(), 2, "the history is there before the first start");
+    assert_eq!(fs::read(fixture.transcript()).unwrap(), before);
+    assert!(!fixture.marked_as_bridges_own(), "Bridge never ran the original");
+}
+
+#[test]
+fn continuing_twice_opens_the_same_chat_until_the_original_grows() {
+    let fixture = fixture();
+    let (first, _) = fixture.continue_native(SESSION).unwrap();
+    assert_eq!(fixture.continue_native(SESSION).unwrap().0, first);
+    fixture.fork_started(&first, "11111111-2222-4333-8444-555555555555");
+    assert_eq!(fixture.continue_native(SESSION).unwrap().0, first, "the copy has its own session now");
+
+    fixture.say_more();
+    let (second, plan) = fixture.continue_native(SESSION).unwrap();
+    assert_ne!(second, first);
+    assert_eq!(plan.mode, FORK);
+    assert_eq!(fixture.entries(&second).len(), 3);
+    assert_eq!(fixture.entries(&first).len(), 2, "the first copy keeps what it had");
+}
+
+#[test]
+fn a_grown_chat_is_copied_again_while_the_first_copy_still_waits() {
+    let fixture = fixture();
+    let (first, _) = fixture.continue_native(SESSION).unwrap();
+    fixture.say_more();
+    let (second, _) = fixture.continue_native(SESSION).unwrap();
+    assert_ne!(second, first);
+    assert_eq!(fixture.entries(&second).len(), 3);
+}
+
+#[test]
+fn a_copy_gets_the_access_the_person_chose_for_new_chats() {
+    use bridge_protocol::messages::{ChatAccess, ChatDefaults, SaveChatDefaultsParams};
+    for access in [ChatAccess::Ask, ChatAccess::Full] {
+        let fixture = fixture();
+        crate::api::save_chat_defaults(&fixture.core, &SaveChatDefaultsParams {
+            project_id: None,
+            expected_revision: 0,
+            defaults: ChatDefaults { access: Some(access), ..ChatDefaults::default() },
+        }).unwrap();
+        let (copy, _) = fixture.continue_native(SESSION).unwrap();
+        let db = fixture.core.db.lock().unwrap();
+        assert_eq!(crate::chat_defaults::root_write_mode(&db, &copy).unwrap(), Some(crate::chat_defaults::access_write_mode(access)));
+    }
+}
+
+#[test]
+fn a_copy_keeps_the_model_its_agent_ran_and_a_new_choice_is_checked() {
+    let fixture = fixture();
+    let (copy, _) = fixture.continue_native(SESSION).unwrap();
+    let mut descriptor: crate::model::AdapterDescriptor = serde_json::from_value(json!({
+        "id": "claude", "label": "Claude Code", "available": true, "authState": "unknown", "capabilities": [],
+        "sandboxModes": ["workspace_write", "danger_full_access"], "defaultModel": "current",
+        "models": [{ "id": "current", "label": "Current", "tier": "standard", "defaultForTier": true, "supportedEffortLevels": [] }],
+    })).unwrap();
+    let db = fixture.core.db.lock().unwrap();
+    let ran: Option<String> = db.query_row("SELECT model FROM sessions WHERE id=?1", params![copy], |row| row.get(0)).unwrap();
+    let launch = |model: Option<&str>, descriptor: &crate::model::AdapterDescriptor| {
+        crate::chat_defaults::validate_launch(&db, std::slice::from_ref(descriptor), &copy, "claude", model, None)
+    };
+    assert!(launch(ran.as_deref(), &descriptor).unwrap());
+    assert!(launch(Some("not-a-model"), &descriptor).is_err());
+    descriptor.sandbox_modes.clear();
+    assert!(launch(ran.as_deref(), &descriptor).is_err(), "access is still checked");
+}
+
+#[test]
+fn an_archived_copy_is_not_reopened() {
+    let fixture = fixture();
+    let (first, _) = fixture.continue_native(SESSION).unwrap();
+    fixture.core.db.lock().unwrap().execute("UPDATE sessions SET archived_at='2026-11-02T00:00:00Z' WHERE id=?1", params![first]).unwrap();
+    assert_ne!(fixture.continue_native(SESSION).unwrap().0, first);
+}
+
+#[test]
+fn a_session_a_bridge_chat_runs_opens_that_chat() {
+    let fixture = fixture();
+    let homes = SignInHomes::claude_only(&fixture.own_login());
+    let running = {
+        let db = fixture.core.db.lock().unwrap();
+        let plan = plan_in(&db, &fixture.imported, &homes).unwrap();
+        assert_eq!(plan.mode, NATIVE);
+        continue_in(&db, &fixture.imported, &plan).unwrap()
+    };
+    let (opened, plan) = fixture.continue_native(SESSION).unwrap();
+    assert_eq!((opened, plan.mode), (running, NATIVE));
+}
+
+#[test]
+fn an_archived_chat_bridge_ran_comes_back_instead_of_a_copy() {
+    let fixture = fixture();
+    let homes = SignInHomes::claude_only(&fixture.own_login());
+    let ran = {
+        let db = fixture.core.db.lock().unwrap();
+        let plan = plan_in(&db, &fixture.imported, &homes).unwrap();
+        let id = continue_in(&db, &fixture.imported, &plan).unwrap();
+        db.execute("UPDATE sessions SET archived_at='2026-11-02T00:00:00Z' WHERE id=?1", params![id]).unwrap();
+        id
+    };
+    assert_eq!(fixture.continue_native(SESSION).unwrap().0, ran);
+    let archived: Option<String> = fixture.core.db.lock().unwrap().query_row("SELECT archived_at FROM sessions WHERE id=?1", params![ran], |row| row.get(0)).unwrap();
+    assert_eq!(archived, None);
+}
+
+#[test]
+fn a_pending_copy_never_counts_as_running_the_original() {
+    let fixture = fixture();
+    let (copy, _) = fixture.continue_native(SESSION).unwrap();
+    // Picking a model writes the agent and its session again.
+    fixture.core.db.lock().unwrap()
+        .execute("UPDATE sessions SET harness='claude', provider_session_id=provider_session_id, model='opus' WHERE id=?1", params![copy]).unwrap();
+    assert!(!fixture.marked_as_bridges_own());
+    assert_eq!(fixture.plan(&fixture.own_login()).mode, NATIVE, "the imported chat still continues natively");
+    fixture.say_more();
+    assert_ne!(fixture.continue_native(SESSION).unwrap().0, copy);
+}
+
+#[test]
+fn a_database_from_before_copies_learns_to_tell_them_apart() {
+    let fixture = fixture();
+    let db = fixture.core.db.lock().unwrap();
+    db.execute_batch("DROP TRIGGER bridge_native_sessions_on_update; DROP TRIGGER bridge_native_sessions_on_fork;").unwrap();
+    let transaction = db.unchecked_transaction().unwrap();
+    crate::external_import::install_import_native_identity(&transaction).unwrap();
+    crate::external_import::install_pending_fork_identity(&transaction).unwrap();
+    transaction.commit().unwrap();
+    drop(db);
+    let (copy, _) = fixture.continue_native(SESSION).unwrap();
+    assert!(!fixture.marked_as_bridges_own());
+    fixture.fork_started(&copy, "11111111-2222-4333-8444-555555555555");
+    assert!(!fixture.marked_as_bridges_own());
+}
+
+#[test]
+fn a_made_copy_records_its_own_session_as_bridges() {
+    let fixture = fixture();
+    let (copy, _) = fixture.continue_native(SESSION).unwrap();
+    let own = "11111111-2222-4333-8444-555555555555";
+    fixture.fork_started(&copy, own);
+    let recorded: Vec<String> = {
+        let db = fixture.core.db.lock().unwrap();
+        let mut statement = db.prepare("SELECT native_key FROM bridge_native_sessions WHERE session_id=?1").unwrap();
+        let keys = statement.query_map(params![copy], |row| row.get(0)).unwrap().map(Result::unwrap).collect();
+        keys
+    };
+    assert_eq!(recorded, [format!("claude:{own}")]);
+}
+
+#[test]
+fn a_fork_from_an_earlier_message_or_to_another_agent_is_not_the_copy() {
+    let fixture = fixture();
+    let (copy, _) = fixture.continue_native(SESSION).unwrap();
+    for change in [
+        "UPDATE sessions SET harness='codex' WHERE id=?1",
+        "UPDATE sessions SET harness='claude', fork_parent_entry_id=(SELECT id FROM session_entries WHERE session_id=sessions.fork_parent_session_id ORDER BY sequence LIMIT 1) WHERE id=?1",
+    ] {
+        fixture.core.db.lock().unwrap().execute(change, params![copy]).unwrap();
+        let other = fixture.continue_native(SESSION).unwrap().0;
+        assert_ne!(other, copy, "{change}");
+        fixture.core.db.lock().unwrap().execute("UPDATE sessions SET archived_at='2026-11-02T00:00:00Z' WHERE id=?1", params![other]).unwrap();
+    }
+}
+
+#[test]
+fn a_claude_copy_that_was_never_made_is_copied_again_or_starts_from_history() {
+    let fixture = fixture();
+    let (copy, _) = fixture.continue_native(SESSION).unwrap();
+    let next = |id: &str| unmade_claude_copy(&fixture.core.db.lock().unwrap(), id).unwrap();
+    let again = || Some(ClaudeCopy::Fork(SESSION.into()));
+    assert_eq!(next(&copy), again());
+    assert_eq!(next(&fixture.imported), None);
+
+    // The process started under an id of its own and ended before its first turn.
+    let own = "11111111-2222-4333-8444-555555555555";
+    fixture.fork_started(&copy, own);
+    assert_eq!(next(&copy), again());
+
+    let transcript = fs::read(fixture.transcript()).unwrap();
+    fs::remove_file(fixture.transcript()).unwrap();
+    assert_eq!(next(&copy), Some(ClaudeCopy::History), "nothing is left to copy");
+    fs::write(fixture.transcript(), transcript).unwrap();
+
+    let say = |kind: &str, subtype: &str| {
+        let mut event = crate::agent::NormalizedEvent::new(kind);
+        event.data = json!({ "type": "system", "subtype": subtype, "session_id": own });
+        crate::store::session_event(&fixture.core.db.lock().unwrap(), &copy, &event, &json!({ "adapter": "claude" })).unwrap();
+    };
+    say("session.started", "session_ready");
+    assert_eq!(next(&copy), again(), "ready is not made");
+    say("session.started", "init");
+    assert_eq!(next(&copy), None, "Claude Code made it, so it resumes");
+
+    let resumed = {
+        let db = fixture.core.db.lock().unwrap();
+        let plan = plan_in(&db, &fixture.imported, &SignInHomes::claude_only(&fixture.own_login())).unwrap();
+        assert_eq!(plan.mode, NATIVE);
+        continue_in(&db, &fixture.imported, &plan).unwrap()
+    };
+    assert_eq!(next(&resumed), None, "a chat that resumes the original is not a copy of it");
+}
+
+#[test]
+fn a_chat_whose_folder_is_gone_continues_from_its_history() {
+    let fixture = fixture();
+    fs::remove_dir_all(&fixture.cwd).unwrap();
+    let (id, plan) = fixture.continue_native(SESSION).unwrap();
+    assert_eq!(plan.mode, HISTORY);
+    assert!(plan.reason.is_some());
+    assert_eq!(fixture.head(&id).0, None, "nothing to fork, so no session is named");
+    assert_eq!(fixture.entries(&id).len(), 2);
+}
+
+#[test]
+fn a_chat_that_cannot_be_read_says_so_instead_of_opening_the_old_copy() {
+    let fixture = fixture();
+    let (copy, _) = fixture.continue_native(SESSION).unwrap();
+    fs::write(fixture.transcript(), "not a transcript\n").unwrap();
+    let error = fixture.continue_native(SESSION).unwrap_err().to_string();
+    assert!(error.contains("couldn't bring over this Claude Code chat"), "{error}");
+    assert_eq!(fixture.entries(&copy).len(), 2);
+}
+
+#[test]
+fn an_unknown_chat_agent_or_id_is_refused_and_writes_nothing() {
+    let fixture = fixture();
+    let sessions = |fixture: &Fixture| -> i64 { fixture.core.db.lock().unwrap().query_row("SELECT COUNT(*) FROM sessions", [], |row| row.get(0)).unwrap() };
+    let before = sessions(&fixture);
+    let missing = fixture.continue_native("00000000-0000-4000-8000-000000000000").unwrap_err().to_string();
+    assert!(missing.contains("couldn't find this Claude Code chat"), "{missing}");
+    for id in ["", "../x", "a/b", "--flag", "a b", "é", &"a".repeat(129)] {
+        assert!(!is_native_session_id(id), "{id}");
+        assert!(fixture.continue_native(id).is_err(), "{id}");
+    }
+    for id in [SESSION, "ses_01hzy", &"a".repeat(128)] {
+        assert!(is_native_session_id(id), "{id}");
+    }
+    let homes = SignInHomes::default();
+    assert!(continue_native_in(&fixture.core, "cursor", SESSION, &homes, &|_| Vec::new()).is_err());
+    assert_eq!(sessions(&fixture), before);
+}

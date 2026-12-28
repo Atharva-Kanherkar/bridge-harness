@@ -5,6 +5,7 @@ pub use bridge_core::{
 
 pub mod agent_batch;
 pub mod daemon_host;
+mod continue_hook;
 mod dev_capture;
 mod dock_badge;
 mod embedded_browser;
@@ -169,6 +170,19 @@ async fn continue_imported_chat(
     let core = state.inner().clone();
     blocking("Continue imported chat", move || {
         api::continue_imported_chat(&core, &wire::ContinueImportedChatParams { session_id })
+    })
+    .await
+}
+
+#[tauri::command]
+async fn continue_native_session(
+    harness: String,
+    native_session_id: String,
+    state: State<'_, Arc<BridgeCore>>,
+) -> Result<wire::ContinuedImportedChat, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Continue native session", move || {
+        api::continue_native_session(&core, &wire::ContinueNativeSessionParams { harness, native_session_id })
     })
     .await
 }
@@ -5890,9 +5904,14 @@ fn start_embedded(
 }
 
 pub fn run() -> i32 {
+    let launch_args: Vec<String> = std::env::args().skip(1).collect();
+    if let [flag, harness] = launch_args.as_slice() {
+        if flag == "--continue-hook" {
+            return continue_hook::run(harness);
+        }
+    }
     // Before Tauri touches GTK or WebKit: app id and the NVIDIA workaround.
     linux_desktop::prepare_process();
-    let launch_args: Vec<String> = std::env::args().skip(1).collect();
     let initial_launch = launch::parse(&launch_args);
     if let Some(launch::Launch::Omarchy { action, hyprland }) = &initial_launch {
         match action {
@@ -5929,6 +5948,7 @@ pub fn run() -> i32 {
             import_status,
             import_continuation,
             continue_imported_chat,
+            continue_native_session,
             github_status,
             connector_list,
             connector_inbox,

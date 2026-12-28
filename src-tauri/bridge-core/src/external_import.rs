@@ -911,8 +911,9 @@ fn classify_native_session(
     };
     let harness = payload.pointer("/nativeRef/harness").and_then(Value::as_str);
     let bridge_own: bool = db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM sessions WHERE provider_session_id=?1
-            AND (?2 IS NULL OR harness=?2) AND COALESCE(kind,'') <> 'imported')
+        "SELECT EXISTS(SELECT 1 FROM sessions s WHERE provider_session_id=?1
+            AND (?2 IS NULL OR harness=?2) AND COALESCE(kind,'') <> 'imported'
+            AND NOT EXISTS(SELECT 1 FROM session_heads h WHERE h.session_id=s.id AND h.restoration_mode='native_fork'))
          OR EXISTS(SELECT 1 FROM bridge_native_sessions WHERE native_key=?3)",
         params![session_id, harness, native_key],
         |row| row.get(0),
@@ -2151,6 +2152,35 @@ pub(crate) fn install_import_native_identity(
             SELECT s.harness || ':' || h.native_provider_session_id, s.id, strftime('%Y-%m-%dT%H:%M:%fZ','now')
             FROM session_heads h JOIN sessions s ON s.id = h.session_id
             WHERE h.native_provider_session_id IS NOT NULL AND COALESCE(s.kind,'') <> 'imported';",
+    )?;
+    Ok(())
+}
+
+/// Schema 157: a chat waiting to fork names the session it copies and never
+/// runs it, so that name is not recorded as Bridge's own. The session the
+/// fork makes is, once it is made.
+pub(crate) fn install_pending_fork_identity(transaction: &rusqlite::Transaction<'_>) -> Result<(), BridgeError> {
+    transaction.execute_batch(
+        "DROP TRIGGER IF EXISTS bridge_native_sessions_on_update;
+        CREATE TRIGGER bridge_native_sessions_on_update
+        AFTER UPDATE OF provider_session_id, harness ON sessions
+        WHEN NEW.provider_session_id IS NOT NULL AND COALESCE(NEW.kind,'') <> 'imported'
+            AND NOT EXISTS(SELECT 1 FROM session_heads h WHERE h.session_id=NEW.id AND h.restoration_mode='native_fork')
+        BEGIN
+            INSERT OR IGNORE INTO bridge_native_sessions(native_key,session_id,recorded_at)
+            VALUES(NEW.harness || ':' || NEW.provider_session_id, NEW.id, strftime('%Y-%m-%dT%H:%M:%fZ','now'));
+        END;
+        DROP TRIGGER IF EXISTS bridge_native_sessions_on_fork;
+        CREATE TRIGGER bridge_native_sessions_on_fork
+        AFTER UPDATE OF restoration_mode ON session_heads
+        WHEN OLD.restoration_mode='native_fork' AND NEW.restoration_mode<>'native_fork'
+            AND NEW.native_provider_session_id IS NOT NULL
+            AND NEW.native_provider_session_id IS NOT OLD.native_provider_session_id
+        BEGIN
+            INSERT OR IGNORE INTO bridge_native_sessions(native_key,session_id,recorded_at)
+            SELECT harness || ':' || NEW.native_provider_session_id, id, strftime('%Y-%m-%dT%H:%M:%fZ','now')
+            FROM sessions WHERE id=NEW.session_id AND COALESCE(kind,'') <> 'imported';
+        END;",
     )?;
     Ok(())
 }

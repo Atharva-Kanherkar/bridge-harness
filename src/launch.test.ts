@@ -13,6 +13,14 @@ describe("parseLaunch", () => {
     expect(parseLaunch({ kind: "theme", link })).toEqual({ kind: "theme", link });
   });
 
+  it("takes a chat of a known agent by a plain id", () => {
+    const launch = { kind: "continue", harness: "claude", nativeSessionId: "9b6f0a52-1c2d-4e3f-8a9b-0c1d2e3f4a5b" };
+    expect(parseLaunch(launch)).toEqual(launch);
+    expect(parseLaunch({ ...launch, harness: "opencode", nativeSessionId: "ses_0Ab" })).toEqual({ kind: "continue", harness: "opencode", nativeSessionId: "ses_0Ab" });
+    expect(parseLaunch({ ...launch, harness: "cursor" })).toBeNull();
+    for (const nativeSessionId of [undefined, 7, "", "../x", "a/b", "--open", "a b", "a".repeat(129)]) expect(parseLaunch({ ...launch, nativeSessionId })).toBeNull();
+  });
+
   it("rejects anything else", () => {
     expect(parseLaunch(null)).toBeNull();
     expect(parseLaunch({ kind: "open" })).toBeNull();

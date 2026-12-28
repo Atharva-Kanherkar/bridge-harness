@@ -57,6 +57,7 @@ methods![
     (ImportStatus, "imports", "import_status"),
     (ImportContinuation, "imports", "import_continuation"),
     (ContinueImportedChat, "imports", "continue_imported_chat"),
+    (ContinueNativeSession, "imports", "continue_native_session"),
     // github — read-only repository pull-request surface
     (GithubStatus, "github", "github_status"),
     (GithubPullRequests, "github", "github_prs"),

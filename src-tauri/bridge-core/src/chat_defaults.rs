@@ -13,6 +13,8 @@ use std::sync::Arc;
 
 const DEFAULTS_KIND: &str = "chat_defaults_v1";
 const SESSION_KIND: &str = "chat_session_settings_v1";
+/// Where a chat's model came from when another agent ran the chat before.
+const IMPORTED_MODEL: &str = "imported";
 const AGENT_KIND: &str = "chat_agent_snapshot_v1";
 
 fn invalid(message: impl Into<String>) -> BridgeError {
@@ -528,6 +530,26 @@ pub fn snapshot(
     session_id: &str,
 ) -> Result<Option<ChatSessionSettings>, BridgeError> {
     read(db, SESSION_KIND, session_id)
+}
+/// Give a chat that did not come from the composer the access a new chat in
+/// its place would get. A chat that already has its own keeps it.
+pub(crate) fn adopt_default_access(db: &Connection, registry: &adapters::AdapterRegistry, session_id: &str) -> Result<(), BridgeError> {
+    if snapshot(db, session_id)?.is_some() {
+        return Ok(());
+    }
+    let mut stored = session_settings(db, session_id)?;
+    let defaults = view(db, stored.settings.project_id.as_deref())?;
+    let harness = &stored.settings.model.harness;
+    let (access, source) = if let Some(access) = defaults.project.and_then(|project| project.defaults.access) {
+        (access, "project")
+    } else if let Some(access) = defaults.application.defaults.access {
+        (access, "application")
+    } else {
+        (default_access(harness, &registry.launch_descriptor(harness).into_iter().collect::<Vec<_>>()), "default")
+    };
+    stored.settings.access = access;
+    stored.settings.sources = BTreeMap::from([("access".into(), source.into()), ("model".into(), IMPORTED_MODEL.into())]);
+    write(db, SESSION_KIND, session_id, &stored)
 }
 pub fn session_settings(
     db: &Connection,
@@ -2599,7 +2621,15 @@ pub fn validate_launch(
     if crate::cloud_chat::is_cloud(db, session_id)? {
         return Ok(true);
     }
-    validate_scoped_launch(db, descriptors, harness, model, effort, settings.settings.access)
+    // The agent ran this model itself before the chat came over. Bridge's own
+    // list may still be loading, or no longer name it. Another model picked
+    // since is checked like any other.
+    let ResolvedChatSettings { access, sources, model: held, .. } = settings.settings;
+    if sources.get("model").is_some_and(|source| source == IMPORTED_MODEL) && held.harness == harness && held.model.as_deref() == model {
+        validate_access(harness, access, descriptors)?;
+        return Ok(true);
+    }
+    validate_scoped_launch(db, descriptors, harness, model, effort, access)
 }
 
 /// [`validate_launch`] for a chat whose access snapshot is in hand: a draft's,
