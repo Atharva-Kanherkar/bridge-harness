@@ -512,7 +512,7 @@ class Turn:
     def prepare(self, harness):
         """Installs the agent if it is not here, and waits while it finds its models: it does that at every start."""
         installed, end = False, time.time() + 90
-        while not (agent := next(entry for entry in self.server("health/health")["adapters"] if entry["id"] == harness)).get("available"):
+        while not (agent := self.agent(harness)).get("available"):
             reason = agent.get("unavailableReason") or "The agent did not start on this computer."
             if not installed and agent.get("unavailableKind") != "not_ready":
                 self.server("agents/install_managed_agent", 600, agentId=harness)
@@ -521,6 +521,12 @@ class Turn:
                 raise Refused(reason)
             else:
                 time.sleep(0.3)
+        # Until an agent named its models, the server has a short built-in list and refuses every other one.
+        while time.time() < end and ((self.agent(harness).get("modelCatalog") or {}).get("lastError") or "").endswith("discovery has not completed"):
+            time.sleep(0.3)
+
+    def agent(self, harness):
+        return next(entry for entry in self.server("health/health")["adapters"] if entry["id"] == harness)
 
     def create(self, choice):
         state = self.server("workspaces/create_workspace", title="Project") if not self.workspace(self.server("state/get_state")) else None

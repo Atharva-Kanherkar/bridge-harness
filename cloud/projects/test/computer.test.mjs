@@ -103,7 +103,7 @@ import json, os, socket, sys, threading
 home, data = os.environ["HOME"], sys.argv[2]
 note = lambda kind, value: open(home + "/told", "a").write(json.dumps([kind, value]) + "\n")
 note("env", dict(os.environ))
-state = {"events": [], "status": "ready", "folder": None, "codex": ["cannot_start", "Codex binary is not installed"]}
+state = {"events": [], "status": "ready", "folder": None, "codex": ["cannot_start", "Codex binary is not installed"], "looks": 0}
 os.makedirs(data, exist_ok=True)
 open(data + "/daemon.token", "w").write("t")
 door = socket.socket(socket.AF_UNIX); door.bind(data + "/bridged.sock"); door.listen()
@@ -112,13 +112,17 @@ def serve(method, params):
     if method == "health/health":
         kind, reason = state["codex"]
         if reason and reason.endswith("starting"): state["codex"] = [None, None]
-        return {"adapters": [{"id": "claude", "available": True}, {"id": "codex", "available": kind is None, "unavailableKind": kind, "unavailableReason": reason}, {"id": "opencode", "available": False, "unavailableKind": "not_ready", "unavailableReason": "OpenCode has no connected provider models selected"}]}
+        state["looks"] += 1
+        found = {"lastError": None if state["looks"] > 2 else "Claude discovery has not completed"}
+        return {"adapters": [{"id": "claude", "available": True, "modelCatalog": found}, {"id": "codex", "available": kind is None, "unavailableKind": kind, "unavailableReason": reason}, {"id": "opencode", "available": False, "unavailableKind": "not_ready", "unavailableReason": "OpenCode has no connected provider models selected"}]}
     if method == "agents/install_managed_agent": state["codex"] = ["not_ready", "Codex has not finished starting"]
     if method in ("state/get_state", "workspaces/create_workspace", "workspaces/connect_workspace_folder"):
         state["folder"] = params.get("path", state["folder"])
         return {"workspaces": [{"id": "w1", "path": state["folder"] or ""}]}
     if method in ("sessions/resolve_chat_settings", "sessions/create_configured_chat_session"): assert set(params["overrides"]["effort"]) == {"value"}, "effort is an object"
-    if method == "sessions/resolve_chat_settings": return {"revision": 7}
+    if method == "sessions/resolve_chat_settings":
+        assert params["overrides"]["model"]["harness"] != "claude" or state["looks"] > 2, "Selected model is unavailable"
+        return {"revision": 7}
     if method == "sessions/create_configured_chat_session": return {"session": {"id": "s1"}}
     if method == "sessions/get_session": return {"session": {"status": state["status"]}}
     if method == "sessions/replay_session_events": return [e for e in state["events"] if e["sequence"] > params["afterSequence"]]
@@ -212,6 +216,13 @@ describe("a turn", () => {
     const signedIn = await turn([DONE], { harness: "codex", model: "gpt-6-luna" }, { agents: { env: { A: "2" }, files: {} } });
     assert.deepEqual([signedIn.asked("env").length, signedIn.asked("sessions/create_configured_chat_session").length], [1, 0]);
     assert.equal((await turn([DONE], { fresh: true })).asked("sessions/create_configured_chat_session").length, 1);
+  });
+
+  test("waits until the agent named its models, which a server that just started does not have yet", async () => {
+    const { exit, told } = await turn([DONE], { model: "claude-opus-5-6" });
+    const asked = told.map(([kind]) => kind);
+    assert.equal(exit, 0);
+    assert.equal(asked.slice(0, asked.indexOf("sessions/resolve_chat_settings")).filter(kind => kind === "health/health").length, 3);
   });
 
   test("says why an agent cannot work here", async () => {
