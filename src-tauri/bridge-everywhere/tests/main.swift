@@ -50,10 +50,31 @@ check(EverywhereText.sourceLabel([]) == "", "no sources, no chip")
 check(EverywhereText.sourceLabel(["Numbers", "Numbers", " Mail "]) == "From Numbers and Mail", "the chip names each app once")
 check(EverywhereText.sourceLabel(["Mail", "Slack", "Linear", "Bridge memory"]) == "From Mail, Slack and 2 more", "the chip counts the rest")
 
+// MARK: Typing text into an app
+
+do {
+    let long = "Party tonight 🎉🎉 with 👩‍👩‍👧‍👦 and 🏴󠁧󠁢󠁳󠁣󠁴󠁿 friends, 東京で会いましょう 👋🏽"
+    let pieces = EverywhereText.typingPieces(long)
+    check(pieces.joined() == long, "the pieces add up to the text")
+    check(pieces.allSatisfy { $0.utf16.count <= EverywhereText.typingLimit }, "each piece fits one keyboard event")
+    check(pieces.reduce(0) { $0 + $1.count } == long.count, "no piece starts or ends inside a character")
+    check(EverywhereText.typingPieces("fifteen letters🎉") == ["fifteen letters", "🎉"], "an emoji on the edge moves to the next piece whole")
+    check(EverywhereText.typingPieces("") == [], "nothing to type, nothing typed")
+    let stacked = "e" + String(repeating: "\u{0301}", count: 40)
+    check(EverywhereText.typingPieces(stacked).joined() == stacked, "a character longer than one event still arrives complete")
+}
+
+// MARK: Select all follows the keyboard layout
+
+check(KeyboardLayout.named("com.apple.keylayout.US")?.selectAllKey() == 0, "⌘A on a US keyboard")
+check(KeyboardLayout.named("com.apple.keylayout.French")?.selectAllKey() == 12, "⌘A on a French keyboard is where US has Q; code 0 there is ⌘Q")
+check(KeyboardLayout.named("com.apple.keylayout.Dvorak")?.selectAllKey() == 0, "⌘A on Dvorak")
+check(KeyboardLayout.named("com.apple.keylayout.none-such") == nil, "an unknown layout has no keys")
+
 // MARK: The key router
 
-func stroke(_ kind: KeyStroke.Kind, shift: Bool = false, command: Bool = false, option: Bool = false, control: Bool = false) -> KeyStroke {
-    KeyStroke(kind: kind, shift: shift, command: command, option: option, control: control)
+func stroke(_ kind: KeyStroke.Kind, shift: Bool = false, command: Bool = false, option: Bool = false, control: Bool = false, repeated: Bool = false) -> KeyStroke {
+    KeyStroke(kind: kind, shift: shift, command: command, option: option, control: control, repeated: repeated)
 }
 
 do {
@@ -83,6 +104,64 @@ do {
     check(router.key(stroke(.other), suggestionShowing: false, now: 30.1) == RouterResult(consume: true, effects: [.resendTab, .replay]), "a key typed during the hold goes after the held Tab, in order")
     _ = router.key(stroke(.tab), suggestionShowing: false, now: 40)
     check(router.key(stroke(.tab, shift: true), suggestionShowing: false, now: 40.1) == RouterResult(consume: true, effects: [.resendTab, .replay]), "Shift+Tab during the hold is not Tab twice")
+}
+
+do {
+    let nothing = RouterResult(consume: true, effects: [])
+    let passes = RouterResult(consume: false, effects: [])
+    var router = KeyRouter()
+    _ = router.key(stroke(.tab), suggestionShowing: true, now: 0)
+    check(router.key(stroke(.tab, repeated: true), suggestionShowing: true, now: 0.5) == nothing, "a held Tab takes one phrase, not one per repeat")
+    check(router.key(stroke(.tab, repeated: true), suggestionShowing: false, now: 0.9) == nothing, "still held after the suggestion is gone, it starts nothing")
+    check(router.key(stroke(.tab), suggestionShowing: true, now: 1.5) == RouterResult(consume: true, effects: [.acceptPhrase]), "pressed again, it takes the next phrase")
+
+    router = KeyRouter()
+    _ = router.key(stroke(.escape), suggestionShowing: true, now: 0)
+    check(router.key(stroke(.escape, repeated: true), suggestionShowing: false, now: 0.5) == nothing, "a held Esc that hid a suggestion does not reach the app")
+    check(router.key(stroke(.escape), suggestionShowing: false, now: 1) == passes, "the next Esc does")
+
+    router = KeyRouter()
+    _ = router.key(stroke(.tab), suggestionShowing: false, now: 10)
+    check(router.key(stroke(.tab, repeated: true), suggestionShowing: false, now: 10.25) == nothing, "a repeat inside the double-Tab window is not Tab twice")
+    check(router.tick(now: 10.36) == [.resendTab], "the held Tab goes through")
+    check(router.key(stroke(.tab, repeated: true), suggestionShowing: false, now: 10.4) == passes, "and then repeats in the app as usual")
+
+    router = KeyRouter()
+    router.tabTwiceEnabled = false
+    _ = router.key(stroke(.tab), suggestionShowing: false, now: 20)
+    check(router.key(stroke(.tab, repeated: true), suggestionShowing: false, now: 20.5) == passes, "a Tab that was the app's repeats in the app")
+    check(router.key(stroke(.other, repeated: true), suggestionShowing: true, now: 21) == RouterResult(consume: false, effects: [.hide]), "a held letter types over a suggestion like any other")
+}
+
+do {
+    let nothing = RouterResult(consume: true, effects: [])
+    let hold = RouterResult(consume: true, effects: [.holdTab])
+    var router = KeyRouter()
+    router.suggestionTaken(now: 10)
+    check(router.key(stroke(.tab), suggestionShowing: false, now: 10.2) == nothing, "one Tab too many does nothing")
+    check(router.key(stroke(.tab), suggestionShowing: false, now: 10.4) == nothing, "nor do two: no Tab twice")
+    check(router.key(stroke(.tab, shift: true), suggestionShowing: false, now: 10.45) == nothing, "nor Shift+Tab")
+    check(router.key(stroke(.tab), suggestionShowing: false, now: 10.5) == hold, "half a second later Tab is Tab again")
+
+    router = KeyRouter()
+    router.suggestionTaken(now: 20)
+    check(router.key(stroke(.other), suggestionShowing: false, now: 20.1) == RouterResult(consume: false, effects: []), "typing on is never held up")
+    check(router.key(stroke(.tab), suggestionShowing: false, now: 20.2) == hold, "and ends the wait")
+
+    router = KeyRouter()
+    router.suggestionTaken(now: 30)
+    router.movedOn()
+    check(router.key(stroke(.tab), suggestionShowing: false, now: 30.1) == hold, "so does a click or another app")
+}
+
+do {
+    var router = KeyRouter()
+    router.tabTwiceInserted(now: 100)
+    router.movedOn()
+    check(router.key(stroke(.escape), suggestionShowing: false, now: 101) == RouterResult(consume: false, effects: []), "after a click or in another app, Esc is the app's and undoes nothing")
+    _ = router.key(stroke(.tab), suggestionShowing: false, now: 200)
+    router.movedOn()
+    check(router.tick(now: 200.4) == [], "a held Tab is not sent to the new place")
 }
 
 do {

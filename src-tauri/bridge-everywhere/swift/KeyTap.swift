@@ -54,14 +54,16 @@ final class KeyTap {
             onClick()
             return Unmanaged.passUnretained(event)
         case .keyDown, .flagsChanged:
-            let stroke = KeyTap.stroke(type: type, code: event.getIntegerValueField(.keyboardEventKeycode), flags: event.flags)
+            let stroke = KeyTap.stroke(
+                type: type, code: event.getIntegerValueField(.keyboardEventKeycode), flags: event.flags,
+                repeated: event.getIntegerValueField(.keyboardEventAutorepeat) != 0)
             return onKey(stroke, event) ? nil : Unmanaged.passUnretained(event)
         default:
             return Unmanaged.passUnretained(event)
         }
     }
 
-    static func stroke(type: CGEventType, code: Int64, flags: CGEventFlags) -> KeyStroke {
+    static func stroke(type: CGEventType, code: Int64, flags: CGEventFlags, repeated: Bool = false) -> KeyStroke {
         let kind: KeyStroke.Kind
         if type == .flagsChanged {
             kind = .modifiers
@@ -79,7 +81,8 @@ final class KeyTap {
             option: flags.contains(.maskAlternate),
             control: flags.contains(.maskControl),
             leftOption: flags.rawValue & leftOptionBit != 0,
-            rightOption: flags.rawValue & rightOptionBit != 0)
+            rightOption: flags.rawValue & rightOptionBit != 0,
+            repeated: repeated)
     }
 
     /// The same reduction for an AppKit event (the practice field's local monitor).
@@ -98,7 +101,8 @@ final class KeyTap {
         let raw = UInt64(flags.rawValue)
         return KeyStroke(
             kind: kind, shift: flags.contains(.shift), command: flags.contains(.command), option: flags.contains(.option), control: flags.contains(.control),
-            leftOption: raw & leftOptionBit != 0, rightOption: raw & rightOptionBit != 0)
+            leftOption: raw & leftOptionBit != 0, rightOption: raw & rightOptionBit != 0,
+            repeated: event.type == .keyDown && event.isARepeat)
     }
 }
 

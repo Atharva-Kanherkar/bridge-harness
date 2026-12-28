@@ -4,7 +4,8 @@ Everywhere brings Bridge's context to every Mac app you write in. Pause while
 typing and ghost text continues your sentence at the caret, with a chip naming
 where it came from. Tab keeps the next phrase, Shift+Tab one word, Esc says not
 now. Tab twice writes the whole reply in an empty box, expands rough notes, or
-rewrites a selection; Esc within five seconds takes it back. Hold ⌥⌘ to ask a
+rewrites a selection; Esc within five seconds takes it back, until you click or
+switch apps. A held key counts as one press. Hold ⌥⌘ to ask a
 question about your work. The apps and windows you work in become named work
 sessions in Memory → Sessions. Settings → Everywhere manages all of it.
 

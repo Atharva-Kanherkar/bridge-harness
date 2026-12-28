@@ -338,6 +338,7 @@ final class EverywhereController {
     }
 
     private func clicked() {
+        router.movedOn()
         if let pending, pending.mode != .continue { overlay.hide() }
         pending = nil
         abandon()
@@ -501,6 +502,7 @@ final class EverywhereController {
         suggestion.remaining = String(suggestion.remaining.dropFirst(piece.count))
         current = suggestion
         if suggestion.remaining.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            router.suggestionTaken(now: EverywhereMain.clock)
             finish("accepted")
         } else {
             showCurrent()
@@ -546,7 +548,13 @@ final class EverywhereController {
     // MARK: Tab twice
 
     private func tabTwice() {
-        guard pending == nil, active, let field = focusedField(), readable(field), let text = field.read() else {
+        if let pending {
+            // Already writing: these Tabs add nothing.
+            guard pending.mode == .continue else { return }
+            self.pending = nil
+        }
+        abandon()
+        guard active, let field = focusedField(), readable(field), let text = field.read() else {
             giveBackTabs()
             return
         }
