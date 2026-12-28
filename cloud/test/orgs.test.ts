@@ -1381,40 +1381,40 @@ describe("/v1/me asks WorkOS only about the caller's own invitations (#1539)", (
   });
 });
 
-describe("accepting an invitation joins right away, from the WorkOS webhook", () => {
-  const joinEvent = (personId: string, workosOrgId: string) => ({
-    object: "organization_membership",
+const joinEvent = (personId: string, workosOrgId: string) => ({
+  object: "organization_membership",
+  id: `om_${personId}`,
+  user_id: personId,
+  organization_id: workosOrgId,
+  status: "active",
+  directory_managed: false,
+});
+const activate = (personId: string, workosOrgId: string) => {
+  workosState.memberships.set(`om_${personId}`, {
     id: `om_${personId}`,
     user_id: personId,
     organization_id: workosOrgId,
     status: "active",
-    directory_managed: false,
   });
-  const activate = (personId: string, workosOrgId: string) => {
-    workosState.memberships.set(`om_${personId}`, {
-      id: `om_${personId}`,
-      user_id: personId,
-      organization_id: workosOrgId,
-      status: "active",
-    });
-  };
-  const rolesOf = async (personId: string, orgId: string) =>
-    (
-      await env.DB.prepare(
-        `SELECT o.id, m.role FROM memberships m JOIN owners o ON o.id = m.owner_id
-         WHERE m.person_id = ?1 AND o.org_id = ?2 AND o.kind IN ('org', 'team') ORDER BY o.kind`,
-      )
-        .bind(personId, orgId)
-        .all<{ id: string; role: string }>()
-    ).results;
-  const pendingIn = async (founder: Person, orgId: string) =>
-    (
-      await callJson<{ invitations: { id: string }[] }>(`/v1/organizations/${orgId}/invitations`, {
-        token: founder.token,
-        device: founder.device,
-      })
-    ).body.invitations.map((invitation) => invitation.id);
+};
+const rolesOf = async (personId: string, orgId: string) =>
+  (
+    await env.DB.prepare(
+      `SELECT o.id, m.role FROM memberships m JOIN owners o ON o.id = m.owner_id
+       WHERE m.person_id = ?1 AND o.org_id = ?2 AND o.kind IN ('org', 'team') ORDER BY o.kind`,
+    )
+      .bind(personId, orgId)
+      .all<{ id: string; role: string }>()
+  ).results;
+const pendingIn = async (founder: Person, orgId: string) =>
+  (
+    await callJson<{ invitations: { id: string }[] }>(`/v1/organizations/${orgId}/invitations`, {
+      token: founder.token,
+      device: founder.device,
+    })
+  ).body.invitations.map((invitation) => invitation.id);
 
+describe("accepting an invitation joins right away, from the WorkOS webhook", () => {
   it("adds someone who never opened Bridge, with the invited role and team, once", async () => {
     const founder = await person("hook_founder");
     const { organization, owner } = await createOrg(founder, "Hook Org");
