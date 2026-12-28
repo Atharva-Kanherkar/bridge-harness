@@ -18,7 +18,7 @@ use rusqlite::Connection;
 use crate::BridgeError;
 
 /// Code rules one packet carries.
-pub const MAX_TASTE_RULES_IN_PACKET: usize = 12;
+pub const MAX_TASTE_RULES_IN_PACKET: usize = 24;
 /// The kind of rule a coding agent follows.
 pub const CODE_KIND: &str = "code_prefer";
 
