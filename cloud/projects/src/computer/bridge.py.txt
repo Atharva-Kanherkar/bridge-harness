@@ -528,7 +528,7 @@ class Turn:
             self.server("workspaces/connect_workspace_folder", workspaceId=state["workspaces"][-1]["id"], path=str(PROJECT))
         workspace = self.workspace(self.server("state/get_state"))
         # The computer is the agent's own, so nothing on it needs a yes.
-        wanted = {"target": {"kind": "direct"}, "access": "full", "createWorktree": False, "model": {"harness": choice["harness"], "model": choice["model"]}, "effort": choice["effort"]}
+        wanted = {"target": {"kind": "direct"}, "access": "full", "createWorktree": False, "model": {"harness": choice["harness"], "model": choice["model"]}, "effort": {"value": choice["effort"]}}
         settings = self.server("sessions/resolve_chat_settings", workspaceId=workspace, overrides=wanted)
         return self.server("sessions/create_configured_chat_session", workspaceId=workspace, overrides=wanted, expectedRevision=settings["revision"], title="Cloud chat")["session"]["id"]
 

@@ -117,6 +117,7 @@ def serve(method, params):
     if method in ("state/get_state", "workspaces/create_workspace", "workspaces/connect_workspace_folder"):
         state["folder"] = params.get("path", state["folder"])
         return {"workspaces": [{"id": "w1", "path": state["folder"] or ""}]}
+    if method in ("sessions/resolve_chat_settings", "sessions/create_configured_chat_session"): assert set(params["overrides"]["effort"]) == {"value"}, "effort is an object"
     if method == "sessions/resolve_chat_settings": return {"revision": 7}
     if method == "sessions/create_configured_chat_session": return {"session": {"id": "s1"}}
     if method == "sessions/get_session": return {"session": {"status": state["status"]}}
@@ -170,12 +171,12 @@ describe("a turn", () => {
 
   test("runs in Bridge, with the person's sign-in and nothing else to sign in with", async () => {
     const agents = { env: { CLAUDE_CODE_OAUTH_TOKEN: "the plan" }, files: { "codex-auth.json": "{}" } };
-    const { exit, asked, heard, codex } = await turn([DONE], { model: "claude-opus-5-6" }, { agents });
+    const { exit, asked, heard, codex } = await turn([DONE], { model: "claude-opus-5-6", effort: "low" }, { agents });
     assert.deepEqual({ exit, heard, codex }, { exit: 0, heard: true, codex: null });
     assert.deepEqual(asked("sessions/send_turn"), [{ sessionId: "s1", text: "Do it" }]);
     const [created] = asked("sessions/create_configured_chat_session");
     assert.equal(created.expectedRevision, 7);
-    assert.deepEqual([created.overrides.access, created.overrides.createWorktree, created.overrides.model], ["full", false, { harness: "claude", model: "claude-opus-5-6" }]);
+    assert.deepEqual([created.overrides.access, created.overrides.createWorktree, created.overrides.model, created.overrides.effort], ["full", false, { harness: "claude", model: "claude-opus-5-6" }, { value: "low" }]);
     const [env] = asked("env");
     assert.deepEqual([env.CLAUDE_CODE_OAUTH_TOKEN, env.ANTHROPIC_API_KEY, env.BRIDGE_PUT_0, env.SHOP_KEY], ["the plan", undefined, undefined, undefined]);
     assert.equal((await run("bash", ["-c", "echo $SHOP_KEY"], { env: { ...env, HOME: home } })).stdout, "five\n", "the project's keys are in every shell the agent starts");
