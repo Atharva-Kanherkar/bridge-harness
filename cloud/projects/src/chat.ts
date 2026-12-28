@@ -4,7 +4,7 @@ import { account } from "./account";
 import * as lines from "./chat-lines";
 import type { Signed } from "./agents";
 import { checkout, githubApp, Problem } from "./checkout";
-import { Computer, PROGRAM, serverFor, type Look, type Request } from "./computer";
+import { Computer, PROGRAM, serverFor, serverSites, type Look, type Request } from "./computer";
 import { randomHex } from "./crypto";
 import type { Env } from "./env";
 import { endToken, GitHubError, repoToken } from "./github";
@@ -157,7 +157,7 @@ export class Chat extends DurableObject<Env> {
   /** What the computer may reach: what the project needs, and what the agents talk to. */
   private async rules(): Promise<NetworkRule[]> {
     const [{ identity, sites }, agents] = await Promise.all([this.material(), this.signed()]);
-    return networkRules(identity.repo.name, [...sites, ...agents.sites]);
+    return networkRules(identity.repo.name, [...sites, ...agents.sites, ...serverSites(this.env.SERVER_ARCHIVE)]);
   }
 
   // For the Worker and the project.

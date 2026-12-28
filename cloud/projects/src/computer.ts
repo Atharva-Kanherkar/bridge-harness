@@ -53,6 +53,8 @@ export const serverFor = (archive: string | undefined): Server => ({
   url: archive ?? `${RELEASED}/bridge-server-${PROTOCOL_VERSION.major}.${PROTOCOL_VERSION.minor}-linux-`,
   protocol: PROTOCOL_VERSION,
 });
+/** What a computer has to reach to get it, where that is not the released one: GitHub is open for reading anyway. */
+export const serverSites = (archive: string | undefined): string[] => (archive === undefined ? [] : [new URL(archive).hostname]);
 /** Tells one version of the plain computer every project starts from, from another. */
 export const plainVersion = (server: Server) => mark(prepare + server.url).toString(16);
 

@@ -1267,16 +1267,35 @@ app are in `shared/cloud-projects/`.
 
 | Durable Object | Holds |
 | --- | --- |
-| `Account` (one per person) | the GitHub connection, the projects, the sign-in to Claude (encrypted) |
+| `Account` (one per person) | the GitHub connection, the projects, how the person's agents sign in (encrypted) |
 | `Project` (one per repository) | keys (encrypted), websites, the setup and its builds |
 | `Chat` (one per chat) | the conversation, the branch, the pull request and the chat's own computer |
 | `Operator` (one) | the GitHub App's credentials (encrypted) and the plain computer |
 
-In the app a cloud chat is an ordinary Claude chat. The app sends each message
-to `POST /v1/chats/:chat`, where `:chat` is its own chat id, and reads what the
-agent wrote from `GET /v1/chats/:chat?after=`, in the format the Claude CLI
-prints (`bridge-core/src/cloud_chat.rs`). A project comes into being with the
-first chat about its repository, or in Settings, under Cloud.
+In the app a cloud chat is an ordinary chat. The app sends each message to
+`POST /v1/chats/:chat`, where `:chat` is its own chat id, and reads what
+happened from `GET /v1/chats/:chat?after=`, in Bridge's own events
+(`bridge-core/src/cloud_chat.rs`). A project comes into being with the first
+chat about its repository, or in Settings, under Cloud.
+
+**Bridge on the computer.** The agent runs in the same Bridge server as on a
+person's own computer (`bridged`). `src/computer/bridge.py.txt` installs the one
+of this Worker's protocol version, starts it, and hands it the messages. With
+each message the app sends the memory, taste and team rules that belong to the
+chat (`bridge-core/src/cloud_pack.rs`). The Worker keeps them only until the
+work ends. What the agent wants to remember goes back to the app for review.
+
+**Agents.** `POST /v1/agents/:agent` keeps a sign-in for Claude Code, Codex or
+OpenCode: a plan, an API key or a company's provider. The choices are in
+`shared/cloud-projects/agents.ts`, and `src/agents.ts` turns one into the
+variables, files and websites a computer needs. The app gets a plan's sign-in
+from the agent's own program (`bridge-core/src/cloud_sign_in.rs`). A sign-in to
+Codex renews itself, so the newest one is read back after each turn.
+
+**The server's archive** is the `server` release that `server-archive.yml` makes
+from main. To try a protocol version that is not on main, put the archives of a
+branch's run somewhere public and set `SERVER_ARCHIVE` to their address, up to
+the processor's name.
 
 **Setup and builds.** A setup is an `install` script, a `start` script,
 `terminals` and notes. An agent writes it when a chat asks for it, and a person
@@ -1297,9 +1316,9 @@ What the agent may do:
 - **Not push.** The Worker reads the commit, refuses key values, workflow files
   and links, and the bot opens the pull request. It never merges.
 
-Keys and the sign-in to Claude are in memory on the computer (`/run/bridge`) and
+Keys and the sign-ins are in memory on the computer (`/run/bridge`) and
 are removed from everything the agent writes. A build gets the keys, not the
-sign-in. The agent and the scripts can read the keys and could write them to the
+sign-ins. The agent and the scripts can read the keys and could write them to the
 disk, so use test keys.
 
 `src/prompts.ts` is the same for every project. It names no project, framework

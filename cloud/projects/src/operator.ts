@@ -1,5 +1,5 @@
 import { DurableObject } from "cloudflare:workers";
-import { Computer, plainVersion, serverFor } from "./computer";
+import { Computer, plainVersion, serverFor, serverSites } from "./computer";
 import { randomHex, seal, unseal } from "./crypto";
 import type { Env } from "./env";
 import type { App } from "./github";
@@ -76,7 +76,7 @@ export class Operator extends DurableObject<Env> {
     const computer = new Computer(this.sprites, name);
     if (!created) {
       await this.sprites.create(name);
-      await this.sprites.setNetwork(name, networkRules(null, []));
+      await this.sprites.setNetwork(name, networkRules(null, serverSites(this.env.SERVER_ARCHIVE)));
       await this.sprites.keepAwake(name);
       await computer.startPreparing(serverFor(this.env.SERVER_ARCHIVE));
       return false;
