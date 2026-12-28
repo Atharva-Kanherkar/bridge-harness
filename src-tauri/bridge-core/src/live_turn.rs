@@ -8653,8 +8653,14 @@ fn apply_bypass_approval(core: &Arc<BridgeCore>, session_id: &str, event_id: i64
         AutoResolve::Permission => format!("permission {event_id}"),
         AutoResolve::WebSearchConsent => format!("OpenCode web search consent {event_id}"),
     };
+    // The provider took the policy's answer also when the request closed before
+    // that answer was recorded, and the audit list must show every grant sent.
+    let sent = |result: &wire::InteractionResolutionResult| {
+        matches!(result.disposition, wire::InteractionResolutionDisposition::Resolved)
+            || (result.resolved_by == "policy" && result.status == "cancelled")
+    };
     match resolved {
-        Ok(result) if matches!(result.disposition, wire::InteractionResolutionDisposition::Resolved) => {
+        Ok(result) if sent(&result) => {
             {
                 let db = core.db.lock().unwrap();
                 let _ = store::event(
@@ -22480,6 +22486,53 @@ mod permission_policy_tests {
         }
         assert!(crate::api::resolve_approval(&core,&child,sequence,"accept",None).unwrap_err().to_string().contains("interaction has ended"));
         assert!(handles.responded.lock().unwrap().is_empty());
+    }
+
+    /// Its subagent ends before the answer it is given returns.
+    struct SubagentEndsWhileAnswered(std::sync::Weak<BridgeCore>);
+
+    impl adapters::AdapterRuntime for SubagentEndsWhileAnswered {
+        fn process_id(&self) -> u32 { 0 }
+        fn provider_session_id(&self) -> &str { "root" }
+        fn current_turn(&self) -> Arc<Mutex<Option<String>>> { Arc::new(Mutex::new(None)) }
+        fn send_turn(&self, _: &str) -> Result<(), BridgeError> { Ok(()) }
+        fn interrupt(&self) -> Result<(), BridgeError> { Ok(()) }
+        fn respond(&self, _: serde_json::Value, _: &str) -> Result<(), BridgeError> {
+            let core = self.0.upgrade().unwrap();
+            let mut done = agent::NormalizedEvent::new("subagent.completed");
+            done.status = Some("interrupted".into());
+            done.data = serde_json::json!({"subagent":{"sessionId":"child"}});
+            crate::harness_subagents::route(&core.db.lock().unwrap(), "chat", &done, &serde_json::json!({})).unwrap();
+            Ok(())
+        }
+        fn stop(&mut self, _: adapters::ShutdownReason) {}
+    }
+
+    #[test]
+    fn a_subagent_that_ends_while_it_is_answered_leaves_no_open_claim() {
+        for by_policy in [false, true] {
+            let (_fixture, core, _managed_root) = core_with_session(by_policy);
+            core.db.lock().unwrap().execute("UPDATE sessions SET provider_session_id='root' WHERE id='chat'", []).unwrap();
+            core.adapters.lock().unwrap().insert("chat".into(), Box::new(SubagentEndsWhileAnswered(Arc::downgrade(&core))));
+            let mut frame = approval_frame(42);
+            frame["params"]["threadId"] = serde_json::json!("child");
+            deliver(&core, &frame);
+            let (child, request): (String, i64) = core.db.lock().unwrap().query_row(
+                "SELECT session_id,sequence FROM session_entries WHERE kind='permission.requested'", [], |row| Ok((row.get(0)?, row.get(1)?)),
+            ).unwrap();
+            if !by_policy {
+                let result = crate::api::resolve_approval(&core, &child, request, "accept", None).unwrap();
+                assert_eq!(result.status, "cancelled", "the outcome is final");
+            }
+            let (claim, outcomes): (String, i64) = core.db.lock().unwrap().query_row(
+                "SELECT status,(SELECT COUNT(*) FROM session_entries WHERE session_id=?1 AND kind='permission.resolved')
+                 FROM interaction_resolutions WHERE session_id=?1 AND request_sequence=?2",
+                params![child, request], |row| Ok((row.get(0)?, row.get(1)?)),
+            ).unwrap();
+            assert_eq!((claim.as_str(), outcomes), ("cancelled", 1));
+            let audited = if by_policy { vec!["approval.auto_allowed".to_owned()] } else { Vec::new() };
+            assert_eq!(ledger(&core, "approval."), audited);
+        }
     }
 
     #[test]

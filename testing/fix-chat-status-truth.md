@@ -16,7 +16,9 @@ Branch `fix/chat-status-truth`.
   its way when the turn ends is left to that answer.
 - A typed answer takes the same claim as an answer on the card.
 - A request has one outcome in history. If a Stop or a process exit closes it
-  while its answer is being sent, that outcome stays.
+  while its answer is being sent, that outcome stays. The same holds when a
+  subagent ends. No claim stays `settling` after its request has an outcome, and
+  a grant the policy sent is still in the audit list.
 - A closed request takes no answer, so one from a stale card never reaches the
   next process.
 - A Bridge approval (write scope, prompt change) outlives its turn and is
