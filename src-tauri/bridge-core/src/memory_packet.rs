@@ -778,7 +778,13 @@ pub fn for_session(
                 .collect()
         })
         .unwrap_or_default();
-    db.execute(
+    let selected_json = serde_json::to_string(&selected_items)
+        .map_err(|error| BridgeError::Invalid(error.to_string()))?;
+    let exclusions_json = serde_json::to_string(&exclusion_json)
+        .map_err(|error| BridgeError::Invalid(error.to_string()))?;
+    // The record is about the packet. Failing to write it must not take the
+    // person's memories and rules away from the chat.
+    let recorded = db.execute(
         "INSERT INTO memory_retrieval_audits(
             id, scope_key, recipient_session_id, objective_hash, candidate_count,
             selected_ids, exclusions, token_estimate, created_at, team_rules
@@ -789,10 +795,8 @@ pub fn for_session(
             recipient_session_id,
             objective_hash,
             candidate_count,
-            serde_json::to_string(&selected_items)
-                .map_err(|error| BridgeError::Invalid(error.to_string()))?,
-            serde_json::to_string(&exclusion_json)
-                .map_err(|error| BridgeError::Invalid(error.to_string()))?,
+            selected_json,
+            exclusions_json,
             packet
                 .as_ref()
                 .map(|value| value.token_estimate)
@@ -800,13 +804,19 @@ pub fn for_session(
             Utc::now().to_rfc3339(),
             (!team_rules.is_empty()).then(|| serde_json::Value::Array(team_rules).to_string()),
         ],
-    )?;
+    );
+    if let Err(error) = recorded {
+        crate::diagnostics::record(&format!("[memory] packet for {recipient_session_id} not recorded: {error}"));
+    }
     if let Some(packet) = packet.as_ref() {
-        crate::memory_retention::stamp_used(
+        let used = crate::memory_retention::stamp_used(
             db,
             packet.selected.iter().map(|item| item.record_id.as_str()),
             Utc::now(),
-        )?;
+        );
+        if let Err(error) = used {
+            crate::diagnostics::record(&format!("[memory] use of {recipient_session_id}'s packet not recorded: {error}"));
+        }
     }
     Ok(packet)
 }
@@ -1681,6 +1691,20 @@ mod tests {
         assert_eq!(audit.selected[0].reason, "explicit pin");
         assert!(audit.token_estimate > 0);
         assert!(latest_audit(&db, "session-none").unwrap().is_none());
+    }
+
+    #[test]
+    fn a_record_that_cannot_be_written_does_not_cost_the_chat_its_rules() {
+        let (_dir, db) = packet_db();
+        db.execute_batch(
+            "INSERT INTO sessions(id,harness,label,status,kind) VALUES('chat','claude','Chat','ready','direct');
+             CREATE UNIQUE INDEX one_per_chat ON memory_retrieval_audits(recipient_session_id);",
+        )
+        .unwrap();
+        insert(&db, "rule", "Never push to main.", "user_explicit", "active", None);
+        let first = for_compile(&db, "chat").unwrap();
+        assert!(first.is_some());
+        assert_eq!(for_compile(&db, "chat").unwrap(), first, "the second launch gets the same packet");
     }
 
     #[test]

@@ -185,15 +185,16 @@ fn compile_workflow_session_prompt(
 }
 
 /// The packet at its delivery boundary: best-effort, because memory must never
-/// keep a session from starting. Skipped-on-error is consistent — no packet
-/// injected, no audit claiming one.
+/// keep a session from starting. A chat that goes out without its memories and
+/// rules says so in the log.
 ///
 /// Called only past a hot return, so no retrieval audit is ever written for a
 /// process Bridge does not launch.
 fn compiled_memory_packet(state: &Arc<BridgeCore>, session_id: &str) -> Option<String> {
-    crate::memory_packet::for_compile(&state.db.lock().unwrap(), session_id)
-        .ok()
-        .flatten()
+    crate::memory_packet::for_compile(&state.db.lock().unwrap(), session_id).unwrap_or_else(|error| {
+        crate::diagnostics::record(&format!("[memory] {session_id} starts without its memories and rules: {error}"));
+        None
+    })
 }
 
 /// The frame a launch owes its provider thread, built where the packet is

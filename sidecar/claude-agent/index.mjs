@@ -26,6 +26,7 @@ import { pathToFileURL } from "node:url";
 import { buildOptions, catalogOptions, connectorReadPolicy } from "./options.mjs";
 import { createCommitRules } from "./commit-rules.mjs";
 import { userContentBlocks } from "./input.mjs";
+import { createSessionFrame } from "./session-frame.mjs";
 import { probeUsage, readContextUsage } from "./usage.mjs";
 import { createAskRelay } from "./ask.mjs";
 import { isTrustedFolder } from "./trust.mjs";
@@ -136,9 +137,10 @@ const asks = createAskRelay(writeFrame);
 // The chat's team rules for its commit hook; Bridge sends them in a
 // `commit_rules` frame before a turn (see commit-rules.mjs).
 const commitRules = createCommitRules();
+const sessionFrame = createSessionFrame();
 const options = config.catalog === true
   ? catalogOptions()
-  : buildOptions({ ...config, projectTrusted: config.folderTrusted === true || isTrustedFolder(config.cwd) }, asks.ask, commitRules);
+  : buildOptions({ ...config, projectTrusted: config.folderTrusted === true || isTrustedFolder(config.cwd) }, asks.ask, commitRules, sessionFrame);
 
 // An interactive chat serves Bridge's stdio servers in-process, so Claude Code
 // starts without waiting for every connector first (see mcp-proxy.mjs).
@@ -232,7 +234,7 @@ rl.on("line", (line) => {
     const blocks = userContentBlocks(frame);
     if (blocks) {
       turnTiming?.userFrame();
-      const message = userMessage(blocks);
+      const message = userMessage(sessionFrame.observe(blocks));
       if (connectorsReady) connectorsReady = connectorsReady.then(() => { if (!connectorsUnavailable) input.push(message); });
       else input.push(message);
     }
