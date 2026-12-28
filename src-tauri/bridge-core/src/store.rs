@@ -11049,9 +11049,9 @@ mod tests {
         let path = dir.path().join("bridge.db");
         let db = open(&path).unwrap();
         db.execute_batch(
-            "INSERT INTO everywhere_assists(id,kind,bundle_id,app_name,suggestion,suggestion_chars,text_kept,created_at)
-                VALUES('a','ask','com.apple.mail','Mail','a private answer',16,1,'now'),
-                      ('c','continue','com.apple.mail','Mail',' see you then',13,1,'now');
+            "INSERT INTO everywhere_assists(id,kind,bundle_id,app_name,place,suggestion,suggestion_chars,text_kept,created_at,updated_at)
+                VALUES('a','ask','com.apple.mail','Mail','','a private answer',16,1,'now','now'),
+                      ('c','continue','com.apple.mail','Mail','',' see you then',13,1,'now','now');
              DELETE FROM schema_version WHERE version>=156;",
         )
         .unwrap();
