@@ -20,6 +20,7 @@ import {
   type SignedIn,
   type SigningKey,
 } from "./helpers";
+import { deliver, eventId } from "./workos-fake";
 
 let key: SigningKey;
 let unique = 0;
@@ -1377,5 +1378,119 @@ describe("/v1/me asks WorkOS only about the caller's own invitations (#1539)", (
       .bind(organization.id)
       .all<{ action: string }>();
     expect(audits.results).toEqual([]);
+  });
+});
+
+describe("accepting an invitation joins right away, from the WorkOS webhook", () => {
+  const joinEvent = (personId: string, workosOrgId: string) => ({
+    object: "organization_membership",
+    id: `om_${personId}`,
+    user_id: personId,
+    organization_id: workosOrgId,
+    status: "active",
+    directory_managed: false,
+  });
+  const activate = (personId: string, workosOrgId: string) => {
+    workosState.memberships.set(`om_${personId}`, {
+      id: `om_${personId}`,
+      user_id: personId,
+      organization_id: workosOrgId,
+      status: "active",
+    });
+  };
+  const rolesOf = async (personId: string, orgId: string) =>
+    (
+      await env.DB.prepare(
+        `SELECT o.id, m.role FROM memberships m JOIN owners o ON o.id = m.owner_id
+         WHERE m.person_id = ?1 AND o.org_id = ?2 AND o.kind IN ('org', 'team') ORDER BY o.kind`,
+      )
+        .bind(personId, orgId)
+        .all<{ id: string; role: string }>()
+    ).results;
+  const pendingIn = async (founder: Person, orgId: string) =>
+    (
+      await callJson<{ invitations: { id: string }[] }>(`/v1/organizations/${orgId}/invitations`, {
+        token: founder.token,
+        device: founder.device,
+      })
+    ).body.invitations.map((invitation) => invitation.id);
+
+  it("adds someone who never opened Bridge, with the invited role and team, once", async () => {
+    const founder = await person("hook_founder");
+    const { organization, owner } = await createOrg(founder, "Hook Org");
+    const team = await makeTeam(founder, organization.id, "Hook Core");
+    const sent = await callJson<{ invitation: { id: string } }>(`/v1/organizations/${organization.id}/invitations`, {
+      method: "POST",
+      token: founder.token,
+      device: founder.device,
+      body: { email: "new@hook.test", role: "org_admin", team_owner_id: team.id, team_role: "team_admin" },
+    });
+    expect(sent.status).toBe(201);
+    // No `signIn`: Bridge Cloud has never seen this person.
+    const newcomer = next("user_hook_new");
+    acceptInvitation(sent.body.invitation.id, newcomer);
+    activate(newcomer, organization.workos_organization_id);
+
+    const id = eventId();
+    const data = joinEvent(newcomer, organization.workos_organization_id);
+    expect(await deliver("organization_membership.created", data, { id })).toEqual({ status: 200, body: { received: true } });
+    const roles = [
+      { id: owner.id, role: "org_admin" },
+      { id: team.id, role: "team_admin" },
+    ];
+    expect(await rolesOf(newcomer, organization.id)).toEqual(roles);
+    expect(await verifiedEmail(newcomer)).toBe("new@hook.test");
+    expect(await pendingIn(founder, organization.id)).toEqual([]);
+
+    expect((await deliver("organization_membership.created", data, { id })).body).toEqual({ received: true, duplicate: true });
+    expect((await deliver("organization_membership.updated", data)).body).toEqual({ received: true, ignored: true });
+    expect(await rolesOf(newcomer, organization.id)).toEqual(roles);
+
+    // Their first sign-in finds the membership and gives them their own space.
+    const signedIn = await signIn(key, newcomer, next("dev_hook_new"));
+    const first = await me({ sub: newcomer, ...signedIn });
+    expect(first.owners).toEqual(expect.arrayContaining([signedIn.ownerId, owner.id, team.id]));
+  });
+
+  it("asks WorkOS to deliver again while the invitation is still pending there, for ten minutes", async () => {
+    const founder = await person("settle_founder");
+    const { organization, owner } = await createOrg(founder, "Settle Org");
+    const invitee = await person("settle_invitee");
+    const mine = await inviteTo(founder, organization.id, "settle@hook.test");
+    workosState.users.set(invitee.sub, { id: invitee.sub, email: "settle@hook.test", email_verified: true });
+    activate(invitee.sub, organization.workos_organization_id);
+    const data = joinEvent(invitee.sub, organization.workos_organization_id);
+
+    const id = eventId();
+    const early = await deliver("organization_membership.created", data, { id });
+    expect([early.status, early.body.error]).toEqual([503, "invitation_pending"]);
+    const old = await deliver("organization_membership.created", data, { createdAt: new Date(Date.now() - 11 * 60 * 1000).toISOString() });
+    expect(old.body).toEqual({ received: true, ignored: true });
+    expect(await rolesOf(invitee.sub, organization.id)).toEqual([]);
+
+    acceptInvitation(mine, invitee.sub);
+    expect((await deliver("organization_membership.created", data, { id })).body).toEqual({ received: true });
+    expect(await rolesOf(invitee.sub, organization.id)).toEqual([{ id: owner.id, role: "member" }]);
+  });
+
+  it("applies nobody else's invitation, and none without an active membership", async () => {
+    const founder = await person("strict_founder");
+    const { organization } = await createOrg(founder, "Strict Org");
+    const stranger = await person("strict_stranger");
+    const left = await person("strict_left");
+    const theirs = await inviteTo(founder, organization.id, "theirs@hook.test");
+    const gone = await inviteTo(founder, organization.id, "gone@hook.test");
+    acceptInvitation(theirs, "user_someone_else");
+    acceptInvitation(gone, left.sub);
+    // The stranger holds a membership and even the same address, but did not accept.
+    workosState.users.set(stranger.sub, { id: stranger.sub, email: "theirs@hook.test", email_verified: true });
+    activate(stranger.sub, organization.workos_organization_id);
+
+    for (const who of [stranger, left]) {
+      const answer = await deliver("organization_membership.created", joinEvent(who.sub, organization.workos_organization_id));
+      expect(answer.body).toEqual({ received: true, ignored: true });
+      expect(await rolesOf(who.sub, organization.id)).toEqual([]);
+    }
+    expect((await pendingIn(founder, organization.id)).toSorted()).toEqual([theirs, gone].toSorted());
   });
 });

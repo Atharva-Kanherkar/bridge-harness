@@ -496,8 +496,8 @@ async function main() {
       await settled(page);
     }
 
-    // A member who runs no organization is offered to create one, and the page asks for nothing else.
-    // In the second theme she creates it and lands on it.
+    // A member who runs no organization is told she is in one, and the page asks for nothing else.
+    // In the second theme she creates her own and lands on it.
     for (const scheme of ['light', 'dark']) {
       const { context, page } = await open(scheme);
       const calls = [];
@@ -505,13 +505,14 @@ async function main() {
         if (new URL(request.url()).origin === API && request.method() !== 'OPTIONS') calls.push(`${request.method()} ${new URL(request.url()).pathname}`);
       });
       await signIn(page, 'Dee');
-      check((await page.locator('h1').textContent()) === 'Create an organization', `a member is offered to create an organization (${scheme})`);
-      check((await page.locator('main').textContent()).includes('You already belong to Acme.'), `the create page names the organization she is in (${scheme})`);
-      check(JSON.stringify(calls) === JSON.stringify(['POST /v1/devices', 'GET /v1/me']), `the create page asks for nothing else (${calls.join(', ')})`);
-      await axe(page, `create organization (${scheme})`);
-      await csp(page, `create organization (${scheme})`);
-      await page.screenshot({ path: join(OUT, `create-org-${scheme}.png`), fullPage: true });
+      check((await page.locator('h1').textContent()) === "You're in Acme", `a member is told which organization she is in (${scheme})`);
+      check((await page.locator('#org-name').count()) === 0, `the member page does not open on the create form (${scheme})`);
+      check(JSON.stringify(calls) === JSON.stringify(['POST /v1/devices', 'GET /v1/me']), `the member page asks for nothing else (${calls.join(', ')})`);
+      await axe(page, `member page (${scheme})`);
+      await csp(page, `member page (${scheme})`);
+      await page.screenshot({ path: join(OUT, `member-page-${scheme}.png`), fullPage: true });
       if (scheme === 'dark') {
+        await page.getByRole('button', { name: 'New organization' }).click();
         await page.getByLabel('Organization name').fill('  Dee Labs  ');
         const created = page.waitForResponse((r) => r.request().method() === 'POST' && r.url().endsWith('/v1/organizations'));
         await page.getByRole('button', { name: 'Create organization' }).click();
