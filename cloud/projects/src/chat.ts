@@ -2,8 +2,9 @@ import { DurableObject } from "cloudflare:workers";
 import { HttpError } from "../../src/http";
 import { account } from "./account";
 import * as lines from "./chat-lines";
+import type { Signed } from "./agents";
 import { checkout, githubApp, Problem } from "./checkout";
-import { CLAUDE_TOKEN, Computer, PROGRAM, type Look, type Request } from "./computer";
+import { Computer, PROGRAM, serverFor, type Look, type Request } from "./computer";
 import { randomHex } from "./crypto";
 import type { Env } from "./env";
 import { endToken, GitHubError, repoToken } from "./github";
@@ -14,8 +15,9 @@ import { checkPullRequest, publish, Refused, type Media, type Published } from "
 import { keyIn, redact } from "./redact";
 import { replyTo, type Reply } from "./reply";
 import { isKeyName, parseSetup } from "./setup";
-import { parseSite } from "./sites";
+import { networkRules, parseSite, type NetworkRule } from "./sites";
 import { AWAKE_MS, ComputerError, Sprites } from "./sprites";
+import { CLOUD_AGENTS, type AgentId } from "../../../shared/cloud-projects/agents";
 import type { ChatView, Phase } from "../../../shared/cloud-projects/view";
 
 export const chat = (env: Env, person: string, id: string) => env.CHAT.getByName(`${person}/${id}`);
@@ -44,8 +46,11 @@ type News = "message" | "given" | "refused" | "build";
 export interface Message {
   id: string;
   text: string;
+  harness: AgentId;
   model: string | null;
   effort: string | null;
+  /** The memory and rules the agent takes along, as JSON. */
+  pack: string;
 }
 
 const LOOK_EVERY_MS = 3_000;
@@ -56,8 +61,8 @@ const MAX_FAILURES = 8;
 const MAX_LINES = 20_000;
 const MAX_ANSWER = 1_500_000;
 const PLAIN_WAIT_MS = 30 * 60_000;
-/** What Claude's program says when it is not, or no longer, signed in. */
-const SIGNED_OUT = /\b401\b|authentication_error|not logged in|run \/login|invalid (bearer|auth)|oauth token (has )?(been )?(expired|revoked|invalid)|token has expired/i;
+/** What agents say when they are not, or no longer, signed in. */
+const SIGNED_OUT = /\b401\b|unauthorized|authentication_error|not (logged|signed) in|run \/login|(log|sign) in again|(invalid|incorrect) (x-)?(bearer|auth|api.key)|(token|api key|session) (has |was |is )?(been |already )?(expired|revoked|invalid|used)/i;
 
 /** One chat: its conversation with the agent, and a computer of its own. */
 export class Chat extends DurableObject<Env> {
@@ -65,7 +70,7 @@ export class Chat extends DurableObject<Env> {
   private readonly kv = this.ctx.storage.kv;
   private readonly sprites = new Sprites(this.env.SPRITES_TOKEN ?? "");
   private known: Promise<Material> | null = null;
-  private secrets: Promise<Map<string, string>> | null = null;
+  private signIns: Promise<Signed> | null = null;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -89,6 +94,9 @@ export class Chat extends DurableObject<Env> {
     const name = this.kv.get<string>("computer");
     if (!name) throw new Error("no_computer");
     return new Computer(this.sprites, name);
+  }
+  private get harness(): AgentId {
+    return this.kv.get<AgentId>("harness") ?? "claude";
   }
   private get working(): boolean {
     return this.kv.get("working") === true;
@@ -132,18 +140,24 @@ export class Chat extends DurableObject<Env> {
     this.known.catch(() => (this.known = null));
     return this.known;
   }
+  private signed(): Promise<Signed> {
+    this.signIns ??= account(this.env, this.who.owner).signed();
+    this.signIns.catch(() => (this.signIns = null));
+    return this.signIns;
+  }
   private forget(): void {
     this.known = null;
-    this.secrets = null;
+    this.signIns = null;
   }
-  /** Everything secret on the computer: the project's keys and the person's sign-in to Claude. */
-  private values(): Promise<Map<string, string>> {
-    this.secrets ??= (async () => {
-      const [{ keys }, claude] = await Promise.all([this.material(), account(this.env, this.who.owner).claude()]);
-      return new Map(claude ? [...keys, ["CLAUDE_CODE_OAUTH_TOKEN", claude.token]] : keys);
-    })();
-    this.secrets.catch(() => (this.secrets = null));
-    return this.secrets;
+  /** Everything secret on the computer: the project's keys and the sign-ins of the person's agents. */
+  private async values(): Promise<Map<string, string>> {
+    const [{ keys }, { secrets }] = await Promise.all([this.material(), this.signed()]);
+    return new Map([...keys, ...secrets]);
+  }
+  /** What the computer may reach: what the project needs, and what the agents talk to. */
+  private async rules(): Promise<NetworkRule[]> {
+    const [{ identity, sites }, agents] = await Promise.all([this.material(), this.signed()]);
+    return networkRules(identity.repo.name, [...sites, ...agents.sites]);
   }
 
   // For the Worker and the project.
@@ -160,14 +174,14 @@ export class Chat extends DurableObject<Env> {
   async changed(): Promise<void> {
     if (!this.started()) return;
     this.forget();
-    const { keys, sites, rules } = await this.material();
+    const { keys, sites } = await this.material();
     for (const { id, kind, name } of this.requests) {
       if (kind === "key" ? !keys.has(name) : !sites.includes(name)) continue;
       this.sql.exec("DELETE FROM requests WHERE id = ?", id);
       this.tell("given", givenPrompt(kind, name));
     }
     if (this.step === "turn") {
-      await Promise.all([this.sprites.setNetwork(this.computer.name, rules), this.computer.giveKeys(keys, null)]).catch(error => this.log("deliver_failed", { error: String(error).slice(0, 80) }));
+      await Promise.all([this.sprites.setNetwork(this.computer.name, await this.rules()), this.computer.giveKeys(keys, null)]).catch(error => this.log("deliver_failed", { error: String(error).slice(0, 80) }));
     } else if (this.step === "waiting" && this.requests.length === 0) this.go("start");
   }
 
@@ -199,13 +213,12 @@ export class Chat extends DurableObject<Env> {
       this.sql.exec("INSERT INTO messages (id) VALUES (?)", message.id);
       this.tell("message", text);
       this.kv.put("working", true);
-      this.kv.put("model", message.model);
-      this.kv.put("effort", message.effort);
+      for (const name of ["harness", "model", "effort", "pack"] as const) this.kv.put(name, message[name]);
       if (!this.kv.get("branch")) {
         const words = text.toLowerCase().normalize("NFKD").match(/[a-z0-9]+/g)?.slice(0, 6).join("-").slice(0, 40).replace(/-$/, "") || "change";
         this.kv.put("branch", `bridge/${words}-${randomHex(4)}`);
       }
-      if (from !== undefined) for (const name of ["turns", "builds", "failures", "build", "card", "result"]) this.kv.delete(name);
+      if (from !== undefined) for (const name of ["turns", "builds", "failures", "build", "card"]) this.kv.delete(name);
       if (["idle", "waiting", "building"].includes(this.step)) this.goOn();
       return { ...this.view(null), from } satisfies ChatView;
     });
@@ -249,21 +262,6 @@ export class Chat extends DurableObject<Env> {
         throw new HttpError(status, error, detail);
       }
       await this.changed();
-    });
-  }
-
-  /** `code` is what Claude's page showed after signing in. Without one, the person needs a new link. */
-  signIn(caller: string, code: string | null): Promise<Reply> {
-    return this.reply(caller, async () => {
-      if (this.step !== "signin") throw new HttpError(409, "not_now");
-      const token = code === null ? null : (CLAUDE_TOKEN.exec(code)?.[0] ?? (await this.computer.finishSignIn(code.trim())));
-      if (!token) {
-        this.kv.put("link", await this.computer.startSignIn());
-        if (code !== null) throw new HttpError(400, "code_refused");
-        return;
-      }
-      await account(this.env, this.who.owner).keepClaude(token);
-      this.next("signin", "start");
     });
   }
 
@@ -314,7 +312,7 @@ export class Chat extends DurableObject<Env> {
   /** Copies the newest build of the project, or the plain computer while there is none. */
   private async make(): Promise<void> {
     this.forget();
-    const { rules, build } = await this.material();
+    const { build } = await this.material();
     const from = build ?? (await operator(this.env).plain());
     if (!from) {
       const since = this.kv.get<number>("plainSince");
@@ -333,7 +331,7 @@ export class Chat extends DurableObject<Env> {
     const name = `bridge-chat-${randomHex(10)}`;
     this.kv.put("computer", name);
     await this.sprites.fork(from, build ? BUILT : CLEAN, name);
-    await this.sprites.setNetwork(name, rules);
+    await this.sprites.setNetwork(name, await this.rules());
     if (!this.started()) return this.sprites.remove(name);
     this.kv.put("made", true);
     this.kv.put("built", build !== null);
@@ -358,38 +356,40 @@ export class Chat extends DurableObject<Env> {
     if (turn > MAX_TURNS) throw new Problem("The agent went back and forth too many times. Tell it how to go on.");
     this.forget();
     this.kv.delete("awakeAt");
-    await this.stayAwake();
-    const claude = await account(this.env, this.who.owner).claude();
-    if (!claude) {
-      this.kv.put("link", await this.computer.startSignIn());
+    const { harness } = this;
+    const { agents, at, ownModel } = await this.signed();
+    if (at[harness] === undefined) {
       this.kv.put("signInSince", Date.now());
-      return this.next("start", "signin", LOOK_EVERY_MS);
+      this.next("start", "signin", LOOK_EVERY_MS);
+      return this.sprites.rest(this.computer.name);
     }
-    this.kv.delete("link");
-    const { keys, rules, setup } = await this.material();
+    await this.stayAwake();
+    const { keys, setup } = await this.material();
     const built = this.kv.get("built") === true;
-    await this.sprites.setNetwork(this.computer.name, rules);
+    await this.sprites.setNetwork(this.computer.name, await this.rules());
     await this.upToDate();
-    await this.computer.giveKeys(keys, claude.token);
+    await this.computer.giveKeys(keys, { agents, pack: this.kv.get<string>("pack") ?? "null" });
     if (setup && built) await this.computer.giveSetup(setup);
     if (this.step !== "start") return;
-    const session = this.kv.get<string>("session") ?? null;
-    const news = [this.kv.get("interrupted") && session && carryOnPrompt, ...this.untold()].filter(Boolean).join("\n\n");
+    const fresh = !this.kv.get("heard");
+    const news = [this.kv.get("interrupted") && !fresh && carryOnPrompt, ...this.untold()].filter(Boolean).join("\n\n");
     const mark = this.sql.exec<{ id: number | null }>("SELECT MAX(id) AS id FROM news").one().id ?? 0;
-    const prompt = session ? news || carryOnPrompt : firstPrompt(setup, built, news);
-    await this.computer.startTurn(prompt, { session, model: this.kv.get<string>("model") ?? null, effort: this.kv.get<string>("effort") ?? null }, TURN_SECONDS);
+    const prompt = fresh ? firstPrompt(setup, built, news) : news || carryOnPrompt;
+    const picked = (name: "model" | "effort") => (ownModel.has(harness) ? null : (this.kv.get<string>(name) ?? null));
+    await this.computer.startTurn(prompt, { server: serverFor(this.env.SERVER_ARCHIVE), harness, model: picked("model"), effort: picked("effort"), fresh }, TURN_SECONDS);
     if (this.step !== "start") return this.computer.stopTurn();
     this.sql.exec("UPDATE news SET turn = ? WHERE turn IS NULL AND id <= ?", turn, mark);
     this.kv.put("turns", turn);
-    this.kv.put("claudeAt", claude.at);
+    this.kv.put("signedInAt", at[harness]);
+    this.kv.put("codexAt", agents.codexAt);
     this.kv.put("offset", 0);
-    for (const name of ["lastError", "gone", "interrupted"]) this.kv.delete(name);
+    for (const name of ["gone", "interrupted"]) this.kv.delete(name);
     this.go("turn", LOOK_EVERY_MS);
   }
 
   /** The person may sign in from another chat. */
   private async watchSignIn(): Promise<void> {
-    if (await account(this.env, this.who.owner).hasClaude()) return this.next("signin", "start");
+    if ((await account(this.env, this.who.owner).agents())[this.harness]) return this.next("signin", "start");
     const waited = Date.now() - (this.kv.get<number>("signInSince") ?? 0);
     this.next("signin", "signin", Math.min(60_000, Math.max(5_000, waited / 20)));
   }
@@ -418,17 +418,10 @@ export class Chat extends DurableObject<Env> {
 
   private async note(look: Look): Promise<void> {
     const values = await this.values();
-    for (const raw of look.lines) {
-      const line = redact(raw, values);
-      const event = lines.read(line);
-      if (event?.type === "system" && event.subtype === "init") this.kv.put("session", event.session_id);
-      else if (event?.type === "result") {
-        // One message can take several turns. The chat hears of the end once, from the last of them.
-        this.kv.put("result", line);
-        if (event.is_error) this.kv.put("lastError", event.result ?? "");
-      } else if (event && !lines.isNotice(event)) this.write(line);
-    }
+    for (const line of look.lines) if (lines.isLine(line)) this.write(redact(line, values));
+    if (look.heard) this.kv.put("heard", true);
     this.kv.put("offset", look.offset);
+    if (look.codex) await account(this.env, this.who.owner).renewCodex(look.codex, this.kv.get<number>("codexAt") ?? 0);
   }
 
   private async handle(request: Request): Promise<void> {
@@ -494,20 +487,19 @@ export class Chat extends DurableObject<Env> {
   }
 
   private async turnEnded(look: Look): Promise<void> {
-    const lastError = this.kv.get<string>("lastError");
-    if (look.exit === 0 && lastError === undefined) {
+    if (look.exit === 0) {
       this.kv.put("introduced", true);
       return this.settle("turn");
     }
-    const reason = lastError || redact(look.stderr, await this.values()).trim().slice(-300);
+    const reason = redact(look.stderr, await this.values()).trim().slice(-300);
     if (look.exit !== 124 && SIGNED_OUT.test(reason)) {
-      await account(this.env, this.who.owner).dropClaude(this.kv.get<number>("claudeAt") ?? 0);
+      await account(this.env, this.who.owner).forgetAgent(this.harness, this.kv.get<number>("signedInAt") ?? 0);
       if (this.step !== "turn") return;
       // A conversation that never got going starts over, with everything the agent is told at first.
-      if (!this.kv.get("introduced")) this.kv.delete("session");
+      if (!this.kv.get("introduced")) this.kv.delete("heard");
       return this.again();
     }
-    throw new Problem(look.exit === 124 ? "The agent ran out of time. Write to it to go on." : `Claude stopped: ${reason || "no reason given"}`);
+    throw new Problem(look.exit === 124 ? "The agent ran out of time. Write to it to go on." : `${CLOUD_AGENTS[this.harness].name} stopped: ${reason || "no reason given"}`);
   }
 
   /** Between turns: what the agent has to hear comes first, then the build, then the person's answers. */
@@ -521,7 +513,7 @@ export class Chat extends DurableObject<Env> {
       return this.sprites.rest(this.computer.name);
     }
     if (this.untold().length > 0) return this.go("start");
-    this.close(this.kv.get<string>("result") ?? lines.done());
+    this.close(lines.done());
     this.go("idle");
     await this.sprites.stop(this.computer.name);
   }
@@ -551,6 +543,7 @@ export class Chat extends DurableObject<Env> {
   private close(result: string): void {
     this.write(result);
     this.kv.put("working", false);
+    this.kv.delete("pack");
   }
 
   /** Stops the work: for a problem, or because the person said so. */
@@ -581,7 +574,7 @@ export class Chat extends DurableObject<Env> {
     return {
       phase: PHASES[this.step],
       working: this.working,
-      claudeLink: this.step === "signin" ? (this.kv.get<string>("link") ?? null) : null,
+      signIn: this.step === "signin" ? this.harness : null,
       requests: this.requests,
       pr: pr ? { number: pr.number, url: pr.url } : null,
       lines: found,

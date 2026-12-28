@@ -1,10 +1,13 @@
 import bridge from "./computer/bridge.py.txt";
 import prepare from "./computer/prepare.sh.txt";
 import { base64ToBytes, textToBase64 } from "./crypto";
+import type { Agents } from "./agents";
 import type { ChangedFile } from "./pull-request";
 import { shellExports } from "./setup";
 import type { KeyValues } from "./redact";
 import { ComputerError, type ExecOptions, type Output, type Sprites } from "./sprites";
+import { PROTOCOL_VERSION } from "../../../src/protocol/generated/protocol";
+import type { AgentId } from "../../../shared/cloud-projects/agents";
 import type { Setup } from "../../../shared/cloud-projects/view";
 
 export type Request =
@@ -22,26 +25,36 @@ export interface Built {
 
 export interface Look {
   offset: number;
-  /** What the agent wrote since `offset`, in its own format: one JSON object each. */
+  /** What happened since `offset`, in Bridge's own events: one JSON object each. */
   lines: string[];
   outbox: Request[];
   /** Set once the agent's turn is over and nothing it asked for is left to handle. */
   exit: number | null;
   stderr: string;
   alive: boolean;
+  /** Whether the agent got what this turn is about. */
+  heard: boolean;
+  /** Codex's sign-in, when Codex renewed it in this turn. */
+  codex: string | null;
 }
 
-const LOGIN_LINK = /^https:\/\/(claude\.ai|claude\.com|platform\.claude\.com|console\.anthropic\.com)\/\S+$/;
-const LOGIN_CODE = /^[A-Za-z0-9_#.~-]{10,400}$/;
-/** What `claude setup-token` prints once, good for a year on any computer. */
-export const CLAUDE_TOKEN = /sk-ant-oat[A-Za-z0-9_-]{20,}/;
 const SETTINGS = JSON.stringify({ includeCoAuthoredBy: false, attribution: { commit: "", pr: "" } });
 
 const mark = (text: string) => [...text].reduce((sum, char) => Math.imul(sum ^ char.charCodeAt(0), 16777619), 2166136261) >>> 0;
 /** Tells one version of the program on a computer from another. */
 export const PROGRAM = mark(bridge);
+/** The Bridge server that runs the agents on a computer: the one this Worker was written with. */
+interface Server {
+  url: string;
+  protocol: { major: number; minor: number };
+}
+const RELEASED = "https://github.com/Atharva-Kanherkar/bridge-harness/releases/download/server";
+export const serverFor = (archive: string | undefined): Server => ({
+  url: archive ?? `${RELEASED}/bridge-server-${PROTOCOL_VERSION.major}.${PROTOCOL_VERSION.minor}-linux-`,
+  protocol: PROTOCOL_VERSION,
+});
 /** Tells one version of the plain computer every project starts from, from another. */
-export const PLAIN = mark(prepare).toString(16);
+export const plainVersion = (server: Server) => mark(prepare + server.url).toString(16);
 
 /** The provider takes at most 64 variables of 8 KB each. */
 const PIECE = 7_500;
@@ -68,11 +81,13 @@ export interface Checkout {
   shallow: boolean;
 }
 
-/** How one turn of the agent runs. */
+/** How one turn runs. The agent that starts fresh knows nothing of the turns before. */
 export interface TurnOptions {
-  session: string | null;
+  server: Server;
+  harness: AgentId;
   model: string | null;
   effort: string | null;
+  fresh: boolean;
 }
 
 /** A computer, by what Bridge does with it. */
@@ -100,9 +115,9 @@ export class Computer {
     );
   }
 
-  async startPreparing(): Promise<void> {
+  async startPreparing(server: Server): Promise<void> {
     await this.install();
-    await this.put({ "~/.bridge/prepare.sh": { text: prepare } });
+    await this.put({ "~/.bridge/prepare.sh": { text: prepare }, "~/.bridge/server.json": { text: JSON.stringify(server) } });
     await this.background("bash ~/.bridge/prepare.sh > ~/.bridge/prepare.log 2>&1; echo $? > ~/.bridge/prepared");
   }
 
@@ -142,41 +157,19 @@ git config user.email "$E"
     if (output.code !== 0) throw new ComputerError(0, "checkout_failed");
   }
 
-  /** Claude quits half a second after it shows the token, so the window has to stay open after it. */
-  async startSignIn(): Promise<string> {
-    const { out } = await this.sprites.run(
-      this.name,
-      'tmux kill-session -t login 2>/dev/null; tmux new-session -d -x 1500 -y 50 -s login "BROWSER=/bin/true claude setup-token; sleep 60"; for i in $(seq 40); do sleep 0.5; tmux capture-pane -p -J -t login | grep -oE "https://[^ ]+" | head -1 | grep . && break; done',
-      { timeoutMs: 40_000 },
-    );
-    const link = out.trim();
-    if (!LOGIN_LINK.test(link)) throw new ComputerError(0, "no_sign_in_link");
-    return link;
-  }
-
-  /** The person's sign-in to Claude as a token, or null when Claude did not take the code. */
-  async finishSignIn(code: string): Promise<string | null> {
-    if (!LOGIN_CODE.test(code)) return null;
-    const { out } = await this.sprites.run(
-      this.name,
-      'tmux send-keys -l -t login "$CODE"; sleep 0.5; tmux send-keys -t login Enter; for i in $(seq 60); do sleep 0.5; tmux capture-pane -p -J -t login | grep -oE "sk-ant-oat[A-Za-z0-9_-]+|OAuth error" | head -1 | grep . && break; done; tmux kill-session -t login 2>/dev/null',
-      { env: { CODE: code }, timeoutMs: 45_000 },
-    );
-    return CLAUDE_TOKEN.exec(out)?.[0] ?? null;
-  }
-
-  /** The keys, and the sign-in to Claude for a computer an agent works on. In memory only. */
-  async giveKeys(keys: KeyValues, claude: string | null): Promise<void> {
-    await this.must("bridge _keys", { env: pieces(JSON.stringify({ shell: shellExports(keys), claude })) });
+  /** The keys. For a computer an agent works on also the sign-ins of the person's agents, and the memory and rules the chat took along. In memory only. */
+  async giveKeys(keys: KeyValues, agent: { agents: Agents; pack: string } | null): Promise<void> {
+    const more = agent && { agents: agent.agents, pack: JSON.parse(agent.pack) as unknown };
+    await this.must("bridge _keys", { env: pieces(JSON.stringify({ shell: shellExports(keys), ...more })) });
   }
 
   async giveSetup(setup: Setup): Promise<void> {
     await this.put({ "~/.bridge/setup.json": { text: JSON.stringify(setup) } });
   }
 
-  async startTurn(prompt: string, { session, model, effort }: TurnOptions, seconds: number): Promise<void> {
-    await this.put({ "~/.bridge/turn/prompt": { text: prompt } });
-    await this.must('bridge _turn "$SECONDS_LEFT" "$SESSION" "$MODEL" "$EFFORT"', { env: { SECONDS_LEFT: String(seconds), SESSION: session ?? "-", MODEL: model ?? "-", EFFORT: effort ?? "-" } });
+  async startTurn(prompt: string, options: TurnOptions, seconds: number): Promise<void> {
+    await this.put({ "~/.bridge/turn/prompt": { text: prompt }, "~/.bridge/turn/ask.json": { text: JSON.stringify(options) } });
+    await this.must(`bridge _turn ${seconds}`);
   }
 
   async stopTurn(): Promise<void> {

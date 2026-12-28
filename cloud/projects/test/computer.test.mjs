@@ -1,10 +1,11 @@
 // Runs the program that is put on every computer, for real, in a scratch home.
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
 import { chmod, mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, test } from "node:test";
+import { afterEach, beforeEach, describe, test } from "node:test";
 import { promisify } from "node:util";
 
 const run = promisify(execFile);
@@ -23,7 +24,7 @@ const environment = extra => ({ PATH: `${home}/bin:${process.env.PATH}`, HOME: h
 /** The program, with its memory-only folder moved into the scratch home. */
 async function bridge(args, env = {}) {
   const copy = path.join(home, "bridge.py");
-  await writeFile(copy, (await readFile(program, "utf8")).replaceAll('Path("/run/bridge")', `Path("${home}/keys")`).replace('"/.fly/run/egress/extra-ca.pem"', `"${home}/network.pem"`));
+  await writeFile(copy, (await readFile(program, "utf8")).replaceAll('Path("/run/bridge")', `Path("${home}/keys")`).replace('"/.fly/run/egress/extra-ca.pem"', `"${home}/network.pem"`).replace('"/opt/bridge/servers"', `"${home}/servers"`).replace("time.sleep(0.5)", "time.sleep(0.05)"));
   try {
     const { stdout, stderr } = await run("python3", ["-I", copy, ...args], { env: environment(env), cwd: path.join(home, "project") });
     return { code: 0, stdout, stderr };
@@ -79,49 +80,6 @@ test("a request that waits gets Bridge's answer and its exit code", async () => 
   assert.equal(stdout.trim(), "Not accepted.");
 });
 
-test("a turn runs the agent on its own, without Bridge's settings, and reports what it did", async () => {
-  await mkdir(path.join(home, "keys"));
-  await writeFile(path.join(home, "keys/keys.sh"), "export SHOP_KEY='five'\nexport ANTHROPIC_API_KEY='for the app'\nexport CLAUDE_CODE_OAUTH_TOKEN='for the app'\n");
-  await writeFile(path.join(home, "keys/claude"), "the plan");
-  await writeFile(
-    path.join(home, "bin/claude"),
-    `#!/bin/sh
-cat > "$HOME/asked"; echo "$@" > "$HOME/args"; env > "$HOME/env"
-cat <<LOG
-{"type":"system","subtype":"init","session_id":"0f0f0f0f-1","model":"m","tools":["Bash"]}
-{"type":"system","subtype":"hook_started"}
-{"type":"assistant","message":{"content":[{"type":"text","text":"Looking"},{"type":"tool_use","id":"t","name":"Bash","input":{"command":"ls"}}]}}
-{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t","content":[{"type":"image","source":{"data":"AAAA"}},{"type":"text","text":"$(printf 'x%.0s' $(seq 1 20000))"}]}]}}
-not json
-{"type":"result","result":"Done","is_error":false}
-LOG
-exit 3
-`,
-  );
-  await writeFile(path.join(home, "bin/timeout"), '#!/bin/sh\nshift 3\nexec "$@"\n');
-  await chmod(path.join(home, "bin/claude"), 0o755);
-  await chmod(path.join(home, "bin/timeout"), 0o755);
-  await bridge(["_put"], { BRIDGE_PUT_0: btoa(JSON.stringify({ "~/.bridge/turn/prompt": { text: "Do it" } })) });
-  assert.equal((await bridge(["_turn", "60", "0f0f0f0f-1", "claude-opus-5-6", "-"], { ANTHROPIC_API_KEY: "x", BRIDGE_PUT_0: "secret" })).code, 0);
-  let seen = await look();
-  while (seen.exit === null) seen = await look();
-  assert.equal(seen.exit, 3);
-  const [init, said, output, result, ...rest] = seen.lines.map(line => JSON.parse(line));
-  assert.deepEqual(init, { type: "system", subtype: "init", session_id: "0f0f0f0f-1", model: "m" });
-  assert.deepEqual(said.message.content.map(part => part.text ?? part.input.command), ["Looking", "ls"]);
-  const [picture, text] = output.message.content[0].content;
-  assert.deepEqual(picture, { type: "text", text: "[picture]" });
-  assert.match(text.text, /^x{8000}\n… 4000 characters left out …\nx{8000}$/);
-  assert.deepEqual([result.result, rest], ["Done", []]);
-  assert.deepEqual((await look(seen.offset)).lines, []);
-  assert.equal(await readFile(path.join(home, "asked"), "utf8"), "Do it");
-  assert.match(await readFile(path.join(home, "args"), "utf8"), /--resume 0f0f0f0f-1 --model claude-opus-5-6$/m);
-  const env = await readFile(path.join(home, "env"), "utf8");
-  assert.doesNotMatch(env, /ANTHROPIC_API_KEY|BRIDGE_PUT|for the app/);
-  assert.match(env, /^SHOP_KEY=five$/m);
-  assert.match(env, /^CLAUDE_CODE_OAUTH_TOKEN=the plan$/m);
-});
-
 const put = files => bridge(["_put"], { BRIDGE_PUT_0: btoa(JSON.stringify(files)) });
 
 test("a build runs the install with the keys, stops at its first failure and keeps the end of its output", async () => {
@@ -139,22 +97,167 @@ test("a build runs the install with the keys, stops at its first failure and kee
   assert.deepEqual({ code: broken.code, tail: broken.tail }, { code: 1, tail: 'one\nfailed: test "$SHOP_KEY" = no\n' });
 });
 
-test("the app starts once, before the agent, with the keys", async () => {
-  const log = path.join(home, "order");
-  await mkdir(path.join(home, "keys"));
-  await writeFile(path.join(home, "keys/keys.sh"), "export SHOP_KEY='five'\n");
-  await writeFile(path.join(home, "keys/claude"), "a-sign-in");
-  const tool = (name, script) => writeFile(path.join(home, "bin", name), `#!/bin/sh\n${script}\n`, { mode: 0o755 });
-  await tool("claude", `echo "agent $SHOP_KEY $CLAUDE_CODE_OAUTH_TOKEN" >> ${log}`);
-  await tool("timeout", 'shift 3\nexec "$@"');
-  await tool("tmux", `echo "tmux $1 $*" | sed 's/^tmux \\([a-z-]*\\) .* -n \\([a-z]*\\) .*/\\1 \\2/' >> ${log}`);
-  const setup = { install: "", start: `echo "start $SHOP_KEY" >> ${log}`, terminals: [{ name: "web", command: "x" }, { name: "worker", command: "y" }] };
-  await put({ "~/.bridge/setup.json": { text: JSON.stringify(setup) }, "~/.bridge/turn/prompt": { text: "Do it" } });
-  for (let turn = 0; turn < 2; turn++) {
-    assert.equal((await bridge(["_turn", "60", "-", "-", "-"])).code, 0);
-    while ((await look()).exit === null);
-  }
-  assert.deepEqual((await readFile(log, "utf8")).trim().split("\n"), ["start five", "new-session web", "new-window worker", "agent five a-sign-in", "agent five a-sign-in"]);
+/** Stands in for the Bridge server: writes down what it is asked, and plays `script` as the answer to a message. */
+const SERVER = String.raw`#!/usr/bin/env python3
+import json, os, socket, sys, threading
+home, data = os.environ["HOME"], sys.argv[2]
+note = lambda kind, value: open(home + "/told", "a").write(json.dumps([kind, value]) + "\n")
+note("env", dict(os.environ))
+state = {"events": [], "status": "ready", "folder": None}
+os.makedirs(data, exist_ok=True)
+open(data + "/daemon.token", "w").write("t")
+door = socket.socket(socket.AF_UNIX); door.bind(data + "/bridged.sock"); door.listen()
+def serve(method, params):
+    if method in ("protocol/handshake", "sessions/start_chat_session"): return {}
+    if method == "health/health": return {"adapters": [{"id": "claude", "available": True}, {"id": "codex", "available": False}]}
+    if method in ("state/get_state", "workspaces/create_workspace", "workspaces/connect_workspace_folder"):
+        state["folder"] = params.get("path", state["folder"])
+        return {"workspaces": [{"id": "w1", "path": state["folder"] or ""}]}
+    if method == "sessions/resolve_chat_settings": return {"revision": 7}
+    if method == "sessions/create_configured_chat_session": return {"session": {"id": "s1"}}
+    if method == "sessions/get_session": return {"session": {"status": state["status"]}}
+    if method == "sessions/replay_session_events": return [e for e in state["events"] if e["sequence"] > params["afterSequence"]]
+    if method == "sessions/send_turn":
+        for event in json.load(open(home + "/script")): state["events"].append({"id": 100 + len(state["events"]), "sequence": len(state["events"]) + 1, **event})
+        if not any(e["kind"] == "turn.completed" for e in state["events"]): state["status"] = "working"
+    if method == "sessions/interrupt_turn": state["status"] = "ready"
+    if method == "memory/list_memory_records": return {"records": [{"id": "r1", "body": "Prices are in cents", "kind": "fact", "rationale": "Said so", "provenance": "agent_proposal"}, {"id": "r2", "body": "x", "kind": "fact", "provenance": "dream"}]}
+    return {}
+def talk(link):
+    lines = link.makefile("rwb")
+    for line in lines:
+        ask = json.loads(line)
+        note(ask["method"], ask.get("params"))
+        lines.write(json.dumps({"id": ask["id"], "result": serve(ask["method"], ask.get("params", {}))}).encode() + b"\n"); lines.flush()
+while True: threading.Thread(target=talk, args=(door.accept()[0],), daemon=True).start()
+`;
+
+/** Runs one turn against the stand-in server, and gives what Bridge reads and what the server was told. */
+async function turn(script, ask = {}, { agents = { env: {}, files: {} }, during = async () => {} } = {}) {
+  const url = "https://example.com/server-";
+  const place = path.join(home, "servers", createHash("sha256").update(url).digest("hex").slice(0, 12), "bin");
+  await mkdir(place, { recursive: true });
+  await writeFile(path.join(place, "bridged"), SERVER, { mode: 0o755 });
+  await writeFile(path.join(home, "keys/agents.json"), JSON.stringify(agents));
+  await writeFile(path.join(home, "script"), JSON.stringify(script));
+  await writeFile(path.join(home, "told"), "");
+  const options = { server: { url, protocol: { major: 1, minor: 1 } }, harness: "claude", model: null, effort: null, fresh: false, ...ask };
+  await put({ "~/.bridge/turn/prompt": { text: "Do it" }, "~/.bridge/turn/ask.json": { text: JSON.stringify(options) } });
+  assert.equal((await bridge(["_turn", "60"], { ANTHROPIC_API_KEY: "for the app", BRIDGE_PUT_0: "secret" })).code, 0);
+  await during();
+  let seen = await look();
+  const end = Date.now() + 20_000;
+  while (seen.exit === null && Date.now() < end) seen = await look();
+  assert.notEqual(seen.exit, null, `the turn never ended: ${await readFile(path.join(home, ".bridge/turn/stderr"), "utf8")}`);
+  const told = (await readFile(path.join(home, "told"), "utf8")).trim().split("\n").filter(Boolean).map(line => JSON.parse(line));
+  return { ...seen, lines: seen.lines.map(line => JSON.parse(line)), told, asked: method => told.filter(([kind]) => kind === method).map(([, params]) => params) };
+}
+const DONE = { kind: "turn.completed", status: "completed" };
+
+describe("a turn", () => {
+  beforeEach(async () => {
+    await mkdir(path.join(home, "keys"));
+    await writeFile(path.join(home, "keys/keys.sh"), "export SHOP_KEY='five'\n");
+  });
+  afterEach(async () => {
+    const { pid } = JSON.parse(await readFile(path.join(home, "keys/server.json"), "utf8"));
+    process.kill(pid);
+  });
+
+  test("runs in Bridge, with the person's sign-in and nothing else to sign in with", async () => {
+    const agents = { env: { CLAUDE_CODE_OAUTH_TOKEN: "the plan" }, files: { "codex-auth.json": "{}" } };
+    const { exit, asked, heard, codex } = await turn([DONE], { model: "claude-opus-5-6" }, { agents });
+    assert.deepEqual({ exit, heard, codex }, { exit: 0, heard: true, codex: null });
+    assert.deepEqual(asked("sessions/send_turn"), [{ sessionId: "s1", text: "Do it" }]);
+    const [created] = asked("sessions/create_configured_chat_session");
+    assert.equal(created.expectedRevision, 7);
+    assert.deepEqual([created.overrides.access, created.overrides.createWorktree, created.overrides.model], ["full", false, { harness: "claude", model: "claude-opus-5-6" }]);
+    const [env] = asked("env");
+    assert.deepEqual([env.CLAUDE_CODE_OAUTH_TOKEN, env.ANTHROPIC_API_KEY, env.BRIDGE_PUT_0, env.SHOP_KEY], ["the plan", undefined, undefined, undefined]);
+    assert.equal((await run("bash", ["-c", "echo $SHOP_KEY"], { env: { ...env, HOME: home } })).stdout, "five\n", "the project's keys are in every shell the agent starts");
+    assert.equal(await readFile(path.join(home, ".codex/auth.json"), "utf8"), "{}");
+  });
+
+  test("shows a person what happened, once, and leaves out pictures and what is Bridge's to say", async () => {
+    const long = "x".repeat(20_000);
+    const { lines } = await turn([
+      { kind: "user.message", text: "Do it" },
+      { kind: "turn.started" },
+      { kind: "command.completed", itemId: "c", text: long, data: { content: [{ type: "image", source: "AAAA" }] }, providerMeta: { a: 1 } },
+      DONE,
+      { kind: "assistant.message", role: "assistant", text: "Done" },
+    ]);
+    const [output, said, ...more] = lines.flatMap(line => line.events ?? [line]);
+    assert.match(output.text, /^x{8000}\n… 4000 characters left out …\nx{8000}$/);
+    assert.deepEqual(output.data.content, [{ type: "text", text: "[picture]" }]);
+    assert.equal(output.providerMeta, undefined);
+    assert.equal(said.text, "Done");
+    assert.deepEqual(more, [{ type: "bridge_memory", body: "Prices are in cents", kind: "fact", rationale: "Said so" }]);
+    assert.deepEqual((await turn([DONE])).lines, [], "a proposal is handed on once");
+  });
+
+  test("keeps its server and conversation, and starts them again only for a reason", async () => {
+    const agents = { env: { A: "1" }, files: {} };
+    await turn([DONE], {}, { agents });
+    const second = await turn([DONE], {}, { agents });
+    assert.deepEqual([second.asked("env").length, second.asked("sessions/create_configured_chat_session").length], [0, 0]);
+    const other = await turn([DONE], { harness: "codex", model: "gpt-6-luna" }, { agents });
+    assert.deepEqual(other.asked("agents/install_managed_agent"), [{ agentId: "codex" }]);
+    assert.deepEqual(other.asked("sessions/update_chat_model"), [{ sessionId: "s1", harness: "codex", model: "gpt-6-luna", effort: null }]);
+    const signedIn = await turn([DONE], { harness: "codex", model: "gpt-6-luna" }, { agents: { env: { A: "2" }, files: {} } });
+    assert.deepEqual([signedIn.asked("env").length, signedIn.asked("sessions/create_configured_chat_session").length], [1, 0]);
+    assert.equal((await turn([DONE], { fresh: true })).asked("sessions/create_configured_chat_session").length, 1);
+  });
+
+  test("answers a question with words, since nobody can fill in a form", async () => {
+    const { asked } = await turn([{ kind: "question.requested", data: { questions: [{ id: "color" }, {}] } }, DONE]);
+    const [{ eventId, action, answers }] = asked("approvals/resolve_question");
+    assert.deepEqual([eventId, action, Object.keys(answers).toSorted()], [100, "answer", ["1", "color"]]);
+  });
+
+  test("says why it failed, but not when the agent got over it", async () => {
+    const problem = { kind: "error", text: "API Error: 401" };
+    assert.deepEqual((({ exit, stderr }) => ({ exit, stderr }))(await turn([problem, { ...DONE, status: "failed" }])), { exit: 1, stderr: "API Error: 401\n" });
+    assert.equal((await turn([problem, DONE])).exit, 0);
+  });
+
+  test("stops when the person says so", async () => {
+    const { exit, asked } = await turn([{ kind: "command.started", title: "sleep" }], {}, {
+      during: async () => {
+        while (!(await look()).lines.length);
+        await bridge(["_stop"]);
+      },
+    });
+    assert.equal(exit, 130);
+    assert.equal(asked("sessions/interrupt_turn").length, 1);
+  });
+
+  test("starts the app first, once, with the keys", async () => {
+    const log = path.join(home, "order");
+    await writeFile(path.join(home, "bin/tmux"), `#!/bin/sh\necho "tmux $1 $*" | sed 's/^tmux \\([a-z-]*\\) .* -n \\([a-z]*\\) .*/\\1 \\2/' >> ${log}\n`, { mode: 0o755 });
+    const setup = { install: "", start: `echo "start $SHOP_KEY" >> ${log}`, terminals: [{ name: "web", command: "x" }, { name: "worker", command: "y" }] };
+    await put({ "~/.bridge/setup.json": { text: JSON.stringify(setup) } });
+    await turn([DONE]);
+    await turn([DONE]);
+    assert.deepEqual((await readFile(log, "utf8")).trim().split("\n"), ["start five", "new-session web", "new-window worker"]);
+  });
+});
+
+test("the server is downloaded once, and never used when it arrived damaged", async () => {
+  const kept = path.join(home, "served");
+  await mkdir(path.join(kept, "bin"), { recursive: true });
+  await writeFile(path.join(kept, "bin/bridged"), "the server");
+  await run("tar", ["-czf", path.join(home, "archive"), "-C", kept, "."]);
+  await writeFile(path.join(home, "bin/curl"), `#!/bin/sh\necho x >> ${home}/downloads\nfor last; do :; done\nwhile [ "$1" != -o ]; do shift; done\ncase "$last" in *.sha256) cp ${home}/sum "$2";; *) cp ${home}/archive "$2";; esac\n`, { mode: 0o755 });
+  await put({ "~/.bridge/server.json": { text: JSON.stringify({ url: "https://example.com/server-" }) } });
+  await writeFile(path.join(home, "sum"), "0000  archive");
+  assert.notEqual((await bridge(["_server"])).code, 0);
+  assert.deepEqual(await readdir(path.join(home, "servers")), []);
+  await writeFile(path.join(home, "sum"), createHash("sha256").update(await readFile(path.join(home, "archive"))).digest("hex"));
+  for (let time = 0; time < 2; time++) assert.deepEqual(await bridge(["_server"]), { code: 0, stdout: "", stderr: "" });
+  const [place] = await readdir(path.join(home, "servers"));
+  assert.equal(await readFile(path.join(home, "servers", place, "bin/bridged"), "utf8"), "the server");
+  assert.equal((await readFile(path.join(home, "downloads"), "utf8")).length, 8, "two files, twice");
 });
 
 test("packs what the commits changed, with links marked as links", async () => {
@@ -190,21 +293,4 @@ test("a pull request needs committed work and real pictures", async () => {
   await writeFile(path.join(home, "project/a.txt"), "two");
   assert.match((await bridge(["pr", "--title", "x", "--body", body])).stderr, /not committed/);
   assert.deepEqual(await readdir(home).then(names => names.includes(".bridge")), false);
-});
-
-const hasTmux = await run("tmux", ["-V"]).then(() => true, () => false);
-test("the sign-in is read although Claude quits right after showing it", { skip: !hasTmux && "tmux is not installed" }, async () => {
-  const source = await readFile(path.join(import.meta.dirname, "../src/computer.ts"), "utf8");
-  const command = begins => source.match(new RegExp(`'(${begins}.*)',\\n`))[1];
-  const token = `sk-ant-oat01-${"not-a-real-token-".repeat(4)}`;
-  await writeFile(
-    path.join(home, "bin/claude"),
-    `#!/bin/sh\necho "https://claude.com/authorize?x=1"\nread -r code\n[ "$code" = "good#code" ] || { echo "OAuth error: 400"; sleep 5; exit; }\necho "${token}"\nsleep 0.1\n`,
-  );
-  await chmod(path.join(home, "bin/claude"), 0o755);
-  const env = code => ({ env: environment({ CODE: code, TMUX_TMPDIR: home, SHELL: "/bin/sh", TERM: "xterm" }) });
-  for (const [code, seen] of [["good#code", token], ["bad#code", "OAuth error"]]) {
-    assert.equal((await run("bash", ["-c", command("tmux kill-session")], env(code))).stdout, "https://claude.com/authorize?x=1\n");
-    assert.equal((await run("bash", ["-c", command("tmux send-keys")], env(code))).stdout, `${seen}\n`);
-  }
 });

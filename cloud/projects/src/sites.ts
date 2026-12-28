@@ -26,8 +26,6 @@ export function parseSite(raw: string): string | null {
   return text;
 }
 
-/** Claude's own sign-in and API. */
-const CLAUDE = ["api.anthropic.com", "platform.claude.com", "claude.ai", "claude.com", "console.anthropic.com"];
 /** Language toolchains at the version a project pins. */
 const TOOLCHAINS = ["nodejs.org", "static.rust-lang.org", "go.dev", "dl.google.com", "www.python.org", "mise-versions.jdx.dev", "mise.jdx.dev"];
 /** What test browsers are downloaded from, for any project that uses one. */
@@ -36,14 +34,13 @@ const BROWSER_DOWNLOADS = ["cdn.playwright.dev", "playwright.download.prss.micro
 const allow = (domain: string): NetworkRule => ({ domain, action: "allow" });
 
 /**
- * Package registries, the system's packages, reading GitHub, and Claude, plus what the person approved. On github.com only reads pass, and a
- * fetch of the project's own repository: `git push` is a POST and is refused.
+ * Package registries, the system's packages and reading GitHub, plus `approved`: what the person allowed, and what their agents talk to. On
+ * github.com only reads pass, and a fetch of the project's own repository: `git push` is a POST and is refused.
  */
 export function networkRules(repo: string | null, approved: readonly string[]): NetworkRule[] {
   return [
     { include: "package-registries" },
     { include: "os-packages" },
-    ...CLAUDE.map(allow),
     ...TOOLCHAINS.map(allow),
     ...BROWSER_DOWNLOADS.map(allow),
     { domain: "storage.googleapis.com", action: "allow", methods: ["GET", "HEAD"], paths: ["/chrome-for-testing-public/*"] },

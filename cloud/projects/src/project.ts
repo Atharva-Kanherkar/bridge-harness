@@ -11,7 +11,7 @@ import { CLEAN, operator } from "./operator";
 import { redact } from "./redact";
 import { replyTo, type Reply } from "./reply";
 import { isKeyName, parseSetup } from "./setup";
-import { networkRules, parseSite, type NetworkRule } from "./sites";
+import { networkRules, parseSite } from "./sites";
 import { AWAKE_MS, ComputerError, Sprites } from "./sprites";
 import type { BuildView, HomeView, ProjectView, Setup } from "../../../shared/cloud-projects/view";
 
@@ -32,7 +32,6 @@ export interface Material {
   identity: Identity;
   keys: Map<string, string>;
   sites: string[];
-  rules: NetworkRule[];
   setup: Setup | null;
   /** The computer of the newest build that worked. */
   build: string | null;
@@ -136,7 +135,7 @@ export class Project extends DurableObject<Env> {
     if (this.setup && !this.build && (await this.ctx.storage.getAlarm()) === null) void this.ctx.storage.setAlarm(Date.now() + DAY_MS);
     const identity = this.who;
     const { sites } = this;
-    return { identity, keys: await this.values(), sites, rules: networkRules(identity.repo.name, sites), setup: this.setup, build: this.active };
+    return { identity, keys: await this.values(), sites, setup: this.setup, build: this.active };
   }
 
   brief(): HomeView["projects"][number] | null {

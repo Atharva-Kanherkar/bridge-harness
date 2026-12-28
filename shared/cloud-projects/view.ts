@@ -1,4 +1,5 @@
 /** What the projects server (cloud/projects) shows the app. Key values are never part of it. */
+import type { AgentId } from "./agents";
 
 /** How every computer of a project is prepared: Bridge runs `install` once and copies the result; `start` and `terminals` run on each copy. */
 export interface Setup {
@@ -20,8 +21,8 @@ export interface HomeView {
   github: { login: string; repos: { id: number; name: string; private: boolean }[] } | null;
   /** False until this deployment has a GitHub App and the caller cannot create it. */
   canConnect: boolean;
-  /** Whether the person signed in to Claude, which counts for every project. */
-  claude: boolean;
+  /** The agents the person signed in for the cloud, which count for every project, and how each one signs in. */
+  agents: Partial<Record<AgentId, { way: string; at: number }>>;
   projects: { id: string; repo: string; setUp: boolean; build: BuildView["state"] | null }[];
 }
 
@@ -40,10 +41,11 @@ export type Phase = "preparing" | "signin" | "working" | "waiting" | "building" 
 export interface ChatView {
   phase: Phase;
   working: boolean;
-  claudeLink: string | null;
+  /** The agent that has to be signed in before the chat can go on. */
+  signIn: AgentId | null;
   requests: { id: number; kind: "key" | "site"; name: string; why: string }[];
   pr: { number: number; url: string } | null;
-  /** What the agent wrote, in the Claude CLI's `stream-json` format. */
+  /** What happened in the chat: `{"type":"bridge","events":[…]}` in Bridge's own events, or `{"type":"bridge_memory",…}` for something to remember. */
   lines: { seq: number; line: string }[];
   /** In the answer to a message that started new work: the last line that is not part of it. */
   from?: number;

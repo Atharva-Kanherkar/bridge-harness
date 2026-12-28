@@ -10,3 +10,4 @@ cd /opt/bridge
 npm init -y >/dev/null
 npm install --no-audit --no-fund --silent playwright
 npx playwright install --with-deps chromium >/dev/null
+bridge _server

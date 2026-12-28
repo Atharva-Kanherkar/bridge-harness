@@ -10,11 +10,15 @@ Keys the person gave are environment variables. One given while you work is in
 /run/bridge/keys.sh, for a shell to source.
 """
 import base64
+import hashlib
 import json
 import os
+import platform
 import re
 import secrets
+import shutil
 import signal
+import socket
 import subprocess
 import sys
 import time
@@ -31,6 +35,12 @@ TEXT_LIMIT = 16_000
 LINES_LIMIT = 1_000_000
 INSTALL_SECONDS = 90 * 60
 START_SECONDS = 300
+SERVERS = Path("/opt/bridge/servers")
+DATA = STATE / "data"
+# What an agent may be started with besides the sign-in the person gave Bridge: nothing.
+SIGN_IN = ("ANTHROPIC_", "CLAUDE", "OPENAI_", "CODEX_", "AZURE_OPENAI_", "OPENCODE", "OPENROUTER_", "GOOGLE_", "GEMINI_", "AWS_", "CLOUD_ML_")
+# Where agents look for the sign-in files Bridge keeps in memory.
+LINKS = {"codex-auth.json": ".codex/auth.json", "codex-config.toml": ".codex/config.toml"}
 
 
 def fail(message):
@@ -254,22 +264,6 @@ def trimmed(value):
     return value
 
 
-def shown(line):
-    """One line of the agent's log the way Bridge keeps it, or None when nobody reads it."""
-    try:
-        event = json.loads(line)
-    except ValueError:
-        return None
-    kind, about = event.get("type"), event.get("subtype") or ""
-    if kind == "system" and about == "init":
-        return json.dumps({field: event.get(field) for field in ("type", "subtype", "session_id", "model")})
-    if kind not in ("assistant", "user", "result") and not (kind == "system" and about.startswith("task_")):
-        return None
-    if len(json.dumps(event.get("tool_use_result"))) > 4_000:
-        del event["tool_use_result"]
-    return json.dumps(trimmed(event))
-
-
 def poll(args):
     offset = int(args[0])
     lines, sent = [], 0
@@ -282,10 +276,8 @@ def poll(args):
                 if not line.endswith(b"\n"):
                     break
                 offset = file.tell()
-                kept = shown(line)
-                if kept:
-                    lines.append(kept)
-                    sent += len(kept)
+                lines.append(line.decode().strip())
+                sent += len(line)
     outbox = []
     size = 0
     for path in sorted((STATE / "outbox").glob("[0-9]*.json"))[:20]:
@@ -295,13 +287,16 @@ def poll(args):
         outbox.append(read_json(path, {"id": path.stem, "kind": "unreadable"}))
     code = STATE / "turn" / "exit"
     error = STATE / "turn" / "stderr"
+    ended = code.exists() and not outbox
     print(json.dumps({
         "offset": offset,
         "lines": lines,
         "outbox": outbox,
-        "exit": int(code.read_text() or 1) if code.exists() and not outbox else None,
+        "exit": int(code.read_text() or 1) if ended else None,
         "stderr": tail(error, 600) if code.exists() else "",
         "alive": alive(),
+        "heard": (STATE / "turn" / "heard").exists(),
+        "codex": renewed() if ended else None,
     }))
 
 
@@ -340,53 +335,297 @@ def put():
 
 
 def keys():
-    """Puts the person's keys and their Claude sign-in in memory."""
+    """Puts in memory what must not be on the disk: the person's keys and, for a computer
+    an agent works on, the sign-ins of their agents and what the chat brought along."""
     if not os.path.ismount(KEYS):
         subprocess.run(["sudo", "mkdir", "-p", str(KEYS)], check=True)
-        subprocess.run(["sudo", "mount", "-t", "tmpfs", "-o", f"size=16m,mode=0700,uid={os.getuid()},gid={os.getgid()}", "tmpfs", str(KEYS)], check=True)
+        subprocess.run(["sudo", "mount", "-t", "tmpfs", "-o", f"size=32m,mode=0700,uid={os.getuid()},gid={os.getgid()}", "tmpfs", str(KEYS)], check=True)
     sent = given()
     write(KEYS / "keys.sh", sent["shell"])
-    if sent.get("claude"):
-        write(KEYS / "claude", sent["claude"])
+    if sent.get("agents"):
+        write(KEYS / "agents.json", json.dumps(sent["agents"]))
+        write(KEYS / "pack.json", json.dumps(sent.get("pack") or {}))
+
+
+def renewed():
+    """Codex's sign-in, when Codex renewed it: the one Bridge gave no longer works then."""
+    try:
+        now = (KEYS / "codex-auth.json").read_text()
+        json.loads(now)
+    except (OSError, ValueError):
+        return None
+    return None if now == read_json(KEYS / "agents.json", {}).get("files", {}).get("codex-auth.json") else now
+
+
+# The Bridge server, which runs the agents here the way Bridge runs them on the person's own computer.
+
+
+class Refused(Exception):
+    """The server did not do something, and says why."""
+
+
+class Server:
+    def __init__(self, protocol):
+        self.link, self.count = socket.socket(socket.AF_UNIX), 0
+        self.link.connect(str(DATA / "bridged.sock"))
+        self.answers = self.link.makefile("rb")
+        self("protocol/handshake", protocolVersion=protocol, client={"name": "bridge-cloud", "version": "1"}, authToken=(DATA / "daemon.token").read_text().strip())
+
+    def __call__(self, method, seconds=120, **params):
+        self.count += 1
+        self.link.settimeout(seconds)
+        self.link.sendall(json.dumps({"jsonrpc": "2.0", "id": self.count, "method": method, **({"params": params} if params else {})}).encode() + b"\n")
+        while line := self.answers.readline():
+            answer = json.loads(line)
+            if answer.get("id") == self.count:
+                if "error" in answer:
+                    raise Refused(answer["error"].get("message") or method)
+                return answer["result"]
+        raise ConnectionError("the server went away")
+
+
+def install_server(server):
+    """The folder of the server Bridge wants here, downloaded unless this computer has it."""
+    place = SERVERS / hashlib.sha256(server["url"].encode()).hexdigest()[:12]
+    if (place / "bin" / "bridged").is_file():
+        return place
+    SERVERS.mkdir(parents=True, exist_ok=True)
+    draft = SERVERS / f".{secrets.token_hex(4)}"
+    draft.mkdir()
+    try:
+        url = f"{server['url']}{'arm64' if platform.machine() == 'aarch64' else 'x64'}.tar.gz"
+        archive = draft / "archive"
+        for source, target in ((f"{url}.sha256", draft / "sum"), (url, archive)):
+            subprocess.run(["curl", "-fsSL", "--retry", "3", "--connect-timeout", "20", "--max-time", "900", "-o", str(target), source], check=True, stdin=subprocess.DEVNULL)
+        if hashlib.sha256(archive.read_bytes()).hexdigest() != (draft / "sum").read_text().split()[0]:
+            raise Refused("The Bridge server arrived damaged.")
+        (draft / "server").mkdir()
+        subprocess.run(["tar", "-xzf", str(archive), "-C", str(draft / "server"), "--no-same-owner"], check=True)
+        for old in SERVERS.glob("[0-9a-f]*"):
+            shutil.rmtree(old, ignore_errors=True)
+        os.replace(draft / "server", place)
+    finally:
+        shutil.rmtree(draft, ignore_errors=True)
+    return place
+
+
+def start_server(server):
+    """A connection to the server, started again when a sign-in or what the chat brought along changed."""
+    place = install_server(server)
+    agents, about = read_json(KEYS / "agents.json", {}), KEYS / "server.json"
+    files = agents.get("files", {})
+    # Codex renews its own sign-in, and a server that runs has the newest.
+    fixed = {**agents, "files": {name: text for name, text in files.items() if name != "codex-auth.json"}, "codex": agents.get("codexAt")}
+    mark = hashlib.sha256(json.dumps([str(place), fixed, read_json(KEYS / "pack.json")], sort_keys=True).encode()).hexdigest()
+    running = read_json(about, {})
+    if running.get("mark") == mark:
+        try:
+            return Server(server["protocol"])
+        except OSError:
+            pass
+    end_process(running.get("pid"))
+    for name, path in LINKS.items():
+        link = HOME / path
+        link.unlink(missing_ok=True)
+        (KEYS / name).unlink(missing_ok=True)
+        if name in files:
+            link.parent.mkdir(parents=True, exist_ok=True)
+            link.symlink_to(KEYS / name)
+    for name, text in files.items():
+        write(KEYS / name, text)
+    env = {key: value for key, value in os.environ.items() if not key.startswith(("BRIDGE_", *SIGN_IN))}
+    # Every bash an agent starts reads the project's keys. With SHLVL also one that a Node program starts:
+    # its input is a socket, and an outermost bash takes that for a remote login and reads .bashrc instead.
+    env |= {"SHELL": "/bin/bash", "SHLVL": "1", "BASH_ENV": str(KEYS / "keys.sh"), "BRIDGE_CARRIED_PACK": str(KEYS / "pack.json"), "ENABLE_CLAUDEAI_MCP_SERVERS": "false", "DISABLE_AUTOUPDATER": "1"}
+    # The project's own Node comes first: this one is there for computers without any.
+    env["PATH"] = f"{env.get('PATH', os.defpath)}:{place / 'node' / 'bin'}"
+    env |= agents.get("env", {})
+    (DATA / "bridged.sock").unlink(missing_ok=True)
+    log = STATE / "logs" / "server.log"
+    log.parent.mkdir(parents=True, exist_ok=True)
+    with open(log, "wb") as out:
+        job = subprocess.Popen([str(place / "bin" / "bridged"), "--data-dir", str(DATA), "--health-addr", "none", "--topology", "remote-runner"], cwd=HOME, env=env, stdin=subprocess.DEVNULL, stdout=out, stderr=out, start_new_session=True)
+    write(about, json.dumps({"pid": job.pid, "mark": mark}))
+    end = time.time() + 60
+    while job.poll() is None and time.time() < end:
+        try:
+            return Server(server["protocol"])
+        except (OSError, ValueError):
+            time.sleep(0.1)
+    raise Refused(f"Bridge did not start on this computer: {tail(log, 300).strip()}")
+
+
+def end_process(pid):
+    for kind, tries in ((signal.SIGTERM, 150), (signal.SIGKILL, 20)):
+        for at in range(tries):
+            try:
+                os.kill(pid, kind if at == 0 else 0)
+            except (OSError, TypeError):
+                return
+            time.sleep(0.1)
+
+
+def server():
+    """Gets the server onto the plain computer, so that no chat waits for the download."""
+    install_server(read_json(STATE / "server.json"))
+
+
+# Events that say nothing to a person. What ends a turn is Bridge's to say: a message can take several.
+QUIET = ("session.", "turn.", "user.", "message.started", "provider.", "error", "question.", "approval.", "permission.requested", "commands.")
+ASK_IN_WORDS = "The person cannot answer in this form. Write the question in your message, with the choices, and end your turn: they answer in the chat."
+FIELDS = ("kind", "itemId", "role", "status", "title", "text", "data")
+
+
+class Turn:
+    """One message to the chat's agent, until its answer is complete."""
+
+    def __init__(self, ask, out):
+        self.ask, self.out = ask, out
+        self.chat = read_json(STATE / "chat.json", {})
+        self.server = None
+        self.at = 0
+        self.ended, self.problem = False, None
+        self.helpers = set()
+
+    def keep(self):
+        write(STATE / "chat.json", json.dumps(self.chat))
+
+    def send(self):
+        """Hands the message to the chat, made first when there is none or it has to start over."""
+        self.server = start_server(self.ask["server"])
+        harness = self.ask["harness"]
+        if not any(entry["id"] == harness and entry.get("available") for entry in self.server("health/health")["adapters"]):
+            self.server("agents/install_managed_agent", 600, agentId=harness)
+        choice = {name: self.ask.get(name) for name in ("harness", "model", "effort")}
+        if self.ask["fresh"] or not self.chat.get("session"):
+            self.chat = {"session": self.create(choice), "choice": choice, "remembered": self.chat.get("remembered", [])}
+        elif self.chat["choice"] != choice:
+            self.server("sessions/update_chat_model", sessionId=self.chat["session"], **choice)
+            self.chat["choice"] = choice
+        self.keep()
+        if self.status() == "working":
+            self.interrupt()
+        while events := self.new():
+            self.at = events[-1]["sequence"]
+        self.server("sessions/start_chat_session", sessionId=self.chat["session"])
+        self.server("sessions/send_turn", sessionId=self.chat["session"], text=(STATE / "turn" / "prompt").read_text())
+        write(STATE / "turn" / "heard", "")
+
+    def create(self, choice):
+        state = self.server("workspaces/create_workspace", title="Project") if not self.workspace(self.server("state/get_state")) else None
+        if state:
+            self.server("workspaces/connect_workspace_folder", workspaceId=state["workspaces"][-1]["id"], path=str(PROJECT))
+        workspace = self.workspace(self.server("state/get_state"))
+        # The computer is the agent's own, so nothing on it needs a yes.
+        wanted = {"target": {"kind": "direct"}, "access": "full", "createWorktree": False, "model": {"harness": choice["harness"], "model": choice["model"]}, "effort": choice["effort"]}
+        settings = self.server("sessions/resolve_chat_settings", workspaceId=workspace, overrides=wanted)
+        return self.server("sessions/create_configured_chat_session", workspaceId=workspace, overrides=wanted, expectedRevision=settings["revision"], title="Cloud chat")["session"]["id"]
+
+    def workspace(self, state):
+        return next((entry["id"] for entry in state["workspaces"] if entry["path"] and Path(entry["path"]).resolve() == PROJECT.resolve()), None)
+
+    def status(self):
+        return self.server("sessions/get_session", sessionId=self.chat["session"])["session"]["status"]
+
+    def new(self):
+        return self.server("sessions/replay_session_events", sessionId=self.chat["session"], afterSequence=self.at)
+
+    def interrupt(self):
+        self.server("sessions/interrupt_turn", sessionId=self.chat["session"])
+        for _ in range(100):
+            if self.status() != "working":
+                return
+            time.sleep(0.1)
+
+    def tell(self, **line):
+        self.out.write(json.dumps(line).encode() + b"\n")
+        self.out.flush()
+
+    def look(self):
+        """Passes on what is new. True once the agent is done."""
+        busy = self.status() in ("working", "waiting")
+        events, shown = self.new(), []
+        for event in events:
+            self.at, kind, data = event["sequence"], event["kind"], event.get("data") or {}
+            if kind == "turn.completed":
+                self.ended = True
+                self.problem = (self.problem or "") if event.get("status") == "failed" else None
+            elif kind == "error":
+                self.problem = event.get("text") or ""
+            elif kind == "question.requested":
+                self.answer(event["id"], [entry.get("id") or str(at) for at, entry in enumerate(data.get("questions") or [])])
+            elif kind in ("approval.requested", "permission.requested") and data.get("requestId") is not None:
+                self.server("approvals/resolve_approval", sessionId=self.chat["session"], eventId=event["id"], decision="accept")
+            elif kind in ("subagent.started", "subagent.completed"):
+                (self.helpers.add if kind == "subagent.started" else self.helpers.discard)(event.get("itemId"))
+            if not kind.startswith(QUIET):
+                shown.append(trimmed({field: event[field] for field in FIELDS if event.get(field) is not None}))
+        if shown:
+            self.tell(type="bridge", events=shown)
+        return not busy and not events and (self.ended or self.problem is not None) and not self.helpers
+
+    def answer(self, event, questions):
+        """The person has no form to fill in here: the agent is to write what it wants to know."""
+        reply = {"action": "answer", "answers": {question: [ASK_IN_WORDS] for question in questions}} if questions else {"action": "decline"}
+        self.server("approvals/resolve_question", sessionId=self.chat["session"], eventId=event, **reply)
+
+    def remember(self):
+        """What the agent wants to remember goes to the person, who decides."""
+        found = self.server("memory/list_memory_records", scopeKey="account:local", status="proposed")["records"]
+        for record in found:
+            if record["provenance"] == "agent_proposal" and record["id"] not in self.chat["remembered"]:
+                self.tell(type="bridge_memory", body=record["body"], kind=record["kind"], rationale=record.get("rationale") or "")
+                self.chat["remembered"].append(record["id"])
+        self.keep()
+
+    def run(self, seconds):
+        self.send()
+        end = time.time() + seconds
+        quiet = 0
+        while quiet < 2:
+            if time.time() > end:
+                self.interrupt()
+                return 124
+            quiet = quiet + 1 if self.look() else 0
+            time.sleep(0.5)
+        self.remember()
+        if self.problem is not None:
+            print(self.problem, file=sys.stderr)
+            return 1
+        return 0
 
 
 def turn(args):
-    """Starts the app and then the agent on the prompt in turn/prompt, on their own, and returns at once.
-
-    SECONDS SESSION MODEL EFFORT, where "-" leaves the choice to the agent."""
+    """Starts the app and then the agent on the prompt in turn/prompt, on their own, and returns at once."""
     folder = STATE / "turn"
     if alive():
         fail("the agent is already working")
-    for name in ("exit", "events.jsonl", "stderr", "pid"):
+    for name in ("exit", "events.jsonl", "stderr", "pid", "heard"):
         (folder / name).unlink(missing_ok=True)
-    seconds, options = int(args[0]), []
-    for flag, value in zip(("--resume", "--model", "--effort"), args[1:]):
-        if not re.fullmatch(r"-|[A-Za-z0-9][A-Za-z0-9._\[\]-]{0,79}", value):
-            sys.exit(2)
-        if value != "-":
-            options += [flag, value]
-    # The project's own keys for Claude are for its app: the agent works on the person's plan.
-    load = f'''set -a; [ -f {KEYS}/keys.sh ] && . {KEYS}/keys.sh
-unset ${{!ANTHROPIC_@}} ${{!CLAUDE@}}
-[ -f {KEYS}/claude ] && CLAUDE_CODE_OAUTH_TOKEN="$(cat {KEYS}/claude)"
-set +a; exec "$@"'''
-    command = ["bash", "-c", load, "bash", "timeout", "--signal=INT", "--kill-after=30", str(seconds), "claude", "-p", "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}',
-               "--dangerously-skip-permissions", "--output-format", "stream-json", "--verbose", *options]
-    env = {key: value for key, value in os.environ.items() if not key.startswith(("BRIDGE_", "ANTHROPIC_", "CLAUDE"))}
-    env |= {"ENABLE_CLAUDEAI_MCP_SERVERS": "false", "DISABLE_AUTOUPDATER": "1"}
-    trust_network()
+    ask = read_json(folder / "ask.json")
     child = os.fork()
     if child:
         write(folder / "pid", str(child))
         return
     os.setsid()
-    with open(folder / "prompt", "rb") as given, open(folder / "events.jsonl", "wb") as out, open(folder / "stderr", "wb") as error:
-        for stream, fd in ((given, 0), (error, 1), (error, 2)):
+    signal.signal(signal.SIGINT, signal.default_int_handler)
+    with open(os.devnull, "rb") as nothing, open(folder / "events.jsonl", "wb") as out, open(folder / "stderr", "wb") as error:
+        for stream, fd in ((nothing, 0), (error, 1), (error, 2)):
             os.dup2(stream.fileno(), fd)
-        start_app()
-        job = subprocess.Popen(command, cwd=PROJECT, env=env, stdin=given, stdout=out, stderr=error)
-        write(folder / "pid", str(job.pid))
-        code = job.wait()
+        work = Turn(ask, out)
+        try:
+            trust_network()
+            start_app()
+            code = work.run(int(args[0]))
+        except KeyboardInterrupt:
+            code = 130
+            if work.chat.get("session") and work.server:
+                work.server = Server(ask["server"]["protocol"])
+                work.interrupt()
+        except (Refused, subprocess.CalledProcessError) as error:
+            print(error, file=sys.stderr)
+            code = 1
+        sys.stderr.flush()
     write(folder / "exit", str(code))
     os._exit(0)
 
@@ -425,7 +664,7 @@ def media(args):
 
 AGENT = {"need-key": need_key, "need-site": need_site, "save-setup": save_setup, "pr": pull_request}
 BRIDGE = {"_poll": poll, "_reply": reply, "_turn": turn, "_pack": pack, "_media": media}
-BARE = {"_put": put, "_keys": keys, "_stop": stop, "_build": build, "_built": built}
+BARE = {"_server": server, "_put": put, "_keys": keys, "_stop": stop, "_build": build, "_built": built}
 
 
 def main():

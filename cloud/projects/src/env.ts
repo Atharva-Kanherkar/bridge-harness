@@ -20,6 +20,8 @@ export interface Env {
   ALLOWED_PEOPLE?: string;
   /** The people among them who may create this deployment's GitHub App. */
   OPERATORS?: string;
+  /** Where the Bridge server for the computers is, up to the processor's name. The released one unless set. */
+  SERVER_ARCHIVE?: string;
   /** Makes and controls the computers. Never sent to one. */
   SPRITES_TOKEN?: string;
   /** Base64 of 32 random bytes: every stored secret is encrypted under a key derived from it. */

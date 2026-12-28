@@ -5,7 +5,8 @@ import { vi } from "vitest";
 import { resetAuthCache } from "../../src/auth";
 import { base64ToBytes, bytesToBase64, textToBase64 } from "../src/crypto";
 import type { ChangedFile } from "../src/pull-request";
-import type { Built } from "../src/computer";
+import type { Agents } from "../src/agents";
+import type { Built, TurnOptions } from "../src/computer";
 import type { NetworkRule } from "../src/sites";
 import type { ChatView, HomeView, ProjectView, Setup } from "../../../shared/cloud-projects/view";
 
@@ -20,6 +21,9 @@ export interface Turn {
   lines?: Record<string, unknown>[];
   outbox?: Record<string, unknown>[];
   exit?: number;
+  stderr?: string;
+  /** What Codex made of its sign-in. */
+  codex?: string;
 }
 
 interface Machine {
@@ -27,7 +31,8 @@ interface Machine {
   from: string | null;
   rules: NetworkRule[];
   shell: string;
-  claude: string | null;
+  agents: Agents | null;
+  pack: unknown;
   setup: Setup | null;
   checkouts: string[];
 }
@@ -52,8 +57,8 @@ export class World {
   readonly machines = new Map<string, Machine>();
   readonly github: { method: string; path: string; token: string | null; body: Record<string, unknown> | null }[] = [];
   readonly prompts: string[] = [];
-  readonly sessions: (string | null)[] = [];
-  readonly models: string[] = [];
+  /** How each turn was started. */
+  readonly asks: TurnOptions[] = [];
   readonly replies: Record<string, { ok: boolean; message: string }> = {};
   /** Every exec command, to prove that no secret is ever part of one. */
   readonly commands: string[] = [];
@@ -151,7 +156,7 @@ export class World {
   }
 
   private make(name: string, from: string | null = null): void {
-    this.machines.set(name, { from, rules: [], shell: "", claude: null, setup: null, checkouts: [] });
+    this.machines.set(name, { from, rules: [], shell: "", agents: null, pack: null, setup: null, checkouts: [] });
     this.state.set(name, { turn: null, handled: new Set(), built: null });
   }
 
@@ -159,24 +164,20 @@ export class World {
     const state = this.state.get(name);
     if (!state) return { code: 1 };
     if (command.startsWith("cat ~/.bridge/prepared")) return { out: "0\n--\n" };
-    if (command.includes("claude setup-token")) return { out: "https://claude.com/cai/oauth/authorize?code=true\n" };
-    if (command.includes("send-keys")) return { out: given.CODE === "good-code-123" ? CLAUDE : "" };
     if (command.includes("git fetch")) machine.checkouts.push(given.BR ?? "");
     if (command === "bridge _keys") {
-      const { shell, claude } = JSON.parse(decode(given)) as { shell: string; claude: string | null };
-      Object.assign(machine, { shell, claude: claude ?? machine.claude });
+      Object.assign(machine, JSON.parse(decode(given)));
     }
     if (command === "bridge _put") {
       for (const [path, { text }] of Object.entries(JSON.parse(decode(given)) as Record<string, { text: string }>)) {
         if (path.endsWith("/prompt")) this.prompts.push(text);
+        if (path.endsWith("/ask.json")) this.asks.push(JSON.parse(text) as TurnOptions);
         if (path.endsWith("/setup.json")) machine.setup = JSON.parse(text) as Setup;
       }
     }
     if (given.JOB === "bridge _build") state.built = this.builds.shift() ?? { code: 0, seconds: 40, tail: "" };
     if (command === "bridge _built") return { out: JSON.stringify(state.built) };
     if (command.startsWith("bridge _turn")) {
-      this.sessions.push(given.SESSION === "-" ? null : (given.SESSION ?? null));
-      this.models.push(`${given.MODEL} ${given.EFFORT}`);
       state.turn = this.turns.shift() ?? { exit: 0 };
       state.handled.clear();
     }
@@ -192,11 +193,10 @@ export class World {
 
   private look(state: Doing): unknown {
     const outbox = (state.turn?.outbox ?? []).filter(request => !state.handled.has(String(request.id)));
-    const said = [{ type: "system", subtype: "init", session_id: `5e551011-${this.sessions.length}` }, ...(state.turn?.lines ?? []), ...(state.turn?.lines?.some(line => line.type === "result") ? [] : [{ type: "result", subtype: "success", result: "Done" }])];
-    const lines = state.handled.has("seen") ? [] : said.map(line => JSON.stringify(line));
+    const lines = state.handled.has("seen") ? [] : (state.turn?.lines ?? []).map(line => JSON.stringify(line));
     state.handled.add("seen");
     const exit = outbox.length === 0 ? (state.turn?.exit ?? 0) : null;
-    return { offset: 1, lines, outbox, exit, stderr: "", alive: exit === null };
+    return { offset: 1, lines, outbox, exit, stderr: state.turn?.stderr ?? "", alive: exit === null, heard: true, codex: state.turn?.codex ?? null };
   }
 
   // What a person's app does.
@@ -263,7 +263,7 @@ export class World {
   /** Writes in a chat of `octo/shop`. */
   async say(chat: number, text: string, more: Record<string, unknown> = {}): Promise<{ status: number; body: Answered }> {
     this.chats.add(chat);
-    return this.call("POST", `/v1/chats/${chatId(chat)}`, { repo: REPO.full_name, message: crypto.randomUUID(), text, ...more });
+    return this.call("POST", `/v1/chats/${chatId(chat)}`, { repo: REPO.full_name, message: crypto.randomUUID(), text, harness: "claude", pack: PACK, ...more });
   }
 
   async chat(chat: number, after = 0): Promise<ChatView> {
@@ -273,15 +273,22 @@ export class World {
   /** What a chat shows, in short: texts, commands with how they ended, and how each turn ended. */
   async shown(chat: number): Promise<string[]> {
     return (await this.chat(chat)).lines.flatMap(({ line }) => {
-      const event = JSON.parse(line) as { type: string; subtype: string; result: string; message?: { content: { type: string; text?: string; input?: { command: string }; content?: string; is_error?: boolean }[] } };
-      if (event.type === "result") return [`= ${event.subtype}: ${event.result}`];
-      return (event.message?.content ?? []).map(part => part.text ?? (part.input ? `$ ${part.input.command}` : `> ${part.is_error ? "failed: " : ""}${part.content}`));
+      const { events = [] } = JSON.parse(line) as { events?: { kind: string; status: string; text: string; title: string }[] };
+      return events.map(({ kind, status, text, title }) => {
+        if (kind === "turn.completed") return `= ${status}`;
+        if (kind === "error") return `! ${text}`;
+        return kind === "command.started" ? `$ ${title}` : kind === "command.completed" ? `> ${status === "failed" ? "failed: " : ""}${text}` : text;
+      });
     });
   }
 
   /** What a person does about a chat. */
   act(chat: number, action: string, body: unknown = {}): Promise<{ status: number; body: Answered }> {
     return this.call("POST", `/v1/chats/${chatId(chat)}/${action}`, body);
+  }
+
+  signIn(agent = "claude", way = "plan", values: Record<string, unknown> = { token: CLAUDE }, sub = "user_owner"): Promise<{ status: number; body: Answered }> {
+    return this.call("POST", `/v1/agents/${agent}`, { way, values }, sub);
   }
 
   /** A chat with one message, waiting for the sign-in to Claude. Gives the project's id. */
@@ -297,7 +304,7 @@ export class World {
     const id = await this.start("Set up your environment for this repo.");
     await this.call("POST", `/v1/projects/${id}/keys`, { values: { SHOP_KEY: "shop-secret-value" } });
     this.turns = [{ outbox: [{ id: "1-a", kind: "setup", setup: SETUP }] }];
-    await this.act(1, "claude", { code: "good-code-123" });
+    await this.signIn();
     await this.settle(1);
     return id;
   }
@@ -314,6 +321,8 @@ export const chatId = (at: number) => `00000000-0000-4000-8000-${String(at).padS
 
 /** Shaped like what Claude's program prints, and good for nothing. */
 export const CLAUDE = `sk-ant-${"oat01"}-not-a-real-token-only-for-tests`;
+
+export const PACK = { memories: [{ body: "Prices are in cents" }], rules: [], team: [] };
 
 export const SETUP: Setup = {
   install: "make deps",

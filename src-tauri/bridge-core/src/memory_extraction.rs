@@ -255,7 +255,8 @@ pub fn enqueue_after_turn(
         return Ok(false);
     }
     let current = settings(db, ACCOUNT_MEMORY_SCOPE)?;
-    if !extraction_enabled(&current.mode) {
+    // A cloud chat is read where the person is, not on its computer as well.
+    if !extraction_enabled(&current.mode) || crate::cloud_pack::is_carried(db) {
         return Ok(false);
     }
     if memory.resolved.is_none() {

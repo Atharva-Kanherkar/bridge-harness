@@ -1,5 +1,5 @@
 import { DurableObject } from "cloudflare:workers";
-import { Computer, PLAIN } from "./computer";
+import { Computer, plainVersion, serverFor } from "./computer";
 import { randomHex, seal, unseal } from "./crypto";
 import type { Env } from "./env";
 import type { App } from "./github";
@@ -44,8 +44,9 @@ export class Operator extends DurableObject<Env> {
   /** The plain computer to copy, or null while the first one is being made. A newer version is made beside the old one. */
   plain(): string | null {
     const ready = this.kv.get<Plain>("plain");
-    if (ready?.version !== PLAIN && this.kv.get<Making>("making")?.version !== PLAIN) {
-      this.kv.put("making", { name: `bridge-plain-${PLAIN}-${randomHex(3)}`, version: PLAIN, created: false, failures: 0 } satisfies Making);
+    const version = plainVersion(serverFor(this.env.SERVER_ARCHIVE));
+    if (ready?.version !== version && this.kv.get<Making>("making")?.version !== version) {
+      this.kv.put("making", { name: `bridge-plain-${version}-${randomHex(3)}`, version, created: false, failures: 0 } satisfies Making);
       void this.ctx.storage.setAlarm(Date.now());
     }
     return ready?.name ?? null;
@@ -77,7 +78,7 @@ export class Operator extends DurableObject<Env> {
       await this.sprites.create(name);
       await this.sprites.setNetwork(name, networkRules(null, []));
       await this.sprites.keepAwake(name);
-      await computer.startPreparing();
+      await computer.startPreparing(serverFor(this.env.SERVER_ARCHIVE));
       return false;
     }
     const done = await computer.prepared();

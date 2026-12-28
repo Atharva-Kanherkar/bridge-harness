@@ -2,7 +2,7 @@ import { reset, runDurableObjectAlarm, runInDurableObject } from "cloudflare:tes
 import { env } from "cloudflare:workers";
 import { beforeEach, describe, expect, it } from "vitest";
 import { textToBase64 } from "../src/crypto";
-import { BASE_SHA, chatId, CLAUDE, REPO, SETUP, World } from "./world";
+import { BASE_SHA, chatId, CLAUDE, PACK, REPO, SETUP, World } from "./world";
 
 let world: World;
 beforeEach(async () => {
@@ -92,52 +92,114 @@ describe("a repository made after GitHub was connected", () => {
   });
 });
 
-const says = (text: string) => ({ type: "assistant", message: { id: `m-${text}`, content: [{ type: "text", text }] } });
+const event = (kind: string, more: Record<string, unknown>) => ({ type: "bridge", events: [{ kind, ...more }] });
+const says = (text: string) => event("assistant.message", { itemId: `m-${text}`, role: "assistant", text });
 const save = (id: string, setup: unknown = SETUP) => ({ id, kind: "setup", setup });
 
-describe("signing in to Claude", () => {
-  it("happens once, in the first chat, for every chat and project", async () => {
-    const id = await world.start("Fix the cart");
-    expect(await world.chat(1)).toMatchObject({ phase: "signin", working: true, claudeLink: expect.stringContaining("https://claude.com/") });
-    expect((await world.call("GET", "/v1/home")).body.claude).toBe(false);
-    await world.say(2, "Me too");
-    expect((await world.settle(2)).phase).toBe("signin");
-    expect((await world.act(1, "claude", { code: "good-code-123" })).status).toBe(200);
-    expect((await world.settle(1)).phase).toBe("ready");
-    expect((await world.settle(2)).phase).toBe("ready");
-    expect((await world.call("GET", "/v1/home")).body.claude).toBe(true);
-    expect(world.machine("bridge-chat-").claude).toBe(CLAUDE);
-    expect(world.commands.join("\n")).not.toContain(CLAUDE);
-    expect(id).not.toBe("");
-  });
+const codex = (refresh: string) => JSON.stringify({ tokens: { refresh_token: refresh, access_token: `${refresh}-access` } });
 
-  it("asks again when the code is wrong, and takes a token as it is", async () => {
-    await world.start();
-    expect(await world.act(1, "claude", { code: "wrong-code-123" })).toMatchObject({ status: 400, body: { error: "code_refused" } });
-    expect((await world.chat(1)).phase).toBe("signin");
-    await world.act(1, "claude", { code: ` ${CLAUDE}\n` });
-    expect((await world.settle(1)).phase).toBe("ready");
-  });
-
-  it("is asked for again when Claude refuses it, and the message is not lost", async () => {
+describe("signing agents in", () => {
+  it("happens once for every chat and project, for the agent the chat uses", async () => {
     await world.start("Fix the cart");
-    const refused = "Failed to authenticate. API Error: 401 OAuth access token is invalid.";
-    world.turns = [{ lines: [{ type: "assistant", message: { id: "x", model: "<synthetic>", content: [{ type: "text", text: refused }] } }, { type: "result", subtype: "success", result: refused, is_error: true }], exit: 1 }];
-    await world.act(1, "claude", { code: "good-code-123" });
-    expect((await world.settle(1)).phase).toBe("signin");
-    await world.act(1, "claude", { code: "good-code-123" });
+    expect(await world.chat(1)).toMatchObject({ phase: "signin", working: true, signIn: "claude" });
+    expect((await world.call("GET", "/v1/home")).body.agents).toEqual({});
+    await world.say(2, "Me too", { harness: "codex", model: "gpt-6-luna" });
+    expect(await world.settle(2)).toMatchObject({ phase: "signin", signIn: "codex" });
+    expect((await world.signIn()).status).toBe(200);
+    expect(await world.settle(1)).toMatchObject({ phase: "ready", signIn: null });
+    expect((await world.settle(2)).phase).toBe("signin");
+    expect((await world.signIn("codex", "plan", { auth: codex("codex-not-a-real-token") })).status).toBe(200);
+    expect((await world.settle(2)).phase).toBe("ready");
+    expect((await world.call("GET", "/v1/home")).body.agents).toEqual({ claude: { way: "plan", at: expect.any(Number) }, codex: { way: "plan", at: expect.any(Number) } });
+    expect(world.asks).toMatchObject([{ harness: "claude", model: null, fresh: true }, { harness: "codex", model: "gpt-6-luna", fresh: true }]);
+    expect(world.machine("bridge-chat-").agents).toMatchObject({ env: { CLAUDE_CODE_OAUTH_TOKEN: CLAUDE }, files: { "codex-auth.json": codex("codex-not-a-real-token") } });
+    expect(world.commands.join("\n")).not.toMatch(new RegExp(`${CLAUDE}|codex-not-a-real`));
+  });
+
+  it("opens a computer to what the person's agents talk to, and a build to none of it", async () => {
+    const id = await world.ready();
+    await world.signIn("claude", "bedrock", { region: "eu-west-1", key: "bedrock-not-a-real-key", model: "eu.anthropic.claude" });
+    await world.say(2, "Hello", { model: "claude-opus-5-6", effort: "high" });
+    await world.settle(2);
+    const sites = (start: string) => world.machine(start).rules.map(rule => rule.domain);
+    expect(sites("bridge-chat-")).toContain("bedrock-runtime.eu-west-1.amazonaws.com");
+    expect(sites("bridge-chat-")).not.toContain("api.anthropic.com");
+    expect(sites(`bridge-${id}-b`).filter(site => /anthropic|claude|bedrock/.test(site ?? ""))).toEqual([]);
+    expect(world.machine("bridge-chat-").agents?.env).toEqual({ CLAUDE_CODE_USE_BEDROCK: "1", AWS_REGION: "eu-west-1", AWS_BEARER_TOKEN_BEDROCK: "bedrock-not-a-real-key", ANTHROPIC_MODEL: "eu.anthropic.claude" });
+    expect(world.asks.at(-1)).toMatchObject({ model: null, effort: null });
+  });
+
+  it("refuses what cannot be a sign-in, and says which field is wrong", async () => {
+    const wrong: [string, string, Record<string, unknown>, string][] = [
+      ["claude", "plan", { token: "nonsense" }, "way"],
+      ["claude", "oauth", { key: "not-a-real-key" }, "way"],
+      ["claude", "constructor", {}, "way"],
+      ["claude", "key", { key: "two words" }, "key"],
+      ["claude", "bedrock", { region: "eu-west-1.evil.example/", key: "not-a-real-key" }, "region"],
+      ["claude", "vertex", { project: "my-company", region: "global", account: "{}" }, "account"],
+      ["claude", "gateway", { url: "http://ai.example.com", key: "not-a-real-key" }, "url"],
+      ["claude", "gateway", { url: "https://127.0.0.1", key: "not-a-real-key" }, "url"],
+      ["codex", "plan", { auth: '{"tokens":{}}' }, "way"],
+      ["codex", "azure", { resource: "my-company", key: "not-a-real-key" }, "model"],
+      ["opencode", "plan", {}, "way"],
+    ];
+    for (const [agent, way, values, detail] of wrong) {
+      expect(await world.signIn(agent, way, values), `${agent} ${way}`).toMatchObject({ status: 400, body: { error: "sign_in_refused", detail } });
+    }
+    expect((await world.signIn("cursor", "key", { key: "not-a-real-key" })).status).toBe(404);
+    expect((await world.call("GET", "/v1/home")).body.agents).toEqual({});
+  });
+
+  it("is asked for again when the agent is refused, and the message is not lost", async () => {
+    await world.start("Fix the cart");
+    world.turns = [{ stderr: "Failed to authenticate. API Error: 401 OAuth access token is invalid.", exit: 1 }];
+    await world.signIn();
+    expect(await world.settle(1)).toMatchObject({ phase: "signin", signIn: "claude" });
+    await world.signIn();
     expect((await world.settle(1)).phase).toBe("ready");
     expect(world.prompts).toHaveLength(2);
     expect(world.prompts[1]).toBe(world.prompts[0]);
-    expect(world.sessions).toEqual([null, null]);
-    expect((await world.shown(1)).slice(1)).toEqual(["= success: Done"]);
+    expect(world.asks.map(ask => ask.fresh)).toEqual([true, true]);
+    expect((await world.shown(1)).slice(1)).toEqual(["= completed"]);
+  });
+
+  it("follows Codex when it renews its sign-in, but not from a computer that had an older one", async () => {
+    await world.connect();
+    await world.signIn("codex", "plan", { auth: codex("first") });
+    world.turns = [{ codex: codex("second") }];
+    await world.say(1, "Hello", { harness: "codex" });
+    await world.settle(1);
+    await world.say(2, "Hello", { harness: "codex" });
+    await world.settle(2);
+    expect(world.machine("bridge-chat-").agents?.files["codex-auth.json"]).toBe(codex("second"));
+    const old = world.machine("bridge-chat-").agents?.codexAt ?? 0;
+    await world.signIn("codex", "plan", { auth: codex("third") });
+    await runInDurableObject(env.ACCOUNT.getByName("user_owner"), mine => mine.renewCodex(codex("fourth"), old));
+    expect((await runInDurableObject(env.ACCOUNT.getByName("user_owner"), mine => mine.signed())).agents.files["codex-auth.json"]).toBe(codex("third"));
   });
 
   it("can be forgotten", async () => {
     await world.ready();
-    await world.call("POST", "/v1/claude/forget");
+    await world.call("POST", "/v1/agents/claude/forget");
     await world.say(1, "More");
     expect((await world.settle(1)).phase).toBe("signin");
+  });
+});
+
+describe("what the chat takes along", () => {
+  it("is on its own computer while the agent works, and on no other", async () => {
+    const id = await world.ready();
+    expect(world.machine("bridge-chat-").pack).toEqual(PACK);
+    expect(world.machine(`bridge-${id}-b`)).toMatchObject({ agents: null, pack: null });
+    expect(await runInDurableObject(world.chatObject(1), stored)).not.toContain("Prices are in cents");
+  });
+
+  it("comes back as something to remember, without the project's secrets", async () => {
+    await world.ready();
+    world.turns = [{ lines: [{ type: "bridge_memory", body: "The key is shop-secret-value", kind: "fact", rationale: "" }, { type: "system", subtype: "init" }] }];
+    await world.say(2, "Hello");
+    const { lines } = await world.settle(2);
+    expect(lines.map(({ line }) => JSON.parse(line))).toEqual([{ type: "bridge_memory", body: "The key is [SHOP_KEY]", kind: "fact", rationale: "" }, event("turn.completed", { status: "completed" })]);
   });
 });
 
@@ -148,7 +210,7 @@ describe("setting a project up", () => {
       { lines: [says("Reading the project")], outbox: [need("1-a", "SHOP_KEY"), need("1-b", "MAIL_KEY"), { id: "1-c", kind: "site", name: "api.shop.example", why: "payments" }] },
       { lines: [says("Installed")], outbox: [save("2-a")] },
     ];
-    await world.act(1, "claude", { code: "good-code-123" });
+    await world.signIn();
     const chat = await world.settle(1);
     expect(chat).toMatchObject({ phase: "waiting", working: true });
     expect(chat.requests.map(({ kind, name }) => [kind, name])).toEqual([["key", "SHOP_KEY"], ["key", "MAIL_KEY"], ["site", "api.shop.example"]]);
@@ -164,16 +226,16 @@ describe("setting a project up", () => {
     expect(world.prompts[1]).toContain("(SHOP_KEY is set now");
     expect(world.prompts[1]).toContain("does not want to give MAIL_KEY");
     expect(world.prompts[1]).toContain("(api.shop.example is open now.)");
-    expect(world.sessions).toEqual([null, "5e551011-1"]);
+    expect(world.asks.map(ask => ask.fresh)).toEqual([true, false]);
     expect(world.machine("bridge-chat-").rules).toContainEqual({ domain: "api.shop.example", action: "allow" });
     expect(await world.project(id)).toMatchObject({ setup: SETUP, build: { state: "ready" }, sites: ["api.shop.example"] });
-    expect((await world.shown(1)).slice(1)).toEqual(["Reading the project", "Installed", "$ bridge build", "> Done in 40 seconds", expect.stringContaining("The setup is saved"), "= success: Done"]);
+    expect((await world.shown(1)).slice(1)).toEqual(["Reading the project", "Installed", "$ bridge build", "> Done in 40 seconds", expect.stringContaining("The setup is saved"), "= completed"]);
 
     const build = world.machine(`bridge-${id}-b`);
-    expect(build).toMatchObject({ from: expect.stringMatching(/^bridge-plain-/), setup: SETUP, claude: null, shell: expect.stringContaining("SHOP_KEY") });
+    expect(build).toMatchObject({ from: expect.stringMatching(/^bridge-plain-/), setup: SETUP, agents: null, shell: expect.stringContaining("SHOP_KEY") });
     await world.say(2, "Fix the cart");
     await world.settle(2);
-    expect(world.machine("bridge-chat-")).toMatchObject({ from: build.name, setup: SETUP, claude: CLAUDE });
+    expect(world.machine("bridge-chat-")).toMatchObject({ from: build.name, setup: SETUP, agents: { env: { CLAUDE_CODE_OAUTH_TOKEN: CLAUDE } } });
     expect(world.prompts.at(-1)).toMatch(/prepared with the project's saved setup[\s\S]+make deps[\s\S]+Fix the cart$/);
   });
 
@@ -181,7 +243,7 @@ describe("setting a project up", () => {
     const id = await world.start("Fix the cart");
     world.changes = work("src/cart.ts");
     world.turns = [{ outbox: [pr("1-a")] }];
-    await world.act(1, "claude", { code: "good-code-123" });
+    await world.signIn();
     expect(await world.settle(1)).toMatchObject({ phase: "ready", pr: { number: 12 } });
     expect(await world.project(id)).toMatchObject({ setup: null, build: null });
   });
@@ -191,7 +253,7 @@ describe("setting a project up", () => {
     await world.call("POST", `/v1/projects/${id}/keys`, { values: { SHOP_KEY: "shop-secret-value" } });
     world.turns = [{ outbox: [save("1-a")] }, { outbox: [save("2-a")] }];
     world.builds = [{ code: 2, seconds: 3, tail: "no such tool; key was shop-secret-value" }];
-    await world.act(1, "claude", { code: "good-code-123" });
+    await world.signIn();
     await world.settle(1);
     expect(world.prompts).toHaveLength(2);
     expect(world.prompts[1]).toContain("no such tool; key was [SHOP_KEY]");
@@ -231,7 +293,7 @@ describe("setting a project up", () => {
     const id = await world.start();
     await world.call("POST", `/v1/projects/${id}/keys`, { values: { SHOP_KEY: "shop-secret-value" } });
     world.turns = [{ outbox: [save("1-a", { ...SETUP, install: "KEY=shop-secret-value make" }), save("1-b", { install: 5 })] }];
-    await world.act(1, "claude", { code: "good-code-123" });
+    await world.signIn();
     await world.settle(1);
     expect(world.replies["1-a"]).toMatchObject({ ok: false, message: expect.stringContaining("value of SHOP_KEY") });
     expect(world.replies["1-b"]).toMatchObject({ ok: false, message: expect.stringContaining("install must be text") });
@@ -272,23 +334,23 @@ describe("setting a project up", () => {
     await world.say(2, "Hello");
     await world.settle(2);
     expect([...world.machines.keys()].filter(name => name.startsWith("bridge-plain-"))).toHaveLength(1);
-    expect(world.machine("bridge-plain-")).toMatchObject({ shell: "", claude: null, checkouts: [] });
+    expect(world.machine("bridge-plain-")).toMatchObject({ shell: "", agents: null, checkouts: [] });
     expect((await world.shown(1))[0]).toContain("first computer");
     expect(await world.shown(2)).toEqual([]);
   });
 
   it("rides out a computer provider that is briefly away, and says so when it stays away", async () => {
     await world.start();
-    await world.act(1, "claude", { code: "good-code-123" });
+    await world.signIn();
     await world.settle(1);
     world.failing = 3;
     await world.say(2, "Hello");
     expect((await world.settle(2)).phase).toBe("ready");
-    expect((await world.shown(2)).at(-1)).toBe("= success: Done");
+    expect((await world.shown(2)).at(-1)).toBe("= completed");
     world.failing = 100;
     await world.say(3, "Fix the cart");
     await world.settle(3);
-    expect((await world.shown(3)).at(-1)).toContain("= error: Bridge could not reach");
+    expect((await world.shown(3)).at(-1)).toContain("! Bridge could not reach");
     world.failing = 0;
     await world.say(3, "Again?");
     await world.settle(3);
@@ -328,11 +390,11 @@ describe("keys", () => {
 
   it("are hidden in what the agent says and runs, like the sign-in to Claude", async () => {
     await world.ready();
-    world.turns = [{ lines: [says(`I see shop-secret-value and ${CLAUDE}`), { type: "assistant", message: { id: "x", content: [{ type: "tool_use", id: "t", name: "Bash", input: { command: "echo shop-secret-value" } }] } }] }];
+    world.turns = [{ lines: [says(`I see shop-secret-value and ${CLAUDE}`), event("command.started", { title: "echo shop-secret-value" })] }];
     await world.say(1, "Look");
     await world.settle(1);
     const shown = await world.shown(1);
-    expect(shown).toContain("I see [SHOP_KEY] and [CLAUDE_CODE_OAUTH_TOKEN]");
+    expect(shown).toContain("I see [SHOP_KEY] and [CLAUDE_SIGN_IN_TOKEN]");
     expect(shown).toContain("$ echo [SHOP_KEY]");
   });
 
@@ -394,12 +456,12 @@ describe("a chat", () => {
   it("answers a question in one turn, without a pull request", async () => {
     await world.ready();
     world.prompts.length = 0;
-    world.turns = [{ lines: [says("It is a shop."), { type: "result", subtype: "success", result: "It is a shop." }] }];
+    world.turns = [{ lines: [says("It is a shop.")] }];
     await world.say(2, "What is this?", { model: "claude-opus-5-6", effort: "high" });
     await world.settle(2);
     expect(world.prompts).toHaveLength(1);
-    expect(world.models.at(-1)).toBe("claude-opus-5-6 high");
-    expect(await world.shown(2)).toEqual(["It is a shop.", "= success: It is a shop."]);
+    expect(world.asks.at(-1)).toMatchObject({ model: "claude-opus-5-6", effort: "high" });
+    expect(await world.shown(2)).toEqual(["It is a shop.", "= completed"]);
   });
 
   it("goes on with its computer, conversation and pull request, while others have their own", async () => {
@@ -408,7 +470,6 @@ describe("a chat", () => {
     world.turns = [{ outbox: [pr("5-a")] }, {}, { outbox: [pr("6-a")] }];
     await world.say(2, "Fix the cart");
     await world.settle(2);
-    const session = world.sessions.length;
     const mine = world.machine("bridge-chat-").name;
     await world.say(3, "Something else");
     await world.settle(3);
@@ -416,7 +477,7 @@ describe("a chat", () => {
     world.github.length = 0;
     await world.say(2, "Smaller, please");
     await world.settle(2);
-    expect(world.sessions.at(-1)).toBe(`5e551011-${session}`);
+    expect(world.asks.at(-1)?.fresh).toBe(false);
     expect(world.prompts.at(-1)).toBe("Smaller, please");
     expect(world.machine(mine).checkouts.filter(branch => branch.startsWith("bridge/fix"))).toHaveLength(1);
     expect(world.replies["6-a"]).toMatchObject({ ok: true, message: expect.stringContaining("Updated") });
@@ -432,7 +493,7 @@ describe("a chat", () => {
     world.turns = [{ lines: [says("Second")] }];
     await world.say(3, "Two");
     await world.settle(3);
-    expect(await world.shown(3)).toEqual(["Second", "= success: Done"]);
+    expect(await world.shown(3)).toEqual(["Second", "= completed"]);
     expect(await world.chat(2)).toMatchObject({ phase: "waiting", working: true });
   });
 
@@ -452,12 +513,12 @@ describe("a chat", () => {
     await world.say(2, "One");
     expect((await world.settle(2)).phase).toBe("waiting");
     await world.act(2, "stop");
-    expect((await world.shown(2)).at(-1)).toBe("= interrupted: ");
+    expect((await world.shown(2)).at(-1)).toBe("= interrupted");
     expect(await world.chat(2)).toMatchObject({ phase: "ready", requests: [], working: false });
     const { body } = await world.say(2, "Without that key");
     await world.settle(2);
-    expect((await world.chat(2, body.from)).lines.map(({ line }) => JSON.parse(line).type)).toEqual(["result"]);
-    expect((await world.shown(2)).at(-1)).toBe("= success: Done");
+    expect((await world.chat(2, body.from)).lines.map(({ line }) => JSON.parse(line).events[0].kind)).toEqual(["turn.completed"]);
+    expect((await world.shown(2)).at(-1)).toBe("= completed");
   });
 
   it("takes a message once, however often it is sent", async () => {
@@ -474,7 +535,7 @@ describe("a chat", () => {
   it("belongs to one person", async () => {
     await world.ready();
     expect((await world.call("GET", `/v1/chats/${chatId(1)}`, undefined, "user_other")).status).toBe(404);
-    for (const action of ["stop", "claude", "keys", "answer"]) {
+    for (const action of ["stop", "keys", "answer"]) {
       expect((await world.call("POST", `/v1/chats/${chatId(1)}/${action}`, { values: { A: "x" }, request: 1, allow: true }, "user_other")).status, action).toBe(404);
     }
   });

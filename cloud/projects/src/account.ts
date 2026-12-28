@@ -1,8 +1,11 @@
 import { DurableObject } from "cloudflare:workers";
+import { parseSignIn, together, type SignIn, type Signed } from "./agents";
 import { seal, unseal } from "./crypto";
 import type { Env } from "./env";
 import { byName, findRepo, ownRepos, type Connection, type Repo } from "./github";
 import { operator } from "./operator";
+import { CLOUD_AGENTS, PLAN, type AgentId } from "../../../shared/cloud-projects/agents";
+import type { HomeView } from "../../../shared/cloud-projects/view";
 
 export const account = (env: Env, person: string) => env.ACCOUNT.getByName(person);
 
@@ -15,13 +18,14 @@ interface Pending {
 
 const FRESH_MS = 60_000;
 
-/** A sign-in to Claude. `at` tells it from the one before it. */
-export interface Claude {
-  token: string;
+/** How a sign-in is kept. `at` tells it from the one before it. */
+interface Kept {
+  way: string;
+  sealed: string;
   at: number;
 }
 
-/** One person: the repositories they proved they can push to, their projects and their sign-in to Claude. */
+/** One person: the repositories they proved they can push to, their projects and the sign-ins of their agents. */
 export class Account extends DurableObject<Env> {
   begin(id: string, ttlMs: number): void {
     this.ctx.storage.kv.put("pending", { id, connection: null, expiresAt: Date.now() + ttlMs } satisfies Pending);
@@ -111,21 +115,44 @@ export class Account extends DurableObject<Env> {
     this.ctx.storage.kv.put("projects", this.projects().filter(entry => entry !== id));
   }
 
-  hasClaude(): boolean {
-    return this.ctx.storage.kv.get("claude") !== undefined;
+  private kept(agent: AgentId): Kept | undefined {
+    return this.ctx.storage.kv.get<Kept>(`agent:${agent}`);
   }
 
-  async claude(): Promise<Claude | null> {
-    const kept = this.ctx.storage.kv.get<{ sealed: string; at: number }>("claude");
-    return kept ? { token: await unseal(this.env.KEY_SECRET, this.ctx.id.toString(), "claude", kept.sealed), at: kept.at } : null;
+  /** The agents the person signed in, and how. */
+  agents(): HomeView["agents"] {
+    const all = (Object.keys(CLOUD_AGENTS) as AgentId[]).map(agent => [agent, this.kept(agent)] as const);
+    return Object.fromEntries(all.flatMap(([agent, kept]) => (kept ? [[agent, { way: kept.way, at: kept.at }]] : [])));
   }
 
-  async keepClaude(token: string): Promise<void> {
-    this.ctx.storage.kv.put("claude", { sealed: await seal(this.env.KEY_SECRET, this.ctx.id.toString(), "claude", token), at: Date.now() });
+  async signed(): Promise<Signed> {
+    const names = Object.keys(this.agents()) as AgentId[];
+    const open = async (agent: AgentId) => {
+      const kept = this.kept(agent);
+      if (!kept) return null;
+      const values = JSON.parse(await unseal(this.env.KEY_SECRET, this.ctx.id.toString(), agent, kept.sealed)) as SignIn["values"];
+      return [agent, { way: kept.way, values, at: kept.at }] as const;
+    };
+    return together(Object.fromEntries((await Promise.all(names.map(open))).filter(entry => entry !== null)));
   }
 
-  /** Forgets the sign-in, or only the one kept at `at`: a chat may find an old one refused after a new one came. */
-  dropClaude(at?: number): void {
-    if (at === undefined || this.ctx.storage.kv.get<{ at: number }>("claude")?.at === at) this.ctx.storage.kv.delete("claude");
+  /** Null when it was kept, or the field that is not right. */
+  async keepAgent(agent: AgentId, way: string, values: Record<string, unknown>): Promise<string | null> {
+    const parsed = parseSignIn(agent, way, values);
+    if ("problem" in parsed) return parsed.problem;
+    const sealed = await seal(this.env.KEY_SECRET, this.ctx.id.toString(), agent, JSON.stringify(parsed.signIn.values));
+    this.ctx.storage.kv.put(`agent:${agent}`, { way, sealed, at: Date.now() } satisfies Kept);
+    return null;
+  }
+
+  /** Codex renewed the sign-in kept at `at`, which no longer works: every other computer needs the new one. */
+  async renewCodex(auth: string, at: number): Promise<void> {
+    const kept = this.kept("codex");
+    if (kept?.at === at && kept.way === PLAN) await this.keepAgent("codex", PLAN, { auth });
+  }
+
+  /** Forgets a sign-in, or only the one kept at `at`: a chat may find an old one refused after a new one came. */
+  forgetAgent(agent: AgentId, at?: number): void {
+    if (at === undefined || this.kept(agent)?.at === at) this.ctx.storage.kv.delete(`agent:${agent}`);
   }
 }
