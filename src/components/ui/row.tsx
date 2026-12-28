@@ -68,8 +68,8 @@ export const rowVariants = cva(
         plain: "text-muted-foreground hover:text-foreground",
       },
       shape: {
-        rounded: "rounded-md",
-        card: "rounded-lg",
+        rounded: "rounded-control",
+        card: "rounded-card",
         panel: "rounded-card",
         flush: "rounded-none",
         // App screens' rows and the sidebar's rows beside them.
