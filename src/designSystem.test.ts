@@ -20,8 +20,8 @@ const COLOR_LITERAL_ALLOWLIST = new Set([
   // Excalidraw writes it; data, not a UI colour.
   "components/notes/editor/drawingScene.ts",
   // A public link's preview image (A10): pixels in a PNG other sites show,
-  // always the light paper card whatever theme the person uses.
-  "linkCard.ts",
+  // the same dark scene card whatever theme the person uses.
+  "notePicture.ts",
   // The color picker names an example of a color to type.
   "components/themes/ThemeEditor.tsx",
   // The colors VS Code draws with when a theme leaves them out, and sample
@@ -139,6 +139,14 @@ describe("design system", () => {
     // micro · caption · meta · ui · body · message · heading · title. Arbitrary
     // sizes from 16px up are left for one-off display type.
     expect(offenders(/\btext-\[(?:[0-9]|1[0-5])(?:\.\d+)?px\]/g)).toEqual([]);
+  });
+
+  it("sizes and rounds the shared parts from Bridge's scale, not Tailwind's defaults", () => {
+    // Every screen inherits these parts, so a stock `text-sm` or `rounded-md`
+    // here puts an off-scale size or a second name for a corner on all of them.
+    const primitive = (name: string) => !name.startsWith("components/ui/");
+    expect(offenders(/(?<![\w-])(?:[\w-]+:)*text-(?:xs|sm|base|lg|[2-9]?xl)(?:\/[\w.]+)?(?![\w-])/g, primitive)).toEqual([]);
+    expect(offenders(/(?<![\w-])(?:[\w-]+:)*rounded(?:-[tblrse]{1,2})?-(?:xs|sm|md|lg)(?![\w-])|\brounded-\[\.\d+rem\]|--radius-(?:sm|md|lg)\b/g, primitive)).toEqual([]);
   });
 
   it("never asks CSS whether an element holds a button", () => {
@@ -267,6 +275,30 @@ describe("theme tokens", () => {
     }
     // Dialogs in the page were placed in it by that transform.
     expect(files.find(file => file.name === "App.tsx")!.text).toMatch(/<main className="[^"]*\bcontain-layout\b[^"]*\banimate-page-mount\b/);
+  });
+
+  it("fades the main chat into the top bar and the composer, picture themes included", () => {
+    const app = files.find(file => file.name === "App.tsx")!.text;
+    const conversation = files.find(file => file.name === "components/AgentConversation.tsx")!.text;
+    // Plain themes: gradients beside the scroller that take no clicks and are not read out.
+    for (const edge of ["top", "bottom"]) {
+      expect(app, edge).toMatch(new RegExp(`<div aria-hidden="true" data-edge-fade="${edge}" className="pointer-events-none absolute [^"]*\\bfrom-background\\b[^"]*\\bpicture:hidden"`));
+    }
+    expect(app).toMatch(/data-edge-fade="top"[^>]*peer-data-\[scrolled-from-top\]\/transcript:opacity-100/);
+    // Picture themes: the text itself fades, since a gradient would paint a band.
+    expect(app).toMatch(/<AgentConversation\s+besideOverview=\{overviewShown\}\s+edgeFade\b/);
+    expect(conversation).toMatch(/const EDGE_FADE = "[^"]*\bu-picture-edge-fade\b/);
+    expect(css).toContain("html[data-picture] .u-picture-edge-fade {\n    mask-image: linear-gradient(#000 calc(100% - 2rem), transparent);");
+    expect(css).toContain("html[data-picture] .u-picture-edge-fade[data-scrolled-from-top] {\n    mask-image: linear-gradient(transparent, #000 2rem, #000 calc(100% - 2rem), transparent);");
+  });
+
+  it("brings the chat column's shade in as the top bar's shade fades out", () => {
+    const stops = (rule: string) => css.slice(css.indexOf(rule)).match(/mask-image: ([^;]+);/)![1];
+    const strip = stops("html[data-picture] .u-picture-strip::before {");
+    const column = stops("html[data-picture] .u-picture-column::before {");
+    expect(strip).toContain("rgb(0 0 0 / 0.8) calc(100% - 3.75rem), rgb(0 0 0 / 0.2) calc(100% - 1.25rem), transparent");
+    expect(column).toContain("linear-gradient(transparent, rgb(0 0 0 / 0.2) 1.25rem, rgb(0 0 0 / 0.8) 3.75rem, #000 5rem)");
+    expect(css.slice(css.indexOf("html[data-picture] .u-picture-column::before {")).match(/mask-composite: ([^;]+);/)![1]).toBe("intersect");
   });
 
   it("defines the full ladder in both modes", () => {

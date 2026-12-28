@@ -242,7 +242,7 @@ impl SessionFacts {
 /// reaches the person: nobody else can answer it.
 pub fn classify(effect: Effect, session: Option<&SessionFacts>) -> Effect {
     let Some(session) = session else { return Effect::Ignore };
-    if crate::work_briefing_config::is_hidden_session_kind(session.kind.as_deref()) {
+    if bridge_protocol::is_hidden_session_kind(session.kind.as_deref()) {
         return Effect::Ignore;
     }
     match effect {
@@ -565,7 +565,7 @@ fn escalate_stranded_in(
         // A worker's stranded input belongs to its orchestrator's lifecycle:
         // the only remedy here is resuming it, which must not happen outside
         // its pool reservation and sandbox.
-        if session.is_worker() || crate::work_briefing_config::is_hidden_session_kind(session.kind.as_deref()) {
+        if session.is_worker() || bridge_protocol::is_hidden_session_kind(session.kind.as_deref()) {
             continue;
         }
         let open: bool = db.query_row(
@@ -639,7 +639,7 @@ pub fn post(
         )
         .optional()?;
     match live {
-        Some((kind, true)) if !crate::work_briefing_config::is_hidden_session_kind(kind.as_deref()) => {}
+        Some((kind, true)) if !bridge_protocol::is_hidden_session_kind(kind.as_deref()) => {}
         _ => return Err(BridgeError::Invalid(format!("no chat {session_id} to post for"))),
     }
     let transaction = db.unchecked_transaction()?;

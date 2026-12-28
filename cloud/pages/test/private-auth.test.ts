@@ -44,7 +44,7 @@ class MarkerCache {
     return new Response(body, { status: response.status });
   }
   purge(tag: string): void {
-    for (const [key, entry] of this.entries) if (entry.tag === tag) this.entries.delete(key);
+    for (const [key, entry] of this.entries) if (entry.tag.split(",").includes(tag)) this.entries.delete(key);
   }
 }
 
@@ -76,8 +76,8 @@ afterEach(() => {
 });
 
 describe("signed out", () => {
-  it("serves a generic shell that says nothing about the artifact, even one with a public link", async () => {
-    const seeded = await seedArtifact({ title: "Secret launch", summary: "Q3 numbers" });
+  it("serves a generic shell that says nothing about an artifact with no public link", async () => {
+    const seeded = await seedArtifact({ title: "Secret launch", summary: "Q3 numbers", link: false });
     for (const path of [`/a/${seeded.artifactId}`, "/a/art_000000000000000000000000", `/a/${seeded.artifactId}/v/${seeded.version}`]) {
       const response = await get(path);
       expect(response.status).toBe(200);
@@ -86,8 +86,24 @@ describe("signed out", () => {
       expect(html).toContain("<title>Bridge Page</title>");
       expect(html).not.toContain("Secret launch");
       expect(html).not.toContain("Q3 numbers");
-      expect(html).toContain('<meta name="description" content="Sign in to view this shared page in Bridge.">');
+      expect(html).toContain('<meta name="description" content="Sign in to Bridge to read it.">');
       expect(bootOf(html)).toEqual({ mode: "signed_out", signIn: `/auth/start?next=${encodeURIComponent(path)}` });
+    }
+  });
+
+  it("drops a page's card with its cached marker when the link or the organization's policy changes", async () => {
+    for (const cut of ["artifact", "org"] as const) {
+      const seeded = await seedArtifact({ title: "Launch plan", org: true, policy: { artifacts: "on", artifact_audiences: ["people", "public_link"] } });
+      const shown = async () => (await (await get(`/a/${seeded.artifactId}`)).text()).includes("Launch plan");
+      expect(await shown()).toBe(true);
+      if (cut === "org") {
+        await env.DB.prepare("UPDATE organizations SET policy = ?2 WHERE id = ?1").bind(seeded.orgId, JSON.stringify({ artifacts: "on", artifact_audiences: ["people"] })).run();
+        cache.purge(`org:${seeded.orgId}`);
+      } else {
+        await env.DB.prepare("UPDATE artifacts SET public_link_role = NULL, public_token_hash = NULL, public_token_ciphertext = NULL WHERE id = ?1").bind(seeded.artifactId).run();
+        cache.purge(`a:${seeded.artifactId}`);
+      }
+      expect(await shown(), cut).toBe(false);
     }
   });
 
@@ -462,8 +478,8 @@ describe("invites and the viewer API", () => {
     const invite = () => env.DB.prepare("SELECT accepted_at FROM artifact_email_invites WHERE artifact_id = ?1").bind(seeded.artifactId).first<{ accepted_at: string | null }>();
     const grantRow = () => env.DB.prepare("SELECT role FROM artifact_grants WHERE artifact_id = ?1 AND principal_id = ?2").bind(seeded.artifactId, reader).first<{ role: string }>();
     const signedOut = await get(`/i/${token}`);
-    expect(signedOut.status).toBe(302);
-    expect(signedOut.headers.get("location")).toBe(`/auth/start?next=${encodeURIComponent(`/i/${token}`)}`);
+    expect(signedOut.status).toBe(200);
+    expect(bootOf(await signedOut.text())).toEqual({ mode: "signed_out", signIn: `/auth/start?next=${encodeURIComponent(`/i/${token}`)}` });
     workosUser(reader, "Cy@example.org");
     const cookie = await sessionFor(reader);
     // A probe or a link preview with the reader's cookies uses nothing up.

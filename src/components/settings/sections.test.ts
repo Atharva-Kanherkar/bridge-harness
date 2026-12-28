@@ -6,9 +6,9 @@ describe("settings pages", () => {
     expect(RAIL_GROUPS.map(group => group.label)).toEqual(["Basics", "Agents & models", "Data", "Advanced"]);
     expect(RAIL_GROUPS.map(group => group.pages)).toEqual([
       ["account", "general", "themes", "notifications", "voice", "composer", "everywhere", "menuBar", "iphone", "slack"],
-      ["chatDefaults", "codingAgents", "models", "agents", "permissions", "keys"],
+      ["chatDefaults", "codingAgents", "models", "agents", "permissions", "keys", "cloud"],
       ["import", "archives", "data"],
-      ["workers", "prompts", "work"],
+      ["workers", "prompts"],
     ]);
     expect(ALL_PAGES).toEqual([...RAIL_GROUPS.flatMap(group => group.pages), "updates"]);
     expect(new Set(ALL_PAGES).size).toBe(Object.keys(PAGES).length);

@@ -8,6 +8,19 @@ import { acceptApplicationChatDefaults, resetActiveTurnInputForTests } from "./a
 
 const writeActiveTurnInput = (activeTurnInput: "steer" | "queue") => acceptApplicationChatDefaults({ application: { revision: 1, defaults: { activeTurnInput } } });
 import { chordLabel } from "./keymap";
+import { DRAFTS_KEY } from "./composerDrafts";
+import type { ComposerAttachment } from "./pasteAttachments";
+
+// jsdom has no IndexedDB.
+const savedImages = vi.hoisted(() => new Map<string, ComposerAttachment>());
+vi.mock("./draftImages", () => ({
+  indexedDbDraftImages: () => ({
+    save: async (key: string, attachment: ComposerAttachment) => { savedImages.set(key, attachment); },
+    load: async (keys: string[]) => new Map(keys.flatMap(key => savedImages.has(key) ? [[key, savedImages.get(key)!] as const] : [])),
+    remove: async (keys: string[]) => { for (const key of keys) savedImages.delete(key); },
+    keys: async () => [...savedImages.keys()],
+  }),
+}));
 
 // xterm paints to canvas, which jsdom lacks; the pane only needs to mount here.
 vi.mock("@xterm/xterm", () => ({
@@ -68,8 +81,7 @@ async function open(index: number) {
   expect(composer(), `chat ${index} has a chat composer`).toBeTruthy();
 }
 
-async function type(text: string) {
-  const box = composer()!;
+async function type(text: string, box = composer()!) {
   await act(async () => {
     const setter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, "value")!.set!;
     setter.call(box, text);
@@ -77,19 +89,18 @@ async function type(text: string) {
   });
 }
 
-async function pressEnter() {
-  const box = composer()!;
+async function pressEnter(box = composer()!) {
   await act(async () => { box.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })); });
   await settle(1);
 }
 
-async function pasteImage(name: string) {
+async function pasteImage(name: string, box = composer()!) {
   const file = new File([`bytes-of-${name}`], name, { type: "image/png" });
   const pasteEvent = new Event("paste", { bubbles: true, cancelable: true });
   Object.defineProperty(pasteEvent, "clipboardData", {
     value: { items: [{ kind: "file", type: "image/png", getAsFile: () => file }] },
   });
-  await act(async () => { composer()!.dispatchEvent(pasteEvent); });
+  await act(async () => { box.dispatchEvent(pasteEvent); });
   await act(async () => { await new Promise(resolve => setTimeout(resolve, 50)); });
 }
 
@@ -116,6 +127,7 @@ beforeEach(async () => {
   resetActiveTurnInputForTests();
   acceptApplicationChatDefaults({ application: { revision: 0, defaults: {} } });
   (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  savedImages.clear();
   const store = new Map<string, string>();
   Object.defineProperty(globalThis, "localStorage", {
     configurable: true,
@@ -317,5 +329,138 @@ describe("a failed send never overwrites or loses the user's words", () => {
     expect(composer()!.value).toBe("prev\n\nnext");
     expect(prepare).toHaveBeenCalledOnce();
     expect(document.body.textContent).toContain("Sign in to");
+  });
+});
+
+const byLabel = (label: string) => container.querySelector<HTMLElement>(`[aria-label="${label}"]`);
+/** The new-chat screen's box: the only one that is not a chat's. */
+const welcome = () => composer() ? undefined : container.querySelector<HTMLTextAreaElement>("textarea") ?? undefined;
+const newChat = () => click(byLabel("New Chat")!);
+const newChatRow = () => container.querySelector("[data-sidebar-new-chat-draft]");
+const imagesIn = (box: HTMLTextAreaElement) => box.closest("form")?.querySelectorAll("img").length ?? 0;
+const savedFile = () => localStorage.getItem(DRAFTS_KEY) ?? "";
+
+/** Close the window and open it again on the same device. */
+async function restart() {
+  act(() => root.unmount());
+  root = createRoot(container);
+  await act(async () => root.render(<App />));
+  await settle();
+}
+
+describe("an unsent new chat", () => {
+  it("keeps its words and image while other chats are open", async () => {
+    await newChat();
+    await type("plan the release", welcome()!);
+    await pasteImage("a.png", welcome()!);
+    const images = imagesIn(welcome()!);
+    expect(images).toBeGreaterThan(0);
+    expect(newChatRow(), "no row while it is on screen").toBeNull();
+
+    await open(chatA);
+    expect(composer()!.value).toBe("");
+    expect(newChatRow()?.textContent).toContain("plan the release");
+    await newChat();
+    expect(welcome()!.value).toBe("plan the release");
+    expect(imagesIn(welcome()!)).toBe(images);
+  });
+
+  it("opens from its row, and is gone once discarded", async () => {
+    await newChat();
+    await type("plan the release", welcome()!);
+    await open(chatA);
+    await click(newChatRow()!.querySelector("button")!);
+    expect(welcome()!.value).toBe("plan the release");
+    await open(chatA);
+    await click(byLabel("Discard draft")!);
+    expect(newChatRow()).toBeNull();
+    await newChat();
+    expect(welcome()!.value).toBe("");
+    expect(savedFile()).toBe("");
+  });
+
+  it("leaves nothing behind once it is sent", async () => {
+    await newChat();
+    await type("send this one", welcome()!);
+    await pressEnter(welcome()!);
+    await settle(8);
+    expect(composer(), "the created chat is open").toBeTruthy();
+    expect(newChatRow()).toBeNull();
+    expect(savedFile()).not.toContain("send this one");
+    await newChat();
+    expect(welcome()!.value).toBe("");
+  });
+
+  it("never saves incognito words", async () => {
+    await newChat();
+    await click(byLabel("New incognito chat")!);
+    await type("private words", welcome()!);
+    await settle(2);
+    await open(chatA);
+    await act(async () => { window.dispatchEvent(new Event("pagehide")); });
+    expect(newChatRow()).toBeNull();
+    expect(savedFile()).not.toContain("private words");
+    await newChat();
+    expect(welcome()!.value).toBe("");
+  });
+
+  it("takes the words out of the saved draft when its screen turns incognito", async () => {
+    await newChat();
+    await type("on second thought", welcome()!);
+    await act(async () => { window.dispatchEvent(new Event("pagehide")); });
+    expect(savedFile()).toContain("on second thought");
+    await click(byLabel("New incognito chat")!);
+    expect(welcome()!.value).toBe("on second thought");
+    await act(async () => { window.dispatchEvent(new Event("pagehide")); });
+    expect(savedFile()).not.toContain("on second thought");
+    await click(byLabel("New incognito chat")!);
+    expect(welcome()!.value, "leaving incognito keeps them").toBe("on second thought");
+    await act(async () => { window.dispatchEvent(new Event("pagehide")); });
+    expect(savedFile()).toContain("on second thought");
+  });
+});
+
+describe("after a restart", () => {
+  it("brings back the open chat's draft, another chat's, and the new chat's", async () => {
+    await newChat();
+    await type("a new idea", welcome()!);
+    await pasteImage("a.png", welcome()!);
+    const images = imagesIn(welcome()!);
+    await open(chatA);
+    await type("half of A");
+    await open(chatB);
+    await type("half of B");
+    await restart();
+
+    expect(container.querySelectorAll("[data-sidebar-draft]").length).toBeGreaterThan(0);
+    await open(chatA);
+    expect(composer()!.value).toBe("half of A");
+    await open(chatB);
+    expect(composer()!.value).toBe("half of B");
+    await newChat();
+    expect(welcome()!.value).toBe("a new idea");
+    expect(imagesIn(welcome()!)).toBe(images);
+  });
+
+  it("does not bring back a sent message", async () => {
+    await open(chatA);
+    await type("already sent");
+    await pressEnter();
+    await settle(6);
+    await restart();
+    await open(chatA);
+    expect(composer()!.value).toBe("");
+  });
+
+  it("brings back the words of a send that failed", async () => {
+    await open(chatA);
+    vi.spyOn(bridgeApi, "prepareTurn").mockRejectedValue(new Error("daemon went away"));
+    await type("try again");
+    await pressEnter();
+    await settle(4);
+    expect(composer()!.value).toBe("try again");
+    await restart();
+    await open(chatA);
+    expect(composer()!.value).toBe("try again");
   });
 });

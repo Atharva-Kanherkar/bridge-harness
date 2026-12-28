@@ -1,6 +1,6 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ChevronDown, CircleAlert, FileDiff, FolderGit2, FolderOpen, GitBranch, Quote } from "lucide-react";
-import type { SessionChangesResult, SessionChangesUnavailable, SourceControlEntry, Workspace, WorkspaceFileChange, WorkspaceSourceControlResult } from "../types";
+import type { SessionChangesResult, SourceControlEntry, Workspace, WorkspaceSourceControlResult } from "../types";
 import { bridgeApi } from "../api";
 import { friendlyError } from "../errors";
 import { cn } from "@/lib/utils";
@@ -14,7 +14,10 @@ import { PatchView, type HunkRange } from "./DiffView";
 import { GitActions } from "./GitActions";
 import { glyphFor } from "./fileGlyph";
 import { useResetOnChange } from "../useResetOnChange";
-import { STATUS_LABEL, STATUS_LETTER, STATUS_TONE, refLabel, summarize, uncommittedSections, type ChangeSection } from "../gitStatus";
+import { STATUS_LABEL, STATUS_LETTER, STATUS_TONE, refLabel, type ChangeSection } from "../gitStatus";
+import { CHAT_CHANGES_UNAVAILABLE, changeSections, chatBaseline, emptyChanges, headLabel, scopeCut, scopeOptions as optionsFor, scopeSummary, type ChangesScope } from "../changesScope";
+
+export { sinceLabel, type ChangesScope } from "../changesScope";
 
 // The Changes pane: the checkout's Git state beside the conversation. One
 // list, the way a source control sidebar reads: what is staged, what is
@@ -30,29 +33,6 @@ export const STATS_REFRESH_DEBOUNCE_MS = 300;
  *  is the fast path; this catches what it cannot see, such as an agent
  *  rewriting an already-changed line, or a commit made in a terminal. */
 export const CHANGES_POLL_MS = 4000;
-
-/** Which changes the list shows. */
-export type ChangesScope = "all" | "uncommitted" | "chat";
-
-const UNAVAILABLE: Record<SessionChangesUnavailable, { title: string; body: string }> = {
-  no_turns: { title: "No turns recorded yet", body: "This chat's changes appear after its first turn." },
-  snapshot_failed: { title: "Could not measure this chat's changes", body: "Snapshotting the folder failed or ran out of time." },
-  not_git: { title: "No Git repository", body: "This chat's folder is not a Git repository." },
-  no_folder: { title: "No folder", body: "This chat has no folder to measure." },
-};
-
-/** "42 minutes ago", coarse on purpose: it says when the baseline was taken. */
-export function sinceLabel(iso: string | null | undefined, now = Date.now()): string {
-  const then = iso ? Date.parse(iso) : Number.NaN;
-  if (Number.isNaN(then)) return "";
-  const minutes = Math.max(0, Math.round((now - then) / 60_000));
-  if (minutes < 1) return "just now";
-  if (minutes < 60) return `${minutes} minute${minutes === 1 ? "" : "s"} ago`;
-  const hours = Math.round(minutes / 60);
-  if (hours < 48) return `${hours} hour${hours === 1 ? "" : "s"} ago`;
-  const days = Math.round(hours / 24);
-  return `${days} days ago`;
-}
 
 const sameEntry = (a: SourceControlEntry, b: SourceControlEntry) =>
   a.path === b.path && a.area === b.area && a.status === b.status && a.previousPath === b.previousPath
@@ -72,16 +52,6 @@ export function sameSourceControl(a: WorkspaceSourceControlResult | undefined, b
   if (!left || !right) return left === right;
   return left.baseRef === right.baseRef && left.mergeBase === right.mergeBase && left.ahead === right.ahead
     && left.behind === right.behind && left.entriesTruncated === right.entriesTruncated && sameEntries(left.entries, right.entries);
-}
-
-/** A chat's own file as a row: the chat result carries its patch already. */
-function chatEntry(file: WorkspaceFileChange): SourceControlEntry & { patch: string; patchTruncated: boolean } {
-  const status = file.changeKind === "added" ? "added" : file.changeKind === "deleted" ? "deleted" : file.changeKind === "renamed" ? "renamed" : "modified";
-  return {
-    path: file.path, previousPath: file.previousPath, area: "unstaged", status,
-    additions: file.binary ? null : file.additions, deletions: file.binary ? null : file.deletions, binary: file.binary,
-    patch: file.patch, patchTruncated: file.patchTruncated,
-  };
 }
 
 const rowKey = (entry: SourceControlEntry, section: string) => `${section}:${entry.area}:${entry.path}`;
@@ -200,7 +170,7 @@ function SectionHeader({ label, count, hint, collapsed, onToggle }: { label: str
 function BranchLine({ state }: { state: WorkspaceSourceControlResult }) {
   const compare = state.compare;
   const base = compare ? refLabel(compare.baseRef) : undefined;
-  const head = state.branch ?? (state.head ? `detached at ${state.head.slice(0, 7)}` : "no commits yet");
+  const head = headLabel(state);
   return <div className="min-w-0">
     <div className="flex min-w-0 items-center gap-1.5 text-caption text-muted-foreground" role="group" aria-label={base ? `${head} compared with ${base}` : head}>
       <GitBranch size={13} className="shrink-0" aria-hidden="true" />
@@ -326,29 +296,10 @@ export function ChangesPanel({ workspace, sessionId, chatSignal, visible = false
     return next;
   });
 
-  const sections = useMemo<ChangeSection[]>(() => {
-    if (!state) return [];
-    if (scope === "chat") {
-      const files = chat?.available ? chat.changes?.files ?? [] : [];
-      return [{ id: "changes", label: "Changed in this chat", entries: files.map(chatEntry) }];
-    }
-    const uncommitted = uncommittedSections(state.entries);
-    if (scope === "uncommitted" || !state.compare) return uncommitted;
-    return [...uncommitted, { id: "committed", label: "Committed on branch", entries: state.compare.entries }];
-  }, [state, scope, chat]);
-
-  const uncommittedSummary = useMemo(() => summarize(state?.entries ?? []), [state]);
-  const allSummary = useMemo(() => summarize([...(state?.entries ?? []), ...(state?.compare?.entries ?? [])]), [state]);
-  const shown = scope === "all" ? allSummary : scope === "uncommitted" ? uncommittedSummary : summarize(sections.flatMap(section => section.entries));
-
-  // A list Git had more rows for than one answer carries counts from below.
-  const cut = scope !== "chat" && Boolean(state?.entriesTruncated || (scope === "all" && state?.compare?.entriesTruncated));
-  const ahead = state?.compare?.ahead ?? 0;
-  const scopeOptions = [
-    { value: "all" as const, label: "All changes", hint: `${allSummary.files} file${allSummary.files === 1 ? "" : "s"}${ahead ? ` · ${ahead} commit${ahead === 1 ? "" : "s"}` : ""}` },
-    { value: "uncommitted" as const, label: "Uncommitted", hint: uncommittedSummary.files ? `${uncommittedSummary.files} file${uncommittedSummary.files === 1 ? "" : "s"}` : "None" },
-    ...(sessionId ? [{ value: "chat" as const, label: "This chat", hint: "Files this chat's turns changed" }] : []),
-  ];
+  const sections = useMemo<ChangeSection[]>(() => state ? changeSections(state, scope, chat) : [], [state, scope, chat]);
+  const shown = useMemo(() => state ? scopeSummary(state, scope, sections) : { files: 0, additions: 0, deletions: 0, known: false }, [state, scope, sections]);
+  const cut = state ? scopeCut(state, scope) : false;
+  const scopeOptions = optionsFor(state, Boolean(sessionId));
 
   const notGit = state?.repositoryState === "not_git";
   // Keyed so one instance survives the layouts below: a failed poll never
@@ -379,24 +330,20 @@ export function ChangesPanel({ workspace, sessionId, chatSignal, visible = false
   if (scope === "chat") {
     if (!chat) return frame(<SkeletonRows label="Loading this chat's changes" rows={4} lead="dot" meta={false} framed={false} className="m-3" />);
     if (!chat.available) {
-      const reason = UNAVAILABLE[chat.unavailableReason ?? "no_turns"];
+      const reason = CHAT_CHANGES_UNAVAILABLE[chat.unavailableReason ?? "no_turns"];
       return frame(<PaneState icon={FileDiff} title={reason.title} role="status" action={<Button variant="outline" onClick={() => setScope("all")}>Show all changes</Button>}>{reason.body}</PaneState>);
     }
   }
 
   const nothing = sections.every(section => section.entries.length === 0);
-  const emptyBody = scope === "chat"
-    ? "This chat's turns have not changed any files, or their changes were undone."
-    : scope === "uncommitted" || !state.compare
-      ? "The working tree matches the last commit."
-      : `The working tree matches the last commit, and this branch has nothing beyond ${refLabel(state.compare.baseRef)}.`;
-  if (nothing) return frame(<PaneState icon={FileDiff} title={scope === "chat" ? "No changes from this chat" : "No changes"} role="status">{emptyBody}</PaneState>);
+  if (nothing) {
+    const empty = emptyChanges(scope, state);
+    return frame(<PaneState icon={FileDiff} title={empty.title} role="status">{empty.body}</PaneState>);
+  }
 
   return frame(<>
     {loadError && <p role="alert" className="mx-3 mt-2 text-caption text-destructive">{loadError}</p>}
-    {scope === "chat" && chat?.since && <p className="mx-3 mt-2 text-caption text-muted-foreground">
-      Measured from before this chat's first turn, {sinceLabel(chat.since)}, across {chat.turns} turn{chat.turns === 1 ? "" : "s"}.
-    </p>}
+    {scope === "chat" && chat && chatBaseline(chat) && <p className="mx-3 mt-2 text-caption text-muted-foreground">{chatBaseline(chat)}</p>}
     {sections.map(section => {
       const isCollapsed = collapsed.has(section.id);
       const hint = section.id === "committed" && state.compare ? `vs ${refLabel(state.compare.baseRef)}` : undefined;

@@ -873,7 +873,6 @@ export function applyEvent(fold: Fold, event: TranscriptEvent): void {
   }
 }
 
-/* ── Fold helpers ──────────────────────────────────────────────────────── */
 
 /**
  * The tool rows a question card already stands for (`askingCall`). Read after

@@ -1,119 +1,152 @@
-import { type ReactNode, useEffect, useRef, useState } from "react";
-import { Download } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { CircleAlert, CircleCheck, Download, RotateCw } from "lucide-react";
+import { useLatest } from "../useLatest";
 import { bridgeApi } from "../api";
 import { friendlyError } from "../errors";
+import { importSourceLabel } from "../importSources";
 import type { DetectedImportSource, ImportJob } from "../protocol/generated/protocol";
 import { finishedLabel, folderLabel, importPercent, newerJob, sourceSummary, timeLeft } from "../moveToBridge";
-import { cn } from "@/lib/utils";
-import { HarnessMark } from "./harnessMarks";
-import { ImportTransfer } from "./ImportTransfer";
-import { GhostButton, StatusPill } from "./settings/kit";
-import { SkeletonRows } from "@/components/ui/skeleton";
+import { ImportMark, ImportTransfer } from "./ImportTransfer";
+import { SectionHeading } from "./ui/app-page";
+import { RowButton } from "./ui/row";
+import { RowChevron, ListRow } from "./ui/list-row";
+import { Button } from "./ui/button";
+import { Dialog, DialogHeader, DialogTitle, DialogPanel, DialogFooter, DialogPopup } from "./ui/dialog";
+import { SkeletonRows } from "./ui/skeleton";
 import { usePrefersReducedMotion } from "../motion";
 
-// "Move to Bridge": every tool found on this Mac in its own section, with its
-// mark, what it holds, and its own Import button. A tool's import runs in
-// Bridge's own process, a small batch at a time, and its progress and its last
-// result show in its own section; the page can close while it works, and
-// Bridge says when it is done. One import runs at a time.
+function canImport(source: DetectedImportSource) {
+  return source.supported && source.installed && (source.tool !== "conductor" || source.counts.workspaces > 0);
+}
 
-const ERRORS_SHOWN = 5;
-
-/** The marks Bridge draws for a tool; the others get their initial. */
-const TOOL_MARKS: Record<string, string> = { claude_code: "claude", codex: "codex", opencode: "opencode" };
-
-export function MoveToBridge({ onError }: { onError: (message: string) => void }) {
-  const [sources, setSources] = useState<DetectedImportSource[] | null>(null);
+export function MoveToBridge({ sources, onError }: {
+  sources: DetectedImportSource[] | null;
+  onError: (message: string) => void;
+}) {
+  const [detail, setDetail] = useState<{ tool: string; report: boolean } | null>(null);
   const [jobs, setJobs] = useState<Record<string, ImportJob>>({});
   const [starting, setStarting] = useState<string | null>(null);
-  const report = (error: unknown, fallback: string) => onError(friendlyError(error, fallback));
-  const merge = (next: ImportJob) => setJobs(current => ({ ...current, [next.tool]: newerJob(current[next.tool] ?? null, next) }));
 
+  const reportError = useLatest(onError);
   useEffect(() => {
     let cancelled = false;
     let stop: (() => void) | undefined;
-    bridgeApi.detectImportSources()
-      .then(found => { if (!cancelled) setSources(found.sources); })
-      .catch(error => { if (!cancelled) { setSources([]); report(error, "Couldn't look for other tools on this Mac."); } });
-    // The page may open in the middle of an import, or after earlier ones:
-    // each tool's section shows its own latest.
-    bridgeApi.importStatus()
-      .then(status => {
-        if (cancelled) return;
-        const known = status.jobs?.length ? status.jobs : status.job ? [status.job] : [];
-        known.forEach(merge);
-      })
-      .catch(() => undefined);
-    void bridgeApi.onImportProgress(next => { if (!cancelled) merge(next); })
-      .then(unlisten => { if (cancelled) unlisten(); else stop = unlisten; });
+    void bridgeApi.onImportProgress(next => {
+      if (cancelled) return;
+      setJobs(current => ({ ...current, [next.tool]: newerJob(current[next.tool] ?? null, next) }));
+    }).then(unlisten => { if (cancelled) unlisten(); else stop = unlisten; });
+    bridgeApi.importStatus().then(status => {
+      if (cancelled) return;
+      const known = status.jobs?.length ? status.jobs : status.job ? [status.job] : [];
+
+      setJobs(current => {
+        const merged = { ...current };
+        for (const job of known) {
+          const live = current[job.tool];
+          if (!live || live.jobId === job.jobId) merged[job.tool] = newerJob(live ?? null, job);
+        }
+        return merged;
+      });
+    }).catch(error => { if (!cancelled) reportError.current(friendlyError(error, "Couldn't load import reports.")); });
     return () => { cancelled = true; stop?.(); };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [reportError]);
 
   async function start(tool: string) {
+    setDetail(null);
     setStarting(tool);
     try {
-      merge(await bridgeApi.startImport(tool));
-    } catch (error) { report(error, "Couldn't start the import."); }
+      const job = await bridgeApi.startImport(tool);
+      setJobs(current => ({ ...current, [job.tool]: newerJob(current[job.tool] ?? null, job) }));
+    } catch (error) { reportError.current(friendlyError(error, "Couldn't start the import.")); }
     finally { setStarting(null); }
   }
 
-  const runningTool = Object.values(jobs).find(job => job.status === "running")?.tool ?? starting;
-  return <div>
-    <h3 className="mb-1 text-meta font-medium text-foreground/65">Found on this Mac</h3>
-    {sources === null && <SkeletonRows label="Looking for other tools" rows={3} lead="icon" trailing />}
-    <div>
-      {sources?.map(source => <ToolSection
-        key={source.tool}
-        source={source}
-        job={jobs[source.tool]}
-        starting={starting === source.tool}
-        otherRunning={!!runningTool && runningTool !== source.tool}
-        onImport={() => void start(source.tool)}
-      />)}
-    </div>
-    {sources && sources.length > 0 && <p className="mt-4 text-meta text-foreground/65">Import brings over chats and setup. Setup arrives switched off.</p>}
+  const all = Object.values(jobs);
+  const running = all.find(job => job.status === "running");
+  const latest = running ?? all.sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt))[0];
+  const busy = running?.tool ?? starting;
+  const found = sources?.filter(source => source.installed).sort((a, b) => Number(canImport(b)) - Number(canImport(a))) ?? [];
+  const absent = sources?.filter(source => !source.installed) ?? [];
+  const selected = sources?.find(source => source.tool === detail?.tool);
+  const result = detail && jobs[detail.tool];
+  const report = (tool: string) => setDetail({ tool, report: true });
+
+  function action(source: DetectedImportSource, primary = false) {
+    if (!canImport(source)) return null;
+    const again = jobs[source.tool] && jobs[source.tool].status !== "running";
+    const label = again ? "Import again" : "Import";
+    return <Button variant={primary ? "default" : "secondary"} data-import-action={source.tool}
+      aria-label={label + " from " + source.label} loading={busy === source.tool} disabled={!!busy}
+      onClick={() => void start(source.tool)}>
+      {again ? <RotateCw /> : <Download />}{label}
+    </Button>;
+  }
+
+  function row(source: DetectedImportSource) {
+    const { tool, label, installed } = source;
+    const job = jobs[tool];
+    const empty = tool === "conductor" && !source.counts.workspaces;
+    return <section key={tool} aria-label={label} data-import-tool={tool}>
+      <ListRow rule="none" title={label} lead={<ImportMark tool={tool} />}
+        description={installed && (empty ? "No workspaces to import" : sourceSummary(source, true))}
+        end={!source.supported && installed ? "Coming soon" : action(source)}
+        onOpen={() => setDetail({ tool, report: false })} openLabel={label + " import details"} />
+      {job && !!job.warnings?.length && <ul data-import-warnings="" className="mb-3 space-y-1 text-meta text-warning wrap-anywhere">
+        {[...new Set(job.warnings)].map(warning => <li key={warning}>{warning}</li>)}
+      </ul>}
+    </section>;
+  }
+
+  return <div className="space-y-7">
+    {latest && (running ? <ImportProgress key={running.jobId} job={running} /> :
+      <section>
+        <SectionHeading title="Last import" className="mb-2" action={<span className="text-meta text-foreground/65">{finishedLabel(latest)}</span>} />
+        <RowButton size="card" tone="choice" shape="panel" onClick={() => report(latest.tool)}
+          aria-label={"View report for " + importSourceLabel(latest.tool)}>
+          <ImportTransfer tool={latest.tool} />
+          <span className="min-w-0 flex-1">
+            <span className="font-medium">{importSourceLabel(latest.tool)}</span>
+            <span className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-meta tabular-nums">
+              {latest.status === "failed" ? <span className="text-destructive">Import stopped</span> :
+              <span className="flex items-center gap-1.5"><CircleCheck size={14} className="text-success" />{latest.imported.toLocaleString()} imported</span>}
+              {!!latest.workspaces && <span>{latest.workspaces.toLocaleString()} {latest.workspaces === 1 ? "workspace" : "workspaces"}</span>}
+              {!!latest.errors?.length && !latest.failed && latest.status !== "failed" && <span className="text-destructive">Check report</span>}
+              {latest.failed > 0 && <span className="flex items-center gap-1.5"><CircleAlert size={14} className="text-destructive" />{latest.failed.toLocaleString()} failed</span>}
+            </span>
+          </span>
+          <span className="hidden font-medium @min-[440px]/settings:inline">View report</span>
+          <RowChevron />
+        </RowButton>
+      </section>)}
+    {sources === null ? <SkeletonRows label="Looking for other tools" rows={3} lead="icon" trailing /> :
+      sources.length === 0 ? <p role="status" className="text-ui text-muted-foreground">No sources available. Try scanning again.</p> : <>
+        {found.length > 0 && <section>
+          <SectionHeading title="Found on this Mac" count={found.length} />
+          <div className="divide-y divide-foreground/8">{found.map(row)}</div>
+        </section>}
+        {absent.length > 0 && <section>
+          <SectionHeading title="Not found on this Mac" count={absent.length} />
+          <div className="grid gap-x-8 @min-[380px]/settings:grid-cols-2">{absent.map(row)}</div>
+        </section>}
+      </>}
+    <Dialog open={!!detail} onOpenChange={open => { if (!open) setDetail(null); }}>
+      {detail && <DialogPopup>
+        <DialogHeader><DialogTitle><span className="flex items-center gap-2"><ImportMark tool={detail.tool} />{selected?.label ?? importSourceLabel(detail.tool)}{detail.report && " import"}</span></DialogTitle></DialogHeader>
+        <DialogPanel>
+          {detail.report && result ? <ImportSummary job={result} /> : selected && <div className="space-y-3 text-ui">
+            <p>{sourceSummary(selected)}</p>
+            <p className="leading-relaxed text-foreground/70">{selected.note}</p>
+            {result && result.status !== "running" && <ListRow title="Last import report" description={finishedLabel(result)} onOpen={() => report(detail.tool)} />}
+          </div>}
+        </DialogPanel>
+        <DialogFooter>
+          <Button variant={detail.report ? "default" : "secondary"} onClick={() => setDetail(null)}>{detail.report ? "Done" : "Close"}</Button>
+          {!detail.report && selected && action(selected, true)}
+        </DialogFooter>
+      </DialogPopup>}
+    </Dialog>
   </div>;
 }
-
-function ToolMark({ tool, label }: { tool: string; label: string }) {
-  const harness = TOOL_MARKS[tool];
-  return <span className="grid size-5 shrink-0 place-items-center" aria-hidden="true" data-tool-mark={tool}>
-    {harness ? <HarnessMark harness={harness} size={17} /> : <span className="text-ui font-semibold text-foreground/65">{label.slice(0, 1)}</span>}
-  </span>;
-}
-
-/** One tool: its mark, what it holds, its Import button, and its own import. */
-function ToolSection({ source, job, starting, otherRunning, onImport }: {
-  source: DetectedImportSource;
-  job?: ImportJob;
-  starting: boolean;
-  otherRunning: boolean;
-  onImport: () => void;
-}) {
-  const importable = source.supported && source.installed;
-  const running = job?.status === "running";
-  return <section aria-label={source.label} data-import-tool={source.tool} className={cn("border-b border-foreground/8 last:border-0", !source.installed && "opacity-60")}>
-    <div className="flex min-h-[62px] flex-wrap items-center gap-x-4 gap-y-2 py-3">
-      <ToolMark tool={source.tool} label={source.label} />
-      <div className="min-w-0 flex-1 basis-56">
-        <h4 className="text-ui font-medium text-foreground">{source.label}</h4>
-        <p className="mt-1 text-meta text-foreground/75">{sourceSummary(source)}</p>
-        {source.installed && source.note && <p className="mt-0.5 text-meta leading-relaxed text-foreground/65">{source.note}</p>}
-        {importable && otherRunning && !running && <p className="mt-1 text-meta text-foreground/65">Waits for the import that is running.</p>}
-      </div>
-      {importable
-        ? <GhostButton busy={running || starting} disabled={otherRunning} onClick={onImport}>
-            <Download aria-hidden="true" />{job && !running ? "Import again" : "Import"}
-          </GhostButton>
-        : <StatusPill tone={source.installed ? "warning" : "neutral"}>{source.installed ? "Coming" : "Not found"}</StatusPill>}
-    </div>
-    {job && <div className="pb-5 pl-9">
-      {running ? <ImportProgress job={job} /> : <ImportSummary job={job} />}
-    </div>}
-  </section>;
-}
-
 /** A number that glides to its new value instead of jumping. */
 function useGliding(target: number): number {
   // Reduced motion (or no frames to draw on) shows the target as it is.
@@ -159,9 +192,9 @@ function ImportProgress({ job }: { job: ImportJob }) {
   return <section aria-label="Import progress" data-import-job={job.status}>
     <div className="flex items-center gap-2 text-ui font-medium text-foreground">
       {counting ? "Finding your chats" : "Bringing your chats over"}
-      {!counting && <span className="ml-auto font-mono text-caption tabular-nums text-muted-foreground">{percent}%</span>}
+      {!counting && <span className="ml-auto text-meta tabular-nums text-muted-foreground">{percent}%</span>}
     </div>
-    <div className="mx-auto mt-4 max-w-md px-2"><ImportTransfer tool={job.tool} /></div>
+    <div className="mt-3 flex items-center gap-3 text-ui"><ImportTransfer tool={job.tool} running />{importSourceLabel(job.tool)}</div>
     <div className="mt-4 h-1.5 w-full overflow-hidden rounded-full bg-muted">
       <div
         role="progressbar"
@@ -177,7 +210,7 @@ function ImportProgress({ job }: { job: ImportJob }) {
       <span className="text-foreground">{processed.toLocaleString()}</span> of {job.total.toLocaleString()}
       {" · "}<span data-import-result="imported">{imported.toLocaleString()}</span> came over
       {job.alreadyInBridge > 0 && <> · {job.alreadyInBridge.toLocaleString()} already in Bridge</>}
-      <span className="float-right" data-import-time-left>{timeLeft(job, now)}</span>
+      <span className="block @min-[540px]/settings:float-right" data-import-time-left>{timeLeft(job, now)}</span>
     </p>}
     {job.currentProject && <p className="mt-1 truncate text-meta text-muted-foreground/80">Now reading {folderLabel(job.currentProject)}</p>}
     <p className="mt-3 text-meta text-muted-foreground">You can leave this page or close the window. Bridge lets you know when it is done.</p>
@@ -186,11 +219,11 @@ function ImportProgress({ job }: { job: ImportJob }) {
 
 function Count({ value, tone = "muted", result }: { value: number; tone?: "muted" | "plain" | "warning"; result?: string }) {
   const color = tone === "warning" ? "text-warning" : tone === "plain" ? "text-foreground" : "text-muted-foreground";
-  return <span data-import-result={result} className={`font-mono text-caption tabular-nums ${color}`}>{value.toLocaleString()}</span>;
+  return <span data-import-result={result} className={`text-meta tabular-nums ${color}`}>{value.toLocaleString()}</span>;
 }
 
-function Stat({ label, children }: { label: string; children: ReactNode }) {
-  return <div className="min-w-0"><dt className="truncate text-meta text-muted-foreground">{label}</dt><dd>{children}</dd></div>;
+function Stat({ label, children }: { label: string; children: React.ReactNode }) {
+  return <div className="flex items-center justify-between gap-2"><dt className="text-meta text-muted-foreground">{label}</dt><dd>{children}</dd></div>;
 }
 
 function ImportSummary({ job }: { job: ImportJob }) {
@@ -199,15 +232,14 @@ function ImportSummary({ job }: { job: ImportJob }) {
   const errors = [...new Set((job.errors ?? []).map(error => friendlyError(error, "Part of the import didn't come over.")))];
   const warnings = [...new Set(job.warnings ?? [])];
   const notCarried = job.notCarried ?? [];
-  const extraErrors = errors.length - ERRORS_SHOWN;
-  return <div aria-label="Import result">
+
+  return <div aria-label="Import result" data-import-report={job.tool} className="wrap-anywhere">
     <div className="flex items-baseline gap-2">
       <span className="text-ui font-medium text-foreground">{failed ? "Import stopped" : "Import finished"}</span>
       <span className="ml-auto text-meta text-muted-foreground">{finishedLabel(job)}</span>
     </div>
-    {!failed && <div className="mx-auto my-3 max-w-md px-2" data-import-done><ImportTransfer tool={job.tool} done /></div>}
-    <dl className="mt-2 grid grid-cols-2 gap-x-6 gap-y-2 sm:grid-cols-4">
-      <Stat label="Came over"><Count value={job.imported} tone="plain" result="imported" /></Stat>
+    <dl className="mt-2 grid gap-y-2">
+      <Stat label="Imported"><Count value={job.imported} tone="plain" result="imported" /></Stat>
       {(job.workspaces ?? 0) > 0 && <Stat label="Workspaces"><Count value={job.workspaces ?? 0} tone="plain" result="workspaces" /></Stat>}
       <Stat label="Already in Bridge"><Count value={job.alreadyInBridge} result="skipped" /></Stat>
       {job.changed > 0 && <Stat label="Changed since the last import"><Count value={job.changed} /></Stat>}
@@ -227,12 +259,11 @@ function ImportSummary({ job }: { job: ImportJob }) {
       {warnings.map(warning => <li key={warning}>{warning}</li>)}
     </ul>}
     {notCarried.length > 0 && <div className="mt-3">
-      <p className="text-meta font-medium text-foreground">What did not come over</p>
+      <p className="text-meta font-medium text-foreground">Skipped content</p>
       <ul className="mt-1 space-y-0.5 text-meta text-muted-foreground">{notCarried.map(item => <li key={item.text}>{item.count.toLocaleString()} × {item.text}</li>)}</ul>
     </div>}
     {errors.length > 0 && <ul className="mt-3 space-y-0.5 text-meta text-warning">
-      {errors.slice(0, ERRORS_SHOWN).map(error => <li key={error}>{error}</li>)}
-      {extraErrors > 0 && <li className="text-muted-foreground">and {extraErrors} more</li>}
+      {errors.map(error => <li key={error}>{error}</li>)}
     </ul>}
   </div>;
 }

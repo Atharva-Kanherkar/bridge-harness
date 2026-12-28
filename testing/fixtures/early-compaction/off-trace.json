@@ -417,7 +417,8 @@
       "input": "/compact",
       "result": {
         "disposition": "startedNewTurn",
-        "interceptions": []
+        "interceptions": [],
+        "handled": true
       },
       "adapterCalls": [
         {
@@ -1172,7 +1173,8 @@
       "input": "/compact keep the parser notes",
       "result": {
         "disposition": "startedNewTurn",
-        "interceptions": []
+        "interceptions": [],
+        "handled": true
       },
       "adapterCalls": [
         {
@@ -1804,7 +1806,8 @@
       "input": "/compact",
       "result": {
         "disposition": "startedNewTurn",
-        "interceptions": []
+        "interceptions": [],
+        "handled": true
       },
       "adapterCalls": [
         {
@@ -2318,7 +2321,8 @@
       "input": "/compact keep the parser notes",
       "result": {
         "disposition": "startedNewTurn",
-        "interceptions": []
+        "interceptions": [],
+        "handled": true
       },
       "adapterCalls": [
         {
@@ -5564,7 +5568,8 @@
         "auto_mode": 0,
         "auto_run_state": null,
         "auto_non_interactive": 0,
-        "incognito": 0
+        "incognito": 0,
+        "cloud_seen": null
       },
       {
         "id": "codex-chat",
@@ -5611,7 +5616,8 @@
         "auto_mode": 0,
         "auto_run_state": null,
         "auto_non_interactive": 0,
-        "incognito": 0
+        "incognito": 0,
+        "cloud_seen": null
       }
     ],
     "usage_ledger": [

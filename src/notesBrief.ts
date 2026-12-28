@@ -9,8 +9,10 @@ import { harnessLabel } from "./utils";
 import { isHtmlInfo } from "./artifactBundle";
 import { markDrawings } from "./components/notes/editor/drawingScene";
 import type { Note } from "./types";
+import { NOTES_CONTEXT_FENCE } from "./notesContext";
 
-export const NOTES_CONTEXT_FENCE = "notes-context";
+export { NOTES_CONTEXT_FENCE, splitNotesContext } from "./notesContext";
+
 const BRIEF_BODY_CHARS = 6000;
 const CONTEXT_BODY_CHARS = 4000;
 
@@ -102,12 +104,3 @@ export function withNotesContext(question: string, context: string): string {
   return `${text}\n\n${fence}${NOTES_CONTEXT_FENCE}\n${context}\n${fence}`;
 }
 
-/** Undo `withNotesContext` for display: what was typed, and the page apart. */
-export function splitNotesContext(text: string): { text: string; context: string | null } {
-  const opening = [...text.matchAll(new RegExp(`(\`{3,})${NOTES_CONTEXT_FENCE}\n`, "g"))].pop();
-  if (!opening || opening.index === undefined) return { text, context: null };
-  const fence = opening[1];
-  const rest = text.slice(opening.index + opening[0].length);
-  const body = rest.endsWith(`\n${fence}`) ? rest.slice(0, -fence.length - 1) : rest.replace(/\n?`{3,}\s*$/, "");
-  return { text: text.slice(0, opening.index).trimEnd(), context: body };
-}

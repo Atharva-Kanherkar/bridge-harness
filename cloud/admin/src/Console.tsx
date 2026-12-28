@@ -1,11 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { flushSync } from "react-dom";
-import { Button } from "@/components/ui/button";
-import { SelectField } from "@/components/ui/select";
 import { SkeletonRegion, SkeletonRows } from "@/components/ui/skeleton";
-import { cn } from "@/lib/utils";
 import type { Api, Me, Role, TelemetryAccess } from "./api";
-import { CreateOrganizationPage, NewOrganizationDialog } from "./CreateOrganization";
+import { CreateOrganizationPage, MemberPage, NewOrganizationDialog } from "./CreateOrganization";
 import { navigate, usePath } from "./router";
 import { ArtifactsScreen } from "./screens/ArtifactsScreen";
 import { AuditScreen } from "./screens/AuditScreen";
@@ -29,6 +26,7 @@ import { DecisionsScreen } from "./screens/DecisionsScreen";
 import { RepositoriesScreen } from "./screens/RepositoriesScreen";
 import { OutcomesScreen } from "./screens/OutcomesScreen";
 import { TeamsUsageScreen } from "./screens/TeamsUsageScreen";
+import { PlainShell, Shell } from "./Shell";
 import { Notice } from "./ui";
 
 /** An organization this person can open here. */
@@ -57,7 +55,8 @@ export interface ScreenProps {
 }
 
 /**
- * Every screen, and who it is for. The nav shows only what the person can use
+ * Every screen, and who it is for. `areas.ts` places each in the sidebar and
+ * names it. The nav shows only what the person can use
  * (#1428): the agent screens to anyone the organization records or who admins
  * a team in it, the rest to org owners and admins. People (#1430) lists agent
  * usage per person; Members manages who is in the organization. Sessions
@@ -72,28 +71,28 @@ export interface ScreenProps {
  * admins to remove.
  */
 export const SCREENS = [
-  { slug: "overview", label: "Overview", Screen: OverviewScreen, admin: false },
-  { slug: "people", label: "People", Screen: PeopleUsageScreen, admin: false },
-  { slug: "sessions", label: "Sessions", Screen: SessionsScreen, admin: false },
-  { slug: "teams-usage", label: "Team usage", Screen: TeamsUsageScreen, admin: false },
-  { slug: "repositories", label: "Repositories", Screen: RepositoriesScreen, admin: false },
-  { slug: "outcomes", label: "Outcomes", Screen: OutcomesScreen, admin: false },
-  { slug: "budgets", label: "Budgets", Screen: BudgetsScreen, admin: false },
-  { slug: "insights", label: "Insights", Screen: InsightsScreen, admin: false },
-  { slug: "playbooks", label: "Playbooks", Screen: PlaybooksScreen, admin: false },
-  { slug: "me", label: "My usage", Screen: MyUsageScreen, admin: false },
-  { slug: "teams", label: "Teams", Screen: TeamsScreen, admin: true },
-  { slug: "members", label: "Members", Screen: PeopleScreen, admin: true },
-  { slug: "seats", label: "Seats", Screen: SeatsScreen, admin: true },
-  { slug: "ingest-keys", label: "Ingest keys", Screen: IngestKeysScreen, admin: true },
-  { slug: "decisions", label: "Plan decisions", Screen: DecisionsScreen, admin: true },
-  { slug: "sign-in", label: "Sign-in and directory", Screen: SignInScreen, admin: true },
-  { slug: "artifacts", label: "Artifacts", Screen: ArtifactsScreen, admin: true },
-  { slug: "policy", label: "Policy", Screen: PolicyScreen, admin: true },
-  { slug: "rules", label: "Rules", Screen: RulesScreen, admin: true },
-  { slug: "skills", label: "Skills", Screen: SkillsScreen, admin: true },
-  { slug: "audit", label: "Audit log", Screen: AuditScreen, admin: true },
-  { slug: "settings", label: "Settings", Screen: SettingsScreen, admin: true },
+  { slug: "overview", Screen: OverviewScreen, admin: false },
+  { slug: "people", Screen: PeopleUsageScreen, admin: false },
+  { slug: "sessions", Screen: SessionsScreen, admin: false },
+  { slug: "teams-usage", Screen: TeamsUsageScreen, admin: false },
+  { slug: "repositories", Screen: RepositoriesScreen, admin: false },
+  { slug: "outcomes", Screen: OutcomesScreen, admin: false },
+  { slug: "budgets", Screen: BudgetsScreen, admin: false },
+  { slug: "insights", Screen: InsightsScreen, admin: false },
+  { slug: "playbooks", Screen: PlaybooksScreen, admin: false },
+  { slug: "me", Screen: MyUsageScreen, admin: false },
+  { slug: "teams", Screen: TeamsScreen, admin: true },
+  { slug: "members", Screen: PeopleScreen, admin: true },
+  { slug: "seats", Screen: SeatsScreen, admin: true },
+  { slug: "ingest-keys", Screen: IngestKeysScreen, admin: true },
+  { slug: "decisions", Screen: DecisionsScreen, admin: true },
+  { slug: "sign-in", Screen: SignInScreen, admin: true },
+  { slug: "artifacts", Screen: ArtifactsScreen, admin: true },
+  { slug: "policy", Screen: PolicyScreen, admin: true },
+  { slug: "rules", Screen: RulesScreen, admin: true },
+  { slug: "skills", Screen: SkillsScreen, admin: true },
+  { slug: "audit", Screen: AuditScreen, admin: true },
+  { slug: "settings", Screen: SettingsScreen, admin: true },
 ] as const;
 
 type ScreenEntry = (typeof SCREENS)[number];
@@ -150,47 +149,6 @@ export function consoleOrgs(me: Me): OrgView[] {
 export function memberOrgNames(me: Me): string[] {
   const open = new Set(consoleOrgs(me).map((org) => org.id));
   return me.owners.filter((owner) => owner.kind === "org" && !open.has(owner.org_id ?? "")).map((owner) => owner.name);
-}
-
-function Header({
-  email,
-  orgs,
-  org,
-  onSignOut,
-  onNewOrganization,
-}: {
-  email: string;
-  orgs: OrgView[];
-  org?: OrgView;
-  onSignOut: () => void;
-  onNewOrganization?: () => void;
-}) {
-  return (
-    <header className="flex flex-wrap items-center gap-3 border-b border-border px-6 py-3">
-      <span className="text-ui font-semibold">Bridge admin</span>
-      {org && orgs.length > 1 ? (
-        <SelectField
-          label="Organization"
-          value={org.id}
-          options={orgs.map((item) => ({ value: item.id, label: item.name }))}
-          onChange={(id) => navigate(`/${id}`)}
-          size="sm"
-          className="w-56"
-        />
-      ) : org ? (
-        <span className="text-ui text-muted-foreground">{org.name}</span>
-      ) : null}
-      {onNewOrganization ? (
-        <Button variant="ghost" onClick={onNewOrganization}>
-          New organization
-        </Button>
-      ) : null}
-      <span className="ml-auto truncate text-meta text-muted-foreground">{email}</span>
-      <Button variant="ghost" onClick={onSignOut}>
-        Sign out
-      </Button>
-    </header>
-  );
 }
 
 export function Console({
@@ -278,73 +236,56 @@ export function Console({
 
   if (error) {
     return (
-      <div className="min-h-dvh">
-        <Header email={email} orgs={[]} onSignOut={onSignOut} />
+      <PlainShell email={email} onSignOut={onSignOut}>
         <main className="mx-auto max-w-page px-6 py-8">
           <Notice error={error} />
         </main>
-      </div>
+      </PlainShell>
     );
   }
   if (me && orgs.length === 0) {
+    const memberOf = memberOrgNames(me);
     return (
-      <div className="min-h-dvh">
-        <Header email={email} orgs={[]} onSignOut={onSignOut} />
+      <PlainShell email={email} onSignOut={onSignOut}>
         <main className="mx-auto flex max-w-md flex-col gap-3 px-6 py-16">
-          <CreateOrganizationPage api={api} memberOf={memberOrgNames(me)} onCreated={openCreated} />
+          {memberOf.length > 0 ? (
+            <MemberPage email={email} memberOf={memberOf} onNewOrganization={() => setCreating(true)} />
+          ) : (
+            <CreateOrganizationPage api={api} onCreated={openCreated} />
+          )}
         </main>
-      </div>
+        {creating ? (
+          <NewOrganizationDialog api={api} onClose={() => setCreating(false)} onCreated={openCreated} />
+        ) : null}
+      </PlainShell>
     );
   }
   if (!me || !org || !screen) {
     return (
-      <div className="min-h-dvh">
-        <Header email={email} orgs={[]} onSignOut={onSignOut} />
+      <PlainShell email={email} onSignOut={onSignOut}>
         <main className="mx-auto max-w-page px-6 py-8">
           <SkeletonRegion label="Opening your organization">
             <SkeletonRows rows={4} />
           </SkeletonRegion>
         </main>
-      </div>
+      </PlainShell>
     );
   }
   const { Screen } = screen;
   return (
-    <div className="min-h-dvh">
-      <Header email={email} orgs={orgs} org={org} onSignOut={onSignOut} onNewOrganization={() => setCreating(true)} />
+    <Shell
+      org={org}
+      orgs={orgs}
+      slugs={new Set(screensFor(org, orgAccess).map((item) => item.slug))}
+      slug={screen.slug}
+      email={email}
+      onSignOut={onSignOut}
+      onNewOrganization={() => setCreating(true)}
+    >
       {creating ? (
         <NewOrganizationDialog api={api} onClose={() => setCreating(false)} onCreated={openCreated} />
       ) : null}
-      <nav aria-label="Console" className="border-b border-border px-6">
-        <ul className="flex flex-wrap gap-1 py-2">
-          {screensFor(org, orgAccess).map((item) => {
-            const href = `/${org.id}/${item.slug}`;
-            const current = item.slug === screen.slug;
-            return (
-              <li key={item.slug}>
-                <a
-                  href={href}
-                  aria-current={current ? "page" : undefined}
-                  className={cn(
-                    "inline-flex h-8 items-center rounded-control px-3 text-ui text-muted-foreground outline-none hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring",
-                    current && "bg-accent text-foreground",
-                  )}
-                  onClick={(event) => {
-                    if (event.metaKey || event.ctrlKey || event.shiftKey || event.button !== 0) return;
-                    event.preventDefault();
-                    navigate(href);
-                  }}
-                >
-                  {item.label}
-                </a>
-              </li>
-            );
-          })}
-        </ul>
-      </nav>
-      <main className="mx-auto max-w-page px-6 py-6">
-        <Screen key={org.id} api={api} org={org} selfId={me.person.id} reload={reload} />
-      </main>
-    </div>
+      <Screen key={org.id} api={api} org={org} selfId={me.person.id} reload={reload} />
+    </Shell>
   );
 }

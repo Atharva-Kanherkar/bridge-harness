@@ -181,7 +181,7 @@ struct SeedActivity {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct SeedInbox {
-    family: crate::work_connectors::ConnectorFamily,
+    family: crate::connector_family::ConnectorFamily,
     channel: String,
     author: String,
     text: String,

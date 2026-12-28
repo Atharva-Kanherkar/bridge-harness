@@ -30,16 +30,15 @@ row's text gives way in this order, each tier keeping the ones above it:
 | under 42rem (672px) | "Set up voice" / "Retry voice" becomes an icon button; the row's access chip shows only its shield and chevron |
 | under 32rem (512px) | "Tools" hides (was 28rem) |
 | under 28rem (448px) | the picker's harness word hides (as today); the context ring's percentage hides; the row's access and Tools chevrons hide |
-| under 24rem (384px) | the picker chip's effort hides; the voice recovery button hides (the mic stays, and its tooltip says why it is off) |
+| under 24rem (384px) | the picker chip's effort and chevron hide; the voice recovery button hides (the mic stays, and its tooltip says why it is off) |
 
 - Accessible names never change: "Access: Full access" / "Access: User
   approval", "Set up voice" / "Retry voice", "Tools: ...", "Context window: N%
   used", the model chip's full name with effort. Collapsed controls keep a
   tooltip that names them (the access chip's tooltip names the mode).
-- The access control inside the model picker's popover footer keeps its full
-  label and chevron at every composer width. The popover sits inside the
-  composer's container, so the collapse is opt-in (`collapseLabel`), not a
-  blanket container rule.
+- Amended with the slider model picker: every composer shows the access mode in
+  its row, so the picker's popover no longer has a footer copy of it. The
+  collapse stays opt-in (`collapseLabel`).
 - Attach, the mic, Send/Stop, the access mode, Tools, chat settings and the
   context gauge are never hidden.
 
@@ -85,7 +84,7 @@ Vitest + jsdom (class and DOM contract only; jsdom does no layout).
   and the chevron under `@max-md/composer`.
 - `ContextRing.test.tsx`: the percentage hides under `@max-md/composer`; the
   accessible name keeps the percentage.
-- `ChatModelControl.test.tsx`: the effort suffix hides under
+- `ChatModelControl.test.tsx`: the effort suffix and the chevron hide under
   `@max-sm/composer`; the accessible name keeps the effort.
 - `DesignSystemPreview`-style smoke for the new preview: it renders both
   composers without throwing.
@@ -93,8 +92,7 @@ Vitest + jsdom (class and DOM contract only; jsdom does no layout).
 ## Integration / Functional Tests
 
 - `App.tsx` passes `ComposerHarnessLabel` for the no-picker branch and an
-  access control with `collapseLabel` in the row, while the picker footer's
-  access control has no `collapseLabel`. Covered by the type check and the
+  access control with `collapseLabel` in the row of every composer. Covered by the type check and the
   unit tests above; full `vitest run` stays green.
 
 ## Smoke Tests

@@ -28,12 +28,12 @@ describe("ImportHarnessSection", () => {
     await act(async () => { root.render(<ImportHarnessSection onError={error => { throw new Error(error); }} />); await flush(); });
     const text = container.textContent ?? "";
     expect(text).toContain("Import");
-    expect(text).toContain("Everything stays on this Mac, and secrets are removed before anything is saved.");
+    expect(text).toContain("Bridge removes secrets before saving");
     expect(text).toContain("Found on this Mac");
     for (const gone of ["Review", "Choose folder", "Choose export", "Choose a source", "final confirmation"]) {
       expect(text).not.toContain(gone);
     }
-    const buttons = [...container.querySelectorAll("button")].map(button => button.textContent?.trim());
+    const buttons = [...container.querySelectorAll("[data-import-action]")].map(button => button.textContent?.trim());
     // One per tool Bridge imports today: Claude Code, Codex, OpenCode, Conductor, T3 Code, Orca and Superset.
     expect(buttons).toEqual(["Import", "Import", "Import", "Import", "Import", "Import", "Import"]);
   });

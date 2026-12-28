@@ -2935,8 +2935,8 @@ mod tests {
         sandbox.cleanup();
     }
 
-    fn limits() -> bridge_protocol::messages::WorkBriefLimits {
-        bridge_protocol::messages::WorkBriefLimits {
+    fn limits() -> bridge_protocol::messages::RunLimits {
+        bridge_protocol::messages::RunLimits {
             max_wall_seconds: 60,
             max_turns: 1,
             max_tool_calls: 1,

@@ -1462,14 +1462,17 @@ export async function listPendingInvitesTo(
   }));
 }
 
-/** Apply and consume the exact verified invitation in one transaction. */
-export async function acceptPendingInvite(
+/**
+ * Statements that apply and consume the exact verified invitation, for one
+ * batch. They do nothing once the invitation is gone.
+ */
+export function acceptInviteStatements(
   db: D1Database,
   org: InvitingOrg,
   invite: PendingInvite,
   personId: string,
   now: string,
-): Promise<void> {
+): D1PreparedStatement[] {
   const actor: Actor = { personId: invite.invited_by, deviceId: null };
   const statements = addMembershipStatements(
     db,
@@ -1491,7 +1494,18 @@ export async function acceptPendingInvite(
      ))
      WHERE id = ?1 AND deleted_at IS NULL`,
   ).bind(org.orgId, invite.invitation_id));
-  await db.batch(statements);
+  return statements;
+}
+
+/** Apply and consume the exact verified invitation in one transaction. */
+export async function acceptPendingInvite(
+  db: D1Database,
+  org: InvitingOrg,
+  invite: PendingInvite,
+  personId: string,
+  now: string,
+): Promise<void> {
+  await db.batch(acceptInviteStatements(db, org, invite, personId, now));
 }
 
 export async function getOrgWorkosId(db: D1Database, orgId: string): Promise<string | null> {

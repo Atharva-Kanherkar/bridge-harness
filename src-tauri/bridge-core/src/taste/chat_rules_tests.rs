@@ -86,10 +86,28 @@ fn code_rules_alone_still_make_a_packet_and_the_memory_switch_turns_them_off() {
 }
 
 #[test]
-fn at_most_twelve_rules_and_never_past_the_packet_budget() {
+fn a_full_account_leaves_taste_its_own_space_and_taste_costs_no_memory() {
     let (_scratch, db) = open();
     chat(&db, "reviewed", "w1", "/tmp/taste-w1", true);
+    for index in 0..60 {
+        crate::memory_ledger::save(&db, &format!("Memory {index}: topic{index} subject{index} detail{index} {}", format!("word{index} ").repeat(12)), None, None).unwrap();
+    }
+    let memories = |text: &str| text.lines().filter(|line| line.contains("Memory ")).count();
+    let before = memories(&packet(&db, "reviewed").unwrap());
+    assert!(before < 60, "the account is full: {before}");
     for index in 0..15 {
+        rule(&db, "project:octo/repo", CODE_KIND, &format!("Rule {index}: {}", "keep each function short and plain ".repeat(3)));
+    }
+    let text = packet(&db, "reviewed").unwrap();
+    assert_eq!(section(&text, HEADING).len(), 15, "every rule reached the chat: {text}");
+    assert_eq!(memories(&text), before);
+}
+
+#[test]
+fn taste_rules_stay_inside_their_cap_and_their_space() {
+    let (_scratch, db) = open();
+    chat(&db, "reviewed", "w1", "/tmp/taste-w1", true);
+    for index in 0..30 {
         rule(&db, "project:octo/repo", CODE_KIND, &format!("Rule {index}: keep functions short"));
     }
     assert_eq!(for_chat(&db, "reviewed").unwrap().len(), MAX_TASTE_RULES_IN_PACKET);
@@ -245,7 +263,7 @@ fn required_rules_are_marked_and_avoid_rules_say_avoid() {
 }
 
 #[test]
-fn the_eight_rule_cap_never_drops_a_team_rule() {
+fn team_rules_and_personal_rules_both_arrive() {
     let (_scratch, db) = open();
     chat(&db, "reviewed", "w1", "/tmp/taste-w1", true);
     in_a_team(&db);
@@ -255,7 +273,7 @@ fn the_eight_rule_cap_never_drops_a_team_rule() {
     }
     let text = packet(&db, "reviewed").unwrap();
     assert_eq!(section(&text, TEAM_HEADING).len(), 12, "{text}");
-    assert_eq!(section(&text, HEADING).len(), MAX_TASTE_RULES_IN_PACKET, "the cap still holds for personal rules");
+    assert_eq!(section(&text, HEADING).len(), 12, "and personal rules keep their own space");
     assert!(!text.contains("left out for space"));
 }
 

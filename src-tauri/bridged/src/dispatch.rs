@@ -861,6 +861,10 @@ pub fn dispatch(
             let p: wire::RunShellCommandParams = decode(method, params)?;
             reply(api::run_shell_command(core, &p))
         }
+        MethodName::SaveChatUpload => {
+            let p: wire::SaveChatUploadParams = decode(method, params)?;
+            reply(api::save_chat_upload(core, &p))
+        }
         MethodName::StopShellCommand => {
             let p: wire::StopShellCommandParams = decode(method, params)?;
             reply(api::stop_shell_command(core, &p))
@@ -1370,6 +1374,14 @@ pub fn dispatch(
             let p: wire::DecideOrgChangeParams = decode(method, params)?;
             reply(api::decide_org_change(core, &p))
         }
+        MethodName::CallCloudProjects => {
+            let p: wire::CallCloudProjectsParams = decode(method, params)?;
+            reply(api::call_cloud_projects(core, &p))
+        }
+        MethodName::SignInCloudAgent => {
+            let p: wire::SignInCloudAgentParams = decode(method, params)?;
+            reply(api::sign_in_cloud_agent(core, &p))
+        }
         MethodName::ListCompanions => reply(api::list_companions(core)),
         MethodName::BeginCompanionPairing => reply(api::begin_companion_pairing(core)),
         MethodName::RemoveCompanion => { let p:wire::RemoveCompanionParams=decode(method,params)?; reply(api::remove_companion(core,&p)) },
@@ -1495,6 +1507,10 @@ pub fn dispatch(
         MethodName::UnarchiveChat => {
             let p: wire::UnarchiveChatParams = decode(method, params)?;
             reply(api::unarchive_chat(core, &p.session_id))
+        }
+        MethodName::RenameChat => {
+            let p: wire::RenameChatParams = decode(method, params)?;
+            reply(api::rename_chat(core, &p.session_id, &p.title))
         }
         MethodName::UsageSummary => {
             let p: wire::SummaryParams = decode(method, params)?;
@@ -1669,6 +1685,7 @@ pub fn dispatch(
         }
 
         MethodName::GetConfigState => reply(api::get_config_state(core)),
+        MethodName::ListChatAgents => reply(api::list_chat_agents(core)),
         MethodName::SaveHarnessConfig => {
             let p: wire::SaveHarnessConfigParams = decode(method, params)?;
             reply(api::save_harness_config(core, into_core(method, &p.config)?))
@@ -1940,35 +1957,6 @@ pub fn dispatch(
                 into_core(method, &p.action)?,
             ))
         }
-
-        MethodName::GetWorkBoard => reply(api::get_work_board(core)),
-        MethodName::WorkTaskAction => {
-            let params: wire::TaskActionParams = decode(method, params)?;
-            reply(api::work_task_action(core, &params).map(|()| ()))
-        }
-        MethodName::WorkTaskPin => {
-            let params: wire::TaskPinParams = decode(method, params)?;
-            reply(api::work_task_pin(core, &params).map(|()| ()))
-        }
-        MethodName::WorkTaskPrepareSession => {
-            let params: wire::TaskPrepareSessionParams = decode(method, params)?;
-            reply(api::work_task_prepare_session(core, &params))
-        }
-        MethodName::WorkTaskOpenEvidence => {
-            let params: wire::TaskOpenEvidenceParams = decode(method, params)?;
-            reply(api::work_task_open_evidence(core, &params))
-        }
-        MethodName::ReadWorkSettings => reply(api::read_work_settings(core)),
-        MethodName::WriteWorkSettings => {
-            let params: wire::WriteSettingsParams = decode(method, params)?;
-            reply(api::write_work_settings(core, &params))
-        }
-        MethodName::WorkBriefingOptions => encode(api::work_briefing_options(core)),
-        MethodName::RunWorkBriefing => {
-            let params: wire::RunBriefingParams = decode(method, params)?;
-            reply(api::run_work_briefing(core, &params))
-        }
-        MethodName::CancelWorkBriefing => reply(api::cancel_work_briefing(core)),
 
         MethodName::SkillCatalog => reply(api::skill_catalog(core)),
         MethodName::SkillSuggestions => {
@@ -2763,7 +2751,7 @@ mod tests {
         let core = core(fixture.path());
         let mut events = core.events.subscribe();
         let listed = dispatch(&core, MethodName::ListApps, None).unwrap();
-        assert_eq!(listed["apps"].as_array().unwrap().len(), 13);
+        assert_eq!(listed["apps"].as_array().unwrap().len(), 14);
         assert_eq!(listed["apps"][0]["manifest"]["id"], "notes");
         assert_eq!(listed["apps"][0]["pinned"], Value::Null);
         assert!(dispatch(&core, MethodName::ListApps, Some(json!({}))).is_err(), "list_apps takes no parameters");
@@ -2780,6 +2768,16 @@ mod tests {
         let store = dispatch(&core, MethodName::SetAppEnabled, Some(json!({"id": "store", "enabled": false}))).unwrap_err();
         assert!(store.message.contains("The Store cannot be turned off."), "{}", store.message);
         assert!(dispatch(&core, MethodName::SetAppPinned, Some(json!({"id": "notes", "pinned": true, "x": 1}))).is_err());
+    }
+
+    #[test]
+    fn a_benchmark_starts_only_once_the_beta_is_on() {
+        let fixture = tempfile::tempdir().unwrap();
+        let core = core(fixture.path());
+        let start = || dispatch(&core, MethodName::StartBench, Some(json!({"taskIds": [], "harness": "codex", "model": "m", "budgetCents": 0}))).unwrap_err().message;
+        assert!(start().contains("Bench is in beta"), "{}", start());
+        dispatch(&core, MethodName::SetAppEnabled, Some(json!({"id": "bench", "enabled": true}))).unwrap();
+        assert!(start().contains("Set a budget above zero."), "{}", start());
     }
 
     #[test]
@@ -2861,24 +2859,6 @@ mod tests {
             assert_eq!(error.code, ErrorCode::InvalidParams.code());
         }
         assert!(core.adapters.lock().unwrap().is_empty());
-    }
-
-    #[test]
-    fn the_work_board_is_served_and_takes_no_parameters() {
-        let fixture = tempfile::tempdir().unwrap();
-        let core = core(fixture.path());
-
-        let board = dispatch(&core, MethodName::GetWorkBoard, None).expect("a board");
-        assert!(board["facts"].is_array(), "an empty install still gets a board");
-        assert_eq!(board["tasks"], json!([]));
-        assert_eq!(board["latestRun"], Value::Null);
-        assert_eq!(board["suggestions"]["state"], json!("not_configured"));
-
-        // The absence of params is contract, so a payload is a client error
-        // rather than something quietly ignored.
-        let error = dispatch(&core, MethodName::GetWorkBoard, Some(json!({})))
-            .expect_err("params must be refused");
-        assert_eq!(error.code, ErrorCode::InvalidParams.code());
     }
 
     #[test]

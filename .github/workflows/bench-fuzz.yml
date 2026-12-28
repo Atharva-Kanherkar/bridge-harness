@@ -1,0 +1,57 @@
+name: Bench fuzz
+
+# Bridge Bench decides from text that models, commands and Git write. These
+# three targets feed its readers raw bytes, from the committed seeds: every
+# week, and on a pull request that touches the code they reach.
+
+on:
+  schedule:
+    - cron: "0 5 * * 1" # Mondays, 05:00 UTC
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'src-tauri/bridge-core/src/bench/**'
+      - 'src-tauri/bridge-protocol/src/messages/bench.rs'
+      - 'src-tauri/bridge-core/fuzz/Cargo.toml'
+      - 'src-tauri/bridge-core/fuzz/fuzz_targets/bench_*.rs'
+      - 'src-tauri/bridge-core/fuzz/seeds/bench_*/**'
+      - '.github/workflows/bench-fuzz.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: bench-fuzz-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  fuzz:
+    name: Fuzz (Bridge Bench)
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@nightly
+
+      - name: Install cargo-fuzz
+        run: cargo install cargo-fuzz --version 0.13.2 --locked
+
+      - name: Cache fuzz build
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri/bridge-core/fuzz
+          key: bench-fuzz
+          cache-on-failure: true
+
+      # No AddressSanitizer and no optimized build, for the reason given at
+      # fuzz-clone-guard in ci.yml. One job, so bridge-core is built once.
+      - name: Fuzz each target for five minutes
+        working-directory: src-tauri/bridge-core/fuzz
+        run: |
+          failed=0
+          for target in bench_mining bench_grade bench_wire; do
+            mkdir -p "corpus/$target"
+            cargo +nightly fuzz run --sanitizer none --dev "$target" "corpus/$target" "seeds/$target" -- -max_total_time=300 || failed=1
+          done
+          exit "$failed"

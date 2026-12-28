@@ -9,7 +9,6 @@ import { profileDraftsFromSetup } from "../modelProfiles";
 import type { AdapterDescriptor, BridgeEvent, ConfigState, HarnessConfig, ModelProfileDraft, ModelSetupState, PermissionPolicy, Project } from "../types";
 import { useManagedAgents } from "./ManagedAgentsPanel";
 import { PromptStudio } from "./PromptStudio";
-import { WorkSettingsSection } from "./WorkSettingsSection";
 import type { SuggestionSettingsSnapshot } from "../protocol/generated/protocol";
 import { ImportHarnessSection } from "./ImportHarnessSection";
 import { SettingsRail } from "./settings/SettingsRail";
@@ -37,12 +36,14 @@ import { StoragePage } from "./settings/StoragePage";
 import type { StorageCopilotHost } from "./settings/StorageCopilot";
 import { ArchivedChatsPage, type ArchivedReadTarget } from "./settings/ArchivedChatsPage";
 import { WorkersPage } from "./settings/WorkersPage";
+import { CloudPage } from "./settings/CloudPage";
 import { KeysPage } from "./settings/KeysPage";
-import { PAGE_ROWS, SETTINGS_ROWS, SYNC_ROWS, type SearchableRow } from "./settings/settingsSearch";
+import { BENCH_ROWS, PAGE_ROWS, SETTINGS_ROWS, SYNC_ROWS, type SearchableRow } from "./settings/settingsSearch";
 import { canonicalSection, PAGES, type PageId, type Section } from "./settings/sections";
 import { ChatDefaultsPage } from "./settings/ChatDefaultsPage";
 import { VoiceSettingsPage } from "./settings/VoiceSettingsPage";
 import { useResetOnChange } from "../useResetOnChange";
+import { useAppOn } from "../apps/store";
 
 export type { PageId, Section };
 export { PermissionsSection };
@@ -60,7 +61,7 @@ export { adapterSupportsAgentRole } from "./settings/agentPresets";
  *  load; every other page fetches its own data and shows its own skeleton. */
 const CONFIG_PAGES: ReadonlySet<PageId> = new Set(["chatDefaults", "permissions", "agents", "codingAgents", "models"]);
 
-export function SettingsScreen({ adapters, projects, autoApprovals = [], initialSection = "general", onModelSetupChange, onSuggestionSettingsChange, onVoiceChanged, onOpenWorkBoard, onExit, onHealthChange = () => undefined, availableUpdate, onUpdate = () => undefined, onError, storageCopilot, onOpenTerminal, onMakeInChat, archiveRead, showRow }: { adapters: AdapterDescriptor[]; projects?: Project[]; autoApprovals?: BridgeEvent[]; initialSection?: Section; onOpenWorkBoard?: () => void; /** Leave Settings; the rail's Back row. */ onExit?: () => void; onModelSetupChange: (setup: ModelSetupState) => void; onSuggestionSettingsChange: (snapshot: SuggestionSettingsSnapshot) => void; onHealthChange?: () => void; onVoiceChanged?: () => void; availableUpdate?: UpdateInfo; onUpdate?: (update: UpdateInfo | undefined) => void; onError: (message: string) => void; /** The storage page's docked chat. */ storageCopilot?: StorageCopilotHost; /** Archived chats opens a closed terminal in Agent Fleet. */ onOpenTerminal?: (workspaceId: string, terminalId: string) => void; /** Themes opens a new chat with a request in its composer. */ onMakeInChat?: (request: string) => void; /** An archived chat chosen from chat search: Archived chats opens on it, with a way back to the search. `onDismiss` drops it once the person leaves the page another way. */ archiveRead?: ArchiveReadRequest; /** A row to open on, by its search id. A new object asks again. */ showRow?: { page: PageId; row: string } }) {
+export function SettingsScreen({ adapters, projects, autoApprovals = [], initialSection = "general", onModelSetupChange, onSuggestionSettingsChange, onVoiceChanged, onExit, onHealthChange = () => undefined, availableUpdate, onUpdate = () => undefined, onError, storageCopilot, onOpenTerminal, onMakeInChat, archiveRead, showRow }: { adapters: AdapterDescriptor[]; projects?: Project[]; autoApprovals?: BridgeEvent[]; initialSection?: Section; /** Leave Settings; the rail's Back row. */ onExit?: () => void; onModelSetupChange: (setup: ModelSetupState) => void; onSuggestionSettingsChange: (snapshot: SuggestionSettingsSnapshot) => void; onHealthChange?: () => void; onVoiceChanged?: () => void; availableUpdate?: UpdateInfo; onUpdate?: (update: UpdateInfo | undefined) => void; onError: (message: string) => void; /** The storage page's docked chat. */ storageCopilot?: StorageCopilotHost; /** Archived chats opens a closed terminal in Agent Fleet. */ onOpenTerminal?: (workspaceId: string, terminalId: string) => void; /** Themes opens a new chat with a request in its composer. */ onMakeInChat?: (request: string) => void; /** An archived chat chosen from chat search: Archived chats opens on it, with a way back to the search. `onDismiss` drops it once the person leaves the page another way. */ archiveRead?: ArchiveReadRequest; /** A row to open on, by its search id. A new object asks again. */ showRow?: { page: PageId; row: string } }) {
   // Always a real page: a retired id from an old deep link lands on the page
   // that replaced it.
   const [section, setSection] = useState<PageId>(() => canonicalSection(initialSection));
@@ -172,12 +173,14 @@ export function SettingsScreen({ adapters, projects, autoApprovals = [], initial
   const flashSaved = () => { setSaved(true); window.setTimeout(() => setSaved(false), 1600); };
   const acceptConfig = (next: ConfigState) => setConfig(next);
 
+  const benchOn = useAppOn("bench");
   /** Everything the rail search can reach: every page, every fixed row, and
    *  whatever the user's own configuration named. A harness or an agent opens
    *  its own detail page. */
   const searchRows: SearchableRow[] = useMemo(() => [
     ...PAGE_ROWS,
     ...SETTINGS_ROWS,
+    ...(benchOn ? BENCH_ROWS : []),
     ...SYNC_ROWS,
     ...(config?.harnesses ?? []).map(item => ({
       page: "codingAgents" as const,
@@ -191,7 +194,7 @@ export function SettingsScreen({ adapters, projects, autoApprovals = [], initial
       description: `${item.role} · ${item.harness}`,
       target: { kind: "agent" as const, id: item.id! },
     })),
-  ], [config]);
+  ], [benchOn, config]);
 
   const saveHarness = async (next: HarnessConfig) => {
     setBusy(true);
@@ -306,7 +309,7 @@ export function SettingsScreen({ adapters, projects, autoApprovals = [], initial
       {section === "archives" && <ArchivedChatsPage onOpenTerminal={onOpenTerminal} initialRead={archiveRead?.chat} backLabel={archiveRead?.backLabel} onBack={archiveRead?.onBack} />}
       {section === "workers" && <WorkersPage adapters={adapters} />}
       {section === "keys" && <KeysPage onError={onError} />}
-      {section === "work" && <WorkSettingsSection onError={onError} onOpenBoard={onOpenWorkBoard} />}
+      {section === "cloud" && <CloudPage />}
 
       {section === "agents" && config && <PresetsPage agents={config.agents} adapters={adapters} modelOptions={modelOptions} busy={busy} editor={presets} onError={onError} />}
 

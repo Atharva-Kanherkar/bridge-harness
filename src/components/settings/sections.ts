@@ -5,9 +5,9 @@
 /** A page the rail can land on. */
 export type PageId =
   | "account" | "general" | "themes" | "notifications" | "voice" | "composer" | "everywhere" | "menuBar" | "iphone" | "slack"
-  | "chatDefaults" | "codingAgents" | "models" | "agents" | "permissions" | "keys"
+  | "chatDefaults" | "codingAgents" | "models" | "agents" | "permissions" | "keys" | "cloud"
   | "import" | "archives" | "data"
-  | "workers" | "prompts" | "work"
+  | "workers" | "prompts"
   | "updates";
 
 /** Retired ids, kept so existing deep links still open the right page. */
@@ -36,20 +36,20 @@ export const PAGES: Record<PageId, PageInfo> = {
   agents: { label: "Your agents", description: "Reusable models and instructions to start a chat with.", group: "agents" },
   permissions: { label: "Permissions", description: "How much Bridge asks before an agent acts.", group: "agents" },
   keys: { label: "API keys", description: "Keys agents can use on the sites you allow, without ever seeing them.", group: "agents" },
+  cloud: { label: "Cloud", description: "Projects whose chats work on a computer Bridge runs: GitHub, keys and websites.", group: "agents" },
   import: { label: "Import", description: "Bring your chats and setup over from the tools you already use.", group: "data" },
   archives: { label: "Archived chats", description: "Search, read and unarchive conversations.", group: "data" },
   data: { label: "Storage", description: "What is using space on this Mac, and what you can let go of.", group: "data" },
   workers: { label: "Background tasks", description: "Tasks running at once, retries, and how long Bridge waits for an agent.", group: "advanced" },
   prompts: { label: "Bridge instructions", description: "Instructions for Bridge's built-in roles. Permissions still apply.", group: "advanced" },
-  work: { label: "Daily briefing", description: "A summary of activity from your connected tools.", group: "advanced" },
   updates: { label: "Updates", description: "Choose which Bridge builds you receive and check for a new one.", group: "footer" },
 };
 
 export const RAIL_GROUPS: { id: RailGroupId; label: string; pages: PageId[] }[] = [
   { id: "basics", label: "Basics", pages: ["account", "general", "themes", "notifications", "voice", "composer", "everywhere", "menuBar", "iphone", "slack"] },
-  { id: "agents", label: "Agents & models", pages: ["chatDefaults", "codingAgents", "models", "agents", "permissions", "keys"] },
+  { id: "agents", label: "Agents & models", pages: ["chatDefaults", "codingAgents", "models", "agents", "permissions", "keys", "cloud"] },
   { id: "data", label: "Data", pages: ["import", "archives", "data"] },
-  { id: "advanced", label: "Advanced", pages: ["workers", "prompts", "work"] },
+  { id: "advanced", label: "Advanced", pages: ["workers", "prompts"] },
 ];
 
 /** Every page, in rail order, footer last. */

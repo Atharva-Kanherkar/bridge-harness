@@ -4583,6 +4583,13 @@ pub fn resolve_remote_name(workspace: &Path) -> String {
         .unwrap_or_else(|| "origin".to_owned())
 }
 
+/// `owner/name` of the workspace's repository, when that is on github.com.
+/// An SSH alias such as `github.com-work` is github.com under another key.
+pub(crate) fn github_repository_name(workspace: &Path) -> Option<String> {
+    let found = repository_for_remote(workspace, &resolve_remote_name(workspace))?;
+    (found.host == "github.com" || found.host.starts_with("github.com-")).then(|| format!("{}/{}", found.owner, found.name))
+}
+
 fn repository_for_remote(workspace: &Path, remote: &str) -> Option<GithubRepository> {
     let url = git_stdout(workspace, ["remote", "get-url", "--push", remote])
         .or_else(|| git_stdout(workspace, ["remote", "get-url", remote]))?;

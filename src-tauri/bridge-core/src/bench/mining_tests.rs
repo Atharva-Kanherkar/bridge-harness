@@ -105,6 +105,11 @@ fn a_dropped_branch_falls_back_to_its_squash_commit() {
     let history = Fake { missing: vec![HEAD], ..Fake::default() };
     let task = judge(&chat(), &history).unwrap();
     assert_eq!((task.start_commit.as_str(), task.reference_commit.as_str()), (BEFORE, LANDED));
+    let early = Some(Span { files: vec!["a".into()], first_authored: Some(at(7)) });
+    assert!(judge(&chat(), &Fake { missing: vec![HEAD], span: early, ..Fake::default() }).is_ok(), "a squash commit's date is not the branch's");
+    let mut unnamed = chat();
+    unnamed.pull_requests[0].head = "main".into();
+    assert_eq!(judge(&unnamed, &Fake::default()).unwrap().reference_commit, LANDED);
     let mut merged = landing();
     merged.is_merge = true;
     let history = Fake { missing: vec![HEAD], landings: HashMap::from([(7, merged)]), ..Fake::default() };
@@ -174,6 +179,11 @@ fn a_request_that_leans_on_something_else_is_left_out() {
         chat.messages[0].text = text.into();
         assert!(judge(&chat, &Fake::default()).is_ok(), "{text}");
     }
+    for (text, expected) in [("Go do it now", true), ("Go do it up", false)] {
+        let mut chat = chat();
+        chat.messages[0].text = text.into();
+        assert_eq!(judge(&chat, &Fake::default()).is_ok(), expected, "twelve characters can be a request: {text}");
+    }
 }
 
 #[test]
@@ -183,6 +193,8 @@ fn work_that_predates_the_chat_is_left_out() {
     assert_eq!(judge(&chat(), &history), Err(BenchExclusion::NoStartState));
     let close = Span { files: vec!["a".into()], first_authored: Some(at(9) - Duration::minutes(2)) };
     assert!(judge(&chat(), &Fake { span: Some(close), ..Fake::default() }).is_ok(), "clocks differ");
+    let edge = Span { files: vec!["a".into()], first_authored: Some(at(9) - CLOCK_SLACK) };
+    assert!(judge(&chat(), &Fake { span: Some(edge), ..Fake::default() }).is_ok());
 }
 
 #[test]
@@ -194,6 +206,8 @@ fn uncommitted_work_under_the_first_message_is_left_out_only_where_the_change_gr
     assert!(judge(&chat, &Fake::default()).is_ok(), "the change was made in another checkout");
     chat.start_state = Some(StartState { head: FORK.into(), dirty: false });
     assert!(judge(&chat, &grew()).is_ok());
+    chat.start_state = Some(StartState { head: "main".into(), dirty: true });
+    assert!(judge(&chat, &Fake { ancestors: vec![("main", HEAD)], ..Fake::default() }).is_ok(), "a start that names no commit says nothing");
 }
 
 #[test]
@@ -202,6 +216,10 @@ fn a_chat_that_joined_a_branch_starts_where_it_joined() {
     chat.start_state = Some(StartState { head: MIDWAY.into(), dirty: false });
     let history = Fake { ancestors: vec![(FORK, MIDWAY), (MIDWAY, HEAD)], ..Fake::default() };
     assert_eq!(judge(&chat, &history).unwrap().start_commit, MIDWAY);
+    for elsewhere in [(FORK, MIDWAY), (MIDWAY, HEAD)] {
+        let history = Fake { ancestors: vec![elsewhere], ..Fake::default() };
+        assert_eq!(judge(&chat, &history).unwrap().start_commit, FORK, "it joined another branch: {elsewhere:?}");
+    }
 }
 
 #[test]
@@ -242,6 +260,8 @@ fn families_follow_the_conventional_prefix() {
         ("feat(bench): add it", BenchFamily::Feature),
         ("Fix: a thing", BenchFamily::Fix),
         ("refactor!: move", BenchFamily::Refactor),
+        ("docs: say why", BenchFamily::Docs),
+        ("test: cover tabs", BenchFamily::Tests),
         ("perf: faster", BenchFamily::Performance),
         ("ci: pin", BenchFamily::Chore),
         ("Update the parser", BenchFamily::Other),
@@ -308,6 +328,41 @@ fn a_merge_commit_is_mined_from_git() {
     repo.git(&["merge", "-q", "--no-ff", "work", "-m", "Merge pull request #7 from me/work"]);
     let mined = mine(&[real_chat(&repo, &head, began)]);
     assert_eq!((mined.tasks[0].start_commit.as_str(), mined.tasks[0].reference_commit.as_str()), (fork.as_str(), head.as_str()));
+}
+
+#[test]
+fn a_branch_git_dropped_is_mined_from_its_squash_commit_and_never_from_a_merge() {
+    for squashed in [true, false] {
+        let repo = Repo::new();
+        let (_, _, began) = branch(&repo);
+        repo.write("src/spaces.rs", "spaces\n");
+        repo.commit("wip");
+        let landed = if squashed {
+            repo.squash("work", "feat: tabs (#7)")
+        } else {
+            repo.git(&["checkout", "-q", "main"]);
+            repo.git(&["merge", "-q", "--no-ff", "work", "-m", "Merge pull request #7 from me/work"]);
+            repo.git(&["rev-parse", "HEAD"])
+        };
+        let mined = mine(&[real_chat(&repo, HEAD, began)]);
+        if squashed {
+            assert_eq!((mined.tasks[0].reference_commit.as_str(), mined.tasks[0].changed_files), (landed.as_str(), 2));
+        } else {
+            assert_eq!(mined.excluded[0].reason, BenchExclusion::NoStartState);
+        }
+    }
+}
+
+#[test]
+fn uncommitted_work_is_judged_by_where_git_says_it_was() {
+    let repo = Repo::new();
+    let (fork, head, began) = branch(&repo);
+    repo.git(&["checkout", "-q", "main"]);
+    let elsewhere = repo.commit("chore: unrelated (#6)");
+    repo.squash("work", "feat: tabs (#7)");
+    let dirty = |head_then: &str| Chat { start_state: Some(StartState { head: head_then.into(), dirty: true }), ..real_chat(&repo, &head, began) };
+    assert_eq!(mine(&[dirty(&fork)]).excluded[0].reason, BenchExclusion::NoStartState);
+    assert_eq!(mine(&[dirty(&elsewhere)]).tasks.len(), 1);
 }
 
 #[test]
@@ -500,4 +555,16 @@ fn usage_counts_until_the_change_landed() {
     assert_eq!(usage, OriginalUsage { input: 60, cache_read: 200, cache_write: 0, output: 10 });
     assert_eq!(wall, Some(200));
     assert_eq!(original_usage(&db, "nobody", None).unwrap(), None);
+    db.execute("UPDATE usage_ledger SET runtime_ms=0", []).unwrap();
+    assert_eq!(original_usage(&db, "s", None).unwrap().unwrap().1, None, "no time at all was not measured");
+}
+
+/// Results are stored under the id, so two tasks that share one would mix.
+#[test]
+fn a_task_keeps_its_id_and_shares_it_with_no_other() {
+    let id = task_id("chat", "start", "reference");
+    assert_eq!(id, task_id("chat", "start", "reference"));
+    for other in [task_id("chat 2", "start", "reference"), task_id("chat", "start 2", "reference"), task_id("chat", "start", "reference 2")] {
+        assert_ne!(id, other);
+    }
 }

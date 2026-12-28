@@ -38,6 +38,7 @@ export const SETTINGS_ROWS: RegistryRow[] = [
   { page: "general", id: "zoom", label: "Window zoom", description: "Scale the whole window" },
   { page: "general", id: "show-thinking", label: "Show thinking", description: "Draw or hide the model's reasoning text in the transcript" },
   { page: "general", id: "edit-activity", label: "Open edit activity automatically", description: "Open short Activity sections with file diffs in the transcript" },
+  { page: "general", id: "rotating-headline", label: "Rotating headline", description: "Cycle through different prompts above the message box in a new chat" },
   { page: "general", id: "tool-calls", label: "Tool calls in chat", description: "Show all, hide successful, hide all, or Zen: final answers only" },
   { page: "general", id: "caret", label: "Caret", description: "The composer cursor: type, blinking, smooth motion, width and color" },
   { page: "general", id: "caret-type", label: "Caret type", description: "Cursor shape: line, thin line, block, block outline, underline, thin underline" },
@@ -111,17 +112,22 @@ export const SETTINGS_ROWS: RegistryRow[] = [
   { page: "keys", id: "saved-keys", label: "Saved keys", description: "API keys agents can use on the sites you allow, without seeing them" },
   { page: "keys", id: "pasted-keys", label: "Pasted in chats", description: "Keys you pasted into a chat, and where each may be sent" },
 
+  { page: "cloud", id: "cloud-github", label: "Cloud projects", description: "The GitHub repositories cloud chats work on, with their keys, websites and agent sign-ins" },
+
   { page: "data", id: "worktree-storage", label: "Worktree storage", description: "Project copies, safe cleanup, repositories and retention" },
 
   { page: "workers", id: "preferred-agent", label: "Preferred coding agent", description: "Which coding agent background tasks use first" },
   { page: "workers", id: "task-limits", label: "Background task limits", description: "Tasks running at once, per message, and wait time" },
   { page: "workers", id: "orchestrator-notices", label: "Orchestrator notices", description: "Which worker notices cost an orchestrator a model turn" },
 
-  { page: "work", id: "briefing", label: "Integration briefing", description: "Slack, GitHub, and other integration activity from the past 24 hours, and what it reads" },
-  { page: "work", id: "briefing-schedule", label: "Refresh frequency", description: "How often the briefing runs, and refresh on focus" },
 
   { page: "updates", id: "beta-builds", label: "Beta nightly builds", description: "Opt in to signed nightly updates" },
   { page: "updates", id: "check-updates", label: "Check for updates", description: "Check the selected channel now" },
+];
+
+/** Rows the Models page draws only while Bridge Bench, a beta, is on. */
+export const BENCH_ROWS: RegistryRow[] = [
+  { page: "models", id: "bench-search", label: "Search for counterexamples", description: "Benchmarks, experimental, off by default" },
 ];
 
 /** Rows the Account page draws only while signed in with sync available, so

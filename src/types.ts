@@ -343,6 +343,9 @@ export type {
   ShareArtifactParams,
   AgentArtifactChange,
   DecideArtifactAccessRequestParams,
+  CloudProjectsAnswer,
+  CloudAgentSignIn,
+  CloudProjectsVerb,
   OrgChange,
   OrgChangeRow,
 } from "./protocol/generated/protocol";

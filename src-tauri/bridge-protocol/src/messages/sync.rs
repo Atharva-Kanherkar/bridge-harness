@@ -477,3 +477,67 @@ pub struct DecideOrgChangeParams {
     pub id: String,
     pub decision: super::ArtifactAccessDecision,
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum CloudProjectsVerb {
+    Get,
+    Post,
+    Delete,
+}
+
+/// One call to the Bridge Cloud projects server as the signed-in person. The
+/// token never leaves the core, and the path stays under the server's `/v1/`.
+/// A body can hold keys the person pasted: it is passed on and never kept or
+/// logged here.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CallCloudProjectsParams {
+    pub verb: CloudProjectsVerb,
+    pub path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body: Option<serde_json::Value>,
+}
+
+impl std::fmt::Debug for CallCloudProjectsParams {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CallCloudProjectsParams").field("verb", &self.verb).field("path", &self.path).finish_non_exhaustive()
+    }
+}
+
+/// What the server answered, refusals included.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct CloudProjectsAnswer {
+    pub status: u16,
+    pub body: serde_json::Value,
+}
+
+/// Sign an agent in for cloud chats with the person's own plan: `claude` or
+/// `codex`. The agent's program opens the person's browser; the sign-in goes
+/// from the core to the projects server and is never part of an answer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SignInCloudAgentParams {
+    pub agent: String,
+    /// Starts over. Without it, the answer says how the running sign-in goes.
+    pub start: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CloudAgentSignInState {
+    /// The person has to finish in the browser.
+    Waiting,
+    Done,
+    Failed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct CloudAgentSignIn {
+    pub state: CloudAgentSignInState,
+    /// Why it failed, in words for the person.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub problem: Option<String>,
+}

@@ -421,6 +421,11 @@ impl Daemon {
             },
             error => StartupError::Boot(error),
         })?;
+        // On the computer of a cloud chat: the memory and rules it took along.
+        if let Some(pack) = std::env::var_os("BRIDGE_CARRIED_PACK") {
+            let db = core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            bridge_core::cloud_pack::load(&db, pack.as_ref()).map_err(StartupError::Boot)?;
+        }
         let core = Arc::new(core);
         let events = EventHub::start(&core);
 
@@ -464,9 +469,7 @@ impl Daemon {
         // Maintenance loops are part of ownership, not of any client.
         bridge_core::live_turn::start_worker_maintenance(core.clone());
         bridge_core::live_turn::start_completion_check_maintenance(core.clone());
-        bridge_core::work_observation::start_work_fact_maintenance(core.clone());
         bridge_core::live_turn::start_learning_maintenance(core.clone());
-        bridge_core::work_briefing_live::start_briefing_maintenance(core.clone());
         bridge_core::github_poll::start_github_poll_maintenance(core.clone());
         bridge_core::agent_updates::start_agent_update_maintenance(core.clone());
         bridge_core::connector_runs_live::start_connector_poll_maintenance(core.clone());
@@ -489,6 +492,7 @@ impl Daemon {
         bridge_core::slack_bot::start_slack_bot(core.clone());
         bridge_core::notes::live::start_note_maintenance(core.clone());
         bridge_core::live_turn::start_queued_input_maintenance(core.clone());
+        bridge_core::cloud_chat::start_maintenance(core.clone());
         bridge_core::live_turn::start_worktree_maintenance(core.clone());
         bridge_core::live_turn::start_history_snapshot_maintenance(core.clone());
 

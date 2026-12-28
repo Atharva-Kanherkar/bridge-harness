@@ -27,10 +27,10 @@ export type PairError =
 
 export type PairResult = { ok: true; credential: HostCredential } | { ok: false; error: PairError }
 
-/** A name the Mac accepts: the phone's model, trimmed and capped, or "iPhone". */
+/** A name the Mac accepts: the phone's model, trimmed and capped, or "Phone". */
 export function deviceNameFor(candidate: string | null | undefined): string {
   const name = Array.from((candidate ?? '').trim()).slice(0, MAX_DEVICE_NAME_CHARS).join('')
-  return isDisplayName(name, MAX_DEVICE_NAME_CHARS) ? name : 'iPhone'
+  return isDisplayName(name, MAX_DEVICE_NAME_CHARS) ? name : 'Phone'
 }
 
 export async function pairWithOffer(args: {

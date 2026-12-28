@@ -32,8 +32,11 @@ use crate::adapters::{ShutdownReason, StartRequest};
 use crate::briefing_policy::BriefingRuntimePolicy;
 use crate::usage_summary::{self, UsageResolution, UsageSummaryRequest};
 use crate::model::AdapterDescriptor;
-use crate::work_briefing_config::{resolve_briefing, BriefingSelection, BriefingUnavailable, BRIEFING_SESSION_KIND};
-use crate::{work, BridgeCore, BridgeError};
+use crate::{BridgeCore, BridgeError};
+
+/// The session kind Bridge's own read-only analysis runs under. Hidden
+/// everywhere a person looks at chats.
+pub const BRIEFING_SESSION_KIND: &str = "briefing";
 
 /// Longest a run may take before it is abandoned as failed.
 const MAX_WALL_SECONDS: i64 = 180;
@@ -325,7 +328,7 @@ fn iana_zone() -> Option<String> {
 }
 
 /// Visible user prompts since `since_rfc3339`, newest first, hidden sessions
-/// excluded so a briefing's own task text never counts as the user's.
+/// excluded so a hidden run's own task text never counts as the user's.
 fn prompt_rows(db: &Connection, since_rfc3339: &str) -> Result<Vec<PromptSample>, BridgeError> {
     let mut statement = db.prepare(
         "SELECT s.harness, e.payload, e.created_at
@@ -470,42 +473,20 @@ Return one fenced ```json object with exactly these keys:\n\
     )
 }
 
-/// Which harness and model write the prose: the configured briefing profile,
-/// else Claude at its default model when nothing is configured and Claude is
-/// installed. Fail-closed like the briefing itself: a profile that exists but
-/// does not resolve (uncertified version, malformed model, unsupported
-/// harness) is refused, never quietly swapped for a provider the user did not
-/// choose.
+/// Which harness and model write the prose: Claude at its default model. It is
+/// the one harness that can run a read-only analysis without tools.
 pub(crate) fn selection(core: &Arc<BridgeCore>) -> Result<(String, String, Option<String>), wire::UsageInsightsResult> {
     let descriptors = core.adapter_registry.descriptors();
-    let versions = |harness: &str| {
-        descriptors
-            .iter()
-            .find(|descriptor| descriptor.id == harness)
-            .and_then(|descriptor| descriptor.version.clone())
-    };
-    let settings = work::read_settings(&core.db.lock().unwrap())
-        .map(|snapshot| snapshot.settings)
-        .map_err(|error| unavailable(format!("Work settings could not be read: {error}")))?;
-    let resolved = resolve_briefing(&settings, &versions);
-    let claude = descriptors.iter().find(|descriptor| descriptor.id == "claude");
-    choose(resolved, claude)
+    choose(descriptors.iter().find(|descriptor| descriptor.id == "claude"))
 }
 
 /// The selection rule, separated from the core so it can be tested without an
 /// adapter registry.
-fn choose(
-    resolved: Result<BriefingSelection, BriefingUnavailable>,
-    claude: Option<&AdapterDescriptor>,
-) -> Result<(String, String, Option<String>), wire::UsageInsightsResult> {
-    match resolved {
-        Ok(selection) => Ok((selection.harness, selection.model, selection.effort)),
-        Err(BriefingUnavailable::NotConfigured) => match claude {
-            Some(descriptor) if descriptor.available => Ok(("claude".into(), crate::claude_adapter::DEFAULT_MODEL.into(), None)),
-            Some(descriptor) => Err(unavailable(descriptor.unavailable_reason.clone().unwrap_or_else(|| "Claude is not available".into()))),
-            None => Err(unavailable("Insights need Claude Code installed: it is the harness that can run a read-only analysis without tools.".into())),
-        },
-        Err(other) => Err(unavailable(format!("The configured briefing profile cannot run Insights: {}", other.reason()))),
+fn choose(claude: Option<&AdapterDescriptor>) -> Result<(String, String, Option<String>), wire::UsageInsightsResult> {
+    match claude {
+        Some(descriptor) if descriptor.available => Ok(("claude".into(), crate::claude_adapter::DEFAULT_MODEL.into(), None)),
+        Some(descriptor) => Err(unavailable(descriptor.unavailable_reason.clone().unwrap_or_else(|| "Claude is not available".into()))),
+        None => Err(unavailable("Insights need Claude Code installed: it is the harness that can run a read-only analysis without tools.".into())),
     }
 }
 
@@ -588,7 +569,7 @@ pub(crate) fn run_headless_turn(
     usage: Option<(&str, &str)>,
     until: Option<Instant>,
 ) -> Result<String, String> {
-    let limits = wire::WorkBriefLimits {
+    let limits = wire::RunLimits {
         max_wall_seconds: MAX_WALL_SECONDS,
         max_turns: 1,
         max_tool_calls: 1,
@@ -999,30 +980,11 @@ mod tests {
     }
 
     #[test]
-    fn selection_falls_back_to_claude_only_when_nothing_is_configured() {
-        let ok = choose(Err(BriefingUnavailable::NotConfigured), Some(&descriptor(true))).unwrap();
-        assert_eq!(ok.0, "claude");
-        let missing = choose(Err(BriefingUnavailable::NotConfigured), None).unwrap_err();
-        assert_eq!(missing.status, wire::UsageInsightsStatus::Unavailable);
-        let off = choose(Err(BriefingUnavailable::NotConfigured), Some(&descriptor(false))).unwrap_err();
-        assert!(off.detail.unwrap().contains("not on PATH"));
-    }
-
-    #[test]
-    fn a_configured_profile_that_does_not_resolve_is_refused_not_replaced() {
-        let refused = choose(
-            Err(BriefingUnavailable::UnknownHarness { harness: "codex".into() }),
-            Some(&descriptor(true)),
-        )
-        .unwrap_err();
-        assert_eq!(refused.status, wire::UsageInsightsStatus::Unavailable);
-        assert!(refused.detail.unwrap().contains("configured briefing profile"));
-        let chosen = choose(
-            Ok(BriefingSelection { harness: "claude".into(), model: "opus".into(), effort: Some("high".into()), certified_provider_version: "x".into() }),
-            None,
-        )
-        .unwrap();
-        assert_eq!(chosen, ("claude".into(), "opus".into(), Some("high".into())));
+    fn claude_writes_the_insights_and_says_why_when_it_cannot() {
+        let ok = choose(Some(&descriptor(true))).unwrap();
+        assert_eq!(ok, ("claude".into(), crate::claude_adapter::DEFAULT_MODEL.into(), None));
+        assert_eq!(choose(None).unwrap_err().status, wire::UsageInsightsStatus::Unavailable);
+        assert!(choose(Some(&descriptor(false))).unwrap_err().detail.unwrap().contains("not on PATH"));
     }
 
     #[test]

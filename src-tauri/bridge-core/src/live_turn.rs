@@ -185,15 +185,16 @@ fn compile_workflow_session_prompt(
 }
 
 /// The packet at its delivery boundary: best-effort, because memory must never
-/// keep a session from starting. Skipped-on-error is consistent — no packet
-/// injected, no audit claiming one.
+/// keep a session from starting. A chat that goes out without its memories and
+/// rules says so in the log.
 ///
 /// Called only past a hot return, so no retrieval audit is ever written for a
 /// process Bridge does not launch.
 fn compiled_memory_packet(state: &Arc<BridgeCore>, session_id: &str) -> Option<String> {
-    crate::memory_packet::for_compile(&state.db.lock().unwrap(), session_id)
-        .ok()
-        .flatten()
+    crate::memory_packet::for_compile(&state.db.lock().unwrap(), session_id).unwrap_or_else(|error| {
+        crate::diagnostics::record(&format!("[memory] {session_id} starts without its memories and rules: {error}"));
+        None
+    })
 }
 
 /// The frame a launch owes its provider thread, built where the packet is
@@ -234,11 +235,12 @@ fn launch_context_parts(
     }
     let guidance = {
         let db = state.db.lock().unwrap();
-        [
-            crate::memory_tools::session_guidance(&db, session_id),
-            crate::history_tools::why_guidance(&db, session_id),
-            crate::themes::draft::session_guidance(&db, session_id),
-        ]
+        let memory = crate::memory_tools::session_guidance(&db, session_id);
+        if crate::cloud_pack::is_carried(&db) {
+            [memory, Some(crate::cloud_pack::GUIDANCE), None]
+        } else {
+            [memory, crate::history_tools::why_guidance(&db, session_id), crate::themes::draft::session_guidance(&db, session_id)]
+        }
     };
     for guidance in guidance.into_iter().flatten() {
         capabilities.push_str("\n\n");
@@ -2606,6 +2608,12 @@ fn start_chat_claimed(core: &Arc<BridgeCore>, session_id: String) -> Result<(), 
     start_chat_claimed_when(core, session_id, StartWhen::Always).map(|_| ())
 }
 
+/// Follow a cloud chat whose agent worked on while Bridge was closed.
+pub(crate) fn follow_cloud_chat(core: &Arc<BridgeCore>, session_id: &str) -> Result<(), BridgeError> {
+    let _lifecycle = core.claim_session_lifecycle(session_id, "follow a cloud chat")?;
+    start_chat_claimed(core, session_id.to_owned())
+}
+
 /// [`start_chat_claimed`], and whether the start went ahead.
 fn start_chat_claimed_when(core: &Arc<BridgeCore>, session_id: String, when: StartWhen) -> Result<bool, BridgeError> {
     let state = core;
@@ -2703,6 +2711,14 @@ fn start_chat_claimed_when(core: &Arc<BridgeCore>, session_id: String, when: Sta
     }
     let LaunchRow { harness, provider_id, head_mode, purpose, draft, .. } = row;
     let adapter_id: &str = harness.as_str();
+    let (in_cloud, cloud_is_working) = {
+        let db = state.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let status: String = db.query_row("SELECT status FROM sessions WHERE id=?1", params![session_id], |row| row.get(0))?;
+        (crate::cloud_chat::is_cloud(&db, &session_id)?, crate::session_interruption::turn_was_open(&status))
+    };
+    if in_cloud && !crate::cloud_chat::runs(adapter_id) {
+        return Err(BridgeError::Invalid(crate::cloud_chat::OTHER_AGENT.into()));
+    }
     let process_is_hot = state.adapters.lock().unwrap().contains_key(&session_id);
     if process_is_hot {
         let hot_prompt_compatible = store::latest_prompt_compilation(
@@ -2909,6 +2925,19 @@ fn start_chat_claimed_when(core: &Arc<BridgeCore>, session_id: String, when: Sta
     // boot recovery or the other.
     let mut warm_ledger: Option<crate::process_ledger::LaunchGuard> = None;
     let (mut started, mode, eligibility) = match plan {
+        // The agent of a cloud chat keeps its own conversation, and nothing
+        // starts here.
+        _ if in_cloud => {
+            let launch = crate::cloud_chat::Launch {
+                session_id: &session_id,
+                harness: adapter_id,
+                cwd: &cwd,
+                model: chosen_model.as_deref(),
+                effort: chosen_effort.as_deref(),
+                working: cloud_is_working,
+            };
+            (crate::cloud_chat::start(core, launch)?, RestorationMode::Native, ResumeEligibility::Native)
+        }
         restoration::RestorationPlan::NativeFork => {
             let provider = provider_id
                 .as_deref()
@@ -3244,11 +3273,12 @@ fn start_chat_claimed_when(core: &Arc<BridgeCore>, session_id: String, when: Sta
         if adopted {
             adoption_points::at("before_claim", &db, &session_id);
         }
-        if let Err(error) = session_supervisor::SessionSupervisor::track_adapter_process(
-            &db,
-            &session_id,
-            process_id,
-        ) {
+        let tracked = if in_cloud {
+            Ok(())
+        } else {
+            session_supervisor::SessionSupervisor::track_adapter_process(&db, &session_id, process_id).map(drop)
+        };
+        if let Err(error) = tracked {
             drop(db);
             started.runtime.stop(adapters::ShutdownReason::Failed);
             return Err(error);
@@ -4147,9 +4177,8 @@ fn handle_agent_value_timed(
         if adapter_id == "claude" && session_kind == crate::workflow_run::WORKFLOW_SESSION_KIND {
             frame.to_mut()["_bridgeWorkflow"] = serde_json::json!(true);
         }
-        let normalized = state
-            .adapter_registry
-            .normalize(&adapter_id, &frame)
+        let normalized = crate::cloud_chat::events(&db, session_id, &frame)
+            .unwrap_or_else(|| state.adapter_registry.normalize(&adapter_id, &frame))
             .into_iter()
             .filter(|event| {
                 event.role.as_deref() != Some("user") || !event.kind.starts_with("message.")
@@ -5157,6 +5186,12 @@ fn handle_agent_value_timed(
                 crate::latency::record(&db, "latency.turn", session_id, &body);
             }
         }
+        // A cloud computer is turned off after the turn, with whatever still ran on it.
+        if turn_completed && crate::cloud_chat::is_cloud(&db, session_id).unwrap_or(false) {
+            for event in crate::background_activity::interrupt(&db, Some(session_id)).unwrap_or_default() {
+                state.events.publish(CoreEvent::Agent(event));
+            }
+        }
         if turn_completed && checkpoint_prompt_after_turn.is_none() {
             if let Some(pending) = compaction_controller::CompactionController::pending(&db, session_id)
                 .ok()
@@ -5876,6 +5911,7 @@ pub fn send_internal_checkpoint_turn(
     prompt: &str,
 ) -> Result<(), BridgeError> {
     let state = core.clone();
+    crate::cloud_chat::refuse_checkpoint(&state.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner), session_id)?;
     // The status is the maintenance-turn tombstone. Unlike the pending forest
     // entry, it survives timeout/cancellation until the provider emits
     // `turn.completed`, so a late streamed reply cannot become normal chat.
@@ -12514,11 +12550,13 @@ fn maintain_chat_liveness(core: &Arc<BridgeCore>) {
 }
 
 /// The silence a working chat session may accumulate before it is stalled,
-/// or `None` when the session is not a candidate at all.
+/// or `None` when the session is not a candidate at all. A cloud chat never is:
+/// its server watches the agent, and is silent through a long build or a
+/// person's sign-in.
 fn chat_stall_deadline(db: &Connection, session_id: &str) -> Option<u64> {
     let working: bool = db
         .query_row(
-            "SELECT status='working' AND COALESCE(depth,0)=0 FROM sessions WHERE id=?1",
+            "SELECT status='working' AND COALESCE(depth,0)=0 AND cloud_seen IS NULL FROM sessions WHERE id=?1",
             params![session_id],
             |row| row.get(0),
         )
@@ -14546,6 +14584,7 @@ fn answer_pending_question(
         disposition: wire::InputDisposition::SteeredActiveTurn,
         queued_input_id: None,
         interceptions: mirror_interceptions(&interceptions),
+        handled: false,
     }))
 }
 
@@ -14599,6 +14638,7 @@ fn submit_input_internal(
             disposition: wire::InputDisposition::StartedNewTurn,
             queued_input_id: None,
             interceptions: Vec::new(),
+            handled: false,
         });
     }
     // A user who can watch a worker go down the wrong path has to be able to say
@@ -14707,6 +14747,7 @@ fn submit_input_internal(
                 disposition: route.disposition(),
                 queued_input_id: None,
                 interceptions: mirror_interceptions(&interceptions),
+                handled: true,
             })
         }
         InputPreparation::Ready(prepared) => PreparedInput {
@@ -14839,6 +14880,7 @@ fn submit_input_internal(
         disposition,
         queued_input_id,
         interceptions,
+        handled: false,
     })
 }
 
@@ -23585,6 +23627,17 @@ mod retry_settlement_tests {
         assert_eq!(*interrupts.lock().unwrap(), 0);
         assert_eq!(chat_status(&core).0, "working");
         assert!(core.adapters.lock().unwrap().contains_key("chat"));
+    }
+
+    #[test]
+    fn a_silent_cloud_chat_is_left_to_its_server() {
+        let (_fixture, core, interrupts, _guard) = core_with_working_chat();
+        core.db.lock().unwrap().execute("UPDATE sessions SET cloud_seen=2 WHERE id='chat'", []).unwrap();
+        silent_for(&core, "chat", CHAT_TOOL_STALL_TIMEOUT_SECONDS + 1);
+        maintain_chat_liveness(&core);
+        assert_eq!(*interrupts.lock().unwrap(), 0);
+        assert_eq!(chat_status(&core).0, "working");
+        assert!(chat_entry_kinds(&core).is_empty());
     }
 
     #[test]

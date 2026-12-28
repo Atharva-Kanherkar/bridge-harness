@@ -1,6 +1,7 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import { DiagramFigure, isValidDiagramSpec, layoutDiagram, truncateLabel, type DiagramSpec } from "./DiagramFigure";
+import { DiagramFigure } from "./DiagramFigure";
+import { isValidDiagramSpec, layoutDiagram, truncateLabel, type DiagramSpec } from "../diagramLayout";
 
 const BASIC: DiagramSpec = {
   nodes: [

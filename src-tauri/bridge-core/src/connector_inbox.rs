@@ -14,7 +14,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::Value;
 
 use crate::connector_surface::{ConnectorCard, InboxItem, ItemKind};
-use crate::work_connectors::ConnectorFamily;
+use crate::connector_family::ConnectorFamily;
 use crate::BridgeError;
 
 /// How far back ingress looks. Bounded so a first run on a busy workspace does

@@ -96,7 +96,7 @@ function Scanner(props: { error: string | null; onScanned: (result: BarcodeScann
       <View style={styles.overlay} pointerEvents="box-none">
         <View style={[styles.frame, { borderColor: colors.primaryForeground }]} />
         <AppText style={styles.hint}>
-          {t('scan.hint', 'Point at the code in Bridge on your Mac: Settings > iPhone > Pair iPhone.')}
+          {t('scan.hint', 'Point at the code in Bridge on your Mac: Settings > iPhone > Pair phone.')}
         </AppText>
       </View>
       <View style={[styles.bottom, { paddingBottom: insets.bottom + space.lg }]}>

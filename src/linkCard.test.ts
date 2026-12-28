@@ -1,18 +1,19 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { bridgeApi } from "./api";
-import { CARD_HEIGHT, CARD_WIDTH, drawLinkCard, forgetSentCards, refreshLinkCard, watchLinkCards, wrapLines } from "./linkCard";
+import { CARD_HEIGHT, CARD_WIDTH, firstLinkCard, forgetSentCards, refreshLinkCard, watchLinkCards, wrapLines } from "./linkCard";
+import { drawNoteCard, sceneOf } from "./notePicture";
 import { linkPicturePng } from "./themes/linkPicture";
 import type { Artifact, ArtifactsChangedPayload } from "./types";
 
-vi.mock("./themes/linkPicture", () => ({ linkPicturePng: vi.fn(async (theme: { colors: { canvas?: string } }) => `theme ${theme.colors.canvas}`) }));
+vi.mock("./themes/linkPicture", async original => ({ ...await original<object>(), linkPicturePng: vi.fn(async (theme: { colors: { canvas?: string } }) => `theme ${theme.colors.canvas}`) }));
 
 const measure = (text: string) => text.length * 10;
 const texts: string[] = [];
 
 function fakeCanvas() {
   texts.length = 0;
-  const ctx = { fillRect: vi.fn(), fillText: vi.fn((text: string) => texts.push(text)), measureText: (text: string) => ({ width: measure(text) }), font: "", fillStyle: "", textBaseline: "" };
+  const ctx = { canvas: document.createElement("canvas"), createLinearGradient: () => ({ addColorStop() {} }), drawImage: vi.fn(), fillRect: vi.fn(), fillText: vi.fn((text: string) => texts.push(text)), measureText: (text: string) => ({ width: measure(text) }), font: "", fillStyle: "", textBaseline: "" };
   vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(ctx as never);
   vi.spyOn(HTMLCanvasElement.prototype, "toDataURL").mockReturnValue("data:image/png;base64,iVBORw0KGgo=");
 }
@@ -46,18 +47,34 @@ describe("wrapLines", () => {
   });
 });
 
-describe("drawLinkCard", () => {
-  it("draws a 1200x630 card with the title, summary and the Bridge mark only", () => {
+describe("drawNoteCard", () => {
+  const draw = (title: string, summary: string) => drawNoteCard({ id: "art_1", title, summary }, sceneOf("art_1"), null);
+
+  it("writes the title, the summary and Bridge, and nothing else", () => {
     fakeCanvas();
-    const canvas = drawLinkCard({ title: "Launch plan", summary: "What ships in Q1" });
-    expect(canvas?.width).toBe(CARD_WIDTH);
-    expect(canvas?.height).toBe(CARD_HEIGHT);
-    expect(texts).toEqual(["Launch plan", "What ships in Q1", "Bridge"]);
+    expect(draw("Launch plan", "What ships in Q1")).not.toBeNull();
+    expect([...texts].sort()).toEqual(["Bridge", "Launch plan", "What ships in Q1"]);
+    expect([CARD_WIDTH, CARD_HEIGHT]).toEqual([1200, 630]);
+  });
+
+  it("names a page without a title, and cuts a very long one", () => {
+    fakeCanvas();
+    draw(" ", "");
+    expect(texts).toContain("Untitled");
+    texts.length = 0;
+    draw("word ".repeat(200), "");
+    expect(texts.filter(text => text !== "Bridge")).toHaveLength(3);
+    expect(texts.some(text => text.endsWith("…"))).toBe(true);
   });
 
   it("answers null with no canvas", () => {
     vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
-    expect(drawLinkCard({ title: "T", summary: "" })).toBeNull();
+    expect(draw("T", "")).toBeNull();
+  });
+
+  it("keeps a page's scene, and does not give every page the same one", () => {
+    expect(sceneOf("art_1")).toBe(sceneOf("art_1"));
+    expect(new Set(Array.from({ length: 60 }, (_, index) => sceneOf(`art_${index}`).id)).size).toBe(6);
   });
 });
 
@@ -99,7 +116,8 @@ describe("refreshLinkCard", () => {
     const put = vi.spyOn(bridgeApi, "putArtifactOgImage").mockResolvedValue(artifact());
     await Promise.all([refreshLinkCard(artifact({ title: "Old" })), refreshLinkCard(artifact({ title: "New" }))]);
     expect(put).toHaveBeenCalledTimes(1);
-    expect(texts[0]).toBe("New");
+    expect(texts).toContain("New");
+    expect(texts).not.toContain("Old");
   });
 
   it("keeps a newer card's entry when an older upload fails after it was claimed", async () => {
@@ -197,5 +215,46 @@ describe("watchLinkCards", () => {
     await refreshLinkCard(artifact({ title: "Renamed" }));
     await refreshLinkCard(artifact());
     expect(put).toHaveBeenCalledTimes(3);
+  });
+
+  it("draws the cards that are missing after a start, once, and remembers them over the next", async () => {
+    vi.useFakeTimers();
+    try {
+      fakeCanvas();
+      const put = vi.spyOn(bridgeApi, "putArtifactOgImage").mockResolvedValue(artifact());
+      vi.spyOn(bridgeApi, "accountStatus").mockResolvedValue({ state: "signed_in" } as never);
+      const list = vi.spyOn(bridgeApi, "listArtifacts").mockImplementation(async (_, cursor) => (cursor
+        ? { artifacts: [artifact({ id: "art_3" })], nextCursor: null }
+        : { artifacts: [artifact(), artifact({ id: "art_2", publicLinkRole: null })], nextCursor: "more" }) as never);
+      const { stop } = await watching();
+      expect(list).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(20_000);
+      await vi.waitFor(() => expect(put.mock.calls.map(([id]) => id)).toEqual(["art_1", "art_3"]));
+      stop();
+      await watching();
+      await vi.advanceTimersByTimeAsync(20_000);
+      await vi.waitFor(() => expect(list).toHaveBeenCalledTimes(4));
+      expect(put).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe("firstLinkCard", () => {
+  it("gives up waiting for an upload that hangs", async () => {
+    vi.useFakeTimers();
+    try {
+      fakeCanvas();
+      vi.spyOn(bridgeApi, "putArtifactOgImage").mockReturnValue(new Promise(() => {}));
+      let done = false;
+      void firstLinkCard(artifact()).then(() => { done = true; });
+      await vi.advanceTimersByTimeAsync(7_000);
+      expect(done).toBe(false);
+      await vi.advanceTimersByTimeAsync(1_500);
+      expect(done).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

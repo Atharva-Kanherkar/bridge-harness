@@ -21,19 +21,32 @@ export interface Card {
   image: string;
 }
 
-/** The only card any `/a/` page ever carries: no title, summary, org or author. */
+/** The card of a private page, and of an id that names nothing: no title, summary, org or author. */
 export function genericCard(origin: string): Card {
-  return { title: "Bridge Page", description: "Sign in to view this shared page in Bridge.", image: fallbackImage(origin) };
+  return { title: "A private page", description: "Sign in to Bridge to read it.", image: `${origin}/og-private.png` };
 }
 
-/** The static card image every page without its own uses. */
+/** The card of an invite, which says nothing about the page it opens. */
+export function inviteCard(origin: string): Card {
+  return { ...genericCard(origin), title: "You're invited to a page in Bridge", description: "Sign in to open it." };
+}
+
+/**
+ * The static image of a public page without its own. Chat apps keep an image
+ * by its address, so the number goes up when the picture changes.
+ */
 export function fallbackImage(origin: string): string {
-  return `${origin}/og-default.png`;
+  return `${origin}/og-default.png?v=2`;
 }
 
 /** A public link's own preview image (A10 part 3). */
 export function ogImage(origin: string, token: string, sha256: string): string {
   return `${origin}/p/${token}/og/${sha256}.png`;
+}
+
+/** The same image under the signed-in address, which never names the token. */
+export function signedOutOgImage(origin: string, artifactId: string, sha256: string): string {
+  return `${origin}/a/${artifactId}/og/${sha256}.png`;
 }
 
 /** Card text: no ASCII control characters, at most `max` characters. */
@@ -66,6 +79,7 @@ export function renderShell(template: string, shell: Shell): string {
     `<title>${escapeHtml(shell.title)}</title>`,
     ...(card.description ? [meta("name", "description", card.description)] : []),
     meta("property", "og:type", "article"),
+    meta("property", "og:site_name", "Bridge"),
     meta("property", "og:title", card.title),
     ...(card.description ? [meta("property", "og:description", card.description)] : []),
     meta("property", "og:image", card.image),

@@ -19,7 +19,7 @@ const KIND_PREFERENCE: &str = "preference";
 const KIND_FACT: &str = "fact";
 const KIND_DECISION: &str = "decision";
 const KIND_CONSTRAINT: &str = "constraint";
-const PROVENANCE_USER_EXPLICIT: &str = "user_explicit";
+pub(crate) const PROVENANCE_USER_EXPLICIT: &str = "user_explicit";
 pub const PROVENANCE_MODEL_PROPOSAL: &str = "model_proposal";
 /// A proposal an agent made with `memory_propose`. Never activated without a
 /// person's approval.
@@ -2595,6 +2595,41 @@ pub(crate) fn apply_synced_memory(
     })?;
 
     Ok(ApplyMemoryOutcome::Applied)
+}
+
+/// Put the records a cloud chat brought along (`crate::cloud_pack`) in place of
+/// those it brought before. What was proposed on this computer stays.
+pub(crate) fn replace_carried<'a>(db: &Connection, records: impl Iterator<Item = &'a MemoryRecord>) -> Result<(), BridgeError> {
+    db.execute("DELETE FROM memory_records WHERE synced_from_remote=1", [])?;
+    let mut statement = db.prepare(
+        "INSERT OR IGNORE INTO memory_records(
+            id, scope_key, kind, body, provenance, status, confidence_bps, valid_from, conflict_group, created_at, updated_at,
+            layer, path_globs, outcome_score, synced_evidence_count, pinned, synced_from_remote
+         ) VALUES(?1,?2,?3,?4,?5,'active',?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,1)",
+    )?;
+    for record in records {
+        // One this version cannot keep is left out; the others still help.
+        let (Ok(scope), Ok(body)) = (parse_scope_key(&record.scope_key), require_body(&record.body)) else { continue };
+        let globs = record.path_globs.as_ref().and_then(|globs| serde_json::to_string(globs).ok());
+        statement.execute(params![
+            record.id,
+            scope,
+            record.kind,
+            body,
+            record.provenance,
+            record.confidence_bps,
+            record.valid_from,
+            record.conflict_group,
+            record.created_at,
+            record.updated_at,
+            record.layer,
+            globs,
+            record.outcome_score,
+            record.evidence_count,
+            record.pinned,
+        ])?;
+    }
+    Ok(())
 }
 
 /// Leave `record_id`'s conflict group with one active member after a local

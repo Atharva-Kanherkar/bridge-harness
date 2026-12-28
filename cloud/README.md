@@ -62,7 +62,7 @@ used for access.
 
 | Route | Does |
 | --- | --- |
-| `GET /v1/me` | Person, their owners (a personal owner is created on the first call), their devices. Applies invitations sent to the caller's WorkOS-verified address that WorkOS says they accepted; a caller nobody invited makes no WorkOS call |
+| `GET /v1/me` | Person, their owners (a personal owner is created on the first call), their devices. Applies invitations sent to the caller's WorkOS-verified address that WorkOS says they accepted, when the webhook has not already; a caller nobody invited makes no WorkOS call |
 | `POST /v1/devices` | Register `{id, name, platform}`; idempotent on `id` |
 | `GET /v1/devices` | List; revoked devices carry `revoked_at` |
 | `DELETE /v1/devices/{id}` | Revoke; the device gets 401 from then on |
@@ -1147,7 +1147,7 @@ and a delivery more than five minutes old is refused. Without
 | `dsync.group.user_added` | Adds the person to the team and marks them managed. A person with no Bridge account yet answers `503 person_unknown`, and WorkOS retries |
 | `dsync.group.user_removed` | Removes their directory team membership |
 | `dsync.user.updated` (not active), `dsync.user.deleted` | Offboards the person |
-| `organization_membership.created`, `.updated`, `.deleted` | Marks an active directory-managed member managed; an inactive or deleted membership offboards |
+| `organization_membership.created`, `.updated`, `.deleted` | Marks an active directory-managed member managed. Any other active member who accepted a Bridge invitation joins with its role and team, before they open Bridge; while WorkOS still calls that invitation pending the answer is `503 invitation_pending`, for ten minutes at most, and WorkOS retries. An inactive or deleted membership offboards |
 | `authentication.sso_succeeded` | Marks the person managed |
 
 A person is managed when their company's directory or SSO vouches for them.
@@ -1257,6 +1257,79 @@ npx wrangler rollback <version> --config viewer/wrangler.jsonc --env staging
 
 Migrations are additive only: they run before the new code is live and the
 old code keeps serving in between. A migration is never rolled back.
+
+## Cloud projects
+
+`projects/` is a Worker of its own, `bridge-projects-<env>`. It gives each cloud
+chat a computer, and a bot opens the pull requests. It shares no data with the
+API above; it only checks the same WorkOS tokens. The types it shares with the
+app are in `shared/cloud-projects/`.
+
+| Durable Object | Holds |
+| --- | --- |
+| `Account` (one per person) | the GitHub connection, the projects, how the person's agents sign in (encrypted) |
+| `Project` (one per repository) | keys (encrypted), websites, the setup and its builds |
+| `Chat` (one per chat) | the conversation, the branch, the pull request and the chat's own computer |
+| `Operator` (one) | the GitHub App's credentials (encrypted) and the plain computer |
+
+In the app a cloud chat is an ordinary chat. The app sends each message to
+`POST /v1/chats/:chat`, where `:chat` is its own chat id, and reads what
+happened from `GET /v1/chats/:chat?after=`, in Bridge's own events
+(`bridge-core/src/cloud_chat.rs`). A project comes into being with the first
+chat about its repository, or in Settings, under Cloud.
+
+**Bridge on the computer.** The agent runs in the same Bridge server as on a
+person's own computer (`bridged`). `src/computer/bridge.py.txt` installs the one
+of this Worker's protocol version, starts it, and hands it the messages. With
+each message the app sends the memory, taste and team rules that belong to the
+chat (`bridge-core/src/cloud_pack.rs`). The Worker keeps them only until the
+work ends. What the agent wants to remember goes back to the app for review.
+
+**Agents.** `POST /v1/agents/:agent` keeps a sign-in for Claude Code, Codex or
+OpenCode: a plan, an API key or a company's provider. The choices are in
+`shared/cloud-projects/agents.ts`, and `src/agents.ts` turns one into the
+variables, files and websites a computer needs. The app gets a plan's sign-in
+from the agent's own program (`bridge-core/src/cloud_sign_in.rs`). A sign-in to
+Codex renews itself, so the newest one is read back after each turn.
+
+**The server's archive** is the `server` release that `server-archive.yml` makes
+from main. To try a protocol version that is not on main, put the archives of a
+branch's run somewhere public and set `SERVER_ARCHIVE` to their address, up to
+the processor's name.
+
+**Setup and builds.** A setup is an `install` script, a `start` script,
+`terminals` and notes. An agent writes it when a chat asks for it, and a person
+can edit it in Settings. A build runs `install` on a clean computer and saves
+the disk. Each new chat starts on a copy of the last build that worked, and then
+runs `start` and the terminals. A build runs when the setup or a key changes,
+when a person asks, and once a day while the project is used and its default
+branch moved. A failed build changes nothing for new chats. Without a build, a
+chat starts on the plain computer.
+
+What the agent may do:
+
+- **Ask.** The `bridge` command on the computer (`src/computer/bridge.py.txt`)
+  asks for a key or a website, saves the setup and asks for a pull request. The
+  Worker reads those requests; the computer cannot call it.
+- **Open websites on the list.** Package registries, toolchains and GitHub
+  for reading (`src/sites.ts`), plus what the person allowed.
+- **Not push.** The Worker reads the commit, refuses key values, workflow files
+  and links, and the bot opens the pull request. It never merges.
+
+Keys and the sign-ins are in memory on the computer (`/run/bridge`) and
+are removed from everything the agent writes. A build gets the keys, not the
+sign-ins. The agent and the scripts can read the keys and could write them to the
+disk, so use test keys.
+
+`src/prompts.ts` is the same for every project. It names no project, framework
+or service, and a test keeps it so.
+
+```bash
+npx wrangler deploy --config projects/wrangler.jsonc --env preview   # by hand; secrets are listed in that file
+```
+
+`bun run dev:staging` runs the desktop app signed in to staging, which uses the preview.
+`BRIDGE_PROJECTS_URL` points it elsewhere.
 
 ## Logs
 

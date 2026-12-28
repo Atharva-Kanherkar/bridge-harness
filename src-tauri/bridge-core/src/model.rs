@@ -591,6 +591,10 @@ pub struct Session {
     /// chats.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub incognito: Option<bool>,
+    /// True for a chat whose agent works on a cloud computer
+    /// (`crate::cloud_chat`). Absent on chats that run here.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cloud: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -9,6 +9,7 @@ import { StatusBar } from 'expo-status-bar'
 import { useEffect, useMemo, useState } from 'react'
 import { Platform } from 'react-native'
 import { SafeAreaProvider } from 'react-native-safe-area-context'
+import { AttentionToasts } from '../src/attention/AttentionToasts'
 import { t } from '../src/i18n'
 import { useAppLifecycle } from '../src/platform/lifecycle'
 import { persistOptions } from '../src/query/client'
@@ -21,7 +22,7 @@ const persist = persistOptions(appVersion)
 
 // A pairing link opened from outside lands with the Mac list under it, so
 // Back always has somewhere to go.
-export const unstable_settings = { initialRouteName: 'index' }
+export const unstable_settings = { anchor: 'index' }
 
 /** The tokens as the navigator's theme: what a header falls back to when nothing overrides it. */
 function navigationTheme(colors: Palette, scheme: 'light' | 'dark') {
@@ -98,7 +99,25 @@ export default function RootLayout() {
             <Stack.Screen name="settings" options={{ title: t('settings.title', 'Settings') }} />
             <Stack.Screen name="connection-log" options={{ title: t('log.title', 'Connection log') }} />
             <Stack.Screen name="h/[hostId]/index" options={{ title: '' }} />
+            <Stack.Screen name="h/[hostId]/connection" options={{ title: t('host.connection', 'Connection') }} />
+            <Stack.Screen name="h/[hostId]/new-chat" options={{ title: t('chats.new', 'New chat') }} />
+            <Stack.Screen name="h/[hostId]/chat/[sessionId]" options={{ title: '' }} />
+            <Stack.Screen name="h/[hostId]/archived" options={{ title: t('archived.title', 'Archived chats') }} />
+            <Stack.Screen name="h/[hostId]/more" options={{ title: t('more.title', 'More') }} />
+            <Stack.Screen name="h/[hostId]/notes/index" options={{ title: t('notes.title', 'Notes') }} />
+            <Stack.Screen name="h/[hostId]/notes/[noteId]" options={{ title: '' }} />
+            <Stack.Screen name="h/[hostId]/usage" options={{ title: t('usage.title', 'Usage') }} />
+            <Stack.Screen name="h/[hostId]/projects" options={{ title: t('projects.title', 'Projects') }} />
+            <Stack.Screen name="h/[hostId]/pulls" options={{ title: t('pulls.title', 'Pull requests') }} />
+            <Stack.Screen name="h/[hostId]/workflows" options={{ title: t('workflows.title', 'Workflows') }} />
+            <Stack.Screen name="h/[hostId]/trails/index" options={{ title: t('trails.title', 'Trails') }} />
+            <Stack.Screen name="h/[hostId]/trails/[trailId]" options={{ title: '' }} />
+            <Stack.Screen name="h/[hostId]/marketplace" options={{ title: t('market.title', 'Marketplace') }} />
+            <Stack.Screen name="h/[hostId]/memory" options={{ title: t('memory.title', 'Memory') }} />
+            <Stack.Screen name="h/[hostId]/agents" options={{ title: t('agents.title', 'Agents') }} />
+            <Stack.Screen name="h/[hostId]/changes/[sessionId]" options={{ title: t('changes.title', 'Changes') }} />
           </Stack>
+          <AttentionToasts />
         </ThemeProvider>
       </PersistQueryClientProvider>
     </SafeAreaProvider>

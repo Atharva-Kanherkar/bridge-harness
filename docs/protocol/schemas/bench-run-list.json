@@ -48,6 +48,11 @@
             "null"
           ]
         },
+        "counterexamples": {
+          "format": "uint32",
+          "minimum": 0.0,
+          "type": "integer"
+        },
         "infraErrors": {
           "format": "uint32",
           "minimum": 0.0,
@@ -72,7 +77,7 @@
           "type": "array"
         },
         "successBps": {
-          "description": "Resolved over resolved plus unresolved, in hundredths of a percent.",
+          "description": "Resolved over resolved, unresolved and counterexamples, in hundredths of a percent.",
           "format": "uint32",
           "minimum": 0.0,
           "type": [
@@ -104,6 +109,7 @@
       "required": [
         "correctiveTurns",
         "costMicrousd",
+        "counterexamples",
         "infraErrors",
         "pending",
         "resolved",
@@ -257,6 +263,13 @@
           "description": "A model of another family compared the replay with the accepted change.",
           "enum": [
             "reference_review"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "A search for a counterexample: tests a model of another family wrote from the request, without seeing the accepted change. Passing means none was found, never that the replay is right.",
+          "enum": [
+            "proof"
           ],
           "type": "string"
         }

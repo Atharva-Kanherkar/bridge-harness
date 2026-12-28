@@ -13,6 +13,8 @@ export function Screen(props: { children: ReactNode; scroll?: boolean }) {
       style={[styles.fill, { backgroundColor: colors.background }]}
       contentContainerStyle={styles.content}
       contentInsetAdjustmentBehavior="automatic"
+      automaticallyAdjustKeyboardInsets
+      keyboardDismissMode="on-drag"
       keyboardShouldPersistTaps="handled"
     >
       {props.children}

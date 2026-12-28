@@ -13,7 +13,8 @@ const flush = () => new Promise(resolve => setTimeout(resolve, 0));
 
 describe("views over core's list", () => {
   it("reads as a fresh install before the first answer", () => {
-    expect(enabledApps(null)).toBe(BUILTIN_APPS);
+    expect(enabledApps(null)).toEqual(BUILTIN_APPS.filter(app => app.id !== "bench"));
+    expect(enabledApps(mockListApps().apps)).toEqual(enabledApps(null));
     expect(pinsOf(null)).toEqual([]);
     expect(badgesOf(null)).toEqual({});
   });

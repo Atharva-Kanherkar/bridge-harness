@@ -79,7 +79,6 @@ mod terminal;
 mod themes;
 mod trails;
 mod usage;
-mod work;
 mod workspaces;
 mod worktrees;
 
@@ -141,7 +140,6 @@ pub use terminal::*;
 pub use themes::*;
 pub use trails::*;
 pub use usage::*;
-pub use work::*;
 pub use workspaces::*;
 pub use worktrees::*;
 
@@ -591,6 +589,7 @@ typed_methods![
     (GetChatLayout, _, ChatLayout),
     (ArrangeChats, ArrangeChatsParams, ChatLayout),
     (RunShellCommand, RunShellCommandParams, RunShellCommandResult),
+    (SaveChatUpload, SaveChatUploadParams, SaveChatUploadResult),
     (StopShellCommand, StopShellCommandParams, StopShellCommandResult),
     (StopBackgroundTask, StopBackgroundTaskParams, StopBackgroundTaskResult),
     (GetWorkerSettings, GetWorkerSettingsParams, WorkerSettings),
@@ -621,6 +620,8 @@ typed_methods![
     (ResolvePlaybookDraft, ResolvePlaybookDraftParams, ResolvePlaybookDraftResult),
     (GetOrgChange, GetOrgChangeParams, OrgChange),
     (DecideOrgChange, DecideOrgChangeParams, OrgChange),
+    (CallCloudProjects, CallCloudProjectsParams, CloudProjectsAnswer),
+    (SignInCloudAgent, SignInCloudAgentParams, CloudAgentSignIn),
     (ListCompanions, _, CompanionList),
     (BeginCompanionPairing, _, CompanionPairing),
     (RemoveCompanion, RemoveCompanionParams, CompanionList),
@@ -668,6 +669,7 @@ typed_methods![
         ConfiguredChatSessionResult
     ),
     (GetChatSettings, GetChatSettingsParams, ChatSessionSettings),
+    (ListChatAgents, _, ChatAgentsResult),
     (UpdateChatOptions, UpdateChatOptionsParams, ChatSessionSettings),
     (GetChatTools, GetChatToolsParams, GetChatToolsResult),
     (PrewarmChat, PrewarmChatParams, PrewarmChatResult),
@@ -691,6 +693,7 @@ typed_methods![
     (SaveChatSearchSettings, SaveChatSearchSettingsParams, ChatSearchSettings),
     (ListArchivedChats, ListArchivedChatsParams, ArchivedChatsResult),
     (UnarchiveChat, UnarchiveChatParams, UnitResult),
+    (RenameChat, RenameChatParams, UnitResult),
     // token and cost usage
     (UsageSummary, SummaryParams, UsageSummaryResult),
     (ListUsagePriceOverrides, _, ListUsagePriceOverridesResult),
@@ -815,17 +818,6 @@ typed_methods![
     (MarketplaceCatalog, _, _),
     (MarketplaceAppAuthStates, _, _),
     (MarketplaceAction, MarketplaceActionParams, _),
-    // work
-    (GetWorkBoard, _, WorkBoard),
-    (WorkTaskAction, TaskActionParams, UnitResult),
-    (WorkTaskPin, TaskPinParams, UnitResult),
-    (WorkTaskPrepareSession, TaskPrepareSessionParams, WorkTaskDraft),
-    (WorkTaskOpenEvidence, TaskOpenEvidenceParams, WorkEvidenceTarget),
-    (ReadWorkSettings, _, WorkSettingsSnapshot),
-    (WriteWorkSettings, WriteSettingsParams, WorkSettingsSnapshot),
-    (WorkBriefingOptions, _, WorkBriefingOptions),
-    (RunWorkBriefing, RunBriefingParams, WorkBriefReceipt),
-    (CancelWorkBriefing, _, WorkBriefReceipt),
     // skills
     (SkillCatalog, _, _),
     (SkillSuggestions, SkillSuggestionsParams, _),
@@ -1078,9 +1070,9 @@ mod tests {
             MethodName::GetRecallStats,
             MethodName::GetActivityLog,
             MethodName::GetConfigState,
+            MethodName::ListChatAgents,
             MethodName::MarketplaceCatalog,
             MethodName::TakeoverBrowser,
-            MethodName::GetWorkBoard,
         ] {
             assert!(
                 TypedMethod::for_method(method).params.is_none(),

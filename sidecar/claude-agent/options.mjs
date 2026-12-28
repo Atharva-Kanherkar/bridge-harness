@@ -265,7 +265,7 @@ function connectorsOffOptions() {
   };
 }
 
-export function buildOptions({ sessionId, model, cwd, resume, instructions, writeMode, networkAllowed = false, outputDir = null, plugins = [], mcpServers = {}, briefing = null, effort = null, speed = null, projectTrusted = false, toolSelection = null, incognito = false }, ask = null, commitRules = null) {
+export function buildOptions({ sessionId, model, cwd, resume, instructions, writeMode, networkAllowed = false, outputDir = null, plugins = [], mcpServers = {}, briefing = null, effort = null, speed = null, projectTrusted = false, toolSelection = null, incognito = false }, ask = null, commitRules = null, sessionFrame = null) {
   // Only a chat applies its tool choice. A briefing or a workflow keeps the
   // authority that Bridge compiled for it.
   const selection = isBriefing({ briefing }) ? null : chatToolSelection(toolSelection);
@@ -306,6 +306,11 @@ export function buildOptions({ sessionId, model, cwd, resume, instructions, writ
   if (!isBriefing({ briefing }) && commitRules?.hook) {
     const existing = authority.hooks ?? {};
     authority.hooks = { ...existing, PreToolUse: [...(existing.PreToolUse ?? []), { matcher: "Bash", hooks: [commitRules.hook] }] };
+  }
+  // The rules and memories a compaction drops, put back before the turn goes
+  // on (session-frame.mjs).
+  if (!isBriefing({ briefing }) && sessionFrame?.hook) {
+    authority.hooks = { ...(authority.hooks ?? {}), SessionStart: [{ hooks: [sessionFrame.hook] }] };
   }
   // Reasoning effort is handled natively by the SDK; low/medium are honoured
   // rather than dropped the way the old thinking-budget mapping dropped them.

@@ -81,6 +81,10 @@ jobs:
           bunx playwright install --with-deps chromium --only-shell
           bun run test:design
 
+      - name: Bench smoke (picker to share card, and keyboard only)
+        timeout-minutes: 5
+        run: node scripts/smoke-bridge-bench.mjs
+
       - name: Web tests (vitest)
         run: bunx vitest run
 
@@ -283,7 +287,11 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       # --no-fail-fast: a failing crate must not hide the crates after it.
+      # BRIDGE_REQUIRE_SANDBOX: the Bridge Bench tests skip themselves where the
+      # OS sandbox does not work. This job is the one that must run them.
       - name: cargo test (workspace)
+        env:
+          BRIDGE_REQUIRE_SANDBOX: '1'
         run: cargo test --manifest-path src-tauri/Cargo.toml --workspace --locked --no-fail-fast
 
   # A short run of the clone guard's scrubber fuzz target, from its seeds.
@@ -386,6 +394,7 @@ jobs:
           sparse-checkout: |
             /cloud/
             /shared/interactive/
+            /shared/cloud-projects/
             /testing/fixtures/org-insights/
             /testing/fixtures/org-playbooks/
             /src-tauri/bridge-core/src/usage_rates.json
@@ -407,7 +416,7 @@ jobs:
             # A new branch: everything since it left main.
             base="$(git merge-base origin/main HEAD 2>/dev/null || true)"
           fi
-          if [ -z "$base" ] || [ -n "$(git diff --name-only "$base" HEAD -- cloud shared/interactive testing/fixtures/org-insights testing/fixtures/org-playbooks src-tauri/bridge-core/src/usage_rates.json src/themes src/protocol/generated/protocol.ts)" ]; then
+          if [ -z "$base" ] || [ -n "$(git diff --name-only "$base" HEAD -- cloud shared/interactive shared/cloud-projects testing/fixtures/org-insights testing/fixtures/org-playbooks src-tauri/bridge-core/src/usage_rates.json src/themes src/protocol/generated/protocol.ts)" ]; then
             echo "cloud=true" >> "$GITHUB_OUTPUT"
           else
             echo "cloud=false" >> "$GITHUB_OUTPUT"
@@ -428,6 +437,7 @@ jobs:
           sparse-checkout: |
             /cloud/
             /shared/interactive/
+            /shared/cloud-projects/
             /testing/fixtures/org-insights/
             /testing/fixtures/org-playbooks/
             /src-tauri/bridge-core/src/usage_rates.json

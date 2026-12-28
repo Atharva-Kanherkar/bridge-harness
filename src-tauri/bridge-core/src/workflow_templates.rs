@@ -230,7 +230,7 @@ fn build(spec: &Spec, context: &DraftContext, harness: &wire::HarnessId) -> wire
         grants,
         always_allow: Vec::new(),
         files: if spec.needs_project { wire::WorkflowFiles::Worktree } else { wire::WorkflowFiles::None },
-        budget: wire::WorkBriefLimits { max_wall_seconds: 600, max_turns: 24, max_tool_calls: 64, max_output_tokens: None, cost_ceiling_microusd: None },
+        budget: wire::RunLimits { max_wall_seconds: 600, max_turns: 24, max_tool_calls: 64, max_output_tokens: None, cost_ceiling_microusd: None },
         expected_result: spec.expected.to_owned(),
         notify: wire::WorkflowNotify { on_success: spec.notify_on_success },
     };
@@ -266,7 +266,7 @@ pub fn offers_digest(role: &str) -> bool {
     matches!(role, "org_owner" | "org_admin")
 }
 
-/// The harness, model and effort that write insights (the briefing choice).
+/// The harness, model and effort that write insights.
 pub type InsightWriter = (String, String, Option<String>);
 
 /// The weekly org digest for one organization: every Monday at 09:00 in its
@@ -296,7 +296,7 @@ fn org_digest(org: &DigestOrg, several: bool, context: &DraftContext, writer: &I
         always_allow: Vec::new(),
         files: wire::WorkflowFiles::None,
         // Two tool-less turns at most, each bounded by the insight runner.
-        budget: wire::WorkBriefLimits { max_wall_seconds: 600, max_turns: 2, max_tool_calls: 1, max_output_tokens: None, cost_ceiling_microusd: None },
+        budget: wire::RunLimits { max_wall_seconds: 600, max_turns: 2, max_tool_calls: 1, max_output_tokens: None, cost_ceiling_microusd: None },
         expected_result: "This week's insight on the organization's agent usage, saved in Bridge Cloud and sent to its digest channels.".into(),
         notify: wire::WorkflowNotify { on_success: true },
     };
