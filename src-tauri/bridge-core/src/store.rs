@@ -11048,11 +11048,18 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("bridge.db");
         let db = open(&path).unwrap();
-        db.execute_batch(
+        // Long enough to spill onto pages of its own: a short one is covered by
+        // the rewritten row, and would look erased without being so.
+        let answer = "kept-answer-7f3a".repeat(600);
+        db.execute(
             "INSERT INTO everywhere_assists(id,kind,bundle_id,app_name,place,suggestion,suggestion_chars,text_kept,created_at,updated_at)
-                VALUES('a','ask','com.apple.mail','Mail','','kept-answer-7f3a',16,1,'now','now'),
-                      ('c','continue','com.apple.mail','Mail','',' see you then',13,1,'now','now');
-             DELETE FROM schema_version WHERE version>=156;
+                VALUES('a','ask','com.apple.mail','Mail','',?1,9600,1,'now','now'),
+                      ('c','continue','com.apple.mail','Mail','',' see you then',13,1,'now','now')",
+            [&answer],
+        )
+        .unwrap();
+        db.execute_batch(
+            "DELETE FROM schema_version WHERE version>=156;
              PRAGMA wal_checkpoint(TRUNCATE);",
         )
         .unwrap();
@@ -11072,7 +11079,7 @@ mod tests {
             })
             .unwrap()
         };
-        assert_eq!(row("a"), (String::new(), 16, 0));
+        assert_eq!(row("a"), (String::new(), 9600, 0));
         assert_eq!(row("c"), (" see you then".into(), 13, 1));
         db.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);").unwrap();
         assert!(!on_disk(), "the old answer is gone from the file, not only from the row");
