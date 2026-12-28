@@ -10,7 +10,7 @@ use std::{
 };
 use uuid::Uuid;
 
-const LATEST_SCHEMA_VERSION: i64 = 155;
+const LATEST_SCHEMA_VERSION: i64 = 156;
 pub(crate) const MIGRATION_BACKUP_TIMESTAMP_FORMAT: &str = "%Y%m%dT%H%M%S%fZ";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1189,6 +1189,8 @@ fn run_migrations(connection: &mut Connection, path: &Path) -> Result<Option<Pat
             // later launch, and the launch then went out without its memories
             // and rules.
             155 => crate::memory_packet::install_bounded_audit_retention(&transaction)?,
+            // A sign-in that ran out no longer ends the capture of its person.
+            156 => crate::team_telemetry::outbox::install_holds(&transaction)?,
             _ => {
                 return Err(BridgeError::Invalid(format!(
                     "unknown schema migration {version}"

@@ -210,12 +210,25 @@ pub(crate) fn store_user(db: &Connection, user: &AccountUser) -> Result<(), Brid
 }
 
 pub(crate) fn clear_user(db: &Connection) -> Result<(), BridgeError> {
-    db.execute("DELETE FROM bridge_account", [])?;
-    // A reader app block open now can call nothing more for anyone.
-    crate::apps::artifact_open::remove_opens(db)?;
+    remove_user(db)?;
     // Nothing done until the next sign-in is ever sent as agent telemetry.
     crate::team_telemetry::outbox::forget_everyone(db)?;
     Ok(())
+}
+
+/// The sign-in ran out; the person did not ask to leave. Their organization's
+/// usage waits for them, so an update of Bridge leaves no gap in it.
+pub(crate) fn expire_user(db: &Connection, now: chrono::DateTime<chrono::Utc>) -> Result<(), BridgeError> {
+    if let Some(user) = stored_user(db)? {
+        crate::team_telemetry::outbox::hold(db, &user.id, now)?;
+    }
+    remove_user(db)
+}
+
+fn remove_user(db: &Connection) -> Result<(), BridgeError> {
+    db.execute("DELETE FROM bridge_account", [])?;
+    // A reader app block open now can call nothing more for anyone.
+    crate::apps::artifact_open::remove_opens(db)
 }
 
 // ---------------------------------------------------------------------------
@@ -545,7 +558,15 @@ fn status_with(core: &BridgeCore, config: Option<&Config>) -> Result<AccountStat
         let inner = core.account.lock();
         (inner.pending.is_some(), inner.error.clone())
     };
-    let user = stored_user(&core.db.lock().unwrap_or_else(|poisoned| poisoned.into_inner()))?;
+    let (user, counting) = {
+        let db = core.db.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        (stored_user(&db)?, crate::team_telemetry::outbox::held_org(&db, chrono::Utc::now())?)
+    };
+    // Said for as long as it is so, also after Bridge was restarted.
+    let error = match counting {
+        Some(org) => Some(format!("{EXPIRED} Until you do, Bridge keeps counting your work for {org} and sends it when you are back.")),
+        None => error,
+    };
     let state = match (signing_in, &user) {
         (true, _) => AccountState::SigningIn,
         (false, Some(_)) => AccountState::SignedIn,
@@ -831,7 +852,7 @@ fn refresh_with_org(core: &BridgeCore, config: &Config, organization_id: Option<
             }
             Err(AuthError::Unreachable) => return Refresh::Unreachable,
             Err(AuthError::Rejected) => {
-                end_session(core, &mut inner, EXPIRED);
+                end_session(core, &mut inner, End::Expired);
                 true
             }
         }
@@ -848,13 +869,27 @@ fn refresh_with_org(core: &BridgeCore, config: &Config, organization_id: Option<
     }
 }
 
+/// Why Bridge ended a session the person did not.
+enum End {
+    /// The sign-in ran out, or this build cannot read the one another kept.
+    Expired,
+    OrgRefused,
+}
+
 /// WorkOS said no: forget the session here and say why.
-fn end_session(core: &BridgeCore, inner: &mut Inner, message: &str) {
+fn end_session(core: &BridgeCore, inner: &mut Inner, end: End) {
     inner.epoch += 1;
     inner.access_token = None;
-    inner.error = Some(message.into());
     keychain::delete().ok();
-    clear_user(&core.db.lock().unwrap_or_else(|poisoned| poisoned.into_inner())).ok();
+    {
+        let db = core.db.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let (message, cleared) = match end {
+            End::Expired => (EXPIRED, expire_user(&db, chrono::Utc::now())),
+            End::OrgRefused => (ORG_REFUSED, clear_user(&db)),
+        };
+        inner.error = Some(message.into());
+        cleared.ok();
+    }
     core.notes.set_person(None);
     core.sync.readings.clear();
     crate::org_changes::clear_on_sign_out();
@@ -917,7 +952,7 @@ pub(crate) fn select_organization_with(core: &BridgeCore, config: &Config, perso
             Err(AuthError::Unreachable) => return OrgSession::Unreachable,
             // A rejection, or WorkOS answering for another user.
             Ok(_) | Err(AuthError::Rejected) => {
-                end_session(core, &mut inner, ORG_REFUSED);
+                end_session(core, &mut inner, End::OrgRefused);
                 OrgSession::Refused
             }
         }
