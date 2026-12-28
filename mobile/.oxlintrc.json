@@ -12,7 +12,10 @@
     "react/rules-of-hooks": "error",
     "react/exhaustive-deps": "error",
     "react/react-in-jsx-scope": "off",
-    "react/no-unstable-nested-components": ["error", { "allowAsProps": true }]
+    "react/no-unstable-nested-components": ["error", { "allowAsProps": true }],
+    // Hermes has no toSorted or toReversed: sort and reverse a copy instead. tsc refuses the ES2023 forms.
+    "unicorn/no-array-sort": "off",
+    "unicorn/no-array-reverse": "off"
   },
-  "ignorePatterns": ["node_modules", ".expo", "dist", "dist-ios", "dist-web"]
+  "ignorePatterns": ["node_modules", ".expo", "dist", "dist-ios", "dist-android", "dist-web"]
 }

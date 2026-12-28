@@ -50,17 +50,21 @@ use tungstenite::http::{header, StatusCode};
 use tungstenite::protocol::WebSocketConfig;
 use tungstenite::{Error as WsError, Message, WebSocket};
 
-/// What a phone may call: read chats, answer them, approve, and drive the
-/// Mac's terminals. Never settings, accounts, keys, sync, pairing or
+/// What a phone may call: read chats, start and answer them, approve, and
+/// drive the Mac's terminals. Never settings, accounts, keys, sync, pairing or
 /// workflow management. Widening this list is a security change.
 pub(crate) const PHONE_METHODS: &[MethodName] = &[
     MethodName::Health,
     MethodName::GetAppState,
+    MethodName::GetAppStateDelta,
     MethodName::ListSessions,
     MethodName::GetSession,
+    MethodName::GetSessionForest,
     MethodName::GetSessionForestDigest,
     MethodName::GetEarlierEntries,
     MethodName::ReplaySessionEvents,
+    MethodName::ResolveChatSettings,
+    MethodName::CreateConfiguredChatSession,
     MethodName::SubmitInput,
     MethodName::SendTurn,
     MethodName::InterruptTurn,

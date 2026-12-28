@@ -34,6 +34,8 @@ export const SESSION_DEADLINE_MS = 10_000
 export const LIVENESS_IDLE_MS = 20_000
 /** A ping not answered in this long means the link is dead. */
 export const LIVENESS_TIMEOUT_MS = 8_000
+/** While a request is out, look again this often instead of pinging. */
+export const LIVENESS_BUSY_MS = 2_000
 /** The Mac's throttle blocks for at least 30 s; do not knock sooner. */
 export const THROTTLED_RETRY_MS = 60_000
 
@@ -497,10 +499,17 @@ export class HostConnection {
     const wait = Math.max(0, this.lastInboundAt + LIVENESS_IDLE_MS - this.clock.now())
     this.watchdogTimer = this.clock.setTimeout(() => {
       this.watchdogTimer = null
-      if (this.clock.now() - this.lastInboundAt >= LIVENESS_IDLE_MS) {
-        this.ping()
-      } else {
+      if (this.clock.now() - this.lastInboundAt < LIVENESS_IDLE_MS) {
         this.armWatchdog()
+      } else if (this.tracker.size > 0) {
+        // The Mac answers one request at a time, so a ping would only wait
+        // behind the one it is working on (an agent's cold start can take
+        // longer than a ping may). That request's own deadline ends the wait;
+        // look again once it has.
+        this.lastInboundAt = this.clock.now() - LIVENESS_IDLE_MS + LIVENESS_BUSY_MS
+        this.armWatchdog()
+      } else {
+        this.ping()
       }
     }, wait)
   }

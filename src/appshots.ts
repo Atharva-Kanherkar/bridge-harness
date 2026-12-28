@@ -5,6 +5,10 @@
 import type { AppshotDestination, TurnWindow } from "./protocol/generated/protocol";
 import type { ComposerAttachment } from "./pasteAttachments";
 
+import { windowLabel } from "./windowLabel";
+
+export { distinctTitle, windowLabel } from "./windowLabel";
+
 /** What the desktop shell emits after both Option keys: a window, or why there is none. */
 export type AppshotEvent = {
   appName: string;
@@ -105,18 +109,6 @@ export function turnWindows(attachments: readonly ComposerAttachment[]): TurnWin
   return attachments.flatMap(attachment => attachment.window
     ? [{ bundleId: attachment.window.bundleId, appName: attachment.window.appName, windowTitle: attachment.window.windowTitle, text: attachment.window.text }]
     : []);
-}
-
-/** The window's title, or "" when it only repeats the app's name, as Bridge's own does. */
-export function distinctTitle(window: Pick<AttachedWindow, "appName" | "windowTitle">): string {
-  const title = window.windowTitle.trim();
-  return title === window.appName.trim() ? "" : title;
-}
-
-/** "Safari · PAY-19 · Linear", or the app alone when the title adds nothing. */
-export function windowLabel(window: Pick<AttachedWindow, "appName" | "windowTitle">): string {
-  const title = distinctTitle(window);
-  return title ? `${window.appName} · ${title}` : window.appName;
 }
 
 /** What an optimistic bubble shows of a send's attachments: its pictures, and its windows by name. */
