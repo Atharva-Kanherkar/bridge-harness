@@ -43,7 +43,7 @@ Bridge links a plain folder to Git on its own, in the same chat, once the folder
 
 Background task limits, internal role instructions, and specialized display controls live under Advanced. Existing links still open their corresponding detail pages. Built-in role setups remain editable through Advanced; the ordinary saved-setup list shows your own setups.
 
-Agents are also beside New Chat. Archived chats and scheduled tasks open from the sidebar. Daily briefing settings open from the Work board.
+Agents are also beside New Chat. Archived chats and scheduled tasks open from the sidebar.
 
 ## Changing settings from a chat
 

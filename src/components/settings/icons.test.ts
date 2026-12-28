@@ -13,7 +13,6 @@ const SETTINGS_MODULES = [
   "src/components/PromptStudio.tsx",
   "src/components/ManagedAgentsPanel.tsx",
   "src/components/OpenCodeHarnessSettings.tsx",
-  "src/components/WorkSettingsSection.tsx",
   "src/components/ImportHarnessSection.tsx",
 ];
 

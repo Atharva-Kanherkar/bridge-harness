@@ -70,7 +70,7 @@ import { reviewerLabel, reviewHarnesses, type ReviewHarness } from "./reviews/re
 import type { AdapterDescriptor } from "../types";
 import { commentAnchor, parsePatch } from "./github/patch";
 import { ProviderLoginPane } from "./ProviderLoginPane";
-import { relativeTime } from "./workDashboard";
+import { relativeTime } from "./relativeTime";
 import {
   checksNeedPolling,
   filterIssues,

@@ -5,7 +5,7 @@
 //! telemetry only (tool failures, why turns failed, merged against abandoned
 //! sessions, open findings, live and declined rules), labels its evidence
 //! `E1`.. and live rules `L1`.., and keeps which label is which id. Here one
-//! tool-less hidden turn on the briefing harness reads it and answers one
+//! tool-less hidden turn on Claude reads it and answers one
 //! `playbook_proposal` v1, or `none`. The proposal is checked with the same
 //! rules the cloud applies again on arrival (`cloud/src/playbook-proposal.ts`;
 //! both read `testing/fixtures/org-playbooks/validator-cases.json`). A refused
@@ -538,7 +538,7 @@ pub(crate) fn post_draft(core: &Arc<BridgeCore>, org_id: &str, body: &Value) -> 
     })?
 }
 
-/// The real backend: Bridge Cloud, the briefing selection and a hidden turn.
+/// The real backend: Bridge Cloud, the Insights model and a hidden turn.
 struct CoreBackend<'a> {
     core: &'a Arc<BridgeCore>,
 }

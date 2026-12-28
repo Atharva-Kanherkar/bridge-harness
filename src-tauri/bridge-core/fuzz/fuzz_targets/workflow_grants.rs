@@ -50,7 +50,7 @@ fn definition(grants: Vec<wire::WorkflowGrant>) -> wire::WorkflowDefinition {
         grants,
         always_allow: vec![],
         files: wire::WorkflowFiles::None,
-        budget: wire::WorkBriefLimits {
+        budget: wire::RunLimits {
             max_wall_seconds: 600,
             max_turns: 24,
             max_tool_calls: 64,

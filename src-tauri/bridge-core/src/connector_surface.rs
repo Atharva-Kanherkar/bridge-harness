@@ -15,7 +15,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::work_connectors::ConnectorFamily;
+use crate::connector_family::ConnectorFamily;
 
 /// Longest single text run a card block may carry. Long enough for a real Slack
 /// message, short enough that a pathological one cannot dominate the pane.

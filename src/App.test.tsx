@@ -1392,35 +1392,13 @@ describe("the dock in the session view", () => {
     expect(container.querySelector('nav[aria-label="Main navigation"]')?.closest(".hidden")).toBeNull();
   });
 
-  // #457 / #458: the screens stay in the tree, but nothing in the mounted
-  // shell — rail, title bar, session chrome, or the keymap/menu table —
-  // may offer a way into them. Sidebar-only tests would miss a later
-  // title-bar, menu, or chord entry point.
-  it("exposes Terminals while keeping the Work board out of navigation", async () => {
+  it("opens Terminals from the app launcher and gives it no chord or menu item", async () => {
     await mountApp();
 
     await click(container.querySelector('nav[aria-label="Main navigation"] button[aria-label^="Apps"]')!);
     expect(launcherOption("Terminals")).not.toBeNull();
-    expect(launcherOption("Work board")).toBeNull();
-    await key({ key: "Escape" });
-    await act(async () => { document.activeElement?.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
-    await settle(2);
-    const hiddenNav = /^Work board$/;
-    const namedControls = (root: ParentNode) =>
-      [...root.querySelectorAll<HTMLElement>("button, [role='menuitem'], [role='link'], a")]
-        .filter(node => hiddenNav.test((node.getAttribute("aria-label") ?? node.textContent ?? "").trim()));
-
-    expect(namedControls(container), "welcome chrome").toEqual([]);
-    expect(container.querySelector("h1")?.textContent).not.toMatch(hiddenNav);
-
-    await openWorkspaceSession("2 files");
-    expect(namedControls(container), "session chrome").toEqual([]);
-    expect(container.querySelector("h1")?.textContent).not.toMatch(hiddenNav);
-
-    // The sheet and the native menu both read this table; a new chord or
-    // menu item for either screen has to land here first.
-    expect(SHORTCUTS.some(shortcut => /mission|work-board|workboard/i.test(shortcut.id))).toBe(false);
-    expect(SHORTCUTS.some(shortcut => /Agent Fleet|Work board/i.test(shortcut.label))).toBe(false);
+    // The sheet and the native menu both read this table.
+    expect(SHORTCUTS.some(shortcut => /mission/i.test(shortcut.id) || /Agent Fleet/i.test(shortcut.label))).toBe(false);
   });
 
   it("forks a message into a new session and switches to it; rewind asks first", async () => {

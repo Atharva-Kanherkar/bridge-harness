@@ -341,7 +341,7 @@ fn request_tool(event: &NormalizedEvent) -> Option<(String, serde_json::Value)> 
 }
 
 fn effect_key(run_id: &str, identity: &str, input: &serde_json::Value) -> (String, String) {
-    let arguments = crate::work_connectors::canonical_json(input);
+    let arguments = crate::connector_family::canonical_json(input);
     let arguments_digest = crate::usage_import::sha256_hex(&arguments);
     (crate::usage_import::sha256_hex(&format!("{run_id}\n{identity}\n{arguments}")), arguments_digest)
 }
@@ -1199,7 +1199,7 @@ fn wait_for_turn_within(
     lease_owner: &str,
     session_id: &str,
     baseline: i64,
-    budget: &wire::WorkBriefLimits,
+    budget: &wire::RunLimits,
     approval_wait: StdDuration,
 ) -> Result<TurnEnd, BridgeError> {
     let mut worked = StdDuration::ZERO;
@@ -1213,7 +1213,7 @@ fn wait_for_turn(
     lease_owner: &str,
     session_id: &str,
     baseline: i64,
-    budget: &wire::WorkBriefLimits,
+    budget: &wire::RunLimits,
 ) -> Result<TurnEnd, BridgeError> {
     wait_for_turn_within(core, run, lease_owner, session_id, baseline, budget, APPROVAL_WAIT)
 }
@@ -1231,7 +1231,7 @@ fn wait_for_step(
     lease_owner: &str,
     session_id: &str,
     baseline: i64,
-    budget: &wire::WorkBriefLimits,
+    budget: &wire::RunLimits,
     approval_wait: StdDuration,
     worked: &mut StdDuration,
 ) -> Result<TurnEnd, BridgeError> {
@@ -1517,7 +1517,7 @@ pub(crate) fn record_claude_usage(
     Ok(recorded)
 }
 
-fn budget_reached(db: &Connection, session_id: &str, baseline: i64, budget: &wire::WorkBriefLimits) -> Result<bool, BridgeError> {
+fn budget_reached(db: &Connection, session_id: &str, baseline: i64, budget: &wire::RunLimits) -> Result<bool, BridgeError> {
     let (turns, tools) = step_counts(db, session_id, baseline)?;
     let usage = usage_used(db, session_id)?;
     Ok(turns > budget.max_turns || tools > budget.max_tool_calls

@@ -107,7 +107,7 @@ pub(crate) fn one_hidden_turn(
 ) -> Result<Generation, String> {
     std::fs::create_dir_all(scratch).map_err(|error| error.to_string())?;
     let cwd = scratch.to_string_lossy().to_string();
-    let limits = wire::WorkBriefLimits {
+    let limits = wire::RunLimits {
         max_wall_seconds: MAX_WALL_SECONDS,
         max_turns: 1,
         max_tool_calls: 1,

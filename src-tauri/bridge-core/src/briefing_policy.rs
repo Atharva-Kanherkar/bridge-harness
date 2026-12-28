@@ -226,7 +226,7 @@ pub struct BriefingRuntimePolicy {
     /// Reviewed identities, sorted and deduplicated by [`Self::compile`].
     allowed: Vec<BriefingToolIdentity>,
     /// The run's ceilings, from the settings slice 1 contracted.
-    limits: wire::WorkBriefLimits,
+    limits: wire::RunLimits,
     /// Largest argument payload one call may carry.
     max_argument_bytes: usize,
     /// The tool list this policy was compiled against, so drift is detectable
@@ -417,7 +417,7 @@ impl BriefingRuntimePolicy {
     /// the provider does not have is a refusal rather than a surprise.
     pub fn compile(
         allowed: Vec<BriefingToolIdentity>,
-        limits: wire::WorkBriefLimits,
+        limits: wire::RunLimits,
         presented: &[String],
     ) -> Result<Self, BriefingUnsupported> {
         if limits.max_wall_seconds <= 0 || limits.max_turns <= 0 || limits.max_tool_calls <= 0 {
@@ -490,7 +490,7 @@ impl BriefingRuntimePolicy {
     /// Built-ins stay denied exactly as under [`Self::compile`].
     pub fn compile_scoped(
         servers: Vec<String>,
-        limits: wire::WorkBriefLimits,
+        limits: wire::RunLimits,
     ) -> Result<Self, BriefingUnsupported> {
         if limits.max_wall_seconds <= 0 || limits.max_turns <= 0 || limits.max_tool_calls <= 0 {
             return Err(BriefingUnsupported::MalformedPolicy {
@@ -533,7 +533,7 @@ impl BriefingRuntimePolicy {
     /// writes asked of Bridge rather than refused.
     pub fn compile_workflow(
         servers: Vec<WorkflowServerScope>,
-        limits: wire::WorkBriefLimits,
+        limits: wire::RunLimits,
     ) -> Result<Self, BriefingUnsupported> {
         let mut policy = Self::compile_scoped(Vec::new(), limits)?;
         if servers.iter().any(|server| server.key.trim().is_empty() || server.wire.is_empty()) {
@@ -550,7 +550,7 @@ impl BriefingRuntimePolicy {
 
     /// A code workflow keeps built-in tools under Isolated mode, but must
     /// never inherit the person's connector configuration or allow rules.
-    pub fn compile_worktree_workflow(limits: wire::WorkBriefLimits) -> Result<Self, BriefingUnsupported> {
+    pub fn compile_worktree_workflow(limits: wire::RunLimits) -> Result<Self, BriefingUnsupported> {
         let mut policy = Self::compile_workflow(Vec::new(), limits)?;
         policy.workflow_worktree = true;
         Ok(policy)
@@ -558,7 +558,7 @@ impl BriefingRuntimePolicy {
 
     /// A worktree run with nobody there to answer a question: its commands
     /// write only in the worktree and reach no network, so they need none.
-    pub fn compile_sandboxed_job(limits: wire::WorkBriefLimits) -> Result<Self, BriefingUnsupported> {
+    pub fn compile_sandboxed_job(limits: wire::RunLimits) -> Result<Self, BriefingUnsupported> {
         let mut policy = Self::compile_worktree_workflow(limits)?;
         policy.sandboxed_commands = true;
         Ok(policy)
@@ -572,7 +572,7 @@ impl BriefingRuntimePolicy {
     /// that answers in Slack. Bridge attaches its server and discovers none.
     pub fn compile_bridge_tools(
         allowed: Vec<BriefingToolIdentity>,
-        limits: wire::WorkBriefLimits,
+        limits: wire::RunLimits,
         presented: &[String],
     ) -> Result<Self, BriefingUnsupported> {
         if let Some(other) = allowed.iter().find(|identity| identity.server != crate::mcp_apps::tool::SERVER_NAME) {
@@ -609,7 +609,7 @@ impl BriefingRuntimePolicy {
     /// that no tool definition reaches the provider, which is also what keeps
     /// such a turn to its own few hundred tokens instead of a coding agent's
     /// full preset.
-    pub fn compile_toolless(limits: wire::WorkBriefLimits) -> Result<Self, BriefingUnsupported> {
+    pub fn compile_toolless(limits: wire::RunLimits) -> Result<Self, BriefingUnsupported> {
         let mut policy = Self::compile_scoped(Vec::new(), limits)?;
         policy.toolless = true;
         Ok(policy)
@@ -633,7 +633,7 @@ impl BriefingRuntimePolicy {
     pub fn compile_action(
         server: String,
         intent: ActionIntent,
-        limits: wire::WorkBriefLimits,
+        limits: wire::RunLimits,
     ) -> Result<Self, BriefingUnsupported> {
         let mut policy = Self::compile_scoped(vec![server.clone()], limits)?;
         policy.action_scope = Some(ActionScope { server, intent });
@@ -642,7 +642,7 @@ impl BriefingRuntimePolicy {
 
     /// One approved call, including every argument. The SDK independently
     /// checks deep equality and consumes this grant before starting the call.
-    pub fn compile_exact_action(server: String, tool: &str, arguments: serde_json::Value, limits: wire::WorkBriefLimits) -> Result<Self, BriefingUnsupported> {
+    pub fn compile_exact_action(server: String, tool: &str, arguments: serde_json::Value, limits: wire::RunLimits) -> Result<Self, BriefingUnsupported> {
         if !["slack_send_message", "slack_get_file_upload_url", "slack_complete_file_upload"].contains(&tool) || !arguments.is_object() {
             return Err(BriefingUnsupported::MalformedPolicy { detail: "unsupported outgoing connector call".into() });
         }
@@ -689,7 +689,7 @@ impl BriefingRuntimePolicy {
     /// inventory and read requests for `server` alone, so this launch reads
     /// exactly what the person's own chat could, through the account's own
     /// signed-in connectors, and cannot write.
-    pub fn compile_app_runtime(server: String, limits: wire::WorkBriefLimits) -> Result<Self, BriefingUnsupported> {
+    pub fn compile_app_runtime(server: String, limits: wire::RunLimits) -> Result<Self, BriefingUnsupported> {
         if server.trim().is_empty() || server.len() > 100 {
             return Err(BriefingUnsupported::MalformedPolicy { detail: "an app runtime names one server".into() });
         }
@@ -704,7 +704,7 @@ impl BriefingRuntimePolicy {
     /// exactly one call. Reached only after the person approved these exact
     /// arguments in Bridge's sheet; the sidecar and the SDK gate each check
     /// deep equality and allow one use.
-    pub fn compile_app_write(server: String, tool: &str, arguments: serde_json::Value, limits: wire::WorkBriefLimits) -> Result<Self, BriefingUnsupported> {
+    pub fn compile_app_write(server: String, tool: &str, arguments: serde_json::Value, limits: wire::RunLimits) -> Result<Self, BriefingUnsupported> {
         let tool_ok = !tool.is_empty() && tool.len() <= 64 && tool.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-');
         if !tool_ok || !arguments.is_object() {
             return Err(BriefingUnsupported::MalformedPolicy { detail: "an app write names one tool and an argument object".into() });
@@ -887,7 +887,7 @@ impl BriefingRuntimePolicy {
             .collect()
     }
 
-    pub fn limits(&self) -> &wire::WorkBriefLimits {
+    pub fn limits(&self) -> &wire::RunLimits {
         &self.limits
     }
 
@@ -1253,10 +1253,10 @@ impl PromptDisposition {
 /// number in a prompt.
 ///
 /// Time is passed in rather than read, so a test can exercise a ceiling without
-/// waiting for it — the same reason the Work board's projections take `now`.
+/// waiting for it.
 #[derive(Debug, Clone)]
 pub struct BriefingGuard {
-    limits: wire::WorkBriefLimits,
+    limits: wire::RunLimits,
     max_output_bytes: usize,
     turns: i64,
     tool_calls: i64,
@@ -1416,8 +1416,8 @@ mod tests {
     // contains "send", so an approved reply was denied by policy and never
     // sent. These pin the narrow exception that fixes it.
 
-    fn action_limits() -> wire::WorkBriefLimits {
-        wire::WorkBriefLimits {
+    fn action_limits() -> wire::RunLimits {
+        wire::RunLimits {
             max_wall_seconds: 60,
             max_turns: 2,
             max_tool_calls: 2,
@@ -1597,8 +1597,8 @@ mod tests {
     }
     use super::*;
 
-    fn limits() -> wire::WorkBriefLimits {
-        wire::WorkBriefLimits {
+    fn limits() -> wire::RunLimits {
+        wire::RunLimits {
             max_wall_seconds: 600,
             max_turns: 12,
             max_tool_calls: 24,
@@ -1855,7 +1855,7 @@ mod tests {
         // Non-positive limits describe a run that either never stops or never
         // starts. Either way it is not something to execute.
         for (wall, turns, calls) in [(0, 12, 24), (600, 0, 24), (600, 12, 0), (-1, 12, 24)] {
-            let broken = wire::WorkBriefLimits {
+            let broken = wire::RunLimits {
                 max_wall_seconds: wall,
                 max_turns: turns,
                 max_tool_calls: calls,
@@ -2170,7 +2170,7 @@ mod tests {
         let reviewed = identity("notion", "search");
         let limited = BriefingRuntimePolicy::compile(
             vec![reviewed.clone()],
-            wire::WorkBriefLimits {
+            wire::RunLimits {
                 max_wall_seconds: 600,
                 max_turns: 12,
                 max_tool_calls: 24,
@@ -2410,7 +2410,7 @@ mod tests {
         assert!(toolless.action_scope_config().is_none());
         assert!(!scoped(&[]).toolless());
         assert!(!scoped(&["slack"]).toolless());
-        let bad = wire::WorkBriefLimits { max_turns: 0, ..limits() };
+        let bad = wire::RunLimits { max_turns: 0, ..limits() };
         assert!(BriefingRuntimePolicy::compile_toolless(bad).is_err(), "the same ceilings still apply");
     }
 

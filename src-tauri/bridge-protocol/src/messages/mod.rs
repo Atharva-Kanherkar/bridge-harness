@@ -79,7 +79,6 @@ mod terminal;
 mod themes;
 mod trails;
 mod usage;
-mod work;
 mod workspaces;
 mod worktrees;
 
@@ -141,7 +140,6 @@ pub use terminal::*;
 pub use themes::*;
 pub use trails::*;
 pub use usage::*;
-pub use work::*;
 pub use workspaces::*;
 pub use worktrees::*;
 
@@ -818,17 +816,6 @@ typed_methods![
     (MarketplaceCatalog, _, _),
     (MarketplaceAppAuthStates, _, _),
     (MarketplaceAction, MarketplaceActionParams, _),
-    // work
-    (GetWorkBoard, _, WorkBoard),
-    (WorkTaskAction, TaskActionParams, UnitResult),
-    (WorkTaskPin, TaskPinParams, UnitResult),
-    (WorkTaskPrepareSession, TaskPrepareSessionParams, WorkTaskDraft),
-    (WorkTaskOpenEvidence, TaskOpenEvidenceParams, WorkEvidenceTarget),
-    (ReadWorkSettings, _, WorkSettingsSnapshot),
-    (WriteWorkSettings, WriteSettingsParams, WorkSettingsSnapshot),
-    (WorkBriefingOptions, _, WorkBriefingOptions),
-    (RunWorkBriefing, RunBriefingParams, WorkBriefReceipt),
-    (CancelWorkBriefing, _, WorkBriefReceipt),
     // skills
     (SkillCatalog, _, _),
     (SkillSuggestions, SkillSuggestionsParams, _),
@@ -1084,7 +1071,6 @@ mod tests {
             MethodName::ListChatAgents,
             MethodName::MarketplaceCatalog,
             MethodName::TakeoverBrowser,
-            MethodName::GetWorkBoard,
         ] {
             assert!(
                 TypedMethod::for_method(method).params.is_none(),

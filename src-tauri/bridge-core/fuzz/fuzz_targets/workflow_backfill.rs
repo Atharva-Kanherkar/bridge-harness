@@ -44,7 +44,7 @@ fn definition() -> wire::WorkflowDefinition {
         grants: vec![wire::WorkflowGrant { server: "claude_ai_Slack".into(), read: true, write: wire::WorkflowWriteAccess::Ask }],
         always_allow: vec![],
         files: wire::WorkflowFiles::None,
-        budget: wire::WorkBriefLimits {
+        budget: wire::RunLimits {
             max_wall_seconds: 600,
             max_turns: 24,
             max_tool_calls: 64,
