@@ -49,7 +49,7 @@ export function ThinkingSection({ harness, levels, value, onChange, disabled, lo
   return <div data-picker-zone="thinking" data-level-tone={effortTone(harness)} aria-busy={loading || undefined} className="border-t border-border px-3.5 pb-3 pt-2">
     <div className="flex h-7 items-center gap-2">
       {loading ? <Skeleton className="h-3.5 w-24" /> : <>
-        <span data-testid="effort-title" className={cn("shrink-0 text-body font-medium", phase === "holding" ? "u-level-hold" : "transition-[color] duration-200", top && !waiting && "text-level-hot")}>{title}</span>
+        <span data-testid="effort-title" className={cn("shrink-0 text-ui font-medium", phase === "holding" ? "u-level-hold" : "transition-[color] duration-200", top && !waiting && "text-level-hot")}>{title}</span>
         <span data-testid="effort-caption" className="min-w-0 truncate text-caption text-muted-foreground">{caption}</span>
         <span className="-mr-1.5 ml-auto flex shrink-0 items-center">
           {onSpeedChange && <SpeedToggle tiers={speedTiers} value={speed} onChange={onSpeedChange} disabled={speedDisabled} />}
@@ -58,14 +58,14 @@ export function ThinkingSection({ harness, levels, value, onChange, disabled, lo
       </>}
     </div>
     <span role="status" className="sr-only">{waiting ? `${title}. ${caption}` : ""}</span>
-    <div className="mt-1 flex h-8 items-center">
-      {loading ? <Skeleton className="h-[22px] w-full rounded-full" />
+    <div className="mt-1 flex h-[53px] items-end">
+      {loading ? <Skeleton className="h-8 w-full rounded-full" />
         : levels.length > 0 ? <div data-testid="effort-control" className="w-full"><LevelSlider
           ref={sliderRef} label="Thinking" tone={effortTone(harness)} gated={gated}
           levels={levels.map(level => ({ value: level.value, label: effortName(level.value) }))}
           value={value ?? null} onChange={onChange} onPreview={setPreview} disabled={disabled}
         /></div>
-        : <div aria-hidden="true" className="h-[22px] w-full rounded-full bg-foreground/6" />}
+        : <div aria-hidden="true" className="h-8 w-full rounded-full bg-foreground/6" />}
     </div>
   </div>;
 }

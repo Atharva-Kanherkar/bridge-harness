@@ -1,195 +1,141 @@
-// The level slider's motion: a spring for the knob, the liquid neck that pulls
-// toward the socket, the burst and the stars. React draws the parts and says
-// where they should be; this moves them between frames without a render.
+// The level slider's motion. React says where the thumb rests; between renders
+// this keeps it under the pointer and draws the dots around it, one frame at a
+// time and only while something moves.
 
-export const KNOB_RADIUS = 14;
-export const SOCKET_WIDTH = 38;
-export const TRACK_HEIGHT = 22;
-export const SPARKS = 14;
-const MIDDLE = 16;
-/** How far past the last stop the pointer goes before the socket takes hold. */
-const PULL_DISTANCE = 16;
-const STAR_COUNT = 42;
-const BURST_SECONDS = 0.55;
+export const THUMB_WIDTH = 38;
+export const TRACK_HEIGHT = 32;
+const INSET = 4;
+/** From an end of the track to the centre of the stop nearest it. */
+export const END = INSET + THUMB_WIDTH / 2;
+const GLIDE_MS = 160;
+const DOT = 3;
+const PITCH = 4;
+const ROWS = 7;
 
-export type LevelTrack = {
-  width: number;
-  /** Stops on the track itself; a gated last level is the socket, not a stop. */
-  stops: number;
-  socket: boolean;
-};
-
-export type LevelAim = LevelTrack & {
-  /** The stop the knob rests on, or -1 for the provider's own default. */
-  index: number;
-  unlocked: boolean;
-  hot: boolean;
-  pulling: boolean;
-  /** Where the pointer holds the knob, or null when it rests on its stop. */
-  pointer: number | null;
-};
-
-export type LevelParts = {
-  track: HTMLElement;
-  fill: HTMLElement;
-  knob: SVGCircleElement;
-  neck: SVGPathElement;
-  glyph: SVGGElement;
-  sparks: SVGGElement;
-  stars: HTMLCanvasElement;
-};
-
-const lastX = (track: LevelTrack) => (track.socket ? track.width - SOCKET_WIDTH : track.width) - KNOB_RADIUS;
+export type LevelTrack = { width: number; stops: number };
 
 export function stopPosition(track: LevelTrack, index: number): number {
-  if (index <= 0 || track.stops < 2) return KNOB_RADIUS;
-  return KNOB_RADIUS + index * (lastX(track) - KNOB_RADIUS) / (track.stops - 1);
+  if (index <= 0 || track.stops < 2) return END;
+  return END + index * (track.width - 2 * END) / (track.stops - 1);
 }
 
 export function nearestStop(track: LevelTrack, x: number): number {
   if (track.stops < 2) return 0;
-  const step = (lastX(track) - KNOB_RADIUS) / (track.stops - 1);
-  return Math.max(0, Math.min(track.stops - 1, Math.round((x - KNOB_RADIUS) / step)));
+  const step = (track.width - 2 * END) / (track.stops - 1);
+  return Math.max(0, Math.min(track.stops - 1, Math.round((x - END) / step)));
 }
 
-export function reachesSocket(track: LevelTrack, x: number): boolean {
-  return track.socket && x > lastX(track) + PULL_DISTANCE;
+export function withinTrack(track: LevelTrack, x: number): number {
+  return Math.max(END, Math.min(track.width - END, x));
 }
 
-function targetsFor(aim: LevelAim) {
-  const track = aim.socket && !aim.unlocked ? aim.width - SOCKET_WIDTH : aim.width;
-  const end = lastX(aim);
-  const knob = aim.unlocked ? aim.width - KNOB_RADIUS
-    : aim.pulling ? end + 4
-    : aim.pointer !== null ? Math.max(KNOB_RADIUS, Math.min(end, aim.pointer))
-    : stopPosition(aim, aim.index);
-  return { track, knob, neck: aim.pulling ? 1 : 0 };
+/** A fixed number from 0 to 1 for each cell, so the dots never flicker. */
+function grain(column: number, row: number, salt: number): number {
+  const wave = Math.sin(column * 12.9898 + row * 78.233 + salt * 37.719) * 43758.5453;
+  return wave - Math.floor(wave);
 }
 
-/** `calm` lands every change on its last frame and draws no stars or sparks. */
-export function createLevelMotion(parts: LevelParts, calm: boolean) {
-  let aim: LevelAim | null = null;
-  let knob = 0;
-  let velocity = 0;
-  let track = 0;
-  let neck = 0;
-  let previous = 0;
-  let frame = 0;
-  let burstAge = BURST_SECONDS;
-  let burstX = 0;
+/** `calm` lands every change at once instead of gliding to it. */
+export function createLevelMotion(parts: { thumb: HTMLElement; dots: HTMLCanvasElement }, calm: boolean) {
   // Asked for only once the canvas has a size to draw at.
-  const context = calm || !parts.stars.clientWidth ? null : parts.stars.getContext("2d");
-  let stars: { x: number; y: number; radius: number; speed: number; phase: number }[] = [];
-  let sparks: { distance: number; radius: number }[] = [];
+  const context = parts.dots.clientWidth ? parts.dots.getContext("2d") : null;
+  let width = 0;
+  let lit = false;
+  let target: number | null = null;
+  let shown = 0;
+  /** How far the thumb was from its target when the glide to it began. */
+  let distance = 0;
+  let startedAt: number | null = null;
+  let gliding = false;
+  let frame = 0;
 
-  const draw = (seconds: number, now: number) => {
-    if (!aim) return;
-    const socketX = aim.width - KNOB_RADIUS;
-    parts.track.style.width = `${track}px`;
-    parts.fill.style.width = `${aim.hot ? track : aim.index < 0 && aim.pointer === null ? 0 : knob}px`;
-    parts.knob.setAttribute("cx", String(knob));
-    parts.glyph.setAttribute("transform", `translate(${aim.unlocked ? knob : socketX},${MIDDLE})`);
-    if (aim.socket && !aim.unlocked && neck > 0.02) {
-      const waist = 11 * neck;
-      const middle = (knob + socketX) / 2;
-      parts.neck.setAttribute("d", `M${knob} 2.5Q${middle} ${MIDDLE - waist} ${socketX} 3.5V28.5Q${middle} ${MIDDLE + waist} ${knob} 29.5Z`);
-    } else parts.neck.setAttribute("d", "");
-
-    burstAge = Math.min(BURST_SECONDS, burstAge + seconds);
-    const spent = burstAge / BURST_SECONDS;
-    [...parts.sparks.children].forEach((spark, index) => {
-      const seed = sparks[index];
-      const angle = index / SPARKS * Math.PI * 2;
-      const distance = KNOB_RADIUS + (seed?.distance ?? 0) * (1 - (1 - spent) ** 3) * 0.8;
-      spark.setAttribute("cx", String(burstX + Math.cos(angle) * distance));
-      spark.setAttribute("cy", String(MIDDLE + Math.sin(angle) * distance));
-      spark.setAttribute("r", String(seed?.radius ?? 0));
-      spark.setAttribute("opacity", String(seed ? 1 - spent : 0));
-    });
-
-    if (!context || !aim.hot) return;
-    const drift = aim.unlocked ? 2.6 : 1;
-    context.clearRect(0, 0, aim.width, TRACK_HEIGHT);
-    for (const star of stars) {
-      star.x += star.speed * seconds * drift;
-      if (star.x > aim.width) star.x = 0;
-      context.globalAlpha = 0.35 + 0.55 * Math.abs(Math.sin(now / 1000 * 1.3 + star.phase));
-      context.beginPath();
-      context.arc(star.x, star.y, star.radius, 0, Math.PI * 2);
-      context.fill();
+  const drawDots = () => {
+    if (!context) return;
+    context.clearRect(0, 0, width, TRACK_HEIGHT);
+    if (!lit) return;
+    // Runs on around the thumb and ends in its curve, so the thumb sits inside.
+    const end = shown + END;
+    const radius = TRACK_HEIGHT / 2;
+    context.save();
+    context.beginPath();
+    context.moveTo(0, 0);
+    context.arc(end - radius, radius, radius, -Math.PI / 2, Math.PI / 2);
+    context.lineTo(0, TRACK_HEIGHT);
+    context.clip();
+    for (let column = 0; column * PITCH < end; column++) {
+      const x = column * PITCH;
+      const near = Math.min(1, x / shown);
+      context.globalAlpha = 0.04 + 0.22 * near;
+      context.fillRect(x, 0, PITCH, TRACK_HEIGHT);
+      for (let row = 0; row < ROWS; row++) {
+        if (grain(column, row, 0) > 0.4 + 0.45 * near) continue;
+        context.globalAlpha = (0.35 + 0.6 * near) * (0.5 + 0.5 * grain(column, row, 1));
+        context.fillRect(x, 2 + row * PITCH, DOT, DOT);
+      }
     }
+    context.restore();
+  };
+
+  const draw = () => {
+    parts.thumb.style.transform = `translateX(${shown - THUMB_WIDTH / 2}px)`;
+    drawDots();
   };
 
   const step = (now: number) => {
     frame = 0;
-    if (!aim) return;
-    const seconds = Math.min(0.032, Math.max(0, (now - previous) / 1000));
-    previous = now;
-    const target = targetsFor(aim);
-    const held = aim.pointer !== null;
-    velocity += ((target.knob - knob) * (held ? 900 : 420) - velocity * (held ? 60 : 30)) * seconds;
-    knob += velocity * seconds;
-    track += (target.track - track) * Math.min(1, seconds * 16);
-    neck += (target.neck - neck) * Math.min(1, seconds * 14);
-    const moving = Math.abs(target.knob - knob) > 0.1 || Math.abs(velocity) > 1 || Math.abs(target.track - track) > 0.2 || Math.abs(target.neck - neck) > 0.01;
-    if (!moving) settle();
-    draw(seconds, now);
-    if (moving || burstAge < BURST_SECONDS || (aim.hot && context)) wake();
+    if (target === null) return;
+    // Counted from the first frame drawn, so a slow render does not eat it.
+    startedAt ??= now;
+    const spent = gliding ? Math.min(1, (now - startedAt) / GLIDE_MS) : 1;
+    gliding = spent < 1;
+    shown = target + distance * (1 - spent) ** 3;
+    draw();
+    if (gliding) wake();
   };
-
-  const wake = () => {
-    if (!frame) frame = requestAnimationFrame(step);
-  };
-
-  const settle = () => {
-    if (!aim) return;
-    const target = targetsFor(aim);
-    knob = target.knob;
-    track = target.track;
-    neck = target.neck;
-    velocity = 0;
-  };
-
-  const scatterStars = (width: number) => {
-    if (!context) return;
-    const density = window.devicePixelRatio || 1;
-    parts.stars.width = width * density;
-    parts.stars.height = TRACK_HEIGHT * density;
-    context.scale(density, density);
-    context.fillStyle = getComputedStyle(parts.stars).color;
-    stars = Array.from({ length: STAR_COUNT }, () => ({
-      x: Math.random() * width,
-      y: 2 + Math.random() * 18,
-      radius: 0.4 + Math.random() * 0.9,
-      speed: 3 + Math.random() * 9,
-      phase: Math.random() * 6,
-    }));
-  };
+  const wake = () => { if (!frame) frame = requestAnimationFrame(step); };
 
   return {
-    aim(next: LevelAim) {
-      const resized = aim?.width !== next.width;
-      aim = next;
-      if (resized) scatterStars(next.width);
-      if (resized || calm) {
-        settle();
-        draw(0, performance.now());
+    /** Sizes the canvas and takes the color its class gives it. */
+    paint(next: { width: number; lit: boolean }) {
+      if (width !== next.width) {
+        width = next.width;
+        target = null;
+        if (context) {
+          const density = window.devicePixelRatio || 1;
+          parts.dots.width = width * density;
+          parts.dots.height = TRACK_HEIGHT * density;
+          context.scale(density, density);
+        }
       }
-      if (calm || frame) return;
-      previous = performance.now();
+      lit = next.lit;
+      if (context) context.fillStyle = getComputedStyle(parts.dots).color;
+      if (target !== null) wake();
+    },
+    /** Glides to a new place. */
+    glide(x: number) {
+      if (target === x) return;
+      const first = target === null;
+      target = x;
+      if (first || calm) {
+        shown = x;
+        gliding = false;
+        draw();
+        return;
+      }
+      distance = shown - x;
+      startedAt = null;
+      gliding = true;
       wake();
     },
-    burst() {
-      if (calm || !aim) return;
-      burstX = targetsFor(aim).knob;
-      burstAge = 0;
-      sparks = Array.from({ length: SPARKS }, () => ({ distance: 18 + Math.random() * 12, radius: 1.2 + Math.random() * 1.2 }));
+    /** Stays under the pointer; a glide already under way keeps closing in on it. */
+    follow(x: number) {
+      target = x;
       wake();
     },
     stop() {
       if (frame) cancelAnimationFrame(frame);
       frame = 0;
-      aim = null;
+      target = null;
     },
   };
 }

@@ -108,12 +108,13 @@ describe("restoreFailedTurn", () => {
 });
 
 describe("ComposerDrafts", () => {
-  it("hands a draft back once and then forgets it", () => {
+  it("holds a draft until it is cleared", () => {
     const drafts = new ComposerDrafts();
     drafts.put("a", { text: "x", attachments: [image("1")] });
     expect(drafts.peek("a").text).toBe("x");
-    expect(drafts.take("a")).toEqual({ text: "x", attachments: [image("1")] });
-    expect(drafts.take("a")).toBe(EMPTY_DRAFT);
+    expect(drafts.peek("a")).toEqual({ text: "x", attachments: [image("1")] });
+    drafts.put("a", EMPTY_DRAFT);
+    expect(drafts.peek("a")).toBe(EMPTY_DRAFT);
     expect(drafts.size).toBe(0);
   });
 
@@ -129,7 +130,7 @@ describe("ComposerDrafts", () => {
   it("keeps an image-only draft", () => {
     const drafts = new ComposerDrafts();
     drafts.put("a", { text: "", attachments: [image("1")] });
-    expect(drafts.take("a").attachments).toHaveLength(1);
+    expect(drafts.peek("a").attachments).toHaveLength(1);
   });
 
   it("drops drafts of chats that no longer exist", () => {
@@ -156,7 +157,7 @@ describe("the reply a draft holds", () => {
     expect(isEmptyDraft({ text: "", attachments: [], replyTo: first })).toBe(false);
     const drafts = new ComposerDrafts();
     drafts.put("a", { text: "", attachments: [], replyTo: first });
-    expect(drafts.take("a")).toEqual({ text: "", attachments: [], replyTo: first });
+    expect(drafts.peek("a")).toEqual({ text: "", attachments: [], replyTo: first });
   });
 
   it("is consumed by the send that carried it, and a newer one chosen since stays", () => {

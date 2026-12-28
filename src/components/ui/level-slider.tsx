@@ -1,25 +1,25 @@
-import { forwardRef, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
+import { forwardRef, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { cn } from "@/lib/utils";
 import { usePrefersReducedMotion } from "@/motion";
 import { useLatest } from "@/useLatest";
-import { createLevelMotion, KNOB_RADIUS, nearestStop, reachesSocket, SPARKS, stopPosition, type LevelTrack } from "@/components/ui/level-motion";
+import { createLevelMotion, nearestStop, stopPosition, THUMB_WIDTH, withinTrack, type LevelTrack } from "@/components/ui/level-motion";
 
 export type LevelTone = "claude" | "codex" | "antigravity" | "neutral";
 
-/** `holding`: the pointer is keeping the knob in the socket. `armed`: one
- *  arrow press past the last stop, waiting for the second. */
+/** `holding`: the pointer is keeping the thumb on the gated level. `armed`: one
+ *  arrow press toward it, waiting for the second. */
 export type LevelPreview = { value: string | null; phase: "idle" | "holding" | "armed" };
 
-/** How long the knob is held in the socket before the last level turns on. */
+/** How long the thumb is held on the gated level before it turns on. */
 export const LEVEL_HOLD_MS = 1100;
 /** Used where there is no layout to measure. */
 const FALLBACK_WIDTH = 272;
 
 /**
- * A slider over a short, named ladder. The last level lights the track up. With
- * `gated`, the last level is not a stop: it sits in a socket at the end and
- * turns on by pulling the knob in and holding it there, or by pressing the
- * right arrow twice, so it is never set by a slip.
+ * A slider over a short, named ladder: the names sit over their stops and dots
+ * fill the track up to and around the thumb. With `gated`, the last level turns
+ * on only by holding the thumb on it, or by pressing the right arrow twice, so
+ * it is never set by a slip.
  *
  * Use `Slider` for a plain numeric range and `Segmented` for two to four
  * choices of equal weight.
@@ -29,9 +29,9 @@ export const LevelSlider = forwardRef<HTMLDivElement, {
   levels: readonly { value: string; label: string }[];
   /** Null is the provider's own default: no stop is chosen. */
   value: string | null;
-  /** Called when the knob is let go or a key is pressed. Absent means read-only. */
+  /** Called when the thumb is let go or a key is pressed. Absent means read-only. */
   onChange?: (value: string) => void;
-  /** What a caption should name while the knob is held; null once it is let go. */
+  /** What a caption should name while the thumb is held; null once it is let go. */
   onPreview?: (preview: LevelPreview | null) => void;
   disabled?: boolean;
   gated?: boolean;
@@ -39,40 +39,35 @@ export const LevelSlider = forwardRef<HTMLDivElement, {
 }>(function LevelSlider({ label, levels, value, onChange, onPreview, disabled = false, gated = false, tone = "neutral" }, ref) {
   const root = useRef<HTMLDivElement>(null);
   useImperativeHandle(ref, () => root.current!);
-  const track = useRef<HTMLDivElement>(null);
-  const fill = useRef<HTMLDivElement>(null);
-  const knob = useRef<SVGCircleElement>(null);
-  const neck = useRef<SVGPathElement>(null);
-  const glyph = useRef<SVGGElement>(null);
-  const sparks = useRef<SVGGElement>(null);
-  const stars = useRef<HTMLCanvasElement>(null);
+  const thumb = useRef<HTMLDivElement>(null);
+  const dots = useRef<HTMLCanvasElement>(null);
   const motion = useRef<ReturnType<typeof createLevelMotion> | null>(null);
   const calm = usePrefersReducedMotion();
   const [width, setWidth] = useState(FALLBACK_WIDTH);
   const [draft, setDraft] = useState<number | null>(null);
   const [phase, setPhase] = useState<LevelPreview["phase"]>("idle");
-  const [pointer, setPointer] = useState<number | null>(null);
+  const [held, setHeld] = useState(false);
 
-  const socket = gated && levels.length > 1;
-  const stops = socket ? levels.length - 1 : levels.length;
-  const geometry = useMemo<LevelTrack>(() => ({ width, stops, socket }), [width, stops, socket]);
+  const gate = gated && levels.length > 1 ? levels.length - 1 : null;
+  const lastPlain = (gate ?? levels.length) - 1;
+  const track = useMemo<LevelTrack>(() => ({ width, stops: levels.length }), [width, levels.length]);
   const chosen = levels.findIndex(level => level.value === value);
   const index = draft ?? chosen;
-  const unlocked = socket && index === stops;
-  const hot = stops > 1 && index >= stops - 1;
+  const named = phase === "idle" ? index : gate;
+  const hot = lastPlain > 0 && index >= lastPlain;
   const inert = disabled || !onChange;
 
   const holdTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  const dragging = useRef(false);
-  /** The knob was picked up from the socket and has not left it yet. */
-  const pickedFromSocket = useRef(false);
+  /** The drag under way: where the slider starts on screen, how far from its
+   *  centre the thumb was picked up, and whether it has yet to leave the gated
+   *  level it was picked up from. */
+  const drag = useRef<{ left: number; grip: number; fromGate: boolean } | null>(null);
   const release = useCallback(() => {
     clearTimeout(holdTimer.current);
     holdTimer.current = undefined;
-    dragging.current = false;
-    pickedFromSocket.current = false;
+    drag.current = null;
     setDraft(null);
-    setPointer(null);
+    setHeld(false);
     setPhase("idle");
   }, []);
 
@@ -83,13 +78,13 @@ export const LevelSlider = forwardRef<HTMLDivElement, {
   if (heldOn.ladder !== ladder || heldOn.inert !== inert) {
     setHeldOn({ ladder, inert });
     setDraft(null);
-    setPointer(null);
+    setHeld(false);
     setPhase("idle");
   }
   useEffect(() => () => {
     clearTimeout(holdTimer.current);
     holdTimer.current = undefined;
-    dragging.current = false;
+    drag.current = null;
   }, [ladder, inert]);
 
   const preview = useLatest(onPreview);
@@ -110,49 +105,39 @@ export const LevelSlider = forwardRef<HTMLDivElement, {
     return () => observer.disconnect();
   }, []);
   useLayoutEffect(() => {
-    if (!track.current || !fill.current || !knob.current || !neck.current || !glyph.current || !sparks.current || !stars.current) return;
-    const running = createLevelMotion({
-      track: track.current, fill: fill.current, knob: knob.current, neck: neck.current,
-      glyph: glyph.current, sparks: sparks.current, stars: stars.current,
-    }, calm);
+    if (!thumb.current || !dots.current) return;
+    const running = createLevelMotion({ thumb: thumb.current, dots: dots.current }, calm);
     motion.current = running;
     return () => { running.stop(); motion.current = null; };
   }, [calm]);
   useLayoutEffect(() => {
-    motion.current?.aim({ ...geometry, index, unlocked, hot, pulling: phase !== "idle", pointer });
-  }, [geometry, index, unlocked, hot, phase, pointer, calm]);
-  // Sparks mark an arrival, so opening on the top level stays quiet.
-  const arrival = unlocked ? 2 : hot ? 1 : 0;
-  const lastArrival = useRef({ arrival, ladder });
-  useEffect(() => {
-    const before = lastArrival.current;
-    lastArrival.current = { arrival, ladder };
-    if (before.ladder === ladder && arrival > before.arrival) motion.current?.burst();
-  }, [arrival, ladder]);
+    motion.current?.paint({ width, lit: held || index >= 0 });
+    if (!held) motion.current?.glide(stopPosition(track, index));
+  }, [track, width, index, held, hot, tone, calm]);
 
   const commit = (next: number) => {
     const level = levels[next];
     if (level && level.value !== value) onChange?.(level.value);
   };
 
-  const drag = (event: PointerEvent<HTMLDivElement>) => {
-    const x = event.clientX - event.currentTarget.getBoundingClientRect().left;
-    const inSocket = reachesSocket(geometry, x);
-    if (inSocket && pickedFromSocket.current) return;
-    pickedFromSocket.current = false;
-    setPointer(x);
-    if (!inSocket) {
+  const moveTo = (x: number) => {
+    const from = drag.current;
+    if (!from) return;
+    const stop = nearestStop(track, x);
+    if (stop === gate && from.fromGate) return;
+    from.fromGate = false;
+    if (stop !== gate) {
       clearTimeout(holdTimer.current);
       holdTimer.current = undefined;
       setPhase("idle");
-      setDraft(nearestStop(geometry, x));
+      setDraft(stop);
       return;
     }
-    setDraft(stops - 1);
+    setDraft(lastPlain);
     setPhase("holding");
     holdTimer.current ??= setTimeout(() => {
       release();
-      commit(stops);
+      commit(stop);
     }, LEVEL_HOLD_MS);
   };
 
@@ -161,20 +146,20 @@ export const LevelSlider = forwardRef<HTMLDivElement, {
     const step = event.key === "ArrowRight" || event.key === "ArrowUp" ? 1 : event.key === "ArrowLeft" || event.key === "ArrowDown" ? -1 : 0;
     if (!step && event.key !== "Home" && event.key !== "End") return;
     event.preventDefault();
-    if (step === 1 && socket && index === stops - 1) {
+    if (step === 1 && gate !== null && index === lastPlain) {
       // Two separate presses: a held-down key stops at the last plain level.
       if (event.repeat) return;
       if (phase !== "armed") { setPhase("armed"); return; }
       setPhase("idle");
-      commit(stops);
+      commit(gate);
       return;
     }
     if (phase === "armed") {
       setPhase("idle");
       if (step === -1) return;
     }
-    if (step === 1 && index >= stops - 1) return;
-    commit(event.key === "Home" ? 0 : event.key === "End" ? stops - 1 : Math.max(0, index + step));
+    if (step === 1 && index >= lastPlain) return;
+    commit(event.key === "Home" ? 0 : event.key === "End" ? lastPlain : Math.max(0, index + step));
   };
 
   return <div
@@ -191,8 +176,8 @@ export const LevelSlider = forwardRef<HTMLDivElement, {
     aria-disabled={disabled || undefined}
     aria-readonly={onChange ? undefined : true}
     className={cn(
-      "relative h-8 w-full touch-none select-none rounded-full outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-popover",
-      !inert && (pointer === null ? "cursor-grab" : "cursor-grabbing"),
+      "group/level w-full touch-none select-none outline-none",
+      !inert && (held ? "cursor-grabbing" : "cursor-grab"),
       disabled && "opacity-50",
     )}
     onKeyDown={onKeyDown}
@@ -200,43 +185,42 @@ export const LevelSlider = forwardRef<HTMLDivElement, {
     onPointerDown={event => {
       if (inert || event.button !== 0) return;
       event.currentTarget.setPointerCapture?.(event.pointerId);
-      dragging.current = true;
-      pickedFromSocket.current = unlocked;
+      const { left } = event.currentTarget.getBoundingClientRect();
+      const x = event.clientX - left;
+      const resting = stopPosition(track, index);
+      const grip = Math.abs(x - resting) <= THUMB_WIDTH / 2 ? x - resting : 0;
+      drag.current = { left, grip, fromGate: gate !== null && index === gate };
+      setHeld(true);
       setPhase("idle");
-      drag(event);
+      motion.current?.glide(withinTrack(track, x - grip));
+      moveTo(x - grip);
     }}
-    onPointerMove={event => { if (dragging.current) drag(event); }}
+    onPointerMove={event => {
+      if (!drag.current) return;
+      const x = event.clientX - drag.current.left - drag.current.grip;
+      motion.current?.follow(withinTrack(track, x));
+      moveTo(x);
+    }}
     onPointerUp={() => {
-      if (!dragging.current) return;
+      if (!drag.current) return;
       const next = draft;
       release();
       if (next !== null) commit(next);
     }}
     onPointerCancel={release}
   >
-    <div ref={track} className="absolute left-0 top-[5px] h-[22px] overflow-hidden rounded-full bg-foreground/12">
-      <div ref={fill} className="absolute inset-y-0 left-0 overflow-hidden bg-level">
-        <div className={cn("u-level-glow absolute inset-0 transition-opacity duration-300", hot ? "opacity-100" : "opacity-0")} />
-        {socket && <div className={cn("u-level-glow-deep absolute inset-0 transition-opacity duration-300", unlocked ? "opacity-100" : "opacity-0")} />}
-      </div>
-      {levels.slice(0, stops).map((level, stop) => <span
+    <div aria-hidden="true" className="relative mb-1 h-[17px] text-caption">
+      {levels.map((level, stop) => <span
         key={level.value}
-        aria-hidden="true"
-        className={cn("absolute top-[9px] size-1 -translate-x-1/2 rounded-full bg-foreground transition-opacity duration-200", hot ? "opacity-0" : "opacity-30")}
-        style={{ left: stopPosition(geometry, stop) }}
-      />)}
-      <canvas ref={stars} aria-hidden="true" className={cn("absolute inset-y-0 left-0 h-full text-level-knob transition-opacity duration-300", hot ? "opacity-100" : "opacity-0")} style={{ width }} />
+        className={cn("absolute top-0 -translate-x-1/2 whitespace-nowrap transition-colors", stop === named ? "font-medium text-foreground" : "text-muted-foreground")}
+        style={{ left: stopPosition(track, stop) }}
+      >{level.label}</span>)}
     </div>
-    <svg aria-hidden="true" className="pointer-events-none absolute inset-0 size-full overflow-visible drop-shadow-sm">
-      <path ref={neck} className="fill-level-knob" />
-      {socket && !unlocked && <circle cx={width - KNOB_RADIUS} cy={16} r={13} className="fill-level-knob" />}
-      <circle ref={knob} cy={16} r={KNOB_RADIUS} className={cn("fill-level-knob transition-opacity", index < 0 && pointer === null && "opacity-60")} />
-      <g ref={glyph} fill="none" className={cn("transition-colors", !socket && "hidden", unlocked || phase === "holding" ? "stroke-level" : "stroke-level-knob-ink")} strokeWidth={1.7}>
-        <circle cx={-4} cy={-3.5} r={2.3} />
-        <circle cx={4} cy={3.5} r={2.3} />
-        <path d="M-4-1.2v2.7a2 2 0 0 0 2 2h3.7" />
-      </g>
-      <g ref={sparks} className="fill-level-hot">{Array.from({ length: SPARKS }, (_, spark) => <circle key={spark} opacity={0} />)}</g>
-    </svg>
+    <div className="relative h-8 overflow-hidden rounded-full bg-foreground/10 group-focus-visible/level:ring-2 group-focus-visible/level:ring-ring group-focus-visible/level:ring-offset-2 group-focus-visible/level:ring-offset-popover">
+      <canvas ref={dots} aria-hidden="true" className={cn("absolute inset-y-0 left-0 h-full", hot ? "text-level-hot" : "text-level")} style={{ width }} />
+      <div ref={thumb} data-level-thumb="" className={cn("absolute left-0 top-1 flex h-6 w-[38px] items-center justify-center rounded-full bg-level-knob shadow-sm will-change-transform", index < 0 && !held && "opacity-60")}>
+        <span className={cn("size-1.5 rounded-full", hot ? "bg-level-hot" : "bg-level")} />
+      </div>
+    </div>
   </div>;
 });

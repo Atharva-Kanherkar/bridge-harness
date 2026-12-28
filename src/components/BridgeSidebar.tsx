@@ -1,6 +1,6 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
-import { Archive, ArrowUpToLine, AtSign, Bot, Check, CheckCheck, ChevronRight, CircleDot, Copy, CornerUpLeft, EyeOff, Folder, FolderPlus, FolderTree, GitFork, MoreHorizontal, Search, Settings2, Square, SquareCheck, SquarePen, type LucideIcon } from "lucide-react";
+import { Archive, ArrowUpToLine, AtSign, Bot, Check, CheckCheck, ChevronRight, CircleDot, Copy, CornerUpLeft, EyeOff, Folder, FolderPlus, FolderTree, GitFork, MoreHorizontal, PencilLine, Search, Settings2, Square, SquareCheck, SquarePen, type LucideIcon } from "lucide-react";
 import { Pin, PinOff, Pinned } from "./pinIcons";
 import { WindowNavButtons } from "./WindowNavButtons";
 import { APP_GLYPHS, APPS_GLYPH, type AppKey, type BadgeText, type LaunchEntry } from "../apps/registry";
@@ -14,6 +14,7 @@ import { ProjectTreeDialogs, SidebarProjectTree, type ProjectTreeActions, type T
 import { NO_SIDEBAR_SELECTION, treeSelectionFrom, type SidebarSelection } from "./sidebarSelection";
 
 export type { SidebarSelection };
+import { SidebarNewChatDraft, type NewChatDraftEntry } from "./SidebarNewChatDraft";
 import { SidebarTrailButton } from "./trails/SidebarTrailButton";
 import { SidebarTrailBoard, TrailQuestion, type TrailBoardActions } from "./trails/SidebarTrailBoard";
 import { TrailGroupingHint } from "./trails/TrailGroupingHint";
@@ -187,6 +188,7 @@ const ChatRow = memo(function ChatRow({
   forkLabel,
   liveAgents,
   unread,
+  draft = false,
   pullRequests,
   trail,
   listedByTrail = false,
@@ -209,6 +211,8 @@ const ChatRow = memo(function ChatRow({
   liveAgents?: number;
   /** The strongest unread kind in this chat's tree, from the attention ledger. */
   unread?: AttentionKind;
+  /** Words or images wait unsent in this chat's composer. */
+  draft?: boolean;
   /** PRs linked to this chat; the row shows the most urgent one. */
   pullRequests?: SessionPullRequest[];
   /** The trail this chat sits on: hovering the row shows its button, hovering that shows the trail. */
@@ -255,11 +259,14 @@ const ChatRow = memo(function ChatRow({
   const detail = `${full} — ${harnessLabel(chat.harness)}${chat.model ? ` · ${chat.model}` : ""}${interrupted ? `. ${INTERRUPTED_EXPLANATION}` : ""}`;
   const status = rowStatus(chat.status, liveAgents, unread, interrupted, chat.backgroundTasks ?? 0);
   const pr = sidebarPrChip(pullRequests);
+  // The open chat shows its draft in the composer.
+  const unsent = draft && !active;
   const intent = usePrefetchIntent(active || !onPrefetch ? undefined : onPrefetch);
   return (
     <span className={cn(
       "group/row relative flex items-center rounded-md transition-colors",
       active ? "bg-selection text-selection-foreground" : "hover:bg-accent",
+      unsent && "bg-foreground/3 dark:bg-foreground/4 dark:hover:bg-accent",
     )}>
     <Tip label={detail} side="right"><RowButton
       size="bare"
@@ -300,6 +307,7 @@ const ChatRow = memo(function ChatRow({
         <span className="flex min-w-0 items-center gap-1.5">
           {unread && <span className="size-1.5 shrink-0 rounded-full bg-foreground" aria-hidden="true" />}
           {chat.incognito && <><EyeOff size={11} strokeWidth={1.7} className="shrink-0 text-muted-foreground" aria-hidden="true" data-sidebar-incognito="" /><span className="sr-only">Incognito: </span></>}
+          {unsent && <Tip label="Unsent draft"><span className="flex shrink-0 text-muted-foreground" data-sidebar-draft=""><PencilLine size={11} strokeWidth={1.7} aria-hidden="true" /><span className="sr-only">Unsent draft: </span></span></Tip>}
           <FittedTitle
             title={name}
             ladder={chat.title ? chat.titleLadder : undefined}
@@ -726,6 +734,10 @@ export type BridgeSidebarProps = {
   /** Top-level chat id to the strongest unread kind in its tree
    * (`attention/unread_summary`'s `byChat`). */
   unread?: Readonly<Record<string, AttentionKind>>;
+  /** Chats with something typed and not sent. */
+  draftIds?: ReadonlySet<string>;
+  /** The unsent new chat, while its screen is not the open one. */
+  newChatDraft?: NewChatDraftEntry;
   /** Session id to the pull requests linked to that chat. */
   pullRequests?: SidebarPullRequests;
   /** Trails, for the trail button and card on a chat's row. */
@@ -846,6 +858,8 @@ export function BridgeSidebar({
   sendingChatIds,
   subagents,
   unread,
+  draftIds,
+  newChatDraft,
   pullRequests,
   trails,
   onOpenTrail,
@@ -1406,6 +1420,7 @@ export function BridgeSidebar({
           forkLabel={forkedFrom ? source?.label ?? "session" : undefined}
           liveAgents={liveAgents?.get(chat.id)?.length}
           unread={unread?.[chat.id]}
+          draft={draftIds?.has(chat.id)}
           pullRequests={pullRequests?.[chat.id]}
           trail={trailBySession.get(chat.id)}
           listedByTrail={byTrail}
@@ -1692,6 +1707,7 @@ export function BridgeSidebar({
               Drop here to pin
             </div>
           )}
+          {newChatDraft && !searching && <SidebarNewChatDraft {...newChatDraft} />}
           {pinnedRows.length > 0 && (
             <section aria-label="Pinned chats" className="mb-2 flex flex-col gap-0.5" data-sidebar-pinned="">
               <SectionLabel icon={Pinned}>Pinned</SectionLabel>

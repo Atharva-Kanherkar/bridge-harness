@@ -37,7 +37,7 @@ it("says so when the model has no thinking levels", async () => {
   expect(slider()).toBeNull();
 });
 
-it("says what a hold in the socket is waiting for, then goes back", async () => {
+it("says what a hold is waiting for, then goes back", async () => {
   await render("max");
   await pointerDown(slider(), TEST_WIDTH - 10);
   expect(read()).toEqual(["Ultracode", "Keep holding to enable"]);
