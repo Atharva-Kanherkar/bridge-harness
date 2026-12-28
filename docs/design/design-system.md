@@ -19,20 +19,13 @@ flowchart LR
   L -- clean --> M[Merge]
 ```
 
-## The proposed kit
-
-`?preview=design-system-next` draws the same gallery with a proposed set of
-buttons, heights and corners, and a switch to compare it with the shipped set.
-No app screen uses it. It lives in `button-next.ts`, `WindowKit` in `look.tsx`
-and the `html[data-kit="next"]` block in `src/index.css`.
-
-Parts that share a line must agree. Take a control's line and chosen
-fill from the `--color-kit-*` values in that block. The "Used together"
-example puts every such part on one line. `bun run test:design` fails if one of
-them differs in height, corner, text size, border, icon stroke or centre, or if
-two parts fade by different amounts when disabled.
-
 ## Gallery and checks
+
+Parts that share a line must agree. Take a control's line and chosen fill from
+the `--color-kit-*` values in `src/index.css`. The "Used together" example puts
+every such part on one line. `bun run test:design` fails if one of them differs
+in height, corner, text size, border, icon stroke or centre, or if two parts
+fade by different amounts when disabled.
 
 The gallery runs only in development. Search works across all four sections.
 The theme switch and sample actions stay local to the preview.
@@ -82,8 +75,8 @@ changes to screen-specific layouts separately.
 
 ## The button standard
 
-**Every button is 29px tall with 4px corners, a 13px medium label and a 14px
-icon, 8px apart, with 12px at each side.** Pick a look and a size by name. There
+**Every button is 32px tall with 8px corners, a 13px medium label and a 16px
+icon, 6px apart, with 12px at each side.** Pick a look and a size by name. There
 is nothing else to decide.
 
 | `variant` | Looks like | Use it for |
@@ -98,10 +91,10 @@ is nothing else to decide.
 
 | `size` | Box | Use it for |
 |---|---|---|
-| `default` | 29px tall | Almost always |
-| `compact` | 24px tall, 12.5px label | A dense row, or a button inside a field |
-| `icon` | 32 by 29 | An icon alone in a toolbar or row |
-| `icon-compact` | 24 by 24 | An icon alone inside a field or a dense row |
+| `default` | 32px tall | Almost always |
+| `compact` | 26px tall, 12.5px label | A dense row, or a button inside a field |
+| `icon` | 32 by 32 | An icon alone in a toolbar or row |
+| `icon-compact` | 26 by 26 | An icon alone inside a field or a dense row |
 | `inline` | The text's own size | A `link` in a sentence |
 
 ```tsx
@@ -195,10 +188,11 @@ Ink is `text-foreground` at 100% for titles, 70% for body, 65% for facts, and
 50% for a chevron. Hairlines are `border-foreground/8`. Nothing below 60% carries
 words, so small text keeps 4.5:1 in both themes.
 
-Corners: controls and rows 4px, panels 5px, menus 6px, dialogs 8px. Only a
+Corners grow with the surface: compact controls 6px, controls 8px, cards,
+panels, menus and rows 12px, dialogs and messages 16px. A badge, a switch, a
 radio, an avatar, a dot and a meter are round.
 
-A switch is a control too: a 34 by 20 track with 4px corners and a square knob
+A switch is a control too: a 36 by 20 round track and a round knob
 (`Switch`, or `SwitchTrack` inside a row that is itself the control). Off is an
 outline with a dim knob on the left. On is ink in light and graphite in dark,
 with the knob at full contrast on the right. It has no colour of its own, and it

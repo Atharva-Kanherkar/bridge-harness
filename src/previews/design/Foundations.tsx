@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
-import { useKit } from "@/components/ui/kit";
 
 const surfaces = [
   ["Sidebar", "bg-sidebar"], ["Canvas", "bg-background"], ["Card", "bg-card"], ["Popover", "bg-popover"],
@@ -56,7 +55,6 @@ const corners = [
 
 /** The corner scale by role, with the size each one computes to. */
 export function Corners() {
-  const kit = useKit();
   const grid = useRef<HTMLDivElement>(null);
   const [sizes, measure] = useState<string[]>([]);
   useEffect(() => {
@@ -64,7 +62,7 @@ export function Corners() {
       const size = getComputedStyle(node).borderTopLeftRadius;
       return parseFloat(size) > 999 ? "Round" : size;
     }));
-  }, [kit]);
+  }, []);
   return <div ref={grid} className="grid grid-cols-2 gap-4 @min-[540px]/main:grid-cols-4">
     {corners.map(([name, token], index) => <div key={name}>
       <div data-corner={name} className={`h-16 border border-foreground/14 bg-foreground/4 ${token}`} />

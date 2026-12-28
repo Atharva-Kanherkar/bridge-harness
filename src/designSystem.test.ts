@@ -311,16 +311,20 @@ describe("theme tokens", () => {
   it("rounds from fixed steps, not a multiple of one base", () => {
     const steps = declarations("@theme {");
     expect([steps["--radius-sm"], steps["--radius-md"], steps["--radius-lg"], steps["--radius-xl"], steps["--radius-2xl"]])
-      .toEqual(["4px", "4px", "5px", "8px", "8px"]);
-    // Controls, chips and badges take the same 4px as the rows they sit in.
-    for (const role of ["control", "chip", "badge", "app"]) expect(steps[`--radius-${role}`], role).toBe("4px");
-    expect(steps["--radius-composer"]).toBe(steps["--radius-2xl"]);
+      .toEqual(["4px", "6px", "10px", "12px", "16px"]);
+    // The corner grows with the surface: 6 compact, 8 control, 12 card and
+    // menu, 16 dialog and message, 26 composer.
+    for (const role of ["control", "app", "tile"]) expect(steps[`--radius-${role}`], role).toBe("8px");
+    expect(steps["--radius-chip"]).toBe(steps["--radius-md"]);
+    // A badge is a pill, so it sits off the scale entirely.
+    expect(steps["--radius-badge"]).toBe("9999px");
+    // The composer is the widest resting surface and keeps its own value.
+    expect(steps["--radius-composer"]).toBe("26px");
     expect(steps["--radius-code-block"]).toBe(steps["--radius-lg"]);
-    expect(steps["--radius-bubble"]).toBe(steps["--radius-xl"]);
-    // Cards and panels take the lg step, icon tiles md.
-    expect([steps["--radius-card"], steps["--radius-panel"], steps["--radius-tile"]]).toEqual([steps["--radius-lg"], steps["--radius-lg"], steps["--radius-md"]]);
-    // Menus and popovers sit between a panel and a dialog.
-    expect([steps["--radius-float"], steps["--radius-float-card"]]).toEqual(["6px", "6px"]);
+    expect(steps["--radius-bubble"]).toBe(steps["--radius-2xl"]);
+    // Cards, panels and the floating layers all take the xl step.
+    expect([steps["--radius-card"], steps["--radius-panel"], steps["--radius-float"], steps["--radius-float-card"]])
+      .toEqual([steps["--radius-xl"], steps["--radius-xl"], steps["--radius-xl"], steps["--radius-xl"]]);
     // `inline` would bake the values into each utility, and the Omarchy skin
     // could no longer re-declare them.
     expect(declarations("@theme inline {")["--radius-lg"]).toBeUndefined();

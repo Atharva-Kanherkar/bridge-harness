@@ -23,7 +23,7 @@ export const rowVariants = cva(
         default: "min-h-8 gap-2 px-2 py-1 text-ui",
         lg: "min-h-10 gap-2.5 px-2.5 py-1.5 text-ui",
         // A settings rail entry.
-        rail: "h-9 gap-3 px-3 text-ui [&_.lucide]:size-4 [&_.lucide]:shrink-0 [&_.lucide]:stroke-[1.6]",
+        rail: "h-9 gap-3 px-3 text-ui [&_.lucide]:size-4 [&_.lucide]:shrink-0",
         // A rail entry of two lines: a search result.
         "rail-lines": "min-h-9 px-3 py-1.5 text-ui",
         // A clickable card or panel row.

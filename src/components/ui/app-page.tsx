@@ -74,5 +74,5 @@ export function MetaLine({ children, tone = "default", spread = false, className
   spread?: boolean;
   className?: string;
 }) {
-  return <div className={cn("flex min-w-0 flex-wrap items-center gap-y-1 text-meta", spread ? "gap-x-4" : "gap-x-2", META_TONE[tone], "[&_.lucide]:size-3.5 [&_.lucide]:shrink-0 [&_.lucide]:stroke-[1.6]", className)}>{children}</div>;
+  return <div className={cn("flex min-w-0 flex-wrap items-center gap-y-1 text-meta", spread ? "gap-x-4" : "gap-x-2", META_TONE[tone], "[&_.lucide]:size-3.5 [&_.lucide]:shrink-0", className)}>{children}</div>;
 }

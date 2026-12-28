@@ -26,25 +26,25 @@ const classes = (props: ButtonProps) => {
 };
 
 describe("the button standard", () => {
-  it("is 29px tall with 4px corners, a 13px medium label and a 14px icon", () => {
+  it("is 32px tall with 8px corners, a 13px medium label and a 16px icon", () => {
     const standard = classes({});
-    for (const name of ["h-control", "rounded-control", "text-ui", "font-medium", "gap-2", "px-3", "[&_svg:not([class*='size-'])]:size-3.5"]) expect(standard, name).toContain(name);
+    for (const name of ["h-control", "rounded-control", "text-ui", "font-medium", "gap-1.5", "px-3", "[&_svg:not([class*='size-'])]:size-4"]) expect(standard, name).toContain(name);
     // The names above are only as good as the tokens behind them.
     const css = readFileSync(join(__dirname, "../../index.css"), "utf8");
-    expect(css).toMatch(/--spacing-control:\s*29px/);
-    expect(css).toMatch(/--spacing-control-sm:\s*24px/);
-    expect(css).toMatch(/--radius-control:\s*4px/);
+    expect(css).toMatch(/--spacing-control:\s*32px/);
+    expect(css).toMatch(/--spacing-control-sm:\s*26px/);
+    expect(css).toMatch(/--radius-control:\s*8px/);
     expect(css).toMatch(/--text-ui:\s*0\.8125rem/);
   });
 
-  it("steps down once, to 24px, and gives an icon its own width", () => {
+  it("steps down once, to 26px, and gives an icon its own width", () => {
     expect(classes({ size: "compact" })).toContain("h-control-sm");
     expect(classes({ size: "icon", "aria-label": "Settings" })).toContain("w-8");
     expect(classes({ size: "icon-compact", "aria-label": "Copy" })).toContain("size-control-sm");
   });
 
   it("has no pill, whatever the variant or size", () => {
-    for (const variant of STANDARD_VARIANTS) for (const size of STANDARD_SIZES) expect(buttonVariants({ variant, size }), `${variant} ${size}`).not.toMatch(/rounded-(?:full|xl|2xl|chip)/);
+    for (const variant of STANDARD_VARIANTS) for (const size of STANDARD_SIZES) expect(buttonVariants({ variant, size }), `${variant} ${size}`).not.toMatch(/rounded-(?:full|xl|2xl)/);
   });
 
   it("is the vocabulary the lint rule enforces", () => {

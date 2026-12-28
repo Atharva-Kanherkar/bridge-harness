@@ -90,15 +90,6 @@ try {
   page.on("pageerror", error => errors.push(error.message));
   const button = name => page.getByRole("button", { name, exact: true });
   const tab = name => page.getByRole("tab", { name, exact: true });
-  await page.goto(server.resolvedUrls.local[0] + "?preview=design-system-next", { timeout: 60000 });
-  await page.locator('html[data-kit="next"] [data-together]').first().waitFor({ timeout: 60000 });
-  await page.evaluate(() => document.fonts.ready);
-  await checkTogether(page, "light");
-  await button("Dark").click();
-  await page.locator('html[data-theme="dark"]').waitFor();
-  await checkTogether(page, "dark");
-  console.log("next: parts used together agree in light and dark");
-
   await page.goto(server.resolvedUrls.local[0] + "?preview=design-system", { timeout: 60000 });
   await tab("Components").waitFor({ timeout: 60000 });
 
@@ -140,12 +131,13 @@ try {
               muted: getComputedStyle(document.body).getPropertyValue("--muted-foreground").trim(),
             };
           });
-          assert.deepEqual(metrics, { overlap: false, sizes: [29, 24, 29, 29], radius: "4px", font: "13px", icon: 14,
+          assert.deepEqual(metrics, { overlap: false, sizes: [32, 26, 32, 32], radius: "8px", font: "13px", icon: 16,
             muted: theme === "dark" ? "#9d9da3" : "#66666b" }, label);
         }
         if (width !== 1280) continue;
         await checkCoverage();
         if (layer === "Components") {
+          await checkTogether(page, theme);
           await page.getByRole("radio", { name: "Normal" }).focus();
           await page.keyboard.press("ArrowRight");
           assert.equal(await page.getByRole("radio", { name: "Dense" }).getAttribute("aria-checked"), "true");
