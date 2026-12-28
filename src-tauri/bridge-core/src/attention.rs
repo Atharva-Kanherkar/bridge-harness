@@ -1188,18 +1188,17 @@ mod tests {
     #[test]
     fn answering_one_of_two_requests_keeps_the_chat_needing_you() {
         for (answered, left) in [(2, 1), (1, 2)] {
-            let db = store();
-            session(&db, "s", "direct", None, None);
-            append(&db, "s", "permission.requested", json!({}), 1);
-            append(&db, "s", "permission.requested", json!({}), 2);
+            let db = unread_store();
+            append(&db, "chat", "permission.requested", json!({}), 1);
+            append(&db, "chat", "permission.requested", json!({}), 2);
             // The person was looking at both cards.
-            mark_seen(&db, "s").unwrap();
-            append(&db, "s", "permission.resolved", json!({"data": {"requestEventId": answered}}), 3);
-            let open = open_request(&db, "s").unwrap().expect("the other request still waits");
+            mark_seen(&db, "chat").unwrap();
+            append(&db, "chat", "permission.resolved", json!({"data": {"requestEventId": answered}}), 3);
+            let open = open_request(&db, "chat").unwrap().expect("the other request still waits");
             assert_eq!(open.approval_event_id, Some(left));
             assert_eq!(unread_summary(&db).unwrap().needs_you(), 1, "it is unread again, so the mark comes back");
-            append(&db, "s", "permission.resolved", json!({"data": {"requestEventId": left}}), 4);
-            assert!(open_request(&db, "s").unwrap().is_none());
+            append(&db, "chat", "permission.resolved", json!({"data": {"requestEventId": left}}), 4);
+            assert!(open_request(&db, "chat").unwrap().is_none());
             assert!(rows(&db).iter().all(|row| row.3), "one answer closes every row of its request");
         }
     }
