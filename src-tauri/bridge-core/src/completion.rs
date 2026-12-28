@@ -1095,7 +1095,7 @@ pub fn reconcile_parent_readiness(db: &Connection, session_id: &str) -> Result<b
 /// turn in flight is still changing its tree; verifying it would only spend the
 /// attempt budget, so the rerun waits for the turn to end.
 pub(crate) fn superseded_reverify_candidates(db: &Connection) -> Result<Vec<String>, BridgeError> {
-    let mut statement = db.prepare(
+    let mut statement = db.prepare_cached(
         "SELECT a.id FROM eval_attempts a WHERE a.status='superseded' AND a.adoption_reverify=1
            AND a.id=(SELECT b.id FROM eval_attempts b WHERE b.session_id=a.session_id ORDER BY b.started_at DESC,b.rowid DESC LIMIT 1)
            AND NOT EXISTS(SELECT 1 FROM sessions s WHERE s.id=a.session_id AND s.active_turn_id IS NOT NULL)",

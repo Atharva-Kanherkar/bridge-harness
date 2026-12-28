@@ -1387,7 +1387,8 @@ mod tests {
     #[test]
     fn a_page_logged_one_character_at_a_time_heals_on_its_first_load() {
         let (_dir, db) = db();
-        let body = long_body(12 * 1024);
+        // Over the limit even when the page draws a short random client id.
+        let body = long_body(16 * 1024);
         let bloated = one_item_per_character(&body);
         assert!(bloated.len() > HEAVY_REPLAY_BYTES, "{}", bloated.len());
         let first = log(&db, "p1", Some(bloated.clone()));

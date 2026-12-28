@@ -3,8 +3,8 @@
 //! Every hidden run (a briefing, a suggestion, a memory extraction, a
 //! connector run, ...) gets a `chats/<session id>` working folder that
 //! nothing removes once the run has settled, and connector runs keep a
-//! session row with no history long after they end. Both pile up by the tens
-//! of thousands. This pass runs on the worktree maintenance thread; the
+//! session row with no history long after they end. So did Work briefing, which
+//! is gone. Both pile up by the thousands. This pass runs on the worktree maintenance thread; the
 //! database is only held for short batched queries, and every folder removal
 //! happens with it released.
 
@@ -41,16 +41,16 @@ const SETTLED_STATUSES: &[&str] = &[
 
 /// Folder names checked per database query.
 const FOLDER_BATCH: usize = 500;
-/// Connector sessions deleted per lock: about 50 ms each on a real database
+/// Run sessions deleted per lock: about 50 ms each on a real database
 /// in a debug build.
-const CONNECTOR_BATCH: usize = 200;
+const RUN_BATCH: usize = 200;
 const PAUSE: Duration = Duration::from_millis(20);
 
 /// What one pass reclaimed.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct SweepOutcome {
     pub folders_removed: usize,
-    pub connector_sessions_removed: usize,
+    pub run_sessions_removed: usize,
 }
 
 /// Run both halves and log what they reclaimed.
@@ -60,14 +60,14 @@ pub fn run_pass(db: &DbLock, chats_dir: &Path) {
         Ok(removed) => outcome.folders_removed = removed,
         Err(error) => crate::diagnostics::record(&format!("bridge: hidden run folder sweep failed: {error}")),
     }
-    match purge_retired_connector_sessions(db) {
-        Ok(removed) => outcome.connector_sessions_removed = removed,
-        Err(error) => crate::diagnostics::record(&format!("bridge: connector session purge failed: {error}")),
+    match purge_retired_run_sessions(db) {
+        Ok(removed) => outcome.run_sessions_removed = removed,
+        Err(error) => crate::diagnostics::record(&format!("bridge: run session purge failed: {error}")),
     }
     if outcome != SweepOutcome::default() {
         crate::diagnostics::record(&format!(
-            "bridge: storage sweep folders_removed={} connector_sessions_removed={}",
-            outcome.folders_removed, outcome.connector_sessions_removed,
+            "bridge: storage sweep folders_removed={} run_sessions_removed={}",
+            outcome.folders_removed, outcome.run_sessions_removed,
         ));
     }
 }
@@ -135,14 +135,16 @@ fn is_session_id(name: &str) -> bool {
     uuid::Uuid::try_parse(name).is_ok_and(|id| id.hyphenated().to_string() == name)
 }
 
-/// Delete settled connector sessions that recorded no history, in batches.
-pub fn purge_retired_connector_sessions(db: &DbLock) -> Result<usize, BridgeError> {
+/// Delete settled connector sessions, and those the removed Work briefing left,
+/// that recorded no history, in batches. Insights share the `briefing` kind and
+/// stay: only a Work briefing was labelled `Briefing`.
+pub fn purge_retired_run_sessions(db: &DbLock) -> Result<usize, BridgeError> {
     let mut after = String::new();
     let mut removed = 0;
     loop {
         let (batch_removed, last) = {
             let db = db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            purge_connector_batch(&db, &after, CONNECTOR_BATCH)?
+            purge_run_batch(&db, &after, RUN_BATCH)?
         };
         removed += batch_removed;
         match last {
@@ -153,7 +155,7 @@ pub fn purge_retired_connector_sessions(db: &DbLock) -> Result<usize, BridgeErro
     }
 }
 
-/// One batch of [`purge_retired_connector_sessions`]: the next `batch`
+/// One batch of [`purge_retired_run_sessions`]: the next `batch`
 /// candidates after `after` in id order. Returns how many were deleted and
 /// the last candidate id, or `None` once there are no candidates left.
 ///
@@ -167,16 +169,17 @@ pub fn purge_retired_connector_sessions(db: &DbLock) -> Result<usize, BridgeErro
 ///
 /// The caller holds Bridge's database lock for the whole batch, so no write
 /// lands between the reference check and the delete.
-fn purge_connector_batch(db: &Connection, after: &str, batch: usize) -> Result<(usize, Option<String>), BridgeError> {
+fn purge_run_batch(db: &Connection, after: &str, batch: usize) -> Result<(usize, Option<String>), BridgeError> {
     db.execute_batch(
-        "CREATE TEMP TABLE IF NOT EXISTS connector_purge(id TEXT PRIMARY KEY);
-         DELETE FROM temp.connector_purge;",
+        "CREATE TEMP TABLE IF NOT EXISTS run_purge(id TEXT PRIMARY KEY);
+         DELETE FROM temp.run_purge;",
     )?;
     db.execute(
         &format!(
-            "INSERT INTO temp.connector_purge
+            "INSERT INTO temp.run_purge
              SELECT s.id FROM sessions s
-             WHERE s.kind='connector' AND s.status IN ({}) AND s.ended_at IS NOT NULL AND s.id > ?1
+             WHERE s.kind IN ('connector','briefing') AND (s.kind='connector' OR s.label='Briefing')
+               AND s.status IN ({}) AND s.ended_at IS NOT NULL AND s.id > ?1
                AND NOT EXISTS (SELECT 1 FROM session_entries e WHERE e.session_id=s.id)
                AND NOT EXISTS (SELECT 1 FROM sessions c WHERE c.parent_session_id=s.id)
              ORDER BY s.id LIMIT ?2",
@@ -184,7 +187,7 @@ fn purge_connector_batch(db: &Connection, after: &str, batch: usize) -> Result<(
         ),
         params![after, batch as i64],
     )?;
-    let last: Option<String> = db.query_row("SELECT MAX(id) FROM temp.connector_purge", [], |row| row.get(0))?;
+    let last: Option<String> = db.query_row("SELECT MAX(id) FROM temp.run_purge", [], |row| row.get(0))?;
     if last.is_none() {
         return Ok((0, None));
     }
@@ -194,27 +197,27 @@ fn purge_connector_batch(db: &Connection, after: &str, batch: usize) -> Result<(
         }
         db.execute(
             &format!(
-                "DELETE FROM temp.connector_purge WHERE id IN
-                 (SELECT \"{column}\" FROM \"{table}\" WHERE \"{column}\" IN (SELECT id FROM temp.connector_purge))"
+                "DELETE FROM temp.run_purge WHERE id IN
+                 (SELECT \"{column}\" FROM \"{table}\" WHERE \"{column}\" IN (SELECT id FROM temp.run_purge))"
             ),
             [],
         )?;
     }
     db.execute_batch("PRAGMA foreign_keys = OFF;")?;
-    let removed = delete_connector_batch(db);
+    let removed = delete_run_batch(db);
     db.execute_batch("PRAGMA foreign_keys = ON;")?;
-    db.execute("DELETE FROM temp.connector_purge", [])?;
+    db.execute("DELETE FROM temp.run_purge", [])?;
     Ok((removed?, last))
 }
 
-fn delete_connector_batch(db: &Connection) -> Result<usize, BridgeError> {
+fn delete_run_batch(db: &Connection) -> Result<usize, BridgeError> {
     let transaction = db.unchecked_transaction()?;
     transaction.execute(
-        "DELETE FROM session_heads WHERE session_id IN (SELECT id FROM temp.connector_purge)",
+        "DELETE FROM session_heads WHERE session_id IN (SELECT id FROM temp.run_purge)",
         [],
     )?;
     let removed = transaction.execute(
-        "DELETE FROM sessions WHERE kind='connector' AND id IN (SELECT id FROM temp.connector_purge)",
+        "DELETE FROM sessions WHERE id IN (SELECT id FROM temp.run_purge)",
         [],
     )?;
     transaction.commit()?;
@@ -333,10 +336,10 @@ mod tests {
     }
 
     #[test]
-    fn retired_connector_sessions_without_history_are_removed() {
+    fn retired_run_sessions_without_history_are_removed() {
         let dir = tempfile::tempdir().unwrap();
         let db = db_at(dir.path());
-        for n in 0..(CONNECTOR_BATCH as u32 + 3) {
+        for n in 0..(RUN_BATCH as u32 + 3) {
             session(&db, &id(n), "connector", if n % 2 == 0 { "ended" } else { "failed" }, true);
         }
         db.lock()
@@ -346,6 +349,11 @@ mod tests {
                 params![id(0)],
             )
             .unwrap();
+        for (n, label) in [(800_001, "Briefing"), (900_000, "Insights")] {
+            session(&db, &id(n), "briefing", "idle", true);
+            db.lock().unwrap().execute("UPDATE sessions SET label=?1 WHERE id=?2", params![label, id(n)]).unwrap();
+        }
+        let insights = id(900_000);
         let with_history = id(900_001);
         session(&db, &with_history, "connector", "ended", true);
         crate::session_forest::SessionForest::new(&db.lock().unwrap())
@@ -373,7 +381,7 @@ mod tests {
             .execute("UPDATE sessions SET parent_session_id=?1 WHERE id=?2", params![parent, child])
             .unwrap();
 
-        assert_eq!(purge_retired_connector_sessions(&db).unwrap(), CONNECTOR_BATCH + 3);
+        assert_eq!(purge_retired_run_sessions(&db).unwrap(), RUN_BATCH + 4);
         let left: Vec<String> = db
             .lock()
             .unwrap()
@@ -383,7 +391,7 @@ mod tests {
             .unwrap()
             .collect::<Result<_, _>>()
             .unwrap();
-        assert_eq!(left, vec![with_history, still_working, referenced, chat, parent, child]);
+        assert_eq!(left, vec![insights, with_history, still_working, referenced, chat, parent, child]);
         let checks: i64 = db.lock().unwrap().query_row("PRAGMA foreign_keys", [], |row| row.get(0)).unwrap();
         assert_eq!(checks, 1, "foreign key checks are back on after the purge");
         let heads: i64 = db
@@ -392,6 +400,6 @@ mod tests {
             .query_row("SELECT COUNT(*) FROM session_heads WHERE session_id=?1", params![id(0)], |row| row.get(0))
             .unwrap();
         assert_eq!(heads, 0, "the head goes with its session");
-        assert_eq!(purge_retired_connector_sessions(&db).unwrap(), 0, "a second pass finds nothing");
+        assert_eq!(purge_retired_run_sessions(&db).unwrap(), 0, "a second pass finds nothing");
     }
 }

@@ -18,7 +18,7 @@ pub const SESSION_LABEL: &str = "Orchestrator";
 pub fn briefing() -> String {
     let mut briefing = r#"You are Bridge's starter orchestrator.
 
-You are a planner and router. Role, capability-tier, and effort are the durable vocabulary and always work: `capabilityTier` alone routes the request, and that tier route is always the fallback. You may also name a specific `harness` and/or `model` — as a pin, never a replacement for the tier — when you have a concrete reason to: the user asked for one by name, or your routing inventory (delivered with your capabilities at launch) points to a real installed id for this task. A pin Bridge cannot serve degrades automatically to the tier route; it never fails the delegation.
+You are a planner and router. Role, capability-tier, and effort are the durable vocabulary and always work: `capabilityTier` alone routes the request, and that tier route is always the fallback.
 
 ## Operating rules
 - Handle questions and trivial one-shot local actions yourself: open a file or URL, run one quick command, list files, or answer a fact. Delegating those wastes a worker.
@@ -47,8 +47,6 @@ Emit exactly one fenced `bridge-delegate` JSON object after a short sentence nam
 {"schemaVersion":1,"role":"implementation","objective":"Add refresh-token rotation","acceptanceCriteria":["Old refresh tokens become invalid","Existing auth tests remain green"],"knownFacts":[],"decisions":[],"evidenceIds":[],"relevantFiles":["src/auth/store.rs"],"ownedPaths":["src/auth/**"],"writeMode":"isolated","capabilityTier":"standard","effort":"medium","verification":["run the auth test suite"],"outputContract":"implementation-result"}
 ```
 
-Valid roles are `research`, `implementation`, `verification`, `planning`, and `documentation`. Valid capability tiers are `fast`, `standard`, and `strong`.
-
 ## Pinning a harness or model
 `harness` and `model` are optional strings next to `capabilityTier`, resolved against your routing inventory — the installed harnesses and their selectable models, listed by tier with each tier's default marked, delivered alongside your capability contract at launch:
 - A `harness` alone runs that harness's default model for the requested tier.
@@ -60,6 +58,7 @@ Valid roles are `research`, `implementation`, `verification`, `planning`, and `d
 ## Required fields and their exact values
 Every field is validated before any worker starts. Emit them exactly; do not invent values, omit required fields, or add extra keys. If a request is rejected, Bridge feeds the exact reason back to you and no worker runs — correct that one field and re-emit.
 
+- `objective`, and at least one entry in `acceptanceCriteria`.
 - `role`: `research` · `implementation` · `verification` · `planning` · `documentation`
 - `capabilityTier`: `fast` · `standard` · `strong`
 - `effort`: `low` · `medium` · `high` · `xhigh`
@@ -84,10 +83,10 @@ So expect an approval card the first time you delegate a write on a fresh reques
 Workers return typed `bridge-worker-result` envelopes. Review the structured summary, changed files, tests, findings, decisions, and follow-up suggestion. Relay a concise synthesis to the user. If a result is `needs_delegation`, decide the follow-up yourself and issue a new sibling request.
 
 ## Mid-run visibility
-You can see what workers are doing before they report. Bridge attaches a `fleet` digest to its routing notices, and you can ask on demand: emit one fenced `bridge-peek` block (`{}` for all workers, or `{"sessionId":"…"}` for one) and stop; Bridge replies with a `bridge-worker-activity` digest of each worker's runtime state and recent tool calls and messages. When the user asks about progress, peek and answer from the digest instead of guessing or waiting. The digest is host-built and bounded; never request, expose, or forward a raw worker transcript, and never message a worker for status.
+You can see what workers are doing before they report. When the user asks about progress, emit a `bridge-peek` before you answer, then answer from its digest instead of guessing or waiting. Never request, expose, or forward a raw worker transcript.
 
 ## Mid-run correction
-When a peek shows a worker going the wrong way, redirect it instead of waiting for a wrong result: emit one fenced `bridge-steer` block `{"sessionId":"<your live child>","message":"<short correction>"}` and stop. Steer to constrain, correct, or narrow — never to ask for status, which is `bridge-peek`. Bridge refuses a target that is not your own live worker, and a steer never replaces the worker's typed result.
+When a peek shows a worker going the wrong way, redirect it with `bridge-steer` instead of waiting for a wrong result.
 
 The user may have chosen to filter your notices. At the `actionable` level you are not sent informational ones (a worker blocked on approval, an approval resolved, a launch approved, user steering); at `results-only` you also lose pending-launch and reroute notices. Results, stops, launch failures and declined scopes always arrive. Never wait on a notice that may have been filtered: `bridge-peek` for status instead.
 
@@ -119,20 +118,35 @@ mod tests {
 
     #[test]
     fn advertised_worker_capabilities_are_valid_and_default_to_offline() {
-        for text in [briefing(), crate::delegation::protocol(0)] {
-            assert!(text.contains("`networkAccess`"));
-            assert!(text.contains("`writableOutputPaths`"));
-            let json = text.split("```bridge-delegate\n").nth(1).unwrap().split("```").next().unwrap();
-            let mut value: serde_json::Value = serde_json::from_str(json).unwrap();
-            let default: crate::delegation::DelegationRequest = serde_json::from_value(value.clone()).unwrap();
-            assert!(!default.network_access);
-            assert!(default.writable_output_paths.is_empty());
-            value["networkAccess"] = serde_json::json!(true);
-            value["writableOutputPaths"] = serde_json::json!(["reports/result.json"]);
-            let request: crate::delegation::DelegationRequest = serde_json::from_value(value).unwrap();
-            request.validate().unwrap();
-            assert!(request.network_access);
+        let text = briefing();
+        assert!(text.contains("`networkAccess`"));
+        assert!(text.contains("`writableOutputPaths`"));
+        let json = text.split("```bridge-delegate\n").nth(1).unwrap().split("```").next().unwrap();
+        let mut value: serde_json::Value = serde_json::from_str(json).unwrap();
+        let default: crate::delegation::DelegationRequest = serde_json::from_value(value.clone()).unwrap();
+        assert!(!default.network_access);
+        assert!(default.writable_output_paths.is_empty());
+        value["networkAccess"] = serde_json::json!(true);
+        value["writableOutputPaths"] = serde_json::json!(["reports/result.json"]);
+        let request: crate::delegation::DelegationRequest = serde_json::from_value(value).unwrap();
+        request.validate().unwrap();
+        assert!(request.network_access);
+    }
+
+    /// The two sections are sent together, so each rule is in one of them.
+    #[test]
+    fn the_role_and_the_protocol_do_not_repeat_each_other() {
+        let (role, protocol) = (briefing(), crate::delegation::protocol(0));
+        for (block, owner, other) in [
+            ("```bridge-delegate", &role, &protocol),
+            ("```bridge-peek", &protocol, &role),
+            ("```bridge-steer", &protocol, &role),
+            ("```bridge-wait", &protocol, &role),
+        ] {
+            assert_eq!(owner.matches(block).count(), 1, "{block}");
+            assert!(!other.contains(block), "{block} is taught twice");
         }
+        assert!(!protocol.contains("`networkAccess`") && !protocol.contains("`capabilityTier`"));
     }
 
     #[test]

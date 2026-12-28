@@ -65,17 +65,14 @@ Corners come from fixed steps, the same in both modes:
 
 | Step | Size | For |
 | --- | --- | --- |
-| `rounded-sm` | 6px | inline code, key caps |
-| `rounded-md` | 10px | sidebar rows, menu items, list rows |
-| `rounded-lg` | 14px | cards, panes, popovers, code blocks, approvals |
-| `rounded-xl` | 18px | the user's bubble, dialogs |
-| `rounded-2xl` | 24px | the composer |
-| `rounded-control`, `rounded-chip`, `rounded-badge` | pill | buttons, fields, toggles, tabs, segmented controls, badges |
+| `rounded-sm` | 4px | inline code, key caps |
+| `rounded-md` | 4px | sidebar rows, menu items, list rows |
+| `rounded-lg` | 5px | cards, panes, popovers, code blocks, approvals |
+| `rounded-xl` | 8px | the user's bubble, dialogs |
+| `rounded-2xl` | 8px | the composer |
+| `rounded-control`, `rounded-chip`, `rounded-badge` | 4px | buttons, fields, toggles, tabs, segmented controls, badges |
 
-Mission Control and the New chat screen keep the look they had before this scale and the soft
-graphite palette (issue #1252): the canvas hosting them carries `data-look="classic"`, and
-`index.css` re-declares every retuned token inside it. The Omarchy skin keeps the old shapes,
-because its palette sets `--radius` and every corner used to follow it.
+The Omarchy skin scales the same steps from its own `--radius`.
 
 ## Session view
 

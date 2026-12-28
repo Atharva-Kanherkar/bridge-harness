@@ -12,7 +12,7 @@ use bridge_protocol::messages::{EverywhereFieldSnapshot, EverywhereSource, Every
 use chrono::{DateTime, Utc};
 use serde_json::Value;
 
-use crate::work_connectors::{safe_external_link, ConnectorFamily, EvidenceTarget};
+use crate::connector_family::{safe_external_link, ConnectorFamily, EvidenceTarget};
 
 /// Longest excerpt of any one source.
 pub const MAX_EXCERPT_CHARS: usize = 600;

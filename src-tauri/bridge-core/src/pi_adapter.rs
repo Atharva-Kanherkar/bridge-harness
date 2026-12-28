@@ -518,6 +518,9 @@ impl HarnessAdapter for PiAdapter {
     fn as_any(&self) -> &dyn Any {
         self
     }
+    fn id(&self) -> String {
+        "pi".into()
+    }
     fn descriptor(&self) -> AdapterDescriptor {
         let cached = self.profile.read().unwrap();
         let profile = cached.as_ref().and_then(|result| result.as_ref().ok());

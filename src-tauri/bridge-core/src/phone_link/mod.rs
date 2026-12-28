@@ -90,6 +90,11 @@ impl PhoneLinkRuntime {
 
     fn changed(&self) {
         self.epoch.fetch_add(1, Ordering::SeqCst);
+        self.wake_supervisor();
+    }
+
+    /// End the supervisor's wait now. The daemon calls it as it stops.
+    pub fn wake_supervisor(&self) {
         *locked(&self.changed) = true;
         self.wake.notify_all();
     }

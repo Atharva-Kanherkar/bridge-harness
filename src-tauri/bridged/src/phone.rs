@@ -27,7 +27,7 @@
 //! daemon's connection slots, so strangers on the network cannot lock the
 //! desktop app out.
 
-use crate::remote::{refuse_overloaded, DeadlineStream, CLOSE_FRAME_TIMEOUT, POLL_INTERVAL};
+use crate::remote::{refuse_overloaded, wait_for_message, DeadlineStream, CLOSE_FRAME_TIMEOUT, POLL_INTERVAL, READ_HOLD};
 use crate::server::{
     admit_state, handle_connection, overloaded_response, reserve_slot, Frame, FrameSink, FrameSource, Principal,
 };
@@ -50,20 +50,82 @@ use tungstenite::http::{header, StatusCode};
 use tungstenite::protocol::WebSocketConfig;
 use tungstenite::{Error as WsError, Message, WebSocket};
 
-/// What a phone may call: read chats, answer them, approve, and drive the
-/// Mac's terminals. Never settings, accounts, keys, sync, pairing or
-/// workflow management. Widening this list is a security change.
+/// What a phone may call: read chats, start and answer them, approve, change
+/// one chat's own model, options and tools, and drive the Mac's terminals.
+/// Its composer may list a chat's commands and files, run a `!` command in
+/// the chat's folder, ask for a suggestion, dictate through the Mac's voice
+/// provider, and hand over a file for the uploads folder. It may fork a chat
+/// at a message. It may manage a chat: pin, rename, archive, end, search,
+/// branch, open a side chat, put it on a trail, learn from it and review what
+/// was learned, and read and run the learning router. It may read a chat's
+/// changes and diffs, commit, push and open or attach a pull request for it,
+/// and act on that pull request as [`phone_may_send`] allows. Outside a chat
+/// it may read, write and capture notes, read usage and provider limits and
+/// resume or cancel a chat's limit recovery, clone a repository as a project,
+/// list pull requests and trails, browse the marketplace without installing,
+/// review memories and taste rules, list, run and turn workflows on or off,
+/// and start or cancel a provider's sign-in terminal. Never the Mac's
+/// defaults, settings, accounts, keys, sync, pairing, a marketplace install or
+/// any other workflow management (edit, approve, share, delete), never the
+/// router's preferences, and never the voice setup or its keys. Widening this
+/// list is a security change.
 pub(crate) const PHONE_METHODS: &[MethodName] = &[
     MethodName::Health,
     MethodName::GetAppState,
+    MethodName::GetAppStateDelta,
     MethodName::ListSessions,
     MethodName::GetSession,
+    MethodName::GetSessionForest,
     MethodName::GetSessionForestDigest,
     MethodName::GetEarlierEntries,
     MethodName::ReplaySessionEvents,
+    MethodName::ResolveChatSettings,
+    MethodName::CreateConfiguredChatSession,
+    MethodName::GetChatSettings,
+    MethodName::ListChatAgents,
+    MethodName::UpdateChatModel,
+    MethodName::UpdateChatOptions,
+    MethodName::GetChatTools,
+    MethodName::UpdateChatTools,
+    MethodName::GetContextWindows,
+    MethodName::RefreshModelCatalogs,
+    MethodName::GithubSessionPrs,
+    MethodName::GithubAttachPr,
+    MethodName::GithubPullRequest,
+    MethodName::GithubMergeConfig,
+    MethodName::GithubPrepareAct,
+    MethodName::GithubAct,
+    MethodName::GithubPrepareOpenPullRequest,
+    MethodName::GithubOpenPullRequest,
+    MethodName::WorkspaceSourceControl,
+    MethodName::WorkspaceFileDiff,
+    MethodName::SessionChanges,
+    MethodName::SessionCheckoutDivergence,
+    MethodName::CommitSessionChanges,
+    MethodName::PreparePushSessionBranch,
+    MethodName::PushSessionBranch,
+    MethodName::ListWorkspaceBranches,
+    MethodName::CheckoutWorkspaceBranch,
+    MethodName::StopSession,
+    MethodName::ForkSession,
     MethodName::SubmitInput,
     MethodName::SendTurn,
     MethodName::InterruptTurn,
+    MethodName::DeliverQueuedInput,
+    MethodName::ListSlashCommands,
+    MethodName::ResolveSlashCommand,
+    MethodName::ListWorkspaceFiles,
+    MethodName::RunShellCommand,
+    MethodName::StopShellCommand,
+    MethodName::SaveChatUpload,
+    MethodName::GetSuggestionSettings,
+    MethodName::SuggestCompletion,
+    MethodName::VoiceCapabilities,
+    MethodName::VoiceConfigGet,
+    MethodName::VoiceStart,
+    MethodName::VoiceAppend,
+    MethodName::VoiceStop,
+    MethodName::VoiceCancel,
     MethodName::ResolveApproval,
     MethodName::ResolveQuestion,
     MethodName::ListAttention,
@@ -76,10 +138,60 @@ pub(crate) const PHONE_METHODS: &[MethodName] = &[
     MethodName::ResizeTerminal,
     MethodName::CloseTerminal,
     MethodName::GetTerminalSnapshot,
+    MethodName::GetChatLayout,
+    MethodName::ArrangeChats,
+    MethodName::RenameChat,
+    MethodName::ArchiveChat,
+    MethodName::ListArchivedChats,
+    MethodName::UnarchiveChat,
+    MethodName::SearchSessionEntries,
+    MethodName::SearchChats,
+    MethodName::ActivateSessionEntry,
+    MethodName::CreateAsideChat,
+    MethodName::ListTrails,
+    MethodName::CreateTrail,
+    MethodName::AddTrailMember,
+    MethodName::LearnFromChat,
+    MethodName::GetChatLearning,
+    MethodName::ReviewMemoryRecords,
+    MethodName::DeleteMemoryRecord,
+    MethodName::GetPacketAudit,
+    MethodName::GetLearningState,
+    MethodName::RunLearning,
+    MethodName::ApproveLearningRun,
+    MethodName::CancelLearningRun,
+    MethodName::ListNotes,
+    MethodName::ReadPage,
+    MethodName::CreatePage,
+    MethodName::EditPage,
+    MethodName::CaptureNote,
+    MethodName::UsageSummary,
+    MethodName::GetProviderUsageOverviews,
+    MethodName::LimitRecoveryStatus,
+    MethodName::ResumeLimitRecovery,
+    MethodName::CancelLimitRecovery,
+    MethodName::CloneWorkspaceRepo,
+    MethodName::SearchGithubRepos,
+    MethodName::GithubSidebarPrs,
+    MethodName::ReadTrail,
+    MethodName::MarketplaceCatalog,
+    MethodName::ListMemoryRecords,
+    MethodName::ApproveMemoryRecord,
+    MethodName::RejectMemoryRecord,
+    MethodName::ListTasteRules,
+    MethodName::SetTasteRuleState,
+    MethodName::ListWorkflows,
+    MethodName::ListWorkflowRuns,
+    MethodName::RunWorkflow,
+    MethodName::SetWorkflowEnabled,
+    MethodName::CancelWorkflowRun,
+    MethodName::StartProviderLogin,
+    MethodName::CancelProviderLogin,
 ];
 
-/// What a phone hears: chat and terminal streams, refetch hints for state
-/// and attention, and the lag marker.
+/// What a phone hears: chat and terminal streams, refetch hints for state,
+/// attention, pinned chats, trails, learning runs and a chat's pull requests,
+/// dictated words, and the lag marker.
 pub(crate) const PHONE_NOTIFICATIONS: &[NotificationName] = &[
     NotificationName::AgentEvent,
     NotificationName::StateChanged,
@@ -88,8 +200,40 @@ pub(crate) const PHONE_NOTIFICATIONS: &[NotificationName] = &[
     NotificationName::TerminalFrame,
     NotificationName::TerminalExited,
     NotificationName::AttentionChanged,
+    NotificationName::VoiceTranscript,
+    NotificationName::ChatLayoutChanged,
+    NotificationName::TrailsChanged,
+    NotificationName::LearningJobChanged,
+    NotificationName::GithubSessionPrsChanged,
     NotificationName::StreamLagged,
 ];
+
+/// The GitHub actions a phone may prepare: merge a pull request, mark it
+/// ready, re-run its failed checks, and close or reopen it. Never a comment,
+/// review, reply, label, branch restore or resolved thread, and never one on
+/// an issue. A phone clones only into the Mac's own projects folder, never a
+/// path it names, and its note edits never delete the pages under a note.
+/// Every other method's parameters pass as they are.
+pub(crate) fn phone_may_send(method: MethodName, params: Option<&serde_json::Value>) -> bool {
+    let set = |field: &str| params.and_then(|params| params.get(field)).is_some_and(|value| !value.is_null());
+    match method {
+        MethodName::CloneWorkspaceRepo => return !set("destination"),
+        MethodName::EditPage => {
+            return params.and_then(|params| params.get("allowDeletingChildren")).and_then(serde_json::Value::as_bool)
+                != Some(true)
+        }
+        MethodName::GithubPrepareAct => {}
+        _ => return true,
+    }
+    let Some(action) = params.and_then(|params| params.get("action")) else {
+        return false;
+    };
+    match action.get("kind").and_then(serde_json::Value::as_str) {
+        Some("merge" | "ready" | "rerun") => true,
+        Some("setState") => action.get("target").and_then(serde_json::Value::as_str) == Some("pullRequest"),
+        _ => false,
+    }
+}
 
 /// Phones connected but not yet signed in. Counted apart from the daemon's
 /// own connection cap; a phone takes one of those slots only once it has
@@ -98,8 +242,6 @@ pub(crate) const MAX_SIGNING_IN: usize = 8;
 
 /// While listening, how often the accept loop looks for new phones.
 const ACCEPT_POLL: Duration = Duration::from_millis(50);
-/// While off, how often the supervisor looks at the shutdown flag.
-const IDLE_POLL: Duration = Duration::from_millis(200);
 /// The setting is reread this often even without a change signal, and a
 /// failed bind is retried this often.
 const RECHECK: Duration = Duration::from_secs(5);
@@ -131,7 +273,7 @@ pub(crate) fn supervise(core: Arc<BridgeCore>, state: Arc<DaemonState>, events: 
     let signing_in = Arc::new(AtomicUsize::new(0));
     let mut recheck_at = Instant::now();
     let mut changed = true;
-    while !state.shutting_down.load(Ordering::SeqCst) {
+    while !state.shutting_down.is_requested() {
         if changed || Instant::now() >= recheck_at {
             recheck_at = Instant::now() + RECHECK;
             let wanted = match phone_link::settings(&core) {
@@ -160,7 +302,8 @@ pub(crate) fn supervise(core: Arc<BridgeCore>, state: Arc<DaemonState>, events: 
                 }
                 core.phone_link.wait_for_change(ACCEPT_POLL)
             }
-            _ => core.phone_link.wait_for_change(IDLE_POLL),
+            // Nothing to accept from: a change or the daemon stopping wakes it.
+            _ => core.phone_link.wait_for_change(recheck_at.saturating_duration_since(Instant::now())),
         };
     }
     core.phone_link.report(None, None);
@@ -365,10 +508,10 @@ fn serve(
     socket.set_config(signed_in_config);
     socket.get_mut().read_deadline = None;
     socket.get_mut().write_deadline = None;
-    socket.get_ref().stream.set_read_timeout(Some(POLL_INTERVAL))?;
+    socket.get_ref().stream.set_read_timeout(Some(READ_HOLD))?;
     let _connected = core.phone_link.connect(&device_id);
     let link = Arc::new(PhoneLink { wire: Mutex::new(Wire { socket, sealer }), control, closed });
-    let source = PhoneSource { link: link.clone(), opener, deadline, core: core.clone(), device_id, seen };
+    let source = PhoneSource { link: link.clone(), opener, deadline, core: core.clone(), state: state.clone(), device_id, seen, drained: false };
     handle_connection(core, state, events, source, link, Principal::Phone)
 }
 
@@ -566,9 +709,12 @@ struct PhoneSource {
     opener: Opener,
     deadline: Instant,
     core: Arc<BridgeCore>,
+    state: Arc<DaemonState>,
     device_id: String,
     /// The phone-link epoch this connection last checked it may stay at.
     seen: u64,
+    /// As in `remote::WsSource`.
+    drained: bool,
 }
 
 impl FrameSource for PhoneSource {
@@ -584,6 +730,10 @@ impl FrameSource for PhoneSource {
             self.link.close();
             return Ok(Frame::Eof);
         }
+        if self.drained && !wait_for_message(&self.state, &self.link.control)? {
+            return Ok(Frame::Idle);
+        }
+        self.drained = false;
         let message = {
             let mut wire = self.link.wire.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             if self.link.closed.load(Ordering::SeqCst) {
@@ -604,8 +754,7 @@ impl FrameSource for PhoneSource {
             Ok(Message::Close(_)) | Err(WsError::ConnectionClosed | WsError::AlreadyClosed) => Ok(Frame::Eof),
             Err(WsError::Capacity(_)) => Ok(Frame::TooLong),
             Err(WsError::Io(error)) if matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
-                // Lock released: let a waiting writer in before polling again.
-                std::thread::sleep(Duration::from_millis(2));
+                self.drained = true;
                 Ok(Frame::Idle)
             }
             Err(WsError::Io(error)) => Err(error),

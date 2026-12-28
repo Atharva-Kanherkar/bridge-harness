@@ -29,8 +29,8 @@ export function TransientAlert({ title, message, variant, onDismiss, action, cla
     <AlertTitle>{title}</AlertTitle>
     <AlertDescription className="max-h-[40vh] overflow-y-auto">{message}</AlertDescription>
     <AlertAction>
-      {action && <Button type="button" size="sm" variant="outline" onClick={action.onClick}>{action.label}</Button>}
-      <Button type="button" size="icon-sm" variant="ghost" aria-label="Dismiss notification" onClick={onDismiss}>
+      {action && <Button type="button" variant="outline" onClick={action.onClick}>{action.label}</Button>}
+      <Button type="button" size="icon" variant="ghost" aria-label="Dismiss notification" onClick={onDismiss}>
         <X size={14} aria-hidden="true" />
       </Button>
     </AlertAction>

@@ -286,7 +286,7 @@ pub fn armed(db: &Connection, orchestrator_session_id: &str) -> Result<Option<Ar
 
 /// Orchestrators with an armed wait, for the sweep.
 pub fn armed_orchestrators(db: &Connection) -> Result<Vec<String>, BridgeError> {
-    let mut statement = db.prepare("SELECT orchestrator_session_id FROM orchestrator_waits ORDER BY armed_at")?;
+    let mut statement = db.prepare_cached("SELECT orchestrator_session_id FROM orchestrator_waits ORDER BY armed_at")?;
     let rows = statement.query_map([], |row| row.get(0))?;
     Ok(rows.collect::<Result<_, _>>()?)
 }

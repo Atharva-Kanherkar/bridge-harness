@@ -193,16 +193,6 @@ describe("ProjectsScreen", () => {
     mount({ chats: [session("a", { title: "Open one" })], activeSessionId: "a" });
     expect(buttonByText("Open one")!.getAttribute("aria-current")).toBe("true");
   });
-
-  it("keeps every colour on a semantic token", () => {
-    mount({
-      workspaces: [workspace("harness", { dirtyFiles: 2, additions: 1, deletions: 1 })],
-      chats: [session("a", { status: "working" })],
-    });
-    const html = container.innerHTML;
-    expect(html).toContain("bg-success");
-    expect(html).not.toMatch(/bg-\[#|bg-white\/|emerald-|amber-/);
-  });
 });
 
 describe("ProjectsScreen groups", () => {

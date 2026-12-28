@@ -8,7 +8,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { bridgeApi } from "../api";
 import type { ContextWindowsResult } from "../protocol/generated/protocol";
 import { ContextLensDialog } from "./ContextLensDialog";
-import { LookProvider } from "@/components/ui/look";
 
 // jsdom has no Web Animations API; Base UI's dialog asks for running
 // animations when it closes.
@@ -64,7 +63,7 @@ const tabs = () => [...document.body.querySelectorAll<HTMLButtonElement>('[role=
 
 async function mount(props: Partial<Parameters<typeof ContextLensDialog>[0]> = {}) {
   await act(async () => {
-    root.render(<LookProvider look="chat"><ContextLensDialog open sessionId="chat" onClose={() => {}} {...props} /></LookProvider>);
+    root.render(<ContextLensDialog open sessionId="chat" onClose={() => {}} {...props} />);
   });
   await act(async () => { await Promise.resolve(); });
 }
@@ -144,22 +143,6 @@ describe("ContextLensDialog", () => {
     expect(dialog()!.querySelector('[aria-label="Context pressure"]')).not.toBeNull();
   });
 
-  it("lays the window list out as a wrapping grid that becomes a rail, never a sideways scroller", async () => {
-    vi.spyOn(bridgeApi, "contextWindows").mockResolvedValue(result);
-    await mount();
-    const list = dialog()!.querySelector<HTMLElement>('[role="tablist"]')!;
-    const classes = list.className.split(/\s+/);
-    expect(classes).toContain("grid");
-    expect(classes.some(name => name.startsWith("grid-cols-[repeat(auto-fill"))).toBe(true);
-    expect(classes).toContain("@3xl/lens:grid-cols-1");
-    expect(classes).toContain("@3xl/lens:w-60");
-    // The panel sizes itself to its widest child, so a one-row strip that
-    // scrolls sideways pushes every card past the dialog's edge.
-    expect(classes).not.toContain("grid-flow-col");
-    expect(classes).not.toContain("overflow-x-auto");
-    expect(list.closest('[class~="@container/lens"]')).not.toBeNull();
-  });
-
   it("widens the dialog only when there is more than one window", async () => {
     vi.spyOn(bridgeApi, "contextWindows").mockResolvedValue(result);
     await mount();
@@ -173,17 +156,6 @@ describe("ContextLensDialog", () => {
     expect(single).not.toContain("lg:max-w-4xl");
   });
 
-  it("draws segments in the ink ramp, strongest first, with no categorical hue", async () => {
-    vi.spyOn(bridgeApi, "contextWindows").mockResolvedValue(result);
-    await mount();
-    const bar = dialog()!.querySelector('[aria-label="Context pressure"] [role="img"]')!;
-    const [first, second, rest] = [...bar.children].map(child => child.className);
-    expect(first).toContain("bg-foreground/90");
-    expect(second).toContain("bg-foreground/68");
-    expect(rest).toContain("ctx-hatch-neutral");
-    expect(dialog()!.innerHTML).not.toMatch(/bg-ctx-\d/);
-  });
-
   it("puts Compact inside the pressure card as a kit button", async () => {
     vi.spyOn(bridgeApi, "contextWindows").mockResolvedValue(result);
     await mount({ onCompact: vi.fn().mockResolvedValue(undefined) });
@@ -192,10 +164,10 @@ describe("ContextLensDialog", () => {
     expect(button).not.toBeNull();
     expect(button.dataset.slot).toBe("button");
     // Primary once the window is under pressure, quiet otherwise.
-    expect(button.className).toContain("bg-primary");
+    expect(button.className).toContain("bg-foreground text-background");
     await act(async () => tabs()[1].click());
     const calm = dialog()!.querySelector<HTMLButtonElement>('[aria-label="Context pressure"] button[aria-label^="Compact"]')!;
-    expect(calm.className).not.toContain("bg-primary");
+    expect(calm.className).not.toContain("bg-foreground text-background");
   });
 
   it("stops polling and says so when the daemon lacks the method", async () => {

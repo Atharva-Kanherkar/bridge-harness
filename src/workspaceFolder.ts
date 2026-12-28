@@ -12,6 +12,17 @@ export function workspaceForFolder<T extends Pick<Workspace, "path"> = Workspace
   return workspaces.find(workspace => workspace.path === path);
 }
 
+/** A typed folder as its machine names it, so a second `~/app` finds the
+ *  project already on it. The server's own files are in the person's home. */
+export function typedFolder(value: string, serverFile: string | undefined): string {
+  const home = serverFile?.split("/.bridge-server/")[0];
+  const path = home && home !== serverFile ? value.replace(/^~(?=\/|$)/, home) : value;
+  return path.length > 1 ? path.replace(/\/+$/, "") : path;
+}
+
+/** An address of a Git repository, on any host. */
+export const isGitAddress = (value: string): boolean => /^(?:[a-z][a-z+]*:\/\/|[^/\s]+@[^/\s]+:)/i.test(value);
+
 // Mirrors the three URL shapes `validate_github_url` (project_onboarding.rs)
 // actually accepts — github.com only, https/http, SCP-style git@, or ssh://.
 // Anything else would just fail the clone, so it isn't a clone target here.

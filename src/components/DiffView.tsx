@@ -62,7 +62,7 @@ function DiffLine({ row, numbered, onQuoteHunk }: { row: DiffRow; numbered: bool
     </span>
     <span className="min-w-0 flex-1 whitespace-pre-wrap break-words pl-2 pr-3">
       <span dangerouslySetInnerHTML={{ __html: row.html }} />
-      {range && <Button variant="quiet" size="xs" className="ml-2" tooltip="Reference this hunk in the composer"
+      {range && <Button variant="ghost" className="ml-2" tooltip="Reference this hunk in the composer"
         onClick={() => onQuoteHunk?.(range)}
         aria-label={`Reference lines ${range.start}-${range.end} in the composer`}
       >

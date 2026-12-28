@@ -13,7 +13,7 @@ import { Input } from "@/components/ui/input";
 import { MenuDivider, Pill, Popover, PrimaryButton } from "./NotesUi";
 import { audienceSentence, ShareDialog, shareLink } from "./ShareDialog";
 import { versionLabel as authorLabel } from "../../notesHistory";
-import { refreshLinkCard } from "../../linkCard";
+import { firstLinkCard, refreshLinkCard } from "../../linkCard";
 
 /** "Published just now", "Published 5m ago", "Published Oct 3". */
 export function publishedLabel(iso: string | null | undefined, now?: Date): string {
@@ -117,7 +117,9 @@ function PublishPanelInner({ pageId, flush, onChanged, publicQuestion }: Publish
     setName("");
     setArtifact(result.artifact);
     // Even "unchanged": a background publish may have moved the title first.
-    void refreshLinkCard(result.artifact);
+    // Waited for: a new title drops the old card, and chat apps keep the first preview they see.
+    await firstLinkCard(result.artifact);
+    if (!isCurrent()) return;
     setNotice(result.outcome === "unchanged" ? "Nothing changed since the last version." : result.outcome === "skipped_stale" ? "A newer version was already published." : "Published.");
     const listed = await bridgeApi.listArtifactVersions(result.artifact.id);
     if (isCurrent()) setVersions(listed.versions);
@@ -187,7 +189,7 @@ function PublishPanelInner({ pageId, flush, onChanged, publicQuestion }: Publish
         </div>
         {live && artifact && <div className="flex items-center gap-2 rounded-app bg-foreground/6 px-2 py-1.5">
           <span className="min-w-0 flex-1 truncate text-meta text-muted-foreground">{shareLink(artifact).url}</span>
-          <Button variant="ghost" onClick={() => copyLink(shareLink(artifact).url)}>Copy link</Button>
+          <Button variant="ghost" disabled={busy === "publish"} onClick={() => copyLink(shareLink(artifact).url)}>Copy link</Button>
           {artifact.viewerRole === "owner" && <Button variant="ghost" onClick={() => { close(); setSharing(true); }}>Share</Button>}
         </div>}
         <div className="flex items-center gap-2">

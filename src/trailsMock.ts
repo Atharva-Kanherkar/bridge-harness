@@ -6,9 +6,11 @@
  */
 
 import type {
-  AddTrailMemberResult, CarryTrailBriefResult, CreateTrailResult, ListTrailCandidatesResult, ListTrailsResult,
+  AddTrailMemberResult, AnswerTrailSuggestionResult, CarryTrailBriefResult, CreateTrailResult, DissolveTrailResult,
+  GetTrailGroupingResult, ListTrailCandidatesResult, ListTrailsResult, SetTrailGroupingResult,
   PreviewTrailBriefResult, ReadTrailResult, RemoveTrailMemberResult, TrailBriefItem, TrailCandidate, TrailDetail,
-  TrailEvent, TrailEventKind, TrailMember, TrailMemberKind, TrailMemberRef, TrailSummary, UpdateTrailResult,
+  TrailEvent, TrailEventKind, TrailMember, TrailMemberKind, TrailMemberRef, TrailSuggestion, TrailSummary,
+  UpdateTrailResult,
 } from "./protocol/generated/protocol";
 import type { TrailsChangedPayload } from "./trails";
 import { mockListNotes } from "./notesMock";
@@ -18,6 +20,14 @@ type MockTrail = { detail: TrailDetail; brief: TrailBriefItem[] };
 const listeners = new Set<(payload: TrailsChangedPayload) => void>();
 let trails: MockTrail[] | null = null;
 const dismissed = new Set<string>();
+let grouping = false;
+let questions: TrailSuggestion[] | null = null;
+
+/** One open question, about the demo chat that was cut off. */
+function openQuestions(): TrailSuggestion[] {
+  questions ??= [{ sessionId: "session-interrupted", trailId: "trail-archive", title: "Archive a chat from the sidebar" }];
+  return questions;
+}
 
 function iso(day: number, hour: number, minute = 0): string {
   return new Date(Date.UTC(2026, 10, day, hour, minute)).toISOString();
@@ -142,6 +152,8 @@ function store(): MockTrail[] {
 export function resetMockTrails(): void {
   trails = null;
   dismissed.clear();
+  grouping = false;
+  questions = null;
 }
 
 function find(id: string): MockTrail {
@@ -163,7 +175,34 @@ const RANK = { needsYou: 0, inProgress: 1, shipped: 2 } as const;
 export function mockListTrails(includeArchived = false): ListTrailsResult {
   const list = store().map(trail => trail.detail.summary).filter(item => includeArchived || !item.archivedAt);
   list.sort((a, b) => RANK[a.state] - RANK[b.state] || b.updatedAt.localeCompare(a.updatedAt));
-  return { trails: list };
+  return { trails: list, suggestions: grouping ? openQuestions() : [] };
+}
+
+export function mockGetTrailGrouping(preview: boolean): GetTrailGroupingResult {
+  return { enabled: grouping, ...(preview && !grouping ? { preview: { chats: 5, trails: 2 } } : {}) };
+}
+
+export function mockSetTrailGrouping(enabled: boolean): SetTrailGroupingResult {
+  grouping = enabled;
+  emit({ trailId: null, added: [] });
+  return { enabled };
+}
+
+export function mockAnswerTrailSuggestion(sessionId: string, accept: boolean): AnswerTrailSuggestionResult {
+  const question = openQuestions().find(item => item.sessionId === sessionId);
+  questions = openQuestions().filter(item => item !== question);
+  if (!question?.trailId || !accept) {
+    emit({ trailId: null, added: [] });
+    return {};
+  }
+  return { trail: mockAddTrailMember(question.trailId, { kind: "session", ref: sessionId }).trail };
+}
+
+export function mockDissolveTrail(trailId: string): DissolveTrailResult {
+  const trail = find(trailId);
+  trails = store().filter(item => item !== trail);
+  emit({ trailId, added: [] });
+  return { chats: trail.detail.summary.sessionIds.length };
 }
 
 export function mockReadTrail(trailId: string): ReadTrailResult {

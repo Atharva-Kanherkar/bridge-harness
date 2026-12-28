@@ -17,7 +17,7 @@ import { drawnItems } from "./toolCallsInChat";
  * transcript runs on every batch (AgentConversation's `visibleItems`, `drawn`
  * and `renderedItems`). A report, not a guard: it prints one `STREAM_STAGES`
  * line per scenario for the PR to compare against the merge base, and asserts
- * only that the scenario ran.
+ * only that the scenario ran, so it runs only with `STREAM_STAGES=1`.
  *
  * Scenarios: the flood turn streaming in 10-event batches at 100 and 300
  * steps, alone and under 2,000 durable entries of history; and a batch for
@@ -116,7 +116,7 @@ function stream(steps: number, historySize: number) {
   };
 }
 
-describe("streaming batch cost by stage", () => {
+describe.runIf(process.env.STREAM_STAGES)("streaming batch cost by stage", () => {
   it.each([
     [100, 0], [300, 0], [100, HISTORY], [300, HISTORY],
   ])("reports the flood at %i steps over %i history entries", (steps, historySize) => {

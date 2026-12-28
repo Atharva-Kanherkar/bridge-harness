@@ -7,7 +7,6 @@ import { XIcon } from "lucide-react";
 import type React from "react";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
-import { useLook } from "@/components/ui/look";
 import { ScrollArea } from "@/components/ui/scroll-area";
 
 export const DialogCreateHandle: typeof DialogPrimitive.createHandle =
@@ -74,15 +73,12 @@ export function DialogPopup({
 }: DialogPrimitive.Popup.Props & {
   showCloseButton?: boolean;
   bottomStickOnMobile?: boolean;
-  /** `launcher`: the app launcher's flat panel, 8px corners and a hairline,
-   *  instead of the glass dialog. Outside chat every dialog has this
-   *  surface. The launcher itself opens from the keyboard many times a day,
+  /** `launcher`: the app launcher opens from the keyboard many times a day,
    *  so it appears and goes at once, with no scale-in and no fading scrim. */
   surface?: "default" | "launcher";
   closeProps?: DialogPrimitive.Close.Props;
   portalProps?: DialogPrimitive.Portal.Props;
 }): React.ReactElement {
-  const app = useLook() === "app";
   return (
     <DialogPortal {...portalProps}>
       <DialogBackdrop className={surface === "launcher" ? "transition-none" : undefined} />
@@ -95,7 +91,7 @@ export function DialogPopup({
         <DialogPrimitive.Popup
           className={cn(
             "relative row-start-2 flex max-h-full min-h-0 w-full min-w-0 max-w-lg origin-center flex-col text-popover-foreground opacity-[calc(1-var(--nested-dialogs))] outline-none transition-[scale,opacity,translate] duration-200 ease-out-bridge will-change-transform data-ending-style:opacity-0 data-starting-style:opacity-0 sm:scale-[calc(1-0.1*var(--nested-dialogs))] sm:data-ending-style:scale-98 sm:data-starting-style:scale-98",
-            surface === "launcher" || app ? "rounded-launcher border border-foreground/15 bg-popover shadow-xl" : "rounded-xl u-glass-popover",
+            "rounded-launcher border border-foreground/15 bg-popover shadow-xl",
             surface === "launcher" && "transition-none",
             bottomStickOnMobile &&
               "max-sm:max-w-none max-sm:origin-bottom max-sm:rounded-none max-sm:border-x-0 max-sm:border-t max-sm:border-b-0 max-sm:data-ending-style:translate-y-4 max-sm:data-starting-style:translate-y-4",
@@ -149,11 +145,10 @@ export function DialogFooter({
 }: useRender.ComponentProps<"div"> & {
   variant?: "default" | "bare";
 }): React.ReactElement {
-  const app = useLook() === "app";
   const defaultProps = {
     className: cn(
       "flex flex-wrap justify-end gap-2 rounded-b-[calc(var(--radius-xl)-1px)] px-4 sm:px-6",
-      variant === "default" && (app ? "border-t border-foreground/8 py-3.5" : "border-t bg-muted/72 py-4"),
+      variant === "default" && "border-t border-foreground/8 py-3.5",
       variant === "bare" &&
         "in-[[data-slot=dialog-popup]:has([data-slot=dialog-panel])]:pt-3 pt-4 pb-4 sm:pb-6",
       className,
@@ -172,11 +167,10 @@ export function DialogTitle({
   className,
   ...props
 }: DialogPrimitive.Title.Props): React.ReactElement {
-  const app = useLook() === "app";
   return (
     <DialogPrimitive.Title
       className={cn(
-        app ? "pr-8 font-display font-semibold text-heading leading-tight tracking-tight" : "font-display font-semibold text-xl leading-none",
+        "pr-8 font-display font-semibold text-heading leading-tight tracking-tight",
         className,
       )}
       data-slot="dialog-title"
@@ -189,10 +183,9 @@ export function DialogDescription({
   className,
   ...props
 }: DialogPrimitive.Description.Props): React.ReactElement {
-  const app = useLook() === "app";
   return (
     <DialogPrimitive.Description
-      className={cn(app ? "text-foreground/70 text-ui leading-relaxed" : "text-muted-foreground text-sm", className)}
+      className={cn("text-foreground/70 text-ui leading-relaxed", className)}
       data-slot="dialog-description"
       {...props}
     />

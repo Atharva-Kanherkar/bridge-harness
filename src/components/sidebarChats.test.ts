@@ -267,10 +267,6 @@ describe("chat view persistence", () => {
     localStorage.setItem(CHAT_VIEW_KEY, "{not json");
     expect(readChatView()).toEqual(DEFAULT_CHAT_VIEW);
   });
-
-  it("defaults groupBy to project", () => {
-    expect(DEFAULT_CHAT_VIEW.groupBy).toBe("project");
-  });
 });
 
 describe("hidden sessions", () => {

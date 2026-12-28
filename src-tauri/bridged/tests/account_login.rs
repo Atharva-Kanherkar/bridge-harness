@@ -14,7 +14,6 @@ use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -193,7 +192,7 @@ impl RunningDaemon {
     }
 
     fn stop(mut self) {
-        self.daemon.state.shutting_down.store(true, Ordering::SeqCst);
+        self.daemon.state.shutting_down.request();
         if let Some(handle) = self.accept_loop.take() {
             handle.join().unwrap();
         }

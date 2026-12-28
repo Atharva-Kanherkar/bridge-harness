@@ -212,10 +212,10 @@ export function SessionDock({ state, panes, availableWidth, sheet, concealed = f
                 return (
                   <Tip key={pane.id} label={`${pane.label}${badge > DOCK_BADGE_MAX ? ` (${badge})` : ""}${chord ? `  ${formatShortcut({ meta: true, alt: true }, chord)}` : ""}${pane.available ? "" : ` — ${pane.unavailableReason ?? "unavailable"}`}`}>
                   <Button
-                    variant="quiet"
+                    variant="ghost"
                     // A square tab holds an icon and nothing else: a label or a
                     // count needs a tab that grows, or it spills over its neighbours.
-                    size={(active && showActiveLabel) || badge ? "xs" : "icon-xs"}
+                    size={(active && showActiveLabel) || badge ? "default" : "icon"}
                     role="tab"
                     id={`${dockId}-tab-${pane.id}`}
                     aria-controls={`${dockId}-pane-${pane.id}`}
@@ -255,8 +255,8 @@ export function SessionDock({ state, panes, availableWidth, sheet, concealed = f
             <span className="ml-auto" />
 
             <Button
-              variant="quiet"
-              size="icon-xs"
+              variant="ghost"
+              size="icon"
               onClick={() => onAction({ type: "toggle-expanded" })}
               aria-pressed={state.expanded}
               aria-label={state.expanded ? "Restore dock" : "Expand dock"}
@@ -267,8 +267,8 @@ export function SessionDock({ state, panes, availableWidth, sheet, concealed = f
                 : <Maximize2 strokeWidth={1.8} aria-hidden="true" />}
             </Button>
             <Button
-              variant="quiet"
-              size="icon-xs"
+              variant="ghost"
+              size="icon"
               onClick={() => onAction({ type: "toggle" })}
               aria-label="Close dock"
               tooltip={`Close dock  ${formatShortcut({ meta: true, alt: true }, "0")}`}
@@ -287,7 +287,7 @@ export function SessionDock({ state, panes, availableWidth, sheet, concealed = f
               <div key={pane.id} id={`${dockId}-pane-${pane.id}`} role="tabpanel" aria-label={pane.label} className={cn("h-full", pane.id !== state.pane && "hidden")}>
                 {pane.available ? children(pane.id) : (
                   <PaneState icon={FolderGit2} title={`${pane.label} is unavailable`} action={onConnectFolder && (
-                      <Button variant="outline" size="sm" onClick={onConnectFolder}>
+                      <Button variant="outline" onClick={onConnectFolder}>
                         Connect a folder
                       </Button>
                     )}>{pane.unavailableReason ?? "Connect a project folder to use this inspector."}</PaneState>
@@ -310,8 +310,8 @@ function AddPaneMenu({ panes, onAdd }: { panes: DockPaneDescriptor[]; onAdd: (pa
     <>
       <Button
         ref={menu.triggerRef}
-        variant="quiet"
-        size="icon-xs"
+        variant="ghost"
+        size="icon"
         onClick={menu.toggle}
         aria-haspopup="menu"
         aria-expanded={menu.open}

@@ -1,12 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { carryEffort, effortIndex, effortLabel, effortLevelsFrom, effortMeaning, supportedEffortLevelsOf } from "./effortLevels";
+import { carryEffort, effortIndex, effortLabel, effortLevelsFrom, effortMeaning, effortName, hasGatedLevel, isTopEffort, supportedEffortLevelsOf } from "./effortLevels";
 
 describe("effort vocabulary", () => {
-  it("names the known ladder", () => {
-    expect(["low", "medium", "high", "xhigh", "max", "ultra"].map(effortLabel)).toEqual(["Low", "Med", "High", "XHigh", "Max", "Ultra"]);
-    expect(effortMeaning("max")).toContain("Claude");
-  });
-
   it("never hides a wire value it has not seen", () => {
     expect(effortLabel("turbo")).toBe("Turbo");
     expect(effortMeaning("turbo")).toBe("");
@@ -18,6 +13,24 @@ describe("effort vocabulary", () => {
     expect(effortIndex(levels, "high")).toBe(1);
     expect(effortIndex(levels, "medium")).toBe(-1);
     expect(effortLevelsFrom(undefined)).toEqual([]);
+  });
+});
+
+describe("the top of a ladder", () => {
+  it("names a level in full, and one it has not seen as itself", () => {
+    expect(["medium", "xhigh", "max", "turbo"].map(effortName)).toEqual(["Medium", "Extra", "Max", "Turbo"]);
+  });
+
+  it("gates only a ladder that ends in ultracode", () => {
+    expect(hasGatedLevel(effortLevelsFrom(["high", "max", "ultracode"]))).toBe(true);
+    expect(hasGatedLevel(effortLevelsFrom(["high", "max", "ultra"]))).toBe(false);
+    expect(hasGatedLevel(effortLevelsFrom(["ultracode"]))).toBe(false);
+  });
+
+  it("counts the last plain level and the gated one as the top", () => {
+    const levels = effortLevelsFrom(["high", "max", "ultracode"]);
+    expect(["high", "max", "ultracode", "gone", null].map(value => isTopEffort(levels, value))).toEqual([false, true, true, false, false]);
+    expect(isTopEffort(effortLevelsFrom(["high"]), "high")).toBe(false);
   });
 });
 

@@ -18,6 +18,7 @@
 //! there for orchestrator wait conditions, which will route worker outcomes to
 //! an agent instead.
 
+use crate::cached_sql::CachedSql;
 use crate::BridgeError;
 use chrono::Utc;
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
@@ -241,7 +242,7 @@ impl SessionFacts {
 /// reaches the person: nobody else can answer it.
 pub fn classify(effect: Effect, session: Option<&SessionFacts>) -> Effect {
     let Some(session) = session else { return Effect::Ignore };
-    if crate::work_briefing_config::is_hidden_session_kind(session.kind.as_deref()) {
+    if bridge_protocol::is_hidden_session_kind(session.kind.as_deref()) {
         return Effect::Ignore;
     }
     match effect {
@@ -387,7 +388,7 @@ fn bump(db: &Connection) -> Result<(), BridgeError> {
 /// closes and seen stamps that leave the newest sequence where it was.
 pub fn revision(db: &Connection) -> Result<i64, BridgeError> {
     Ok(db
-        .query_row("SELECT revision FROM attention_meta WHERE id=1", [], |row| row.get(0))
+        .cached_row("SELECT revision FROM attention_meta WHERE id=1", [], |row| row.get(0))
         .optional()?
         .unwrap_or(0))
 }
@@ -541,7 +542,7 @@ fn escalate_stranded_in(
 ) -> Result<bool, BridgeError> {
     let at = now.to_rfc3339();
     let stranded: Vec<(String, i64)> = {
-        let mut statement = db.prepare(
+        let mut statement = db.prepare_cached(
             "SELECT q.session_id, COUNT(*) FROM queued_session_input q
              JOIN sessions s ON s.id=q.session_id
              WHERE q.state='queued' AND s.archived_at IS NULL
@@ -564,7 +565,7 @@ fn escalate_stranded_in(
         // A worker's stranded input belongs to its orchestrator's lifecycle:
         // the only remedy here is resuming it, which must not happen outside
         // its pool reservation and sandbox.
-        if session.is_worker() || crate::work_briefing_config::is_hidden_session_kind(session.kind.as_deref()) {
+        if session.is_worker() || bridge_protocol::is_hidden_session_kind(session.kind.as_deref()) {
             continue;
         }
         let open: bool = db.query_row(
@@ -638,7 +639,7 @@ pub fn post(
         )
         .optional()?;
     match live {
-        Some((kind, true)) if !crate::work_briefing_config::is_hidden_session_kind(kind.as_deref()) => {}
+        Some((kind, true)) if !bridge_protocol::is_hidden_session_kind(kind.as_deref()) => {}
         _ => return Err(BridgeError::Invalid(format!("no chat {session_id} to post for"))),
     }
     let transaction = db.unchecked_transaction()?;

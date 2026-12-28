@@ -182,7 +182,7 @@ export function TelemetryData({ api, org }: { api: Api; org: OrgView }) {
           ) : null}
         </div>
         <div className="flex flex-wrap items-start justify-between gap-4 px-4 py-4">
-          <div className="min-w-0 basis-96">
+          <div className="min-w-0 max-w-2xl flex-1 basis-96">
             <h3 className="text-ui font-medium">Erase all agent data</h3>
             <p className="mt-1 text-meta text-muted-foreground">
               Deletes every recorded event, prompt, transcript and total. Seats, budgets, plan decisions and this policy stay.

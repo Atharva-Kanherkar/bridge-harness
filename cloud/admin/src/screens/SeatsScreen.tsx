@@ -20,7 +20,7 @@ import {
   SEAT_CSV_TEMPLATE,
   SEAT_HARNESSES,
 } from "../seatPlans";
-import { Heading, Notice } from "../ui";
+import { Figure, Figures, Heading, Notice } from "../ui";
 import { formatCost, formatCount, harnessName } from "../usage";
 import { TRACK } from "./OverviewScreen";
 import { SeatRoiPanel } from "./SeatRoi";
@@ -45,21 +45,14 @@ const MAX_CSV_BYTES = 1024 * 1024;
 const CELL = "px-3 py-2 align-top";
 const NUMBER = `${CELL} text-right tabular-nums whitespace-nowrap`;
 
-function Figures({ summary }: { summary: SeatSummary }) {
-  const card = (label: string, value: string, note: string) => (
-    <div key={label} className="rounded-card border border-border px-4 py-3">
-      <dt className="text-meta text-muted-foreground">{label}</dt>
-      <dd className="mt-1 text-ui font-semibold tabular-nums">{value}</dd>
-      <dd className="text-meta text-muted-foreground">{note}</dd>
-    </div>
-  );
+function SeatFigures({ summary }: { summary: SeatSummary }) {
   return (
-    <dl aria-label="Seat figures" className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-      {card("Open seats", formatCount(summary.open), "One per person per harness")}
-      {card("Monthly total", formatCost(summary.monthly_microusd), "Open seats at their monthly price")}
-      {card("Stale", formatCount(summary.stale), "No use in the last 14 days")}
-      {card("Unconfirmed", formatCount(summary.unconfirmed), "Never seen in Bridge yet")}
-    </dl>
+    <Figures label="Seat figures">
+      <Figure label="Open seats" value={formatCount(summary.open)} note="One per person per harness" />
+      <Figure label="Monthly total" value={formatCost(summary.monthly_microusd)} note="Open seats at their monthly price" />
+      <Figure label="Stale" value={formatCount(summary.stale)} note="No use in the last 14 days" />
+      <Figure label="Unconfirmed" value={formatCount(summary.unconfirmed)} note="Never seen in Bridge yet" />
+    </Figures>
   );
 }
 
@@ -638,7 +631,7 @@ export function SeatsScreen({ api, org }: ScreenProps) {
         )
       ) : (
         <>
-          <Figures summary={ledger.summary} />
+          <SeatFigures summary={ledger.summary} />
           <Tabs value={tab} onValueChange={(next) => setTab(next as typeof tab)}>
             <TabsList className={TRACK}>
               <TabsTab value="active">{`Active (${formatCount(ledger.open.length)})`}</TabsTab>
@@ -677,22 +670,22 @@ export function SeatsScreen({ api, org }: ScreenProps) {
                         <Use seat={seat} />
                       </td>
                       <td className={`${CELL} whitespace-nowrap`}>
-                        <Button
-                          variant="ghost"
-                         
-                          aria-label={`Change ${personOf(seat)}'s ${seatHarnessLabel(seat.harness)} seat`}
-                          onClick={() => setDialog({ kind: "change", seat })}
-                        >
-                          Change
-                        </Button>
-                        <Button
-                          variant="destructive-ghost"
-                         
-                          aria-label={`End ${personOf(seat)}'s ${seatHarnessLabel(seat.harness)} seat`}
-                          onClick={() => setDialog({ kind: "end", seat })}
-                        >
-                          End
-                        </Button>
+                        <div className="-mt-1 -ml-3 flex">
+                          <Button
+                            variant="ghost"
+                            aria-label={`Change ${personOf(seat)}'s ${seatHarnessLabel(seat.harness)} seat`}
+                            onClick={() => setDialog({ kind: "change", seat })}
+                          >
+                            Change
+                          </Button>
+                          <Button
+                            variant="destructive-ghost"
+                            aria-label={`End ${personOf(seat)}'s ${seatHarnessLabel(seat.harness)} seat`}
+                            onClick={() => setDialog({ kind: "end", seat })}
+                          >
+                            End
+                          </Button>
+                        </div>
                       </td>
                     </tr>
                   ))}
@@ -762,7 +755,6 @@ export function SeatsScreen({ api, org }: ScreenProps) {
                       <td className={CELL}>
                         <Button
                           variant="outline"
-                         
                           aria-label={`Add ${personOf(row)}'s ${seatHarnessLabel(row.harness)} seat`}
                           onClick={() =>
                             setDialog({

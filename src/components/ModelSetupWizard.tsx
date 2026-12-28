@@ -3,7 +3,7 @@ import { SkeletonRegion, SkeletonRows, SkeletonText } from "@/components/ui/skel
 import { ArrowLeft, ArrowRight, Bot, CheckCircle2, RefreshCw } from "lucide-react";
 import { bridgeApi } from "../api";
 import { friendlyError } from "../errors";
-import { agentCannotStart } from "../agentAvailability";
+import { SIGN_IN_AGENTS, agentCannotStart } from "../agentAvailability";
 import { isCodexVersionError } from "../codexUpdate";
 import type { AdapterDescriptor, ModelSetupState } from "../types";
 import type { UsageProvider } from "../usage";
@@ -18,7 +18,6 @@ import { useLatest } from "../useLatest";
 import { useResetOnChange } from "../useResetOnChange";
 
 const NOOP = () => undefined;
-const LOGIN_AGENTS = new Set(["claude", "codex", "opencode", "cursor", "grok"]);
 const SESSION_SETUP_AGENTS = new Set(["cursor", "grok"]);
 type Stage = "choose" | "connect";
 
@@ -46,7 +45,7 @@ function AgentConnection({ agent, adapter, busy, error, loginOpen, onInstall, on
   const broken = agent.state === "repairable" || agent.state === "broken";
   const ready = onboardingAgentReady(agent, adapter);
   const supportedInstall = canInstallManagedAgent(agent);
-  const supportsLogin = LOGIN_AGENTS.has(agent.agentId);
+  const supportsLogin = SIGN_IN_AGENTS.has(agent.agentId);
   // Installed but unable to start (Node.js too old, Codex too old): signing in
   // would not help, so the card says why and offers the repair instead. The
   // descriptor's kind decides: an agent that is only not ready (a signed-out

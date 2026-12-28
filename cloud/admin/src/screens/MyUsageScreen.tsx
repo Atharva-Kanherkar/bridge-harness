@@ -2,7 +2,7 @@ import { type ReactNode, useEffect, useMemo, useState } from "react";
 import { SkeletonRegion, SkeletonRows } from "@/components/ui/skeleton";
 import { ApiError, type TeamUsage, type TelemetryAccess, type UsageTotals } from "../api";
 import type { ScreenProps } from "../Console";
-import { Heading, Notice } from "../ui";
+import { Figure, Figures, Heading, Notice, Section } from "../ui";
 import { formatCost, formatTokens, type Range, rangeOf, tokenTotal } from "../usage";
 import { PersonUsageView } from "./PersonUsageScreen";
 import { DeleteAgentData } from "./DeleteAgentData";
@@ -23,24 +23,15 @@ async function loadTotals(api: ScreenProps["api"], orgId: string, access: Teleme
   return { teams: teams.teams, org: org?.totals ?? null };
 }
 
-function Figure({ label, value }: { label: string; value: string }) {
-  return (
-    <div className="rounded-card border border-border px-4 py-3">
-      <dt className="text-meta text-muted-foreground">{label}</dt>
-      <dd className="mt-1 text-ui font-semibold tabular-nums">{value}</dd>
-    </div>
-  );
-}
-
 function TotalsFigures({ totals, label }: { totals: UsageTotals; label: string }) {
   return (
-    <dl aria-label={label} className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
+    <Figures label={label}>
       <Figure label="Sessions" value={totals.sessions.toLocaleString("en-US")} />
       <Figure label="Turns" value={totals.turns.toLocaleString("en-US")} />
       <Figure label="Tokens" value={formatTokens(tokenTotal(totals))} />
       <Figure label="Estimated cost (API-equivalent)" value={formatCost(totals.cost.estimated_microusd)} />
       <Figure label="Reported cost" value={formatCost(totals.cost.reported_microusd)} />
-    </dl>
+    </Figures>
   );
 }
 
@@ -71,17 +62,6 @@ function TeamTable({ rows }: { rows: TeamUsage[] }) {
         </tbody>
       </table>
     </div>
-  );
-}
-
-function Section({ id, title, children }: { id: string; title: string; children: ReactNode }) {
-  return (
-    <section aria-labelledby={id} className="flex flex-col gap-3">
-      <h2 id={id} className="text-ui font-semibold">
-        {title}
-      </h2>
-      {children}
-    </section>
   );
 }
 
@@ -190,12 +170,12 @@ export function MyUsageScreen({ api, org, selfId }: ScreenProps) {
       />
       <Notice error={totals?.error ?? null} />
       {loaded.teams.length > 0 ? (
-        <Section id="my-usage-teams" title="Team totals">
+        <Section title="Team totals">
           <TeamTable rows={loaded.teams} />
         </Section>
       ) : null}
       {loaded.org ? (
-        <Section id="my-usage-org" title={`${org.name} totals`}>
+        <Section title={`${org.name} totals`}>
           <TotalsFigures totals={loaded.org} label={`${org.name} totals`} />
         </Section>
       ) : null}

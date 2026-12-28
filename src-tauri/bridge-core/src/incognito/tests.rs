@@ -59,6 +59,7 @@ fn params(core: &Arc<BridgeCore>, overrides: ChatDefaults, incognito: Option<boo
         tool_selection: None,
         auto_mode: None,
         incognito,
+        cloud: None,
     }
 }
 

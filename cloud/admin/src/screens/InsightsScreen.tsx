@@ -8,8 +8,8 @@ import { SelectField } from "@/components/ui/select";
 import { pendingClass, SkeletonRegion, SkeletonRows } from "@/components/ui/skeleton";
 import type { Api, BudgetChannel, BudgetChannelInput, BudgetList, Insight, InsightList, InsightSettingsView, InsightTone } from "../api";
 import type { ScreenProps } from "../Console";
-import { Section } from "../rollups";
-import { AppLink, Heading, Notice } from "../ui";
+
+import { AppLink, Heading, Notice, Section } from "../ui";
 import { channelText, SecretsDialog } from "./BudgetsScreen";
 
 /**
@@ -470,7 +470,7 @@ export function InsightsScreen({ api, org }: ScreenProps) {
               </p>
             ) : null}
           </div>
-          <SelectField label="Scope" value={filter} onChange={setFilter} options={scopeOptions} />
+          <SelectField label="Scope" className="w-56" value={filter} onChange={setFilter} options={scopeOptions} />
         </div>
         <Notice error={error} />
         {list === null ? (

@@ -297,6 +297,13 @@
             "null"
           ]
         },
+        "cloud": {
+          "description": "True for a chat whose agent works on a cloud computer. Absent on chats that run here.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
         "contextPercent": {
           "anyOf": [
             {

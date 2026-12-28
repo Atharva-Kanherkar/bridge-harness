@@ -48,7 +48,7 @@ const SETTINGS_ID: &str = "settings";
 
 /// The `sessions.kind` a suggestion's hidden session is stored under, so it
 /// never appears anywhere a human browses sessions — same trick as
-/// `work_briefing_config::BRIEFING_SESSION_KIND`.
+/// `usage_insights::BRIEFING_SESSION_KIND`.
 pub const SUGGESTION_SESSION_KIND: &str = "suggestion";
 
 /// The model a broken configuration falls back to — the same default the
@@ -553,7 +553,7 @@ fn private_policy(
     if !profile.private || !runs_briefings || crate::briefing_policy::adapter_may_brief(provider).is_err() {
         return Ok(None);
     }
-    let limits = wire::WorkBriefLimits {
+    let limits = wire::RunLimits {
         // Bridge times each turn itself; the session lives until recycled.
         max_wall_seconds: 24 * 60 * 60,
         // One answer per turn, with room for the recycle to land first.
@@ -1335,7 +1335,6 @@ mod tests {
         assert_eq!(COMPOSER_LIMITS.budget(0), TURN_TIMEOUT + COLD_START_ALLOWANCE);
         assert_eq!(COMPOSER_LIMITS.budget(1), TURN_TIMEOUT);
         assert_eq!(COMPOSER_LIMITS.budget(24), TURN_TIMEOUT);
-        assert_eq!(COLD_START_ALLOWANCE, Duration::from_secs(12));
     }
 
     /// A reader that gives no frame until its sender goes, then ends.

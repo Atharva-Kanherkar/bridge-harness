@@ -8,7 +8,6 @@ import { bridgeApi } from "../api";
 import type { Session, Workspace } from "../types";
 import { BridgeSidebar, type BridgeSidebarProps } from "./BridgeSidebar";
 import { chordLabel } from "../keymap";
-import { LookProvider } from "@/components/ui/look";
 import { CHAT_VIEW_KEY } from "./sidebarChats";
 
 const session = (id: string, overrides: Partial<Session> = {}): Session => ({
@@ -53,7 +52,7 @@ const props = (overrides: Partial<BridgeSidebarProps> = {}): BridgeSidebarProps 
 });
 
 const render = (overrides: Partial<BridgeSidebarProps> = {}) =>
-  renderToStaticMarkup(<LookProvider look="chat"><BridgeSidebar {...props(overrides)} /></LookProvider>);
+  renderToStaticMarkup(<BridgeSidebar {...props(overrides)} />);
 
 /** A project group's header: the frame around the toggle that folds it. */
 const groupHeader = (html: string, label: string) =>
@@ -207,14 +206,6 @@ describe("BridgeSidebar responsive rail", () => {
 
   it("does not render the dismiss scrim while closed", () => {
     expect(render({ mobileOpen: false })).not.toContain("Close navigation");
-  });
-
-  it("keeps the drag-to-resize handle on the right edge, pointer-capable widths only", () => {
-    // The handle is meaningless in the drawer, where width is fixed.
-    // Its hit area lives just outside the rail, leaving the edge scrollbar usable.
-    expect(render()).toContain("absolute inset-y-0 -right-3");
-    expect(render()).toContain("hidden w-3 cursor-col-resize touch-none select-none sm:block");
-    expect(render()).toContain("after:left-0");
   });
 
   it("puts panel beside the traffic lights and chevrons on the right of that strip", () => {
@@ -379,12 +370,6 @@ describe("BridgeSidebar theming", () => {
     expect(html).toContain("-mr-2 min-h-0 flex-1 overflow-y-auto pr-2");
   });
 
-  it("paints the rail from the sidebar ladder tokens, never a literal", () => {
-    const html = render();
-    expect(html).toContain("bg-sidebar");
-    expect(html).not.toMatch(/bg-\[#|bg-white\/|backdrop-blur/);
-  });
-
   it("leaves an open repository unfilled so only the open chat is highlighted", () => {
     localStorage.setItem(CHAT_VIEW_KEY, JSON.stringify({ status: "all", agent: "all", groupBy: "project", sortBy: "recency" }));
     const html = render({
@@ -395,17 +380,6 @@ describe("BridgeSidebar theming", () => {
     expect(repository).not.toContain("bg-accent font-medium");
     expect(repository).toContain("hover:bg-accent/70");
     expect(repository).not.toContain("bg-sidebar ");
-  });
-
-  it("lets repository groups scroll out instead of pinning the active repository", () => {
-    localStorage.setItem(CHAT_VIEW_KEY, JSON.stringify({ status: "all", agent: "all", groupBy: "project", sortBy: "recency" }));
-    const html = render({
-      selection: { kind: "session", sessionId: "chat-1" },
-      chats: [session("chat-1", { workspaceId: "workspace-1" })],
-    });
-    const repository = groupHeader(html, "harness");
-    expect(repository).not.toContain("sticky");
-    expect(repository).not.toContain("top-0");
   });
 
   it("carries session status on semantic tokens", () => {
@@ -521,12 +495,6 @@ describe("BridgeSidebar history", () => {
     expect(render({ chats: [session("a", { status: "working" })] })).toContain("No chat matches this filter");
   });
 
-  it("labels the list Projects, the same noun as the nav", () => {
-    expect(render()).not.toContain("Repositories");
-    expect(render()).toContain("Projects");
-    expect(render()).not.toContain(">Chats<");
-  });
-
   it("indents rows under a group and shows a compact time", () => {
     localStorage.setItem(CHAT_VIEW_KEY, DATE_VIEW);
     // An at-rest chat shows its age on the second line; an active one shows a
@@ -542,11 +510,6 @@ describe("BridgeSidebar history", () => {
     // The row's second line is a status dot and a time — no repo branch.
     const chats = [session("branched", { title: "On main", workspaceId: "workspace-1" })];
     expect(render({ chats })).not.toContain("On a git branch");
-  });
-
-  it("never renders a cloud/sync badge", () => {
-    expect(render()).not.toContain("Synced");
-    expect(render()).not.toContain("aria-label=\"Synced\"");
   });
 
   it("offers a per-project new-chat action on a real project group", () => {
@@ -574,16 +537,13 @@ describe("BridgeSidebar history", () => {
 });
 
 describe("BridgeSidebar without the projects tree", () => {
-  it("carries no project rows and no new-project control", () => {
+  it("lists a workspace's chat flat", () => {
     const html = render({
       workspaces: [workspace],
       chats: [session("a", { title: "Inside harness", workspaceId: "workspace-1" })],
     });
     // Under Code the chat is listed flat; what is gone is the tree around it.
     expect(html).toContain("Inside harness");
-    expect(html).not.toContain("New project");
-    expect(html).not.toContain("New agent");
-    expect(html).not.toContain("Connect folder");
   });
 
   it("draws pinned apps under Apps, in pin order, and marks the one on screen current", () => {
@@ -624,18 +584,8 @@ describe("BridgeSidebar without the projects tree", () => {
 });
 
 describe("BridgeSidebar list", () => {
-  it("has no Work / Code switch", () => {
-    const html = render();
-    expect(html).not.toContain('aria-label="Work"');
-    expect(html).not.toContain('aria-label="Code"');
-    expect(html).not.toContain("Needs you");
-    // Hidden until v2 (#458) — see "BridgeSidebar action rows" below.
-    expect(html).not.toContain('aria-label="Work board"');
-  });
-
   it("says how New Chat picks a repo when the list is empty", () => {
     expect(render({ chats: [] })).toContain("No chats yet. New Chat opens in the repo you were last in.");
-    expect(render({ chats: [] })).not.toContain("New chat asks which project");
   });
 });
 
@@ -691,23 +641,18 @@ describe("BridgeSidebar action rows", () => {
     expect(html.indexOf('aria-label="New Chat"')).toBeLessThan(html.indexOf('aria-label="Apps"'));
     const nav = html.slice(html.indexOf('aria-label="Main navigation"'), html.indexOf("</nav>"));
     expect([...nav.matchAll(/aria-label="([^"]+)"/g)].map(match => match[1])).toEqual(["Main navigation", "Apps"]);
-    for (const gone of ["Marketplace", "Workflows", "Notes", "Terminals", "Mission Control", "Memory", "Usage", "Pulls", "Agents", "Work board"]) {
-      expect(html, gone).not.toContain(`aria-label="${gone}"`);
-    }
-    expect(html).not.toContain("Customize");
-    expect(html).not.toContain("Needs you");
   });
 
   it("keeps New Chat a labeled action beside a compact Search control", () => {
     const html = render();
     const compose = html.split("<button").find(chunk => chunk.includes('aria-label="New Chat"')) ?? "";
     const search = html.split("<button").find(chunk => chunk.includes('aria-label="Search"')) ?? "";
-    expect(compose).toContain("bg-popover");
+    expect(compose).toContain("border-foreground/14");
     expect(compose).toContain(">New Chat</span>");
     expect(search).not.toContain(">Search</span>");
-    // One height across the row, below sm and above it.
-    expect(compose).toMatch(/\bh-9\b.*\bsm:h-8\b/);
-    expect(search).toMatch(/\bsize-9\b.*\bsm:size-8\b/);
+    // One height across the row.
+    expect(compose).toMatch(/\bh-control\b/);
+    expect(search).toMatch(/\bh-control\b/);
     expect(html.indexOf('aria-label="New Chat"')).toBeLessThan(html.indexOf('aria-label="Search"'));
   });
 
@@ -720,8 +665,6 @@ describe("BridgeSidebar action rows", () => {
     // The nav row still carries its visible text.
     expect(html).toContain(">Apps</span></button>");
     // The icon-rail squares are gone with the rail itself.
-    expect(html).not.toContain("mx-auto size-9");
-    expect(html).not.toContain("mx-auto size-10");
   });
 
   it("marks a pinned app and account settings current", () => {
@@ -734,12 +677,6 @@ describe("BridgeSidebar action rows", () => {
 });
 
 describe("BridgeSidebar without the worker panel", () => {
-  it("shows no live-worker strip in the expanded rail", () => {
-    const html = render({ chats: [session("a", { status: "working" })] });
-    expect(html).not.toContain("Live workers");
-    expect(html).not.toContain("NEEDS DELEGATION");
-  });
-
   it("keeps the Apps row with no workspace at all", () => {
     // Apps such as Memory are about the account, so no project gates them.
     expect(render({ workspaces: [] })).toContain('aria-label="Apps"');
@@ -806,7 +743,6 @@ describe("portable chat ids", () => {
     const html = render({ chats: [session("chat-1", { label: "Kyoto" })] });
     expect(html).toContain('Chat actions for Kyoto');
     expect(html).toContain('aria-haspopup="menu"');
-    expect(html).not.toContain('Copy chat ID chat-1');
   });
 });
 
@@ -929,5 +865,65 @@ describe("BridgeSidebar chat menu early compaction", () => {
     expect((await bridgeApi.saveEarlyCompactionSettings("session-1w", null)).sessionOptedOut).toBe(false);
     expect((await bridgeApi.saveEarlyCompactionSettings(claude.id, false)).sessionOptedOut).toBe(true);
     await bridgeApi.saveEarlyCompactionSettings(claude.id, null);
+  });
+});
+
+describe("picking chats for a benchmark", () => {
+  let host: HTMLDivElement;
+  let root: Root;
+  beforeEach(() => {
+    (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    localStorage.setItem(CHAT_VIEW_KEY, DATE_VIEW);
+    host = document.createElement("div");
+    document.body.append(host);
+    root = createRoot(host);
+  });
+  afterEach(async () => {
+    await act(async () => root.unmount());
+    host.remove();
+  });
+  const chats = [session("one", { title: "First" }), session("two", { title: "Second" }), session("hidden", { title: "Quiet", incognito: true })];
+  const mount = (over: Partial<BridgeSidebarProps>) => act(async () => root.render(<BridgeSidebar {...props({ chats, ...over })} />));
+  const button = (name: string) => [...document.querySelectorAll<HTMLButtonElement>("button")].find(item => (item.getAttribute("aria-label") ?? item.textContent)?.trim() === name);
+  const row = (id: string) => host.querySelector<HTMLButtonElement>(`[data-chat-row="${id}"] button`)!;
+  const menu = async (title: string) => { await act(async () => button(`Chat actions for ${title}`)!.click()); return [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find(item => item.textContent?.startsWith("Select for a benchmark")); };
+  const begin = async (title: string) => { const item = await menu(title); await act(async () => item!.click()); };
+
+  it("toggles rows instead of opening them, then hands over the picked ones", async () => {
+    const onBenchmarkChats = vi.fn(), onOpenSession = vi.fn();
+    await mount({ onBenchmarkChats, onOpenSession });
+    await begin("First");
+    expect(row("one").getAttribute("aria-checked")).toBe("true");
+    expect(row("two").getAttribute("aria-checked")).toBe("false");
+    expect(button("Chat actions for First")).toBeUndefined();
+    await act(async () => row("two").click());
+    await act(async () => row("one").click());
+    await act(async () => row("one").click());
+    expect(onOpenSession).not.toHaveBeenCalled();
+    expect(host.textContent).toContain("2 picked");
+    await act(async () => button("Benchmark")!.click());
+    expect(onBenchmarkChats).toHaveBeenCalledWith(["two", "one"]);
+    // Back to a list that opens chats.
+    await act(async () => row("two").click());
+    expect(onOpenSession).toHaveBeenCalledWith("two");
+  });
+
+  it("leaves on Escape, and cannot start with nothing picked", async () => {
+    const onBenchmarkChats = vi.fn();
+    await mount({ onBenchmarkChats });
+    await begin("First");
+    await act(async () => row("one").click());
+    expect(button("Benchmark")!.disabled).toBe(true);
+    await act(async () => document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
+    expect(button("Benchmark")).toBeUndefined();
+    expect(row("one").hasAttribute("aria-checked")).toBe(false);
+    expect(onBenchmarkChats).not.toHaveBeenCalled();
+  });
+
+  it("is not offered on an incognito chat, or where the host has no benchmarks", async () => {
+    await mount({ onBenchmarkChats: vi.fn() });
+    expect(await menu("Quiet")).toBeUndefined();
+    await mount({ onBenchmarkChats: undefined });
+    expect(await menu("Second")).toBeUndefined();
   });
 });

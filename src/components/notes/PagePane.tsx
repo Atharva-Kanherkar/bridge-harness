@@ -158,7 +158,7 @@ function OpenPage({ pageId, visible, adapters, workspaces, sessions, chatTitle, 
         onCreatePage={createPage}
         onOpenPage={onShowPage}
         onChanged={() => void load()}
-        onSaved={saved => { if (endingsNow.current === endings) setPage(saved); }}
+        onSaved={saved => { if (endingsNow.current === endings) setPage(current => current?.note.id === saved.note.id && current.seq > saved.seq ? current : saved); }}
         onStart={() => Promise.resolve(false)}
         onOpenChat={onOpenChat}
         onDeleted={() => void load()}

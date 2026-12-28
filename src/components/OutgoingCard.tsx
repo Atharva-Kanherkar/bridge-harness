@@ -138,11 +138,11 @@ function Attachment({ draftId, index, attachment, readOnly, canRemove, busy, onR
           {failed ? "Missing: " : ""}{attachment.name}
         </span></Tip>
         {!readOnly && <>
-          <Button variant="quiet" size="icon-2xs" aria-label={copied ? "Image copied" : `Copy image ${attachment.name}`} disabled={!src || busy} onClick={() => void copy()}
+          <Button variant="ghost" size="icon-compact" aria-label={copied ? "Image copied" : `Copy image ${attachment.name}`} disabled={!src || busy} onClick={() => void copy()}
            >
             {copied ? <Check size={12} aria-hidden="true" /> : <ClipboardCopy size={12} aria-hidden="true" />}
           </Button>
-          {canRemove && <Button variant="quiet" size="icon-2xs" aria-label={`Remove image ${attachment.name}`} disabled={busy} onClick={onRemove}
+          {canRemove && <Button variant="ghost" size="icon-compact" aria-label={`Remove image ${attachment.name}`} disabled={busy} onClick={onRemove}
            >
             <X size={12} aria-hidden="true" />
           </Button>}
@@ -305,25 +305,25 @@ export function OutgoingDraft({ draft, readOnly = false, onChange }: {
         {!readOnly && !immutable && (
           <div className="mt-3 flex flex-wrap items-center gap-1.5">
             {editing ? <>
-              <Button size="sm" onClick={() => void save()} disabled={busy || !text.trim()}>Save</Button>
-              <Button size="sm" variant="ghost" onClick={() => { setEditing(false); setText(draft.body); setError(null); }} disabled={busy}>Cancel</Button>
+              <Button onClick={() => void save()} disabled={busy || !text.trim()}>Save</Button>
+              <Button variant="ghost" onClick={() => { setEditing(false); setText(draft.body); setError(null); }} disabled={busy}>Cancel</Button>
             </> : <>
-              {draft.destination.kind !== "clipboard" && <Button size="sm" onClick={() => void send()} disabled={busy}>
+              {draft.destination.kind !== "clipboard" && <Button onClick={() => void send()} disabled={busy}>
                 <Send aria-hidden="true" />{draft.state === "failed" ? "Retry" : "Send"}
               </Button>}
-              <Button size="sm" variant="outline" onClick={() => void copy()} disabled={busy}>
+              <Button variant="outline" onClick={() => void copy()} disabled={busy}>
                 {copied ? <Check aria-hidden="true" /> : <ClipboardCopy aria-hidden="true" />}
                 {copied ? "Copied" : "Copy"}
               </Button>
-              <Button size="sm" variant="ghost" onClick={() => { setText(draft.body); setEditBase(draft.revision); setEditing(true); }} disabled={busy}>
+              <Button variant="ghost" onClick={() => { setText(draft.body); setEditBase(draft.revision); setEditing(true); }} disabled={busy}>
                 <Pencil aria-hidden="true" />Edit
               </Button>
               {canFix && (
-                <Button size="sm" variant="outline" onClick={() => void run(async () => (await bridgeApi.updateOutgoing(draft.id, draft.revision, undefined, true)).item)} disabled={busy}>
+                <Button variant="outline" onClick={() => void run(async () => (await bridgeApi.updateOutgoing(draft.id, draft.revision, undefined, true)).item)} disabled={busy}>
                   <Wand2 aria-hidden="true" />Fix
                 </Button>
               )}
-              <Button size="sm" variant="quiet" className="ml-auto" onClick={() => void run(async () => (await bridgeApi.discardOutgoing(draft.id)).item)} disabled={busy}>
+              <Button variant="ghost" className="ml-auto" onClick={() => void run(async () => (await bridgeApi.discardOutgoing(draft.id)).item)} disabled={busy}>
                 <Trash2 aria-hidden="true" />Discard
               </Button>
             </>}

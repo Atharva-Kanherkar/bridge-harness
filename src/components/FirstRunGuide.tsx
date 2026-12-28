@@ -76,8 +76,8 @@ export function FirstRunGuide({ progress, plainFolder, worktree, showAddProject,
             <p className="text-caption text-muted-foreground">Open the chat and press Review under the turn that changed files.</p>
           </div>
           <div className="flex shrink-0 items-center gap-1.5">
-            <Button variant="quiet" size="xs" onClick={onClose}>Close</Button>
-            <Button variant="default" size="xs" onClick={onOpenChat}>Open chat</Button>
+            <Button variant="ghost" onClick={onClose}>Close</Button>
+            <Button variant="default" onClick={onOpenChat}>Open chat</Button>
           </div>
         </div>
         <Progress value={3} />
@@ -93,7 +93,7 @@ export function FirstRunGuide({ progress, plainFolder, worktree, showAddProject,
     : step === "task"
       ? worktree === undefined ? "Write it below, then send."
         : worktree ? "It runs in its own worktree, a separate checkout of your repository, so its edits go there instead of your own checkout."
-          : "Work mode is set to Work on branch, so this chat runs in your own checkout."
+          : "Isolated worktree is off, so this chat runs in your own checkout."
       : chatInWorktree ? "Your first chat runs in its own worktree, a separate checkout of your repository."
         : "Your first chat runs in your own checkout.";
 
@@ -105,7 +105,7 @@ export function FirstRunGuide({ progress, plainFolder, worktree, showAddProject,
           <h2 id={headingId} className="text-ui font-medium text-foreground">Get started</h2>
           <span className="text-caption tabular-nums text-faint">{doneCount} of 3</span>
         </div>
-        <Button variant="quiet" size="xs" onClick={onDismiss}>Dismiss</Button>
+        <Button variant="ghost" onClick={onDismiss}>Dismiss</Button>
       </div>
       <ol className="flex flex-col px-2 pb-2 pt-2">
         <GuideStep
@@ -115,7 +115,7 @@ export function FirstRunGuide({ progress, plainFolder, worktree, showAddProject,
           current={step === "project"}
           title="Add a Git project"
           detail={step === "project" ? "A project comes first. Choose a folder that is a Git repository." : project ? <>Added <Name>{project.title}</Name>.</> : null}
-          action={step === "project" && showAddProject ? <Button variant="default" size="xs" onClick={onAddProject}><Plus size={12} aria-hidden="true" />Add project</Button> : null}
+          action={step === "project" && showAddProject ? <Button variant="default" onClick={onAddProject}><Plus size={12} aria-hidden="true" />Add project</Button> : null}
         />
         <GuideStep
           id="task"
@@ -124,7 +124,7 @@ export function FirstRunGuide({ progress, plainFolder, worktree, showAddProject,
           current={step === "task"}
           title="Describe a first task"
           detail={taskDetail}
-          action={step === "task" && canUseExample ? <Button variant="outline" size="xs" onClick={onUseExample}>Use an example</Button> : null}
+          action={step === "task" && canUseExample ? <Button variant="outline" onClick={onUseExample}>Use an example</Button> : null}
         />
         <GuideStep
           id="review"
@@ -139,7 +139,7 @@ export function FirstRunGuide({ progress, plainFolder, worktree, showAddProject,
       {plainFolder && <Alert variant="warning" className="mx-3 mb-3 w-auto">
         <CircleAlert aria-hidden="true" />
         <AlertDescription><p>The folder <Name>{plainFolder}</Name> is not a Git repository. Bridge opened it, but an isolated worktree needs a Git repository.</p></AlertDescription>
-        <AlertAction><Button variant="outline" size="xs" onClick={onChooseAnotherFolder}>Choose another folder</Button></AlertAction>
+        <AlertAction><Button variant="outline" onClick={onChooseAnotherFolder}>Choose another folder</Button></AlertAction>
       </Alert>}
       <Progress value={doneCount} />
     </Card>

@@ -4,14 +4,15 @@
  * The head (CSP, theme, base sheet, bootstrap) comes from the same files the
  * Rust preview reads, so the page the agent checked with `html_preview` and
  * the page the reader sees are built alike. The theme here is read live from
- * Bridge's tokens where the frame sits, so a skin or the classic look carry
- * into the page; the preview uses the stock values from `src/index.css`.
+ * Bridge's tokens where the frame sits, so a skin carries into
+ * the page; the preview uses the stock values from `src/index.css`.
  */
 
 import csp from "./page-csp.txt?raw";
 import baseCss from "./page-base-css.txt?raw";
 import bootstrap from "./page-bootstrap.txt?raw";
 import { safeValue, themeVariables } from "./themeVariables";
+import { THEME_STYLE_ID, assembleHead, assemblePage, themeRule, type Appearance, type PageParts, type RenderTheme } from "./pageAssembly";
 
 export { safeValue };
 
@@ -21,44 +22,22 @@ export const MAX_HEIGHT = 2000;
 export const MAX_FIT_HEIGHT = 20_000;
 export const MAX_TITLE_CHARS = 200;
 export const PAGE_CSP = csp.trim();
-export const THEME_STYLE_ID = "bridge-render-theme";
+export { THEME_STYLE_ID, themeRule };
+export type { Appearance, RenderTheme };
 
-export type Appearance = "light" | "dark";
-export interface RenderTheme {
-  appearance: Appearance;
-  variables: Record<string, string>;
-}
+const PARTS: PageParts = { csp, baseCss, bootstrap };
 
 /** The page's theme, from Bridge's tokens as computed at `anchor`. */
 export function renderTheme(appearance: Appearance, anchor?: Element | null): RenderTheme {
   return { appearance, variables: themeVariables(anchor) };
 }
 
-export function themeRule(theme: RenderTheme): string {
-  const declarations = Object.entries(theme.variables)
-    .filter(([name, value]) => /^--[a-z0-9-]+$/.test(name) && safeValue(value))
-    .map(([name, value]) => `${name}:${value};`)
-    .join("");
-  return `:root{color-scheme:${theme.appearance === "light" ? "light" : "dark"};${declarations}}`;
-}
-
 export function pageHead(theme: RenderTheme): string {
-  return `<meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${PAGE_CSP}"><style id="${THEME_STYLE_ID}">${themeRule(theme)}</style><style>${baseCss.trim()}</style><script>${bootstrap.trim()}</script>`;
+  return assembleHead(theme, PARTS);
 }
 
-const LEADING_DOCTYPE = /^\s*<!doctype[^>]*>/i;
-
-/**
- * The head goes before any model markup, right after a leading doctype, so the
- * CSP governs everything the page loads. The parser files it under an implied
- * `<head>` and merges the page's own `<html>` attributes.
- */
 export function pageDocument(html: string, theme: RenderTheme): string {
-  const head = pageHead(theme);
-  const doctype = LEADING_DOCTYPE.exec(html);
-  return doctype
-    ? `${doctype[0].trimStart()}${head}${html.slice(doctype[0].length)}`
-    : `<!doctype html>${head}${html}`;
+  return assemblePage(html, theme, PARTS);
 }
 
 export function clampHeight(height: number): number {

@@ -360,7 +360,7 @@ pub fn claim_next(db: &Connection, runner: &str, now: DateTime<Utc>) -> Result<O
 pub fn claim(db: &Connection, runner: &str, now: DateTime<Utc>, take_queued: bool) -> Result<Option<JobRow>, BridgeError> {
     let transaction = Transaction::new_unchecked(db, TransactionBehavior::Immediate)?;
     let candidates: Vec<(String, String)> = transaction
-        .prepare(
+        .prepare_cached(
             "SELECT id, status FROM review_jobs
              WHERE (status='posting' OR (?1 AND status='queued')) AND lease_owner IS NULL
              ORDER BY created_at, rowid LIMIT 16",
@@ -655,7 +655,7 @@ pub fn cancel(db: &Connection, id: &str, now: DateTime<Utc>) -> Result<JobRow, B
 /// compare-and-swap per row: a holder that renewed first is left alone.
 pub fn reclaim_expired(db: &Connection, now: DateTime<Utc>) -> Result<Vec<String>, BridgeError> {
     let expired: Vec<(String, String, u32, String, String)> = db
-        .prepare(
+        .prepare_cached(
             "SELECT id, status, attempts, lease_expires_at, post_mode FROM review_jobs
              WHERE status IN ('preparing','reviewing','drafted','posting')
                AND lease_owner IS NOT NULL AND lease_expires_at IS NOT NULL AND lease_expires_at <= ?1",

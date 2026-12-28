@@ -93,7 +93,7 @@ function TrailRow({ trail, workspaceTitle, order, onOpen }: { trail: TrailSummar
           </span>
           {!shipped && <span className="hidden w-32 @min-[760px]/main:block">
             {stageLabel(trail.stage)}
-            <StageBar stage={trail.stage} state={trail.state} className="mt-2" />
+            <StageBar stage={trail.stage} className="mt-2" />
           </span>}
         </>} />
     </li>

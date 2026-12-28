@@ -428,7 +428,7 @@ pub struct PendingCheck {
 
 /// Every pending `bridge.shell` check on a live attempt, oldest attempt first.
 pub fn pending_shell_checks(db: &Connection) -> Result<Vec<PendingCheck>, BridgeError> {
-    let mut statement = db.prepare(
+    let mut statement = db.prepare_cached(
         "SELECT a.id,a.session_id,a.repository_path,r.check_id,r.required,r.command
          FROM eval_check_runs r
          JOIN eval_attempts a ON a.id=r.attempt_id
@@ -572,7 +572,7 @@ pub fn stalled_attempts(
     db: &Connection,
 ) -> Result<Vec<(String, String, Vec<String>)>, BridgeError> {
     let candidates = {
-        let mut statement = db.prepare(
+        let mut statement = db.prepare_cached(
             "SELECT id,session_id,started_at FROM eval_attempts WHERE status IN ('verifying','changes_requested') ORDER BY started_at",
         )?;
         let rows = statement.query_map([], |row| {

@@ -101,20 +101,23 @@ describe("dictation ownership", () => {
     expect(s.view().notice).toBeUndefined();
   });
 
-  it("limits input-meter updates and ignores callbacks after capture releases", async () => {
+  it("meters every frame without publishing a view, and ignores callbacks after capture releases", async () => {
     const s = setup();
     await s.ready();
-    s.deliver({ ...pcm(), level: 0.3 });
-    expect(s.view().audioLevel).toBe(0.4);
-    s.deliver({ ...pcm(), level: 0.8 });
-    expect(s.view().audioLevel).toBe(0.4);
-    await vi.advanceTimersByTimeAsync(200);
-    s.deliver({ ...pcm(), level: 0.8 });
-    expect(s.view().audioLevel).toBe(0.8);
+    const published = s.changes.mock.calls.length;
+    s.deliver({ ...pcm(), level: 0.04 });
+    s.deliver({ ...pcm(), level: 0.75 });
+    expect(s.controller.meter.at(0)).toBeCloseTo(0.5, 5);
+    expect(s.controller.meter.at(1)).toBe(1);
+    expect(s.changes).toHaveBeenCalledTimes(published);
     await s.controller.stop();
     const delivered = s.transport.append.mock.calls.length;
-    s.deliver();
+    s.deliver({ ...pcm(), level: 0.5 });
     expect(s.transport.append).toHaveBeenCalledTimes(delivered);
+    expect(s.controller.meter.count).toBe(2);
+    s.controller.cancel();
+    await s.controller.start("codex");
+    expect(s.controller.meter.count).toBe(0);
     s.controller.cancel();
   });
 

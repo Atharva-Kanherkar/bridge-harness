@@ -3,7 +3,7 @@ import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import { Check, ChevronRight, CircleCheck, MessagesSquare, RotateCcw, SquareArrowOutUpRight } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Badge } from "@/components/ui/badge";
-import { relativeTime } from "../workDashboard";
+import { relativeTime } from "../relativeTime";
 import { Avatar } from "./Avatar";
 import { Composer } from "./Composer";
 import { GithubMarkdown } from "./GithubMarkdown";
@@ -102,7 +102,7 @@ function ThreadCard({ thread, index, number, repositoryUrl, headBranch, checkedO
     className={cn("overflow-hidden rounded-lg border bg-card transition-[border-color,box-shadow] duration-500", justResolved ? "border-success/50 ring-2 ring-success/15" : "border-border ring-0 ring-transparent", resolved && !justResolved && "bg-card/60")}
   >
     <div className={cn("flex items-center gap-1.5 px-2 py-1.5", open && "border-b border-border/70")}>
-      <Button variant="quiet" size="icon-2xs"
+      <Button variant="ghost" size="icon-compact"
         onClick={() => setOpen(value => !value)}
         aria-expanded={open}
         aria-label={open ? "Collapse conversation" : "Expand conversation"}
@@ -129,7 +129,7 @@ function ThreadCard({ thread, index, number, repositoryUrl, headBranch, checkedO
             transition={{ type: "spring", stiffness: 520, damping: 22 }}
           ><Badge variant="success" size="sm"><Check size={10} aria-hidden="true" />Resolved</Badge></motion.span>}
         </AnimatePresence>
-        {canToggle && <Button variant="outline" size="2xs"
+        {canToggle && <Button variant="outline" size="compact"
           loading={busy}
           onClick={() => void toggle()}
         >

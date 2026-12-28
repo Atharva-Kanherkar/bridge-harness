@@ -41,8 +41,7 @@ const SCREEN_MARGIN: f64 = 8.0;
 
 /// Create the meter panel, hidden. Built once at startup rather than per click
 /// so opening it is a `show()` rather than a webview cold start.
-pub fn build_panel(app: &tauri::App<tauri::Wry>) -> Result<(), String> {
-    let handle = app.handle();
+pub fn build_panel(handle: &tauri::AppHandle<tauri::Wry>) -> Result<(), String> {
     if handle.get_webview_window(PANEL_LABEL).is_some() {
         return Ok(());
     }
@@ -158,8 +157,7 @@ fn clamp_to_work_area(
 
 /// Build the meter tray item. Idempotent best-effort: returns `Ok(())` when
 /// the tray already exists or when tray construction fails.
-pub fn build(app: &tauri::App<tauri::Wry>) -> Result<(), String> {
-    let handle = app.handle();
+pub fn build(handle: &tauri::AppHandle<tauri::Wry>) -> Result<(), String> {
     if handle.tray_by_id(TRAY_ID).is_some() {
         return Ok(());
     }

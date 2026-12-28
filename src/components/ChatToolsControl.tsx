@@ -8,15 +8,15 @@ import { SegmentedGroup, SegmentedItem } from "@/components/ui/segmented";
 import { Skeleton, SkeletonRows, pendingClass } from "@/components/ui/skeleton";
 import { Tip } from "@/components/ui/tooltip";
 import { bridgeApi } from "../api";
-import { allOn, baseChoice, fits, leavesOut, overlay, removed, switched, type Choice } from "../chatToolChoice";
+import { allOn, leavesOut, overlay, removed, switched, type Choice } from "../chatToolChoice";
+import { chatToolsView, toolFigureText, TOOLS_TEXT } from "../chatToolsView";
 import { foldedTools, groupTools, LONG_LIST, matchesTool, sectionItems, shortLabel, TOOL_SECTIONS, toolTabs, type ToolTab } from "../chatToolList";
 import { relativeTime } from "../connectorSurface";
-import { formatTokens } from "../contextBreakdown";
 import { friendlyError } from "../errors";
-import { normalizeAccount } from "../providerAccounts";
 import type { ChatToolItem, ChatTools, ChatToolSelection, ChatToolsDraft } from "../types";
 import { RowButton } from "@/components/ui/row";
 import { SwitchTrack } from "@/components/ui/switch";
+import { useLatest } from "../useLatest";
 
 /**
  * The connectors and skills a chat starts with, beside the access control.
@@ -26,10 +26,28 @@ import { SwitchTrack } from "@/components/ui/switch";
  * busy chat refuses and keeps its old choice. A draft has no chat yet, so its
  * choice stays with the caller and travels inside the create of the chat.
  */
-export type ChatToolsControlProps = { disabled?: boolean } & (
+export type ChatToolsControlProps = { disabled?: boolean; host?: ChatToolsHost } & (
   | { sessionId: string; harness: string; account?: string | null; draft?: undefined }
   | { draft: ChatToolsDraft; choice: ChatToolSelection | null; onChoiceChange: (choice: ChatToolSelection | null) => void; sessionId?: undefined }
 );
+
+/** What the tools say about themselves on the trigger of the control that hosts them. */
+export type ChatToolsSummary = {
+  /** Short words for a choice that differs from all on, such as "3 tools off". Null at all on. */
+  change: string | null;
+  /** The row's own words in the host's panel. */
+  status: string;
+  loading: boolean;
+};
+
+/** Another control draws the trigger and opens the panel: the Options menu. */
+export type ChatToolsHost = {
+  trigger: RefObject<HTMLButtonElement>;
+  /** Each new value opens the panel. */
+  openRequest: number;
+  /** Null when this chat has no tools to list. */
+  onSummary: (summary: ChatToolsSummary | null) => void;
+};
 
 type Notice = { tone: "saved" | "refusal" | "error"; text: string };
 /** A server and a skill can share a name, so a row is its kind and its id. */
@@ -37,13 +55,9 @@ type RowId = { kind: string; id: string };
 type Pending = RowId & { on: boolean | null };
 const sameRow = (a: RowId, b: RowId) => a.kind === b.kind && a.id === b.id;
 
-const HARNESS_LABEL: Record<string, string> = { claude: "Claude Code", codex: "Codex", opencode: "OpenCode" };
-const describeTarget = (harness: string, account: string | null) =>
-  `${HARNESS_LABEL[harness] ?? harness} (${account ? `account ${account}` : "own login"})`;
-
 export function ChatToolsControl(props: ChatToolsControlProps) {
-  const { disabled } = props;
-  const menu = useMenuPanel<HTMLButtonElement>({ width: 376, height: 480, beside: true });
+  const { disabled, host } = props;
+  const menu = useMenuPanel<HTMLButtonElement>({ width: 376, height: 480, beside: true, anchorTo: host?.trigger });
   const sessionId = props.sessionId;
   const draftHarness = props.draft?.harness;
   const draftAccount = props.draft?.account ?? null;
@@ -88,7 +102,7 @@ export function ChatToolsControl(props: ChatToolsControlProps) {
       if (ticket === generation.current) setView({ key, data });
     } catch (error) {
       // A failed read keeps the last list of this chat on screen.
-      if (ticket === generation.current) setView(current => ({ key, data: current.key === key ? current.data : undefined, error: friendlyError(error, "Couldn't load this chat's tools.") }));
+      if (ticket === generation.current) setView(current => ({ key, data: current.key === key ? current.data : undefined, error: friendlyError(error, TOOLS_TEXT.loadFailed) }));
     }
   }, [key, read]);
 
@@ -143,26 +157,11 @@ export function ChatToolsControl(props: ChatToolsControlProps) {
 
   const data = view.key === key ? view.data : undefined;
   const loadError = view.key === key ? view.error : undefined;
-  const saved = props.draft ? props.choice : data?.choice ?? null;
-  // A draft knows its own target, so it finds a choice for another target with no read.
-  const draftTarget = props.draft && saved && !fits(saved, props.draft.harness, normalizeAccount(props.draft.harness, draftAccount))
-    ? `Chosen for ${describeTarget(saved.harness, normalizeAccount(saved.harness, saved.account))}, not applied`
-    : null;
-  const unitless = !!data && data.items.length === 0 && data.sources.length === 0;
-  // A harness with no units lists nothing and reads nothing. The create refuses a draft
-  // choice for another target, so that choice stays in view until the person clears it.
-  if (unitless && !draftTarget) return null;
-
-  const account = data ? normalizeAccount(data.harness, data.account) : null;
-  const own = !!data && fits(saved, data.harness, account);
-  const base = data ? baseChoice(saved, data.harness, account) : null;
-  // The host reads a draft without its choice, so the local choice sets the states. The
-  // host also sets the states from a choice of another account, which the next launch ignores.
-  const local = !!props.draft || (!!saved && !own);
-  const items = !data || !base ? [] : local ? overlay(data.items.filter(entry => entry.seen), base) : data.items;
-  const offCount = items.filter(item => item.state === "off").length;
-  const notApplied = draftTarget ?? (data && !data.selection.applies ? data.selection.notAppliedReason ?? "Not applied" : null);
-  const choiceNotApplied = !!notApplied && !!saved;
+  const { items, base, offCount, draftTarget, notApplied, choiceNotApplied, unitless, hidden, loading, chipLabel, change: summaryChange, status } = chatToolsView(
+    data,
+    loadError,
+    props.draft ? { target: props.draft, choice: props.choice } : undefined,
+  );
 
   const change = async (next: Choice, mine: Pending) => {
     if (!data) return;
@@ -189,7 +188,7 @@ export function ChatToolsControl(props: ChatToolsControlProps) {
       if (outcome.refusal) {
         end();
         setPending(null);
-        setNotice({ tone: "refusal", text: friendlyError(outcome.refusal, "The tool choice wasn't saved.") });
+        setNotice({ tone: "refusal", text: friendlyError(outcome.refusal, TOOLS_TEXT.refused) });
         return;
       }
       const ticket = ++generation.current;
@@ -204,12 +203,12 @@ export function ChatToolsControl(props: ChatToolsControlProps) {
         items: overlay(data.items.filter(entry => entry.seen), next),
         selection: { revision: outcome.revision ?? data.selection.revision + 1, harness: next.harness, account: next.account, applies: true, notAppliedReason: null },
       } });
-      setNotice({ tone: "saved", text: "Saved. The change applies at the next turn." });
+      setNotice({ tone: "saved", text: TOOLS_TEXT.saved });
     } catch (error) {
       end();
       if (!here()) return;
       setPending(null);
-      setNotice({ tone: "error", text: friendlyError(error, "Couldn't save the tool choice.") });
+      setNotice({ tone: "error", text: friendlyError(error, TOOLS_TEXT.saveFailed) });
       // A stale revision means another window saved first: show its choice.
       void load(true);
     }
@@ -237,8 +236,11 @@ export function ChatToolsControl(props: ChatToolsControlProps) {
     .map(section => ({ title: section.title, members: sectionItems(visible, section) }))
     .filter(section => section.members.length > 0);
 
-  const loading = !data && !loadError;
-  const chipLabel = loading ? "Tools: loading" : choiceNotApplied ? "Tools: not applied" : offCount ? `Tools: ${offCount} left out` : "Tools: all on";
+  const onSummary = host?.onSummary;
+  useEffect(() => {
+    onSummary?.(hidden ? null : { change: summaryChange, status, loading });
+  }, [onSummary, hidden, summaryChange, status, loading]);
+  useEffect(() => () => onSummary?.(null), [onSummary]);
   const toggle = () => {
     if (!menu.open) {
       setNotice(null);
@@ -249,12 +251,20 @@ export function ChatToolsControl(props: ChatToolsControlProps) {
     }
     menu.toggle();
   };
+  const toggleRef = useLatest(toggle);
+  const openRequest = host?.openRequest ?? 0;
+  const handledRequest = useRef(openRequest);
+  useEffect(() => {
+    if (openRequest === handledRequest.current) return;
+    handledRequest.current = openRequest;
+    if (!menu.open) toggleRef.current();
+  }, [openRequest, toggleRef, menu.open]);
+  if (hidden) return null;
 
   return <>
-    <Button
+    {!host && <Button
       ref={menu.triggerRef}
-      variant="quiet"
-      size="sm"
+      variant="ghost"
       disabled={disabled}
       onClick={toggle}
       aria-haspopup="menu"
@@ -272,15 +282,14 @@ export function ChatToolsControl(props: ChatToolsControlProps) {
         ? <span className="whitespace-nowrap text-warning">not applied</span>
         : offCount > 0 && <span className="whitespace-nowrap rounded-full bg-accent px-1.5 tabular-nums text-foreground">{offCount} off</span>}
       <ChevronDown size={14} className={cn("shrink-0 transition-transform @max-md/composer:hidden", menu.open && "rotate-180")} aria-hidden="true" />
-    </Button>
+    </Button>}
     {/* A long list keeps its height, so the search field stays in place while the results change. */}
-    <MenuPanel controller={menu} label="Tools of this chat" className={cn("@container flex flex-col", long && "h-120")}>
+    <MenuPanel controller={menu} label={TOOLS_TEXT.title} className={cn("@container flex flex-col", long && "h-120")}>
       <div className="shrink-0 px-2 pb-1.5 pt-1">
         <div className="flex min-h-6 items-center justify-between gap-2">
-          <p className="text-ui font-medium text-foreground">Tools of this chat</p>
+          <p className="text-ui font-medium text-foreground">{TOOLS_TEXT.title}</p>
           {base && leavesOut(base) && <Button
             variant="ghost"
-            size="xs"
             role="menuitem"
             tabIndex={-1}
             disabled={!!pending || disabled}
@@ -290,7 +299,7 @@ export function ChatToolsControl(props: ChatToolsControlProps) {
           ><ToggleRight className="size-3" aria-hidden="true" />Turn all on</Button>}
         </div>
         <p className="text-caption leading-4 text-muted-foreground">
-          {props.draft ? "Turn off what this chat does not need." : "Turn off what this chat does not need, from its next turn."}
+          {props.draft ? TOOLS_TEXT.draftHint : TOOLS_TEXT.chatHint}
         </p>
       </div>
       {notApplied && <div className="mx-1 mb-1 shrink-0 rounded-md bg-accent px-2 py-1.5">
@@ -298,7 +307,6 @@ export function ChatToolsControl(props: ChatToolsControlProps) {
         {/* The create refuses a draft choice for another target, so the draft can drop it. */}
         {props.draft && draftTarget && <Button
           variant="outline"
-          size="xs"
           role="menuitem"
           tabIndex={-1}
           disabled={disabled}
@@ -313,7 +321,7 @@ export function ChatToolsControl(props: ChatToolsControlProps) {
       {loading && <SkeletonRows label="Loading tools" rows={4} meta={false} trailing framed={false} density="menu" />}
       {!data && loadError && <div className="px-2 py-1.5">
         <p role="alert" className="text-caption leading-4 text-destructive">{loadError}</p>
-        <Button variant="ghost" size="xs" role="menuitem" tabIndex={-1} onClick={() => void load()} className="-ml-2 mt-1">
+        <Button variant="ghost" role="menuitem" tabIndex={-1} onClick={() => void load()} className="-ml-2 mt-1">
           <RotateCw className="size-3" aria-hidden="true" />Try again
         </Button>
       </div>}
@@ -353,7 +361,7 @@ export function ChatToolsControl(props: ChatToolsControlProps) {
                 }}
                 onRemove={() => void change(removed(base, item), { kind: item.kind, id: item.id, on: null })}
               />)}
-              {folds && <Button variant="ghost" size="xs" aria-expanded={open} aria-label={open ? `Show less of ${group}` : `Show all ${entries.length} of ${group}`}
+              {folds && <Button variant="ghost" aria-expanded={open} aria-label={open ? `Show less of ${group}` : `Show all ${entries.length} of ${group}`}
                 onClick={() => setExpanded(open ? expanded.filter(entry => entry !== id) : [...expanded, id])}>
                 {open ? "Show less" : `Show all ${entries.length}`}
                 <ChevronDown className={cn("size-3", open && "rotate-180")} aria-hidden="true" />
@@ -365,7 +373,7 @@ export function ChatToolsControl(props: ChatToolsControlProps) {
         {!wanted && data.sources.length > 0 && <>
           <MenuSeparator />
           <div className="px-2 pb-1 pt-0.5 text-caption leading-4 text-muted-foreground">
-            <p className="font-medium">Read from</p>
+            <p className="font-medium">{TOOLS_TEXT.readFrom}</p>
             {data.sources.map(source => <p key={`${source.kind}:${source.label}`} className={cn(!source.available && "text-faint")}>
               {source.label}{source.available && source.at ? ` · ${relativeTime(source.at)}` : ""}
               {source.note ? <span className="block text-faint">{source.note}</span> : null}
@@ -402,12 +410,8 @@ function ToolSearch({ query, onQuery, trigger }: { query: string; onQuery: (quer
     <Search size={13} className="shrink-0 text-muted-foreground" aria-hidden="true" />
     <Input unstyled size="bare" ref={input} className="min-w-0 flex-1" value={query} onChange={event => onQuery(event.target.value)} onKeyDown={onKeyDown}
       placeholder="Search tools" aria-label="Search tools" autoComplete="off" autoCorrect="off" spellCheck={false} />
-    {query && <Button variant="quiet" size="icon-xs" aria-label="Clear search" tooltip="Clear search" onClick={() => { onQuery(""); input.current?.focus(); }}><X aria-hidden="true" /></Button>}
+    {query && <Button variant="ghost" size="icon" aria-label="Clear search" tooltip="Clear search" onClick={() => { onQuery(""); input.current?.focus(); }}><X aria-hidden="true" /></Button>}
   </div>;
-}
-
-function figureText(item: ChatToolItem): string | null {
-  return item.tokens ? `${formatTokens(item.tokens.value)} tokens · ${item.tokens.source}` : null;
 }
 
 function ToolRow({ item, pending, busy, onSwitch, onRemove }: {
@@ -417,10 +421,10 @@ function ToolRow({ item, pending, busy, onSwitch, onRemove }: {
   onSwitch: (on: boolean) => void;
   onRemove: () => void;
 }) {
-  const figure = figureText(item);
+  const figure = toolFigureText(item);
   const remove = !item.seen && <Button
-    variant="quiet"
-    size="icon-xs"
+    variant="ghost"
+    size="icon"
     role="menuitem"
     tabIndex={-1}
     disabled={busy}
@@ -432,7 +436,7 @@ function ToolRow({ item, pending, busy, onSwitch, onRemove }: {
   const meta = <>
     {item.fixedReason && <span className="block text-caption leading-4 text-muted-foreground">{item.fixedReason}</span>}
     {figure && <Tip label={figure}><span className="block truncate text-caption leading-4 text-muted-foreground">{figure}</span></Tip>}
-    {!item.seen && <span className="block text-caption leading-4 text-faint">Saved, not listed now</span>}
+    {!item.seen && <span className="block text-caption leading-4 text-faint">{TOOLS_TEXT.notListed}</span>}
   </>;
   if (item.state === "fixed") {
     return <div data-tool-kind={item.kind} data-tool-item={item.id} className="flex items-start gap-2 rounded-md px-2 py-1.5">

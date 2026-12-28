@@ -1,6 +1,5 @@
 /** Bridge's tokens under the MCP Apps standard variable names, read where the
- *  frame sits: a scope such as Mission Control's classic look re-declares
- *  them below <html>. Its own module so the web viewer's interactive blocks
+ *  frame sits: a scope below <html> can re-declare them. Its own module so the web viewer's interactive blocks
  *  can use it without the MCP Apps SDK. */
 export function styleVariables(anchor?: Element | null): Record<string, string> {
   if (typeof document === "undefined") return {};

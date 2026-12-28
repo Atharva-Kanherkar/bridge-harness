@@ -22,6 +22,11 @@ const KNOWN_PAGES: [(&str, &str); 2] = [
     ("https://bridge-cloud-staging.agentclash.dev", "https://bridge-pages-staging.agentclash.dev"),
 ];
 
+/// Overrides where the projects server is, for a build pointed at a test server.
+pub const PROJECTS_URL_ENV: &str = "BRIDGE_PROJECTS_URL";
+/// Each known API's projects server, its `PUBLIC_ORIGIN` in `cloud/projects/wrangler.jsonc`.
+const KNOWN_PROJECTS: [(&str, &str); 1] = [("https://bridge-cloud-staging.agentclash.dev", "https://bridge-projects-preview.agentclash.dev")];
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Config {
     /// An origin with no trailing slash, such as `https://host`.
@@ -90,5 +95,18 @@ impl Config {
             return Self::parse(raw).map(|pages| pages.base_url);
         }
         KNOWN_PAGES.iter().find(|(api, _)| *api == self.base_url).map(|(_, pages)| (*pages).to_owned())
+    }
+
+    /// Where this API's projects run: `BRIDGE_PROJECTS_URL`, else the server
+    /// of a known API. `None` for any other API: then there are no projects.
+    pub fn projects(&self) -> Option<Self> {
+        self.projects_from(std::env::var(PROJECTS_URL_ENV).ok().as_deref())
+    }
+
+    pub(crate) fn projects_from(&self, env: Option<&str>) -> Option<Self> {
+        if let Some(raw) = env.map(str::trim).filter(|value| !value.is_empty()) {
+            return Self::parse(raw);
+        }
+        KNOWN_PROJECTS.iter().find(|(api, _)| *api == self.base_url).and_then(|(_, projects)| Self::parse(projects))
     }
 }

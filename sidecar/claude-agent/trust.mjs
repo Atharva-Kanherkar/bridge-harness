@@ -7,7 +7,8 @@
 // applies the CLI's rule itself: a folder is trusted when Claude Code's own
 // trust record covers it or one of its parents. A Bridge worktree lives under
 // the data directory rather than the repository, so it also counts as trusted
-// when the main checkout it belongs to does.
+// when the main checkout it belongs to does. A folder the person trusted in
+// Bridge arrives as `folderTrusted` in the launch config instead.
 
 import { readFileSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";

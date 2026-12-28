@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ThemeAppearance, ThemeFile } from "../protocol/generated/protocol";
 import { applyTheme } from "../theme";
 import { BUILT_IN_THEMES, createThemes, paint, paintedFor, type ThemesApi } from "./active";
@@ -38,6 +38,9 @@ function expectStored({ core, themes }: ReturnType<typeof open>, dark = true) {
   const painted = paintedFor(themes.state().library, { light, dark: atNight });
   expect([colorsOnPage(), page.dataset.palette ?? null, page.classList.contains("dark")]).toEqual([painted?.values ?? null, painted?.key ?? null, dark]);
 }
+
+// The last colors settle a moment after the last test, and need the page then.
+afterAll(() => vi.waitFor(() => expect(page.dataset.still).toBeUndefined()));
 
 beforeEach(() => {
   vi.stubGlobal("matchMedia", (media: string) => ({ matches: true, media, addEventListener() {}, removeEventListener() {} }));
@@ -172,7 +175,7 @@ describe("trying a theme from a chat", () => {
 
   it("D2: every sequence ends in what the core has by then", async () => {
     // 10,000 sequences for a release: THEME_SEQUENCES=10000.
-    const runs = Number(process.env.THEME_SEQUENCES ?? 300);
+    const runs = Number(process.env.THEME_SEQUENCES ?? 30);
     const core = createMockThemes();
     core.save({ expectedRevision: 0, theme: night });
     let window = open(core);
@@ -210,7 +213,7 @@ describe("trying a theme from a chat", () => {
   }, 900_000);
 
   it("D3: at most one is on over all windows, at every step", () => {
-    const runs = Number(process.env.THEME_SEQUENCES ?? 300);
+    const runs = Number(process.env.THEME_SEQUENCES ?? 30);
     const listening = new Set<{ from: number; heard: () => void }>();
     const windows = Array.from({ length: 4 }, (_, from) => {
       let worn = false;

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it } from "vitest";
 import type { PersonRow } from "../api";
-import { apiFor, byText, choose, cleanup, click, FakeCloud, inDialog, noReload, ORG, refusal, render, type } from "../test/harness";
+import { apiFor, byText, choose, cleanup, click, FakeCloud, inDialog, noReload, ORG, refusal, render, settle, type } from "../test/harness";
 import { act } from "react";
 import { DIRECTORY_NOTE, MANAGED_NOTE, PeopleScreen } from "./PeopleScreen";
 
@@ -155,5 +155,78 @@ describe("people", () => {
     expect(document.querySelector('[aria-label="Pending invitations"]')).toBeNull();
     expect(document.body.textContent).not.toContain("Pending invitations");
   });
-});
 
+  describe("search", () => {
+    const box = () => document.querySelector<HTMLInputElement>("#members-search")!;
+    const names = () => [...document.querySelectorAll('[aria-label="People"] > li')].map((li) => li.querySelector("span")?.textContent);
+    const said = () => document.querySelector('[role="search"] [aria-live="polite"]')?.textContent;
+    const find = async (text: string) => {
+      await type(box(), text);
+      await settle();
+    };
+
+    it("finds people by name or email, in any case, inside a labelled search", async () => {
+      await render(<PeopleScreen api={apiFor(cloud())} org={ORG} selfId="p_self" reload={noReload} />);
+      expect(document.querySelector('[role="search"]')?.getAttribute("aria-label")).toBe("Search members");
+      expect(document.querySelector('label[for="members-search"]')?.textContent).toBe("Find people");
+      expect(said()).toBe("");
+      await find("  BOB ");
+      expect(names()).toEqual(["Bob"]);
+      expect(said()).toBe("1 of 3 people");
+      await find("acme.test");
+      expect(names()).toEqual(["Ada", "Bob", "Cy"]);
+      await find("cy@");
+      expect(names()).toEqual(["Cy"]);
+    });
+
+    it("says when nobody matches, and Escape brings everyone back", async () => {
+      await render(<PeopleScreen api={apiFor(cloud())} org={ORG} selfId="p_self" reload={noReload} />);
+      await find("zed");
+      expect(document.querySelector('[aria-label="People"]')).toBeNull();
+      expect(said()).toBe("Nobody matches “zed”.");
+      await act(async () => box().dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
+      await settle();
+      expect(box().value).toBe("");
+      expect(names()).toEqual(["Ada", "Bob", "Cy"]);
+    });
+
+    it("narrows pending invitations by email too", async () => {
+      const invitations = ["bob.two", "fay"].map((name, index) => ({
+        id: `inv_${index}`, email: `${name}@acme.test`, role: "member", team_owner_id: null, team_name: null, team_role: null, invited_by: "p_self", created_at: "2026-12-01T10:00:00.000Z",
+      }));
+      await render(<PeopleScreen api={apiFor(cloud().on("GET /v1/organizations/org_1/invitations", { invitations }))} org={ORG} selfId="p_self" reload={noReload} />);
+      const pending = () => [...document.querySelectorAll('[aria-label="Pending invitations"] > li span')].map((span) => span.textContent);
+      await find("bob");
+      expect(names()).toEqual(["Bob"]);
+      expect(pending()).toEqual(["bob.two@acme.test"]);
+      expect(said()).toBe("1 of 3 people, 1 pending invitation");
+      await find("fay");
+      expect(document.querySelector('[aria-label="People"]')).toBeNull();
+      expect(said()).toBe("0 of 3 people, 1 pending invitation");
+      expect(pending()).toEqual(["fay@acme.test"]);
+      await find("acme");
+      expect(said()).toBe("3 of 3 people, 2 pending invitations");
+    });
+
+    it("keeps the search while someone found is edited or removed", async () => {
+      let people = [...PEOPLE, row("p_bo", "Bo")];
+      const fake = cloud()
+        .on("GET /v1/organizations/org_1/people", () => ({ people }))
+        .on("PATCH /v1/owners/own_org1/members/p_bob", { member: { role: "org_admin" } })
+        .on("DELETE /v1/owners/own_org1/members/p_bob", () => {
+          people = people.filter((person) => person.person_id !== "p_bob");
+          return { removed: true };
+        });
+      await render(<PeopleScreen api={apiFor(fake)} org={ORG} selfId="p_self" reload={noReload} />);
+      await find("bo");
+      expect(names()).toEqual(["Bob", "Bo"]);
+      await choose("Role for Bob", "Admin");
+      expect(names()).toEqual(["Bob", "Bo"]);
+      await click(byText("Remove"));
+      await click(inDialog("Remove"));
+      expect(box().value).toBe("bo");
+      expect(names()).toEqual(["Bo"]);
+      expect(said()).toBe("1 of 3 people");
+    });
+  });
+});

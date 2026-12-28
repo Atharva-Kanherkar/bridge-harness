@@ -3,6 +3,7 @@
 //! stored apart from the reviewer's model and prompt (`reviewer_settings`) so
 //! saving either never touches the other.
 
+use crate::cached_sql::CachedSql;
 use bridge_protocol::messages::{ReviewJobSettings, MAX_CONCURRENT_REVIEWS_RANGE, MAX_REVIEW_WORKTREES_RANGE};
 use rusqlite::{params, Connection, OptionalExtension};
 
@@ -16,7 +17,7 @@ pub const MAX_REVIEW_HARNESSES: usize = 2;
 
 pub fn load(db: &Connection) -> Result<ReviewJobSettings, BridgeError> {
     let payload: Option<String> = db
-        .query_row(
+        .cached_row(
             "SELECT payload FROM configuration_entries WHERE kind=?1 AND id=?2",
             params![KIND, ID],
             |row| row.get(0),

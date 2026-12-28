@@ -525,10 +525,10 @@ export function CodePanel({ workspaceId, visible = true, reveal, driftSignal, on
             </span>
           </Tip>}
         </span>
-        <Button variant="quiet" size="icon-sm" onClick={() => setPaletteOpen(true)} aria-label="Go to file" tooltip="Go to file">
+        <Button variant="ghost" size="icon" onClick={() => setPaletteOpen(true)} aria-label="Go to file" tooltip="Go to file">
           <FileSearch size={13} aria-hidden="true" />
         </Button>
-        <Button variant="quiet" size="icon-sm" loading={loadingTree} onClick={() => void loadTree()} aria-label="Refresh file list" tooltip="Refresh">
+        <Button variant="ghost" size="icon" loading={loadingTree} onClick={() => void loadTree()} aria-label="Refresh file list" tooltip="Refresh">
           <RefreshCw size={12} aria-hidden="true" />
         </Button>
       </div>
@@ -553,7 +553,7 @@ export function CodePanel({ workspaceId, visible = true, reveal, driftSignal, on
         <Button
           type="button"
           variant="ghost"
-          size="icon-sm"
+          size="icon"
           className="my-auto ml-1 shrink-0 @min-[640px]/code:hidden"
           onClick={() => setTreeOpen(value => !value)}
           aria-label="Show file list"
@@ -583,8 +583,8 @@ export function CodePanel({ workspaceId, visible = true, reveal, driftSignal, on
                 </span>
               </RowButton></Tip>
               <Button
-                variant="quiet"
-                size="icon-2xs"
+                variant="ghost"
+                size="icon-compact"
                 onClick={() => closeFile(file.path)}
                 aria-label={marked ? `Close ${file.path}, discarding unsaved changes` : `Close ${file.path}`}
                 tooltip={marked ? "Close and discard unsaved changes" : "Close"}
@@ -600,7 +600,7 @@ export function CodePanel({ workspaceId, visible = true, reveal, driftSignal, on
             </div>;
           })}
         </div>
-        <Button variant="ghost" size="icon-sm" className="my-auto mr-1.5 shrink-0" onClick={() => setPaletteOpen(true)} aria-label="Find a file" tooltip="Go to file" tooltipSide="bottom"><FileSearch size={15} aria-hidden="true" /></Button>
+        <Button variant="ghost" size="icon" className="my-auto mr-1.5 shrink-0" onClick={() => setPaletteOpen(true)} aria-label="Find a file" tooltip="Go to file" tooltipSide="bottom"><FileSearch size={15} aria-hidden="true" /></Button>
       </div>
 
       <div className="relative flex min-h-0 flex-1 flex-col bg-code">
@@ -608,8 +608,8 @@ export function CodePanel({ workspaceId, visible = true, reveal, driftSignal, on
           icon={FileSearch}
           title="Pick a file to open."
           action={<div className="flex flex-wrap justify-center gap-2">
-            <Button variant="outline" size="sm" className="@min-[640px]/code:hidden" onClick={() => setTreeOpen(true)}>Browse files</Button>
-            <Button variant="outline" size="sm" onClick={() => setPaletteOpen(true)}>Go to file <Kbd>{modKey("P")}</Kbd></Button>
+            <Button variant="outline" className="@min-[640px]/code:hidden" onClick={() => setTreeOpen(true)}>Browse files</Button>
+            <Button variant="outline" onClick={() => setPaletteOpen(true)}>Go to file <Kbd>{modKey("P")}</Kbd></Button>
           </div>}
         >Browse the project or search for a file. Use <Kbd>{modKey("S")}</Kbd> to save your changes.</PaneState>}
         {active && active.state === "error" && !active.baseSha && <p className="p-6 text-meta leading-relaxed text-destructive">{active.message}</p>}

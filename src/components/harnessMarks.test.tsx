@@ -1,4 +1,3 @@
-import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach } from "vitest";
@@ -20,33 +19,9 @@ describe("HarnessMark", () => {
     expect(new Set(drawn.map(html => html.replace(/data-harness="[^"]*"/, "")))).toHaveLength(harnesses.length);
   });
 
-  // The marks are the vendors' own paths now, not shapes Bridge generated from
-  // an arm count. The old generator produced short two-point `M…L…` subpaths;
-  // the real marks are long curves.
-  it("draws the vendors' own marks rather than generated stand-ins", () => {
-    expect(markup("codex")).toContain("M22.2819 9.8211");
-    expect(markup("claude")).toContain("m4.7144 15.9555");
-    expect(markup("opencode")).toContain("M2.4 0h19.2v24H2.4z");
-    expect(markup("cursor")).toContain("12.00 3.40 19.45 7.70 4.55 7.70");
-    // Pi's published one-colour mark, scaled from its 560 grid.
-    expect(markup("pi")).toContain("M7 22H2V7H7V12H12V17H7V22Z");
-    expect(markup("pi")).toContain("text-foreground");
-    expect(markup("pi")).not.toContain("text-harness-");
-  });
-
   it("renders OpenAI in the page ink and never in a harness tint", () => {
     const codex = markup("codex");
-    expect(codex).toContain("text-foreground");
     expect(codex).not.toContain("text-harness-");
-    expect(harnessTintClass("codex")).toBe("text-foreground");
-  });
-
-  it("tints Claude and OpenCode, and drops OpenCode's inner block to 45%", () => {
-    expect(markup("claude")).toContain("text-harness-claude");
-    const opencode = markup("opencode");
-    expect(opencode).toContain("text-harness-opencode");
-    expect(opencode).toContain("opacity-45");
-    expect(opencode).toContain("<rect");
   });
 
   // Cursor's five facets come from tokens so Paper can invert the ladder
@@ -54,7 +29,6 @@ describe("HarnessMark", () => {
   it("draws Cursor from its own facet tokens, with no Bridge hue", () => {
     const cursor = markup("cursor");
     expect(cursor.match(/<polygon/g)).toHaveLength(6);
-    expect(cursor).toContain("fill-cursor-facet-lightest");
     expect(cursor).not.toContain("text-harness-");
   });
 
@@ -85,16 +59,6 @@ describe("HarnessMark", () => {
   it("animates only when live, so reduced motion shows the frame we drew", () => {
     expect(markup("claude", true)).toContain("harness-mark-live");
     expect(markup("claude", false)).not.toContain("harness-mark-live");
-  });
-
-  // A vendor mark that spins reads as a logo being spun. Opacity is the only
-  // channel `.harness-mark-live` is allowed to move.
-  it("never rotates: the live class animates opacity alone", () => {
-    const css = readFileSync(new URL("../index.css", import.meta.url), "utf8");
-    const rule = /\.harness-mark-live\s*\{([^}]*)\}/.exec(css)?.[1] ?? "";
-    expect(rule).toContain("harness-breathe");
-    expect(rule).not.toContain("harness-turn");
-    expect(css).not.toContain("@keyframes harness-turn");
   });
 
   // The label beside the mark always names the harness, so the mark itself is

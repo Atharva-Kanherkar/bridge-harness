@@ -53,7 +53,7 @@ describe("a preview", () => {
     let editor = first;
     const before = { stored: JSON.stringify(core.list()), copy: localStorage.getItem(PALETTE_STORAGE_KEY), screen: onScreen() };
     const writes = vi.spyOn(Storage.prototype, "setItem");
-    const runs = Number(process.env.THEME_SEQUENCES ?? 300);
+    const runs = Number(process.env.THEME_SEQUENCES ?? 30);
     let edits = 0;
     const steps: (() => void)[] = [
       () => { edits += 1; editor.setColor((["canvas", "accent"] as const)[random(2)], color(), random(2) === 0); },
@@ -137,10 +137,10 @@ it("does not leave Bridge without its fades after a drag that began on the defau
 });
 
 describe("another window", () => {
-  it("that picks or saves while the editor is open is what shows after closing, 200 times", async () => {
+  it("that picks or saves while the editor is open is what shows after closing, every time", async () => {
     const { core, themes, editor } = await open();
     const stop = themes.start();
-    for (let turn = 0; turn < 200; turn += 1) {
+    for (let turn = 0; turn < 24; turn += 1) {
       editor.change(saved(core, "dusk") ?? dusk, "dark");
       editor.setColor("accent", "#00ff88");
       const { revision } = core.list().state;

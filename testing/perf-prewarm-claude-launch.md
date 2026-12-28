@@ -302,8 +302,11 @@ for the real row and compares.
 ### Lifecycle
 
 - At most one warm process overall, in `core.chat_prewarm`. Requests go
-  through a single prewarm worker thread with latest-wins coalescing: it stops
-  the current warm process before it spawns the next, so two never coexist. An
+  through a single prewarm worker thread with latest-wins coalescing. A
+  process it replaces ends on its own thread while the next one starts, so a
+  change of settings just before Send does not wait for the old agent
+  (Claude Code takes ~0.6 s to end). At most one is ending at a time, and the
+  shutdown waits for it. An
   `epoch` stops a spawn that finishes after it was superseded.
 - **TTL: 3 minutes idle.** The deadline moves on every prewarm call with the
   same params (a touch); the app touches at most once a minute while the
@@ -372,10 +375,12 @@ A `useChatPrewarm` hook owned by `App.tsx`:
   (`onDraftChange`). The passive landing surface at app start does not arm it
   (decision 1).
 - While armed and eligible (Claude, not Auto, no worktree, not an agent, no
-  carry), it calls `prewarmChat` 400 ms after the last change of
+  carry), it calls `prewarmChat` as soon as the draft's settings are resolved,
+  and from then on 400 ms after the last change of
   `{workspaceId, overrides, settings.revision, toolSelection, draftSpeed}`.
   400 ms collapses a burst of picker changes (keyboard arrowing is 100 to
-  200 ms apart) and costs at most 0.4 s of the ~2.2 s head start.
+  200 ms apart). The first call has no burst to wait for, so it keeps the
+  whole ~2.2 s head start.
 - Touches at most once per 60 s while the composer is being typed in.
 - Cancels at once on draft close (`App.tsx:1009-1011`), Auto mode on,
   ineligible settings, and unmount.
@@ -534,8 +539,7 @@ pids, fixed clock.
 - **T1** expires after 3 minutes idle: process stopped, ledger file gone,
   reserved scratch folder removed, reservation released.
 - **T2** a touch with the same params moves the deadline and spawns nothing;
-  different params stop the old process before spawning the new one (order
-  checked on the fake spawner's log).
+  different params stop the old process and spawn a new one.
 - **T3** `cancel_chat_prewarm` with the reserved id stops it; with another id
   is a no-op; on a consumed reservation is a no-op.
 - **T4** Claude harness config save, harness disable, `set_account_api_key`
@@ -549,6 +553,9 @@ pids, fixed clock.
   answers `skipped: pinned`; after 30 s with no start it is stopped.
 - **T8** a warm process that exits before Send clears the slot; Send launches
   cold.
+- **T9** the next process is up while the replaced one is still ending; a
+  third waits until that one is gone; the draft's scratch folder passes to the
+  next process; the shutdown waits for one that is still ending.
 
 ### Kill switch
 
@@ -731,10 +738,10 @@ leave the chat as it found it.
 ### Frontend draft lifecycle (`src/App.prewarm.test.tsx`, jsdom, fake timers, spies on `bridgeApi`)
 
 - **F1** passive landing: no `prewarmChat` call.
-- **F2** New Chat: one call 400 ms later with `{workspaceId, overrides,
+- **F2** New Chat: one call at once with `{workspaceId, overrides,
   expectedRevision, toolSelection?, speed?}`.
 - **F3** first keystroke on the landing surface arms it.
-- **F4** three model changes within 400 ms give one call, with the same
+- **F4** after the first call, three model changes within 400 ms give one call, with the same
   `reservedId` and the last overrides.
 - **F5** Send passes the last `reservedId` to `createConfiguredChatSession`,
   then no more prewarm or touch calls.
@@ -745,6 +752,7 @@ leave the chat as it found it.
 - **F8** Auto mode on cancels and stops calls; off resumes them.
 - **F9** a Codex draft calls, and switching it to Claude calls again; a harness
   with no warm verb, an agent target, worktree on, carry or trail drafts: no call.
+  A draft that turns to a worktree or an agent after its first call cancels it.
 - **F10** touches: typing for 2.5 minutes touches twice; no typing, no touch.
 - **F11** mock mode: no `reservedId` reaches the create.
 - **F12** a rejected prewarm shows no error and the Send still works; after

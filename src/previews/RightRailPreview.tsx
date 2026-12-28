@@ -91,8 +91,7 @@ function Chip({
 }) {
   return (
     <Button
-      variant="quiet"
-      size="xs"
+      variant="ghost"
       aria-pressed={pressed}
       aria-expanded={expanded}
       onClick={onClick}
@@ -301,8 +300,8 @@ export function RightRailPreview() {
           >
             <div className={cn("flex h-11 shrink-0 items-center gap-0.5", collapsed ? "justify-center" : "px-1.5")}>
               <Button
-                variant="quiet"
-                size="icon-xs"
+                variant="ghost"
+                size="icon"
                 aria-label={collapsed ? "Show sidebar" : "Hide sidebar"}
                 onClick={() => setCollapsed(value => !value)}
               >
@@ -345,7 +344,7 @@ export function RightRailPreview() {
                 {!collapsed && (
                   <div className="mb-1 flex h-7 items-center justify-between px-2">
                     <span className="text-caption font-medium text-muted-foreground">Repositories</span>
-                    <Button variant="quiet" size="icon-2xs" aria-label="New folder" onClick={() => setSurface("projects")}>
+                    <Button variant="ghost" size="icon-compact" aria-label="New folder" onClick={() => setSurface("projects")}>
                       <FolderPlus strokeWidth={1.5} aria-hidden="true" />
                     </Button>
                   </div>
@@ -563,11 +562,11 @@ function ComposerCanvas({
             className="min-h-12 w-full resize-none bg-transparent text-message leading-relaxed text-foreground outline-none placeholder:text-muted-foreground/70"
           />
           <div className="flex items-center gap-1.5">
-            <Button variant="outline" size="icon-xs" shape="round" aria-label="Add context">
+            <Button variant="outline" size="icon" aria-label="Add context">
               <Plus size={14} strokeWidth={1.7} aria-hidden="true" />
             </Button>
             <span className="inline-flex h-7 items-center rounded-full px-2.5 text-meta text-muted-foreground">High</span>
-            <Button size="icon-sm" shape="round" aria-label="Voice input" className="ml-auto">
+            <Button size="icon" aria-label="Voice input" className="ml-auto">
               <Mic size={14} strokeWidth={1.8} aria-hidden="true" />
             </Button>
           </div>
@@ -575,13 +574,13 @@ function ComposerCanvas({
 
         {hero && (
           <div className="mt-3 flex flex-wrap items-center justify-center gap-2">
-            <Button variant="outline" size="sm" shape="round">
+            <Button variant="outline">
               Plan new idea
             </Button>
-            <Button variant="outline" size="sm" shape="round">
+            <Button variant="outline">
               Multitask
             </Button>
-            <Button variant="outline" size="sm" shape="round" onClick={onCloudShortcut}>
+            <Button variant="outline" onClick={onCloudShortcut}>
               <Cloud size={13} aria-hidden="true" />
               Run in Cloud
             </Button>

@@ -191,7 +191,6 @@ export function SeatRequests({ api, orgId }: { api: Api; orgId: string }) {
         {mine ? (
           <Button
             variant="outline"
-           
             onClick={() => {
               setDone(null);
               setAsking(true);

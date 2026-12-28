@@ -69,8 +69,8 @@ export function FanOutCard({ summary, rows, readOnly = false, onOpenAgents, onSt
       </span>
       {elapsed !== undefined && <span data-fan-out-clock className="ml-auto shrink-0 text-caption tabular-nums text-muted-foreground">{formatWorkerClock(elapsed)}</span>}
       {onOpenAgents && <Button
-        variant="quiet"
-        size="icon-2xs"
+        variant="ghost"
+        size="icon-compact"
         onClick={onOpenAgents}
         aria-label="Open the Agents pane"
         tooltip={agentsPaneHint()}
@@ -86,7 +86,7 @@ export function FanOutCard({ summary, rows, readOnly = false, onOpenAgents, onSt
           <span className="text-foreground">{worker.name}</span>
         </span>)}</span>
       </span>
-      {onStopWorkers && <Button variant="quiet" size="2xs" className="shrink-0" tooltip={summary.waiting.length === 1 ? "Stop this worker" : `Stop these ${summary.waiting.length} workers`}
+      {onStopWorkers && <Button variant="ghost" size="compact" className="shrink-0" tooltip={summary.waiting.length === 1 ? "Stop this worker" : `Stop these ${summary.waiting.length} workers`}
         disabled={stopping}
         loading={stopping}
         onClick={stop}

@@ -13,6 +13,7 @@ workspace = true
 bridge-core = { path = "../bridge-core" }
 bridge-protocol = { path = "../bridge-protocol" }
 bridge-phone-link = { path = "../bridge-phone-link" }
+libc = "0.2"
 rand_core = { version = "0.6", features = ["getrandom"] }
 serde = { workspace = true }
 serde_json = { workspace = true }

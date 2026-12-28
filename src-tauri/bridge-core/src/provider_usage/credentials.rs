@@ -175,6 +175,14 @@ pub fn keychain_helper_read(
 #[cfg(target_os = "macos")]
 #[cfg_attr(test, allow(dead_code))]
 pub(crate) fn keychain_in_process(service: &str, account: &str) -> Result<Vec<u8>, String> {
+    // The query's own "no dialog" option does not cover an item whose access
+    // list names another build: that one asks, and the read waits for the
+    // person for as long as they are away. The switch is for the whole
+    // process, so one read at a time turns it off and on.
+    static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _turn = ONE_AT_A_TIME.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _quiet = security_framework::os::macos::keychain::SecKeychain::disable_user_interaction()
+        .map_err(|_| "Could not disable Keychain interaction")?;
     raw_keychain(service, Some(account), false)
 }
 

@@ -63,39 +63,6 @@ describe("PatchView", () => {
     expect(edge(rowFor("@@"))).toBe("");
   });
 
-  it("bands a hunk header across the gutter as well as the body", async () => {
-    await act(async () => { root.render(<PatchView patch={PATCH} path="src/a.ts" />); });
-    const hunk = [...container.querySelectorAll("div.group\\/hunk")]
-      .find(node => node.textContent?.includes("@@"))!;
-    const gutter = hunk.querySelector("span.sticky")!;
-    expect(hunk.className).toContain("u-diff-band");
-    expect(hunk.className).toContain("pt-px");
-    expect(gutter.className).toContain("bg-inherit");
-    expect(gutter.className).not.toMatch(/bg-(code|transparent)/);
-  });
-
-  it("clips add and del tints inside a rounded card", async () => {
-    await act(async () => { root.render(<PatchView patch={PATCH} path="src/a.ts" />); });
-    const frame = container.querySelector(".stx .rounded-sm")!;
-    expect(frame.className).toContain("bg-card");
-    expect(frame.className).toContain("overflow-hidden");
-    expect(container.querySelector(".stx .p-1")).not.toBeNull();
-    expect(container.firstElementChild!.className).toContain("bg-card");
-    const added = [...container.querySelectorAll("div.group\\/hunk")]
-      .find(node => node.textContent?.includes("const a = 2;"))!;
-    expect(added.className).toContain("bg-success");
-    expect(added.parentElement).toBe(frame);
-  });
-
-  it("does not draw a grey gutter border beside a coloured run edge", async () => {
-    // Minor from review: 2px of colour abutting a 1px border read as a
-    // three-pixel smear.
-    await act(async () => { root.render(<PatchView patch={PATCH} path="src/a.ts" />); });
-    const added = [...container.querySelectorAll("div.group\\/hunk")]
-      .find(node => node.textContent?.includes("const a = 2;"))!;
-    expect(added.querySelector("span.sticky")!.className).not.toContain("border-r");
-  });
-
   it("shows one line number per row", () => {
     const patch = ["@@ -1,3 +1,3 @@", " keep", "-const a = 1;", "+const a = 2;"].join("\n");
     act(() => { root.render(<PatchView patch={patch} path="a.ts" />); });
@@ -109,28 +76,6 @@ describe("PatchView", () => {
     expect(numbers("const a = 1;")[0].textContent).toBe("2");
     expect(numbers("const a = 2;")).toHaveLength(1);
     expect(numbers("const a = 2;")[0].textContent).toBe("2");
-  });
-
-  it("gives the line number and the plus minus marker the same gutter padding", () => {
-    act(() => { root.render(<PatchView patch={PATCH} path="a.ts" />); });
-    const added = [...container.querySelectorAll("div.group\\/hunk")]
-      .find(node => node.textContent?.includes("const a = 2;"))!;
-    const gutter = added.querySelector("span.sticky")!;
-    expect(gutter.className).toContain("gap-1.5");
-    expect(gutter.className).toContain("px-1.5");
-    const number = gutter.querySelector(".tabular-nums")!;
-    expect(number.className).not.toMatch(/\bpx-/);
-    const marker = [...gutter.querySelectorAll(":scope > span")].find(node => node.textContent === "+")!;
-    expect(marker.className).toContain("text-center");
-    expect(marker.className).not.toMatch(/\bpl-/);
-  });
-
-  it("wraps long lines instead of overflowing the pane", () => {
-    act(() => { root.render(<PatchView patch={PATCH} path="a.ts" />); });
-    const body = container.querySelector("span.flex-1")!;
-    expect(body.className).toContain("whitespace-pre-wrap");
-    expect(body.className).toContain("break-words");
-    expect(container.querySelector(".w-max")).toBeNull();
   });
 
   it("upgrades bodies to .stx-* coloured spans once colorization resolves", async () => {

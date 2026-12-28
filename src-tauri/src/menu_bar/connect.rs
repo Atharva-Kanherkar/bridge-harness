@@ -20,13 +20,3 @@ pub(super) fn open_default_browser() -> Result<(), String> {
     #[cfg(not(target_os = "macos"))]
     Err("OpenCode sign-in is only available in Bridge for macOS.".into())
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn uses_the_first_party_auth_page() {
-        assert_eq!(OPENCODE_AUTH_URL, "https://opencode.ai/auth");
-    }
-}

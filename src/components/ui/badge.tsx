@@ -16,9 +16,9 @@ export const badgeVariants = cva(
     variants: {
       size: {
         default:
-          "h-5.5 min-w-5.5 px-[calc(--spacing(1)-1px)] text-sm sm:h-4.5 sm:min-w-4.5 sm:text-xs",
-        lg: "h-6.5 min-w-6.5 px-[calc(--spacing(1.5)-1px)] text-base sm:h-5.5 sm:min-w-5.5 sm:text-sm",
-        sm: "h-5 min-w-5 rounded-badge px-[calc(--spacing(1)-1px)] text-xs sm:h-4 sm:min-w-4 sm:text-caption",
+          "h-5.5 min-w-5.5 px-[calc(--spacing(1)-1px)] text-ui sm:h-4.5 sm:min-w-4.5 sm:text-meta",
+        lg: "h-6.5 min-w-6.5 px-[calc(--spacing(1.5)-1px)] text-body sm:h-5.5 sm:min-w-5.5 sm:text-ui",
+        sm: "h-5 min-w-5 rounded-badge px-[calc(--spacing(1)-1px)] text-meta sm:h-4 sm:min-w-4 sm:text-caption",
       },
       variant: {
         default:
@@ -36,7 +36,8 @@ export const badgeVariants = cva(
           "border-input bg-background text-foreground dark:bg-input/32 [button&,a&]:hover:bg-accent/50 dark:[button&,a&]:hover:bg-input/48",
         secondary:
           "bg-secondary text-secondary-foreground [button&,a&]:hover:bg-secondary/90",
-        success: "bg-success/8 text-success dark:bg-success/16",
+        // A lighter tint than the others: at 8% the green text falls under 4.5:1 on the light page.
+        success: "bg-success/5 text-success dark:bg-success/16",
         warning: "bg-warning/8 text-warning dark:bg-warning/16",
       },
     },

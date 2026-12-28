@@ -7,7 +7,6 @@ use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
-use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 fn seed(data_dir: &Path) {
@@ -213,7 +212,7 @@ fn usage_summary_reports_totals_cost_and_provenance_per_harness() {
     let listed = client.call(8, "usage/list_price_overrides", json!(null));
     assert!(listed.get("error").is_some(), "a parameterless method refuses params: {listed}");
 
-    daemon.state.shutting_down.store(true, Ordering::SeqCst);
+    daemon.state.shutting_down.request();
     accept_loop.join().unwrap();
     daemon.shutdown(Duration::from_secs(5));
 }

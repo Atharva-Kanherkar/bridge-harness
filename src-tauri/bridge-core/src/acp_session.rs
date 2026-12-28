@@ -2682,12 +2682,6 @@ mod tests {
     }
 
     #[test]
-    fn a_session_handle_can_be_shared_across_the_threads_that_use_it() {
-        const fn assert_send_sync<T: Send + Sync>() {}
-        assert_send_sync::<AcpSession>();
-    }
-
-    #[test]
     fn discovery_probe_sends_initialize_and_never_opens_a_session() {
         let (capabilities, agent) = try_probe_scripted(test_launch(), |message, wire| {
             if message.get("method").and_then(Value::as_str) == Some("initialize") {

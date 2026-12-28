@@ -2,6 +2,7 @@ import { Check, ChevronDown, Shield, ShieldCheck } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { MenuItem, MenuPanel, useMenuPanel } from "@/components/ui/menu-panel";
 import type { PermissionPolicy } from "../types";
+import { ACCESS_MODES, type AccessMode } from "../composerModes";
 import { Button } from "@/components/ui/button";
 
 /**
@@ -17,25 +18,21 @@ import { Button } from "@/components/ui/button";
  * ink as the model control next to it. Renders a disabled placeholder until the
  * policy has loaded so the composer row does not jump.
  */
-export type AccessMode = "full" | "ask";
+export type { AccessMode };
 
 export function accessModeOf(policy: PermissionPolicy | undefined): AccessMode | null {
   if (!policy) return null;
   return policy.autoApproveProviderPermissions ? "full" : "ask";
 }
 
-const LABELS: Record<AccessMode, { label: string; detail: string }> = {
-  full: { label: "Full access", detail: "Agents act without asking. Approvals are granted for you." },
-  ask: { label: "User approval", detail: "Bridge asks you before an agent runs something that needs permission." },
-};
+const LABELS = ACCESS_MODES;
 
 export function AccessControl({ policy, disabled, onChange, collapseLabel }: {
   policy: PermissionPolicy | undefined;
   disabled?: boolean;
   onChange: (mode: AccessMode) => void;
   /** In the composer's controls row: a narrow composer shows only the shield,
-   *  and the tooltip names the mode. Opt-in, because the model picker's
-   *  footer sits inside the same composer and always has room for the words. */
+   *  and the tooltip names the mode. */
   collapseLabel?: boolean;
 }) {
   const menu = useMenuPanel<HTMLButtonElement>({ width: 220, height: 88 });
@@ -45,8 +42,7 @@ export function AccessControl({ policy, disabled, onChange, collapseLabel }: {
   return <>
     <Button
       ref={menu.triggerRef}
-      variant="quiet"
-      size="xs"
+      variant="ghost"
       disabled={disabled || mode == null}
       onClick={menu.toggle}
       aria-haspopup="menu"

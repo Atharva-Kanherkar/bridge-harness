@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { Children, type ReactNode } from "react";
 import { cn } from "@/lib/utils";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -12,6 +12,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { pendingClass } from "@/components/ui/skeleton";
+import { Tip } from "@/components/ui/tooltip";
 import { ApiError } from "./api";
 import { GENERIC_MESSAGE } from "./errors";
 import { navigate } from "./router";
@@ -30,7 +31,10 @@ export function Notice({ error, tone = "error" }: { error: unknown; tone?: "erro
   );
 }
 
-/** A screen's title and the one line under it. */
+/**
+ * A screen's title with its controls on the same line, and the sentence that
+ * says what the screen is for under both, at its full reading width.
+ */
 export function Heading({
   id,
   title,
@@ -43,15 +47,65 @@ export function Heading({
   action?: ReactNode;
 }) {
   return (
-    <div className="mb-5 flex flex-wrap items-start justify-between gap-3">
-      <div className="min-w-0 basis-80">
-        <h1 id={id} className="text-title font-semibold">
-          {title}
-        </h1>
-        <p className="mt-1 text-ui text-muted-foreground">{description}</p>
-      </div>
-      {action ? <div className="flex shrink-0 gap-2">{action}</div> : null}
+    <header className="mb-6 flex flex-wrap items-center justify-between gap-x-6 gap-y-2 [section.flex-col>&]:mb-1">
+      <h1 id={id} className="flex min-h-control min-w-0 items-center text-title font-semibold break-words">
+        {title}
+      </h1>
+      {/* Under the title and what sits beside it; on a narrow page, before the filters it explains. */}
+      <p className="w-full text-ui text-muted-foreground @min-[640px]/main:order-last">
+        <span className="block max-w-4xl text-pretty">{description}</span>
+      </p>
+      {action ? <div className="flex max-w-full flex-wrap items-center gap-2 @max-[640px]/main:mt-2">{action}</div> : null}
+    </header>
+  );
+}
+
+/** Columns on a wide page, by how many figures there are: one row up to six, then two even ones. */
+const WIDE_COLUMNS: Record<number, string> = {
+  1: "@min-[900px]/main:grid-cols-1",
+  2: "@min-[900px]/main:grid-cols-2",
+  3: "@min-[900px]/main:grid-cols-3",
+  4: "@min-[900px]/main:grid-cols-4",
+  5: "@min-[900px]/main:grid-cols-5",
+  6: "@min-[900px]/main:grid-cols-6",
+};
+
+/**
+ * A set of figures read together: one panel, a hairline between neighbours,
+ * every figure on the same columns.
+ */
+export function Figures({ label, children }: { label?: string; children: ReactNode }) {
+  const count = Children.toArray(children).length;
+  const columns = count <= 6 ? count : Math.min(6, Math.ceil(count / 2));
+  return (
+    <dl aria-label={label} className={cn("grid grid-cols-2 overflow-hidden rounded-card border border-border", count > 2 && "@min-[540px]/main:grid-cols-3", WIDE_COLUMNS[columns])}>
+      {children}
+    </dl>
+  );
+}
+
+/** One figure in `Figures`. `tip` is what stands behind it, on hover. */
+export function Figure({ label, value, note, tip }: { label: string; value: string; note?: string; tip?: string }) {
+  const body = (
+    <div className="-mr-px -mb-px min-w-0 border-r border-b border-border px-4 py-3.5">
+      <dt className="text-meta text-muted-foreground">{label}</dt>
+      <dd className="mt-1 text-heading font-semibold tabular-nums">{value}</dd>
+      {note ? <dd className="mt-0.5 text-meta text-muted-foreground">{note}</dd> : null}
     </div>
+  );
+  return tip ? <Tip label={tip}>{body}</Tip> : body;
+}
+
+/** A part of a screen in its own panel: its name, what acts on it, its content. */
+export function Section({ title, action, children }: { title: string; action?: ReactNode; children: ReactNode }) {
+  return (
+    <section aria-label={title} className="flex min-w-0 flex-col gap-4 rounded-card border border-border p-5">
+      <div className="flex min-h-control flex-wrap items-center justify-between gap-3">
+        <h2 className="text-sm font-semibold">{title}</h2>
+        {action}
+      </div>
+      {children}
+    </section>
   );
 }
 

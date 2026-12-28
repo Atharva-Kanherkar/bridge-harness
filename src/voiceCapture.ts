@@ -1,40 +1,9 @@
 import workletUrl from "./voiceCaptureWorklet.ts?worker&url";
 import { ContinuousPcm16Resampler } from "./voiceResampler";
+import { pcm16Level, pcm16ToBase64, type VoiceChunk } from "./voiceTranscript";
 
-export type VoiceChunk = {
-  data: string;
-  samplesPerChannel: number;
-  /** Normalized input activity, calculated from the same captured PCM. */
-  level?: number;
-};
-
-export type VoiceDraftTranscript = {
-  finalized: string;
-  provisional: string;
-};
-
-export function applyVoiceTranscriptDraft(
-  current: VoiceDraftTranscript,
-  kind: "partial" | "delta" | "final",
-  text: string,
-): VoiceDraftTranscript {
-  if (kind === "partial") return { ...current, provisional: text };
-  if (kind === "delta") {
-    return { ...current, provisional: current.provisional + text };
-  }
-  const segment = text.trim();
-  return {
-    finalized: [current.finalized.trim(), segment].filter(Boolean).join(" "),
-    provisional: "",
-  };
-}
-
-export function renderVoiceDraft(baseDraft: string, transcript: VoiceDraftTranscript): string {
-  const spoken = [transcript.finalized.trim(), transcript.provisional.trimStart()]
-    .filter(Boolean)
-    .join(" ");
-  return [baseDraft.trimEnd(), spoken].filter(Boolean).join(" ");
-}
+export { applyVoiceTranscriptDraft, pcm16Level, pcm16ToBase64, renderVoiceDraft } from "./voiceTranscript";
+export type { VoiceChunk, VoiceDraftTranscript } from "./voiceTranscript";
 
 export function resampleToPcm16(input: Float32Array, inputRate: number, targetRate = 16_000): Int16Array {
   const output: number[] = [];
@@ -42,26 +11,6 @@ export function resampleToPcm16(input: Float32Array, inputRate: number, targetRa
   resampler.push(input);
   resampler.flush();
   return Int16Array.from(output);
-}
-
-export function pcm16ToBase64(samples: Int16Array): string {
-  const bytes = new Uint8Array(samples.length * 2);
-  const view = new DataView(bytes.buffer);
-  for (let index = 0; index < samples.length; index += 1) {
-    view.setInt16(index * 2, samples[index], true);
-  }
-  let binary = "";
-  for (let offset = 0; offset < bytes.length; offset += 0x8000) {
-    binary += String.fromCharCode(...bytes.subarray(offset, offset + 0x8000));
-  }
-  return btoa(binary);
-}
-
-export function pcm16Level(samples: Int16Array): number {
-  if (!samples.length) return 0;
-  let energy = 0;
-  for (const sample of samples) energy += (sample / 32768) ** 2;
-  return Math.min(1, Math.sqrt(energy / samples.length) * 8);
 }
 
 function microphoneError(error: unknown): Error {

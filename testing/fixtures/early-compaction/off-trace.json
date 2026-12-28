@@ -11,15 +11,9 @@
       "adapterCalls": [
         {
           "session": "claude-chat",
-          "call": "send_turn_with_context",
+          "call": "send_turn",
           "args": [
-            "Read notes.txt and summarise it in five lines.",
-            [
-              {
-                "name": "bridge.credentials",
-                "value": "Browser access: when a task needs a browser (local app QA, UI tests, screenshots, extension tests, public pages), use ordinary browser automation such as Playwright with a fresh profile that is not signed in, or the available web/fetch tools. This includes localhost, 127.0.0.1, and [::1]. That is the only browser there is, apart from a browser tab the person attached to this chat, which is described separately when one exists. Bridge has no signed-in browser, no browser clone and no cookie import, so do not offer, request or wait for one. If a task needs the person's signed-in session, say that it cannot be done from here and ask how they want to proceed, for example with a test account. If automation is missing or fails, use another available tool, set it up within the task's permissions, or explain the limitation."
-              }
-            ]
+            "Read notes.txt and summarise it in five lines."
           ]
         }
       ],
@@ -423,7 +417,8 @@
       "input": "/compact",
       "result": {
         "disposition": "startedNewTurn",
-        "interceptions": []
+        "interceptions": [],
+        "handled": true
       },
       "adapterCalls": [
         {
@@ -734,15 +729,9 @@
       "adapterCalls": [
         {
           "session": "claude-chat",
-          "call": "send_turn_with_context",
+          "call": "send_turn",
           "args": [
-            "Reply with the single word ok.",
-            [
-              {
-                "name": "bridge.credentials",
-                "value": "Browser access: when a task needs a browser (local app QA, UI tests, screenshots, extension tests, public pages), use ordinary browser automation such as Playwright with a fresh profile that is not signed in, or the available web/fetch tools. This includes localhost, 127.0.0.1, and [::1]. That is the only browser there is, apart from a browser tab the person attached to this chat, which is described separately when one exists. Bridge has no signed-in browser, no browser clone and no cookie import, so do not offer, request or wait for one. If a task needs the person's signed-in session, say that it cannot be done from here and ask how they want to proceed, for example with a test account. If automation is missing or fails, use another available tool, set it up within the task's permissions, or explain the limitation."
-              }
-            ]
+            "Reply with the single word ok."
           ]
         }
       ],
@@ -1184,7 +1173,8 @@
       "input": "/compact keep the parser notes",
       "result": {
         "disposition": "startedNewTurn",
-        "interceptions": []
+        "interceptions": [],
+        "handled": true
       },
       "adapterCalls": [
         {
@@ -1495,15 +1485,9 @@
       "adapterCalls": [
         {
           "session": "codex-chat",
-          "call": "send_turn_with_context",
+          "call": "send_turn",
           "args": [
-            "Read notes.txt and summarise it in five lines.",
-            [
-              {
-                "name": "bridge.credentials",
-                "value": "Browser access: when a task needs a browser (local app QA, UI tests, screenshots, extension tests, public pages), use ordinary browser automation such as Playwright with a fresh profile that is not signed in, or the available web/fetch tools. This includes localhost, 127.0.0.1, and [::1]. That is the only browser there is, apart from a browser tab the person attached to this chat, which is described separately when one exists. Bridge has no signed-in browser, no browser clone and no cookie import, so do not offer, request or wait for one. If a task needs the person's signed-in session, say that it cannot be done from here and ask how they want to proceed, for example with a test account. If automation is missing or fails, use another available tool, set it up within the task's permissions, or explain the limitation."
-              }
-            ]
+            "Read notes.txt and summarise it in five lines."
           ]
         }
       ],
@@ -1822,7 +1806,8 @@
       "input": "/compact",
       "result": {
         "disposition": "startedNewTurn",
-        "interceptions": []
+        "interceptions": [],
+        "handled": true
       },
       "adapterCalls": [
         {
@@ -1991,15 +1976,9 @@
       "adapterCalls": [
         {
           "session": "codex-chat",
-          "call": "send_turn_with_context",
+          "call": "send_turn",
           "args": [
-            "And list the line numbers.",
-            [
-              {
-                "name": "bridge.credentials",
-                "value": "Browser access: when a task needs a browser (local app QA, UI tests, screenshots, extension tests, public pages), use ordinary browser automation such as Playwright with a fresh profile that is not signed in, or the available web/fetch tools. This includes localhost, 127.0.0.1, and [::1]. That is the only browser there is, apart from a browser tab the person attached to this chat, which is described separately when one exists. Bridge has no signed-in browser, no browser clone and no cookie import, so do not offer, request or wait for one. If a task needs the person's signed-in session, say that it cannot be done from here and ask how they want to proceed, for example with a test account. If automation is missing or fails, use another available tool, set it up within the task's permissions, or explain the limitation."
-              }
-            ]
+            "And list the line numbers."
           ]
         }
       ],
@@ -2342,7 +2321,8 @@
       "input": "/compact keep the parser notes",
       "result": {
         "disposition": "startedNewTurn",
-        "interceptions": []
+        "interceptions": [],
+        "handled": true
       },
       "adapterCalls": [
         {
@@ -5588,7 +5568,8 @@
         "auto_mode": 0,
         "auto_run_state": null,
         "auto_non_interactive": 0,
-        "incognito": 0
+        "incognito": 0,
+        "cloud_seen": null
       },
       {
         "id": "codex-chat",
@@ -5635,7 +5616,8 @@
         "auto_mode": 0,
         "auto_run_state": null,
         "auto_non_interactive": 0,
-        "incognito": 0
+        "incognito": 0,
+        "cloud_seen": null
       }
     ],
     "usage_ledger": [
@@ -5890,6 +5872,12 @@
         "provider_record_id": null,
         "cache_savings_microusd": 0,
         "account": ""
+      }
+    ],
+    "usage_summary_version": [
+      {
+        "id": 1,
+        "version": 9
       }
     ]
   },

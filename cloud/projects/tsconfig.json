@@ -1,0 +1,4 @@
+{
+  "extends": "../tsconfig.json",
+  "include": ["src", "test", "vitest.config.ts", "../src/auth.ts", "../src/http.ts", "../src/workos-base.ts"]
+}

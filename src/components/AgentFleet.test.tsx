@@ -154,14 +154,6 @@ it("F3 shows an empty history with a hint when there are only shells", async () 
   await mountFleet();
   expect(host.querySelector('aside[aria-label="Agent history"]')!.textContent).toContain("No coding agent sessions yet");
 });
-it("App keeps terminals out of the main sidebar and routes Archived chats to Agent Fleet", async () => {
-  const { readFileSync } = await import("node:fs");
-  const { resolve } = await import("node:path");
-  const app = readFileSync(resolve(__dirname, "../App.tsx"), "utf8");
-  expect(app).not.toMatch(/terminals=\{/);
-  expect(app).toMatch(/focus=\{fleetFocus\}/);
-  expect(app).toMatch(/onOpenTerminal=\{openTerminal\}/);
-});
 
 // feat-immersive-apps: the history rail resizes and folds like the main sidebar.
 const rail = () => host.querySelector<HTMLElement>('aside[aria-label="Agent history"]');

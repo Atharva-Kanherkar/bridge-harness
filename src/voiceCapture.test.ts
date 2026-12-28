@@ -41,8 +41,8 @@ describe("voice capture conversion", () => {
   it("reports actual input energy, with silence at zero and a bounded level", () => {
     expect(pcm16Level(new Int16Array([0, 0]))).toBe(0);
     expect(pcm16Level(new Int16Array())).toBe(0);
-    expect(pcm16Level(new Int16Array([1024, -1024]))).toBe(0.25);
-    expect(pcm16Level(new Int16Array([32767, -32768]))).toBe(1);
+    expect(pcm16Level(new Int16Array([1024, -1024]))).toBe(0.03125);
+    expect(pcm16Level(new Int16Array([32767, -32768]))).toBeCloseTo(1, 4);
   });
 
   it("does not invent a sample for an empty input buffer", () => {

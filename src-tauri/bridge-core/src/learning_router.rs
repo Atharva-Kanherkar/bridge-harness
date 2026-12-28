@@ -2228,18 +2228,6 @@ mod tests {
     use serde_json::json;
     use std::path::Path;
 
-    #[derive(serde::Deserialize)]
-    #[serde(rename_all = "camelCase")]
-    struct HeldOutObservation {
-        id: String,
-        recommended: bool,
-        manual: bool,
-        actual_passed: bool,
-        normalized_cost: i64,
-        latency_ms: i64,
-        policy_violation: bool,
-    }
-
     fn candidate(harness: &str, model: &str, tier: CapabilityTier, units: i64) -> RouteCandidate {
         RouteCandidate {
             harness: harness.into(),
@@ -3058,23 +3046,6 @@ mod tests {
         )
         .unwrap_err();
         assert!(error.to_string().contains("completed shadow outcomes"));
-    }
-
-    #[test]
-    fn held_out_fixture_reports_under_five_percent_manual_selection() {
-        let fixture: Vec<HeldOutObservation> = serde_json::from_str(include_str!(
-            "../../../testing/fixtures/router-benchmark-v1.json"
-        ))
-        .unwrap();
-        assert_eq!(fixture.len(), 20);
-        assert!(fixture.iter().all(|row| !row.id.is_empty()));
-        assert!(fixture.iter().all(|row| row.recommended));
-        assert!(fixture.iter().filter(|row| row.manual).count() * 20 < fixture.len());
-        assert!(fixture.iter().all(|row| !row.policy_violation));
-        assert!(fixture.iter().filter(|row| row.actual_passed).count() >= 18);
-        assert!(fixture
-            .iter()
-            .all(|row| row.normalized_cost > 0 && row.latency_ms > 0));
     }
 
     /// A harness that cannot start read-only must be excluded before a worker

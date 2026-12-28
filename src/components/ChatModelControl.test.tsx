@@ -2,7 +2,9 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ChatModelControl, cleanModelLabel, modelDisplayName } from "./ChatModelControl";
+import { cleanModelLabel, modelDisplayName } from "../modelLabels";
+import { ChatModelControl } from "./ChatModelControl";
+import { pickStop, readStops } from "./ui/levelSliderTestKit";
 import type { AdapterDescriptor } from "../types";
 
 let container: HTMLDivElement;
@@ -68,7 +70,15 @@ afterEach(() => {
 });
 
 const trigger = () => container.querySelector<HTMLButtonElement>("button")!;
-const panel = () => container.querySelector<HTMLElement>(".u-glass-popover")!;
+const panel = () => container.querySelector<HTMLElement>('[role="dialog"][aria-label="Choose a model"]')!;
+const listbox = () => panel().querySelector<HTMLElement>('[role="listbox"]');
+const openPicker = async () => { if (!panel()) await act(async () => trigger().click()); };
+const showProvider = (id: string) => act(async () => panel().querySelector<HTMLButtonElement>(`[data-rail="${id}"]`)!.click());
+const row = (name: string) => [...panel().querySelectorAll<HTMLButtonElement>('button[role="option"]')].find(button => button.textContent?.includes(name))!;
+const slider = () => panel().querySelector<HTMLElement>('[role="slider"]')!;
+/** The level the slider rests on, or null for the provider's default. */
+const level = () => { const text = slider().getAttribute("aria-valuetext"); return text === "Default" ? null : text; };
+const key = (target: Element, name: string) => act(async () => { target.dispatchEvent(new KeyboardEvent("keydown", { key: name, bubbles: true, cancelable: true })); });
 
 describe("ChatModelControl accounts", () => {
   const accounts = [{ harness: "claude" as const, id: "personal", label: "Personal" }, { harness: "codex" as const, id: "work", label: "Work" }];
@@ -79,7 +89,10 @@ describe("ChatModelControl accounts", () => {
     const onChange = vi.fn();
     await act(async () => root.render(<ChatModelControl adapters={[...claudeAdapters, adapters[0]]} accounts={accounts} harness="claude" model="sonnet" onChange={onChange} />));
     await act(async () => trigger().click());
-    expect(groups()).toEqual(["Claude", "Claude · Personal", "Codex", "Codex · Work"]);
+    expect(groups()).toEqual(["Claude", "Claude · Personal"]);
+    await showProvider("codex");
+    expect(groups()).toEqual(["Codex", "Codex · Work"]);
+    await showProvider("claude");
     expect(optionIn("Claude", "Sonnet").getAttribute("aria-selected")).toBe("true");
     expect(optionIn("Claude · Personal", "Sonnet").getAttribute("aria-selected")).toBe("false");
     await act(async () => optionIn("Claude · Personal", "Haiku").click());
@@ -98,11 +111,10 @@ describe("ChatModelControl accounts", () => {
     expect(onChange).toHaveBeenCalledWith("claude", "sonnet", null);
   });
 
-  it("never hides the account in a narrow composer, only the harness word", async () => {
+  it("keeps the account on the pill and the harness in its name", async () => {
     await act(async () => root.render(<ChatModelControl adapters={[...claudeAdapters, adapters[0]]} accounts={accounts} account="work" harness="codex" model="gpt-balanced" onChange={vi.fn()} />));
-    expect(trigger().textContent).toBe("Work · Codex · GPT Balanced");
-    const hidden = [...trigger().querySelectorAll("span")].filter(span => span.className.split(/\s+/).includes("@max-md/composer:hidden"));
-    expect(hidden.map(span => span.textContent)).toEqual(["Codex · "]);
+    expect(trigger().textContent).toBe("Work · GPT Balanced");
+    expect(trigger().getAttribute("aria-label")).toBe("Chat model: Codex · Work GPT Balanced");
   });
 
   it("treats the harness id as the user's own login", async () => {
@@ -172,26 +184,15 @@ describe("ChatModelControl", () => {
     await act(async () => refresh.click());
     expect(onRefresh).toHaveBeenCalledOnce();
   });
-  it("caps the compact pill's width and ellipsizes when constrained", async () => {
-    await act(async () => root.render(
-      <ChatModelControl adapters={adapters} harness="codex" model="gpt-balanced" compact maxWidthClassName="max-w-[190px]" onChange={vi.fn()} />,
-    ));
-    expect(trigger().parentElement!.className).toContain("max-w-[190px]");
-    const label = trigger().querySelector<HTMLElement>(".text-ellipsis")!;
-    expect(label.className).toContain("overflow-hidden");
-    expect(label.className).toContain("text-ellipsis");
-  });
 
-  // The mark beside the label already names the harness, so a narrow composer
-  // spends its room on the model: "GPT Balanced", not "Codex · GPT…".
-  it("drops the harness word in a narrow composer and keeps the model", async () => {
+  // The mark beside the label names the harness, so the pill spends its room
+  // on the model: "GPT Balanced", not "Codex · GPT Balanced".
+  it("leaves the harness word off the pill and keeps it in the accessible name", async () => {
     await act(async () => root.render(
       <ChatModelControl adapters={adapters} harness="codex" model="gpt-balanced" compact onChange={vi.fn()} />,
     ));
     const label = trigger().querySelector<HTMLElement>(".text-ellipsis")!;
-    expect(label.textContent).toBe("Codex · GPT Balanced");
-    const prefix = [...label.querySelectorAll("span")].find(span => span.textContent === "Codex · ")!;
-    expect(prefix.className.split(/\s+/)).toContain("@max-md/composer:hidden");
+    expect(label.textContent).toBe("GPT Balanced");
     expect(trigger().getAttribute("aria-label")).toBe("Chat model: Codex GPT Balanced");
   });
 
@@ -217,7 +218,7 @@ describe("ChatModelControl", () => {
     await act(async () => root.render(
       <ChatModelControl adapters={adapters} harness="cursor" model="cursor/default" compact onChange={vi.fn()} />,
     ));
-    expect(trigger().textContent).toContain("Cursor · default");
+    expect(trigger().textContent).toContain("default");
     expect(trigger().textContent).not.toContain("[");
     expect(trigger().dataset.tip).toBe("Cursor · default");
     expect(trigger().getAttribute("aria-label")).toBe("Chat model: Cursor default");
@@ -241,8 +242,8 @@ describe("ChatModelControl", () => {
       <ChatModelControl adapters={adapters} harness="codex" model="gpt-balanced" compact onChange={onChange} />,
     ));
     await act(async () => trigger().click());
-    const row = [...panel().querySelectorAll("button")].find(button => button.textContent?.startsWith("default"))!;
-    await act(async () => row.click());
+    await showProvider("cursor");
+    await act(async () => row("default").click());
     expect(onChange).toHaveBeenCalledWith("cursor", "cursor/default", null);
   });
 
@@ -289,8 +290,8 @@ describe("ChatModelControl", () => {
       <ChatModelControl adapters={adapters} harness="codex" model="gpt-balanced" compact onChange={onChange} />,
     ));
     await act(async () => trigger().click());
-    const option = [...container.querySelectorAll("button")].find(button => button.textContent?.includes("Ox Alpha Free"))!;
-    await act(async () => option.click());
+    await showProvider("opencode");
+    await act(async () => row("Ox Alpha Free").click());
     expect(onChange).toHaveBeenCalledWith("opencode", "ox-alpha-free", null);
   });
 
@@ -300,8 +301,8 @@ describe("ChatModelControl", () => {
       <ChatModelControl adapters={adapters} harness="codex" model="gpt-balanced" compact onChange={onChange} />,
     ));
     await act(async () => trigger().click());
-    const option = [...container.querySelectorAll("button")].find(button => button.textContent?.includes("Claude Opus 4.1"))!;
-    await act(async () => option.click());
+    await showProvider("cursor");
+    await act(async () => row("Claude Opus 4.1").click());
     expect(onChange).toHaveBeenCalledWith("cursor", "cursor/claude-opus-4.1", null);
   });
 
@@ -315,7 +316,7 @@ describe("ChatModelControl", () => {
       await act(async () => trigger().click());
       expect(panel()).toBeTruthy();
       await act(async () => { trigger().dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })); });
-      expect(container.querySelector(".u-glass-popover")).toBeNull();
+      expect(panel()).toBeNull();
       expect(hostEscape).not.toHaveBeenCalled();
       await act(async () => { trigger().dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })); });
       expect(hostEscape).toHaveBeenCalledTimes(1);
@@ -333,39 +334,17 @@ describe("ChatModelControl", () => {
     expect(panel().textContent).not.toMatch(/strong|standard|fast/i);
   });
 
-  // Group headers get a divider once search narrows the list to fewer groups
-  // than the full catalog — only the first *visible* group should go
-  // undecorated, not literally the first adapter in the catalog.
-  it("puts the divider on the first visible group, not the first catalog group", async () => {
-    await act(async () => root.render(
-      <ChatModelControl adapters={adapters} harness="codex" model="gpt-balanced" onChange={vi.fn()} />,
-    ));
-    await act(async () => trigger().click());
-    const search = panel().querySelector<HTMLInputElement>('input[aria-label="Search models"]')!;
-    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
-    // "Codex" is the first adapter in the catalog; filtering it out entirely
-    // must not leave "OpenCode" carrying a divider meant for a group that no
-    // longer renders.
-    await act(async () => { setter.call(search, "opencode"); search.dispatchEvent(new Event("input", { bubbles: true })); });
-    const headers = [...panel().querySelectorAll('[role="listbox"] > div > div:first-child')];
-    expect(headers).toHaveLength(1);
-    expect(headers[0].className).not.toContain("border-t");
-  });
-
-  it("highlights the current effort in the footer segmented control", async () => {
+  it("rests the slider on the current effort and names it", async () => {
     await act(async () => root.render(
       <ChatModelControl adapters={effortAwareAdapters} harness="claude" model="sonnet" onChange={vi.fn()} effort="high" />,
     ));
     await act(async () => trigger().click());
-    const control = panel().querySelector('[data-testid="effort-control"]');
-    expect(control).not.toBeNull();
-    const active = control!.querySelectorAll('[aria-checked="true"]');
-    // Exactly one segment reads as the active effort, and it is the one passed in.
-    expect(active).toHaveLength(1);
-    expect(active[0].textContent).toBe("High");
+    expect(level()).toBe("High");
+    expect(panel().querySelector('[data-testid="effort-title"]')!.textContent).toBe("High");
+    expect(panel().querySelector('[data-testid="effort-caption"]')!.textContent).toBe("Thinking");
   });
 
-  it("omits the effort footer when effort is null and no setter is wired", async () => {
+  it("omits the slider when effort is null and no setter is wired", async () => {
     await act(async () => root.render(
       <ChatModelControl adapters={claudeAdapters} harness="claude" model="sonnet" onChange={vi.fn()} effort={null} />,
     ));
@@ -378,9 +357,8 @@ describe("ChatModelControl", () => {
       <ChatModelControl adapters={effortAwareAdapters} harness="claude" model="sonnet" onChange={vi.fn()} effort="high" onEffortChange={vi.fn()} />,
     ));
     await act(async () => trigger().click());
-    const labels = [...panel().querySelectorAll('[data-testid="effort-control"] button')].map(button => button.textContent);
     // Sonnet advertises low/high/xhigh — medium is not offered.
-    expect(labels).toEqual(["Low", "High", "XHigh"]);
+    expect(await readStops(slider())).toEqual(["Low", "High", "Extra"]);
   });
 
   it("shows the wider ladder, including Max, for a model that supports it", async () => {
@@ -388,8 +366,7 @@ describe("ChatModelControl", () => {
       <ChatModelControl adapters={effortAwareAdapters} harness="claude" model="opus" onChange={vi.fn()} effort="high" onEffortChange={vi.fn()} />,
     ));
     await act(async () => trigger().click());
-    const efforts = [...panel().querySelectorAll('[data-testid="effort-control"] button')].map(button => button.getAttribute("data-effort"));
-    expect(efforts).toEqual(["low", "medium", "high", "xhigh", "max"]);
+    expect(await readStops(slider())).toEqual(["Low", "Medium", "High", "Extra", "Max"]);
   });
 
   it("hides the effort control for a model with no effort support", async () => {
@@ -408,16 +385,14 @@ describe("ChatModelControl", () => {
     expect(panel().querySelector('[data-testid="effort-control"]')).toBeNull();
   });
 
-  it("moves effort selection off the rows into the footer control", async () => {
+  it("changes effort from the slider, never from the model rows", async () => {
     const onEffortChange = vi.fn();
     await act(async () => root.render(
       <ChatModelControl adapters={effortAwareAdapters} harness="claude" model="sonnet" onChange={vi.fn()} effort="high" onEffortChange={onEffortChange} />,
     ));
-    await act(async () => trigger().click());
-    // The model rows no longer carry an effort badge — effort lives in one place.
-    expect(panel().querySelector('[data-testid="effort-badge"]')).toBeNull();
-    const low = [...panel().querySelectorAll('[data-testid="effort-control"] button')].find(button => button.textContent === "Low")!;
-    await act(async () => (low as HTMLButtonElement).click());
+    await openPicker();
+    expect(listbox()!.textContent).not.toContain("High");
+    await pickStop(slider(), 0);
     expect(onEffortChange).toHaveBeenCalledWith("low");
   });
 });
@@ -429,7 +404,7 @@ describe("ChatModelControl pill effort", () => {
     await act(async () => root.render(
       <ChatModelControl adapters={effortAwareAdapters} harness="claude" model="sonnet" onChange={vi.fn()} effort="high" onEffortChange={vi.fn()} />,
     ));
-    expect(trigger().textContent).toBe("Claude Sonnet · High");
+    expect(trigger().textContent).toBe("Claude Sonnet High");
     expect(trigger().getAttribute("aria-label")).toBe("Chat model: Claude Claude Sonnet, High thinking");
     // The tooltip carries the whole label, effort included, while the pill is ellipsized.
     expect(trigger().dataset.tip).toBe("Claude Sonnet · High");
@@ -441,6 +416,7 @@ describe("ChatModelControl pill effort", () => {
       <ChatModelControl adapters={effortAwareAdapters} harness="claude" model="sonnet" onChange={vi.fn()} effort="high" onEffortChange={vi.fn()} />,
     ));
     expect(pillEffort()!.className.split(/\s+/)).toContain("@max-sm/composer:hidden");
+    expect(pillEffort()!.closest("button")!.querySelector(".lucide-chevron-down")!.getAttribute("class")).toContain("@max-sm/composer:hidden");
     expect(trigger().getAttribute("aria-label")).toBe("Chat model: Claude Claude Sonnet, High thinking");
   });
 
@@ -448,7 +424,7 @@ describe("ChatModelControl pill effort", () => {
     await act(async () => root.render(
       <ChatModelControl adapters={effortAwareAdapters} harness="claude" model="opus" onChange={vi.fn()} effort="xhigh" />,
     ));
-    expect(trigger().textContent).toBe("Claude Opus · XHigh");
+    expect(trigger().textContent).toBe("Claude Opus Extra");
   });
 
   it("keeps the effort outside the truncating label, so a narrow pill cuts the model first", async () => {
@@ -456,7 +432,7 @@ describe("ChatModelControl pill effort", () => {
       <ChatModelControl adapters={[...effortAwareAdapters, adapters[0]]} harness="claude" model="sonnet" onChange={vi.fn()} effort="high" onEffortChange={vi.fn()} />,
     ));
     const effort = pillEffort()!;
-    expect(effort.textContent).toBe(" · High");
+    expect(effort.textContent).toBe(" High");
     expect(effort.className.split(/\s+/)).toContain("shrink-0");
     expect(effort.closest(".text-ellipsis")).toBeNull();
   });
@@ -493,19 +469,17 @@ describe("ChatModelControl pill effort", () => {
       <ChatModelControl adapters={effortAwareAdapters} harness="claude" model="sonnet" onChange={vi.fn()} effort="high" onEffortChange={vi.fn()} />,
     ));
     await act(async () => trigger().click());
-    const low = [...panel().querySelectorAll<HTMLButtonElement>('[data-testid="effort-control"] button')].find(button => button.textContent === "Low")!;
-    await act(async () => low.click());
-    expect(pillEffort()!.textContent).toBe(" · Low");
+    await pickStop(slider(), 0);
+    expect(pillEffort()!.textContent).toBe(" Low");
   });
 
   it("drops a level the newly picked model cannot take", async () => {
     await act(async () => root.render(
       <ChatModelControl adapters={effortAwareAdapters} harness="claude" model="opus" onChange={vi.fn()} effort="medium" onEffortChange={vi.fn()} />,
     ));
-    expect(pillEffort()!.textContent).toBe(" · Med");
-    await act(async () => trigger().click());
-    const sonnet = [...panel().querySelectorAll<HTMLButtonElement>('button[role="option"]')].find(button => button.textContent?.includes("Sonnet"))!;
-    await act(async () => sonnet.click());
+    expect(pillEffort()!.textContent).toBe(" Medium");
+    await openPicker();
+    await act(async () => row("Sonnet").click());
     // Sonnet's ladder has no medium, so the switch will not carry it over.
     expect(trigger().textContent).toBe("Claude Sonnet");
   });
@@ -548,7 +522,7 @@ describe("cleanModelLabel", () => {
     await act(async () => root.render(<ChatModelControl adapters={effortAwareAdapters} harness="claude" model={null} onChange={vi.fn()} onEffortChange={vi.fn()} />));
     await act(async () => trigger().click());
     expect(trigger().textContent).toContain("Sonnet");
-    expect([...panel().querySelectorAll('[data-effort]')].map(el => el.getAttribute('data-effort'))).toEqual(["low", "high", "xhigh"]);
+    expect(await readStops(slider())).toEqual(["Low", "High", "Extra"]);
   });
 
   it("does not borrow another model's capabilities for a stale model", async () => {
@@ -577,7 +551,7 @@ describe("cleanModelLabel", () => {
 
 });
 
-// The Thinking row: one segment per level, a click or an arrow key picks one.
+// The slider: a click, a drag or an arrow key picks a level.
 describe("ChatModelControl effort control", () => {
   const codexAdapters: AdapterDescriptor[] = [
     {
@@ -586,12 +560,6 @@ describe("ChatModelControl effort control", () => {
       defaultModel: "gpt-luna",
     },
   ];
-  const control = () => panel().querySelector<HTMLElement>('[data-testid="effort-control"]')!;
-  const key = (target: Element, key: string) => target.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true }));
-  /** The level the row shows as current, or null for the provider default. */
-  const checked = () => control().querySelector('[role="radio"][aria-checked="true"]')?.getAttribute("data-effort") ?? null;
-  const segment = (level: string) => control().querySelector<HTMLButtonElement>(`[role="radio"][data-effort="${level}"]`)!;
-
   // jsdom here has an opaque origin and no storage; favorites are read from
   // localStorage during render, so give it a minimal stub.
   const store = new Map<string, string>();
@@ -614,92 +582,86 @@ describe("ChatModelControl effort control", () => {
     else Reflect.deleteProperty(globalThis, "localStorage");
   });
 
-  describe("segments", () => {
-    it("picks a level in one click, checks it at once, and steps with the keyboard", async () => {
+  describe("levels", () => {
+    it("picks a level in one click, shows it at once, and steps with the keyboard", async () => {
       const onEffortChange = vi.fn();
       await act(async () => root.render(<ChatModelControl adapters={effortAwareAdapters} harness="claude" model="opus" onChange={vi.fn()} effort="high" onEffortChange={onEffortChange} />));
       await act(async () => trigger().click());
-      expect(control().querySelector('[role="radiogroup"]')!.getAttribute("aria-label")).toBe("Reasoning effort");
-      expect(checked()).toBe("high");
-      // The current level is the group's one tab stop.
-      expect([...control().querySelectorAll<HTMLButtonElement>('[role="radio"]')].filter(radio => radio.tabIndex === 0).map(radio => radio.dataset.effort)).toEqual(["high"]);
-      await act(async () => segment("max").click());
+      expect(slider().getAttribute("aria-label")).toBe("Thinking");
+      expect(document.activeElement).toBe(slider());
+      expect(level()).toBe("High");
+      await pickStop(slider(), 4);
       expect(onEffortChange).toHaveBeenLastCalledWith("max");
-      expect(checked()).toBe("max");
-      await act(async () => { key(segment("max"), "ArrowLeft"); });
+      expect(level()).toBe("Max");
+      await key(slider(), "ArrowLeft");
       expect(onEffortChange).toHaveBeenLastCalledWith("xhigh");
-      await act(async () => { key(segment("xhigh"), "Home"); });
+      await key(slider(), "Home");
       expect(onEffortChange).toHaveBeenLastCalledWith("low");
-      await act(async () => { key(segment("low"), "End"); });
+      await key(slider(), "End");
       expect(onEffortChange).toHaveBeenLastCalledWith("max");
       // Clicking the level already set sends nothing.
       onEffortChange.mockClear();
-      await act(async () => segment("max").click());
+      await pickStop(slider(), 4);
       expect(onEffortChange).not.toHaveBeenCalled();
     });
 
-    it("captions the row with what the current level means", async () => {
-      await act(async () => root.render(<ChatModelControl adapters={effortAwareAdapters} harness="claude" model="opus" onChange={vi.fn()} effort="xhigh" onEffortChange={vi.fn()} />));
+    it("says what the top level costs, and only there", async () => {
+      const props = { adapters: effortAwareAdapters, harness: "claude" as const, model: "opus", onChange: vi.fn(), onEffortChange: vi.fn() };
+      const caption = () => panel().querySelector('[data-testid="effort-caption"]')!.textContent;
+      await act(async () => root.render(<ChatModelControl {...props} effort="xhigh" />));
       await act(async () => trigger().click());
-      const thinking = panel().querySelector('[data-picker-zone="thinking"]')!;
-      expect(thinking.textContent).toContain("Thinking");
-      expect(thinking.textContent).toContain("Long reasoning chains.");
-      expect(segment("max").dataset.tip).toBe("Longest Claude allows.");
+      expect(caption()).toBe("Thinking");
+      await act(async () => root.render(<ChatModelControl {...props} effort="max" />));
+      expect(caption()).toBe("Uses your limits faster");
     });
 
-    it("fits Codex's six levels in one row", async () => {
+    it("puts Codex's six levels on one slider", async () => {
       await act(async () => root.render(<ChatModelControl adapters={codexAdapters} harness="codex" model="gpt-luna" onChange={vi.fn()} effort="ultra" onEffortChange={vi.fn()} />));
       await act(async () => trigger().click());
-      expect([...control().querySelectorAll('[role="radio"]')].map(radio => radio.textContent)).toEqual(["Low", "Med", "High", "XHigh", "Max", "Ultra"]);
-      expect(checked()).toBe("ultra");
-      expect(control().querySelectorAll('[role="radiogroup"]')).toHaveLength(1);
+      expect(level()).toBe("Ultra");
+      expect(await readStops(slider())).toEqual(["Low", "Medium", "High", "Extra", "Max", "Ultra"]);
     });
 
-    it("checks nothing while the session has no effort yet, and says it is the provider's default", async () => {
+    it("rests on no level while the session has no effort yet, and says it is the default", async () => {
       const onEffortChange = vi.fn();
       await act(async () => root.render(<ChatModelControl adapters={effortAwareAdapters} harness="claude" model="opus" onChange={vi.fn()} effort={null} onEffortChange={onEffortChange} />));
       await act(async () => trigger().click());
-      expect(checked()).toBeNull();
-      expect(panel().textContent).toContain("The provider's own default.");
-      // The first segment is the tab stop; the first arrow lands on it.
-      expect(segment("low").tabIndex).toBe(0);
-      await act(async () => { key(segment("low"), "ArrowRight"); });
+      expect(level()).toBeNull();
+      expect(panel().querySelector('[data-testid="effort-title"]')!.textContent).toBe("Default");
+      await key(slider(), "ArrowRight");
       expect(onEffortChange).toHaveBeenLastCalledWith("low");
     });
 
-    it("keeps the popover open on a model pick, highlights it at once, and swaps to its ladder", async () => {
+    it("stays open on a model pick, checks it at once, and swaps to its ladder", async () => {
       const onChange = vi.fn();
       await act(async () => root.render(<ChatModelControl adapters={effortAwareAdapters} harness="claude" model="sonnet" onChange={onChange} effort="high" onEffortChange={vi.fn()} />));
-      await act(async () => trigger().click());
-      expect([...control().querySelectorAll("[data-effort]")].map(el => el.getAttribute("data-effort"))).toEqual(["low", "high", "xhigh"]);
-      const opus = [...panel().querySelectorAll<HTMLButtonElement>('button[role="option"]')].find(button => button.textContent?.includes("Opus"))!;
-      await act(async () => opus.click());
+      await openPicker();
+      await act(async () => row("Opus").click());
       expect(onChange).toHaveBeenCalledWith("claude", "opus", null);
-      // Still open, the picked row already reads as selected, and the footer
-      // is Opus's five-step ladder — before the host has confirmed anything.
-      expect(panel()).not.toBeNull();
-      expect(opus.getAttribute("aria-selected")).toBe("true");
-      expect([...control().querySelectorAll("[data-effort]")].map(el => el.getAttribute("data-effort"))).toEqual(["low", "medium", "high", "xhigh", "max"]);
+      // Before the host has confirmed anything: the new model is checked and the
+      // slider, now its five-step ladder, has focus.
+      expect(document.activeElement).toBe(slider());
+      expect(row("Opus").getAttribute("aria-selected")).toBe("true");
       // high is on Opus's ladder too, so the session's level carries over.
-      expect(checked()).toBe("high");
+      expect(level()).toBe("High");
+      expect(await readStops(slider())).toEqual(["Low", "Medium", "High", "Extra", "Max"]);
     });
 
     it("queues a level chosen while the host is still switching and sends it once the switch settles", async () => {
       const onEffortChange = vi.fn();
       const props = { adapters: effortAwareAdapters, harness: "claude" as const, model: "sonnet", onChange: vi.fn(), effort: "high", onEffortChange };
       await act(async () => root.render(<ChatModelControl {...props} />));
-      await act(async () => trigger().click());
-      const opus = [...panel().querySelectorAll<HTMLButtonElement>('button[role="option"]')].find(button => button.textContent?.includes("Opus"))!;
-      await act(async () => opus.click());
+      await openPicker();
+      await act(async () => row("Opus").click());
       // The live session goes busy while the provider restarts. The effort
       // control stays live regardless…
       await act(async () => root.render(<ChatModelControl {...props} disabled />));
       expect(panel()).not.toBeNull();
-      expect(segment("max").disabled).toBe(false);
+      expect(slider().getAttribute("aria-disabled")).toBeNull();
       // …a level picked now is shown at once but not sent yet…
-      await act(async () => segment("max").click());
+      await pickStop(slider(), 4);
       expect(onEffortChange).not.toHaveBeenCalled();
-      expect(checked()).toBe("max");
+      expect(level()).toBe("Max");
       // …and goes out exactly once when the switch settles.
       await act(async () => root.render(<ChatModelControl {...props} model="opus" />));
       expect(onEffortChange).toHaveBeenCalledTimes(1);
@@ -711,11 +673,10 @@ describe("ChatModelControl effort control", () => {
       const onEffortChange = vi.fn();
       const props = { adapters: effortAwareAdapters, harness: "claude" as const, model: "sonnet", onChange: vi.fn(), effort: "high", onEffortChange };
       await act(async () => root.render(<ChatModelControl {...props} />));
-      await act(async () => trigger().click());
-      const opus = [...panel().querySelectorAll<HTMLButtonElement>('button[role="option"]')].find(button => button.textContent?.includes("Opus"))!;
-      await act(async () => opus.click());
+      await openPicker();
+      await act(async () => row("Opus").click());
       await act(async () => root.render(<ChatModelControl {...props} disabled />));
-      await act(async () => segment("max").click());
+      await pickStop(slider(), 4);
       // "I'm done": dismiss while the provider is still restarting.
       await act(async () => container.querySelector<HTMLElement>(".fixed.inset-0")!.click());
       expect(panel()).toBeNull();
@@ -730,50 +691,47 @@ describe("ChatModelControl effort control", () => {
       const props = { adapters: effortAwareAdapters, harness: "claude" as const, model: "opus", onChange: vi.fn(), effort: "high", onEffortChange };
       await act(async () => root.render(<ChatModelControl {...props} />));
       await act(async () => trigger().click());
-      await act(async () => segment("max").click());
+      await pickStop(slider(), 4);
       expect(onEffortChange).toHaveBeenCalledWith("max");
       // The host goes busy for the effort round-trip; the prop is still stale.
       await act(async () => root.render(<ChatModelControl {...props} disabled />));
-      expect(checked()).toBe("max");
-      expect(segment("max").disabled).toBe(false);
+      expect(level()).toBe("Max");
+      expect(slider().getAttribute("aria-disabled")).toBeNull();
       await act(async () => root.render(<ChatModelControl {...props} effort="max" />));
-      expect(checked()).toBe("max");
+      expect(level()).toBe("Max");
     });
 
     it("reverts to the host's level when it settles without adopting the sent one", async () => {
       const props = { adapters: effortAwareAdapters, harness: "claude" as const, model: "opus", onChange: vi.fn(), effort: "high", onEffortChange: vi.fn() };
       await act(async () => root.render(<ChatModelControl {...props} />));
       await act(async () => trigger().click());
-      await act(async () => segment("max").click());
+      await pickStop(slider(), 4);
       await act(async () => root.render(<ChatModelControl {...props} disabled />));
       await act(async () => root.render(<ChatModelControl {...props} />));
-      expect(checked()).toBe("high");
+      expect(level()).toBe("High");
     });
 
     it("drops the queue and the highlight when the switch fails", async () => {
       const onEffortChange = vi.fn();
       const props = { adapters: effortAwareAdapters, harness: "claude" as const, model: "sonnet", onChange: vi.fn(), effort: "high", onEffortChange };
       await act(async () => root.render(<ChatModelControl {...props} />));
-      await act(async () => trigger().click());
-      const opus = [...panel().querySelectorAll<HTMLButtonElement>('button[role="option"]')].find(button => button.textContent?.includes("Opus"))!;
-      await act(async () => opus.click());
+      await openPicker();
+      await act(async () => row("Opus").click());
       await act(async () => root.render(<ChatModelControl {...props} disabled />));
-      await act(async () => segment("max").click());
+      await pickStop(slider(), 4);
       // The host settles still on Sonnet: the switch did not happen.
       await act(async () => root.render(<ChatModelControl {...props} />));
       expect(onEffortChange).not.toHaveBeenCalled();
-      const sonnet = [...panel().querySelectorAll<HTMLButtonElement>('button[role="option"]')].find(button => button.textContent?.includes("Sonnet"))!;
-      expect(sonnet.getAttribute("aria-selected")).toBe("true");
-      expect([...control().querySelectorAll("[data-effort]")].map(el => el.getAttribute("data-effort"))).toEqual(["low", "high", "xhigh"]);
-      expect(checked()).toBe("high");
+      expect(row("Sonnet").getAttribute("aria-selected")).toBe("true");
+      expect(await readStops(slider())).toEqual(["Low", "High", "Extra"]);
+      expect(level()).toBe("High");
     });
 
     it("ignores a second pick while its own switch is in flight", async () => {
       const onChange = vi.fn();
       const props = { adapters: effortAwareAdapters, harness: "claude" as const, model: "sonnet", onChange, effort: "high", onEffortChange: vi.fn() };
       await act(async () => root.render(<ChatModelControl {...props} />));
-      await act(async () => trigger().click());
-      const row = (name: string) => [...panel().querySelectorAll<HTMLButtonElement>('button[role="option"]')].find(button => button.textContent?.includes(name))!;
+      await openPicker();
       await act(async () => row("Opus").click());
       await act(async () => root.render(<ChatModelControl {...props} disabled />));
       expect(panel().querySelector('[role="listbox"]')!.getAttribute("aria-busy")).toBe("true");
@@ -790,8 +748,7 @@ describe("ChatModelControl effort control", () => {
       const onEffortChange = vi.fn();
       const props = { adapters: effortAwareAdapters, harness: "claude" as const, model: "sonnet", onChange, effort: "high", onEffortChange };
       await act(async () => root.render(<ChatModelControl {...props} />));
-      await act(async () => trigger().click());
-      const row = (name: string) => [...panel().querySelectorAll<HTMLButtonElement>('button[role="option"]')].find(button => button.textContent?.includes(name))!;
+      await openPicker();
       await act(async () => row("Opus").click());
       // The host confirms the new model while still busy with the restart.
       await act(async () => root.render(<ChatModelControl {...props} model="opus" disabled />));
@@ -801,8 +758,8 @@ describe("ChatModelControl effort control", () => {
       expect(onChange).toHaveBeenCalledTimes(1);
       expect(panel().querySelector('[role="listbox"]')!.getAttribute("aria-busy")).toBe("true");
       // …and the effort control is still live, queueing for the settle.
-      expect(segment("max").disabled).toBe(false);
-      await act(async () => segment("max").click());
+      expect(slider().getAttribute("aria-disabled")).toBeNull();
+      await pickStop(slider(), 4);
       expect(onEffortChange).not.toHaveBeenCalled();
       await act(async () => root.render(<ChatModelControl {...props} model="opus" />));
       expect(onEffortChange).toHaveBeenCalledTimes(1);
@@ -812,9 +769,8 @@ describe("ChatModelControl effort control", () => {
     it("does not mistake a later turn for its own request after a pick that never went busy", async () => {
       const props = { adapters: effortAwareAdapters, harness: "claude" as const, model: "sonnet", onChange: vi.fn(), effort: "high", onEffortChange: vi.fn() };
       await act(async () => root.render(<ChatModelControl {...props} />));
-      await act(async () => trigger().click());
-      const opus = [...panel().querySelectorAll<HTMLButtonElement>('button[role="option"]')].find(button => button.textContent?.includes("Opus"))!;
-      await act(async () => opus.click());
+      await openPicker();
+      await act(async () => row("Opus").click());
       // A draft host applies the pick at once, with no busy window.
       await act(async () => root.render(<ChatModelControl {...props} model="opus" />));
       expect(panel()).not.toBeNull();
@@ -838,141 +794,179 @@ describe("ChatModelControl effort control", () => {
 
     it("still closes on pick for a plain surface that does not do effort", async () => {
       await act(async () => root.render(<ChatModelControl adapters={effortAwareAdapters} harness="claude" model="sonnet" onChange={vi.fn()} />));
-      await act(async () => trigger().click());
-      const opus = [...panel().querySelectorAll<HTMLButtonElement>('button[role="option"]')].find(button => button.textContent?.includes("Opus"))!;
-      await act(async () => opus.click());
+      await openPicker();
+      await act(async () => row("Opus").click());
       expect(panel()).toBeNull();
     });
 
     it("stays inert without a setter but still shows the level", async () => {
       await act(async () => root.render(<ChatModelControl adapters={effortAwareAdapters} harness="claude" model="opus" onChange={vi.fn()} effort="max" />));
       await act(async () => trigger().click());
-      expect(checked()).toBe("max");
-      expect([...control().querySelectorAll("button")].every(button => button.disabled)).toBe(true);
+      expect(level()).toBe("Max");
+      expect(slider().getAttribute("aria-readonly")).toBe("true");
+      await key(slider(), "ArrowLeft");
+      await pickStop(slider(), 0);
+      expect(level()).toBe("Max");
     });
   });
 
   describe("fit to the window", () => {
     const box = (top: number, height = 28) => ({ top, bottom: top + height, left: 0, right: 200, width: 200, height, x: 0, y: top, toJSON: () => ({}) }) as DOMRect;
 
-    it("flips down when the composer sits too close to the top and clamps to the room it has", async () => {
+    const props = { adapters: effortAwareAdapters, harness: "claude" as const, model: "opus", onChange: vi.fn(), effort: "high", onEffortChange: vi.fn() };
+    const listHeight = () => panel().querySelector<HTMLElement>('[data-testid="model-list"]')!.style.height;
+    const thinking = () => panel().querySelector('[data-picker-zone="thinking"]');
+
+    it("flips down when the pill sits too close to the top", async () => {
       vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(box(100));
       Object.defineProperty(window, "innerHeight", { configurable: true, value: 800 });
-      await act(async () => root.render(<ChatModelControl adapters={effortAwareAdapters} harness="claude" model="opus" onChange={vi.fn()} effort="high" onEffortChange={vi.fn()} />));
-      await act(async () => trigger().click());
+      await act(async () => root.render(<ChatModelControl {...props} />));
+      await openPicker();
       expect(panel().className).toContain("top-full");
-      expect(panel().style.maxHeight).toBe("520px");
+      expect(listHeight()).toBe("296px");
     });
 
-    it("stays up and shortens itself when the room above is between the bounds", async () => {
-      vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(box(450));
+    it("stays up and shortens the list when the room above is between the bounds", async () => {
+      vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(box(340));
       Object.defineProperty(window, "innerHeight", { configurable: true, value: 800 });
-      await act(async () => root.render(<ChatModelControl adapters={effortAwareAdapters} harness="claude" model="opus" onChange={vi.fn()} effort="high" onEffortChange={vi.fn()} />));
-      await act(async () => trigger().click());
+      await act(async () => root.render(<ChatModelControl {...props} />));
+      await openPicker();
       expect(panel().className).toContain("bottom-full");
-      expect(panel().style.maxHeight).toBe("438px");
+      expect(listHeight()).toBe("219px");
+      expect(thinking()).not.toBeNull();
     });
 
-    it("keeps the search header inside a clipping pane, even when neither side fits the preferred minimum", async () => {
+    // The room above the pill on the new chat screen of a 900px window.
+    it("stays up on the new chat screen, where there is more room below", async () => {
+      vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(box(294));
+      Object.defineProperty(window, "innerHeight", { configurable: true, value: 900 });
+      await act(async () => root.render(<ChatModelControl {...props} />));
+      await openPicker();
+      expect(panel().className).toContain("bottom-full");
+      expect(listHeight()).toBe("173px");
+    });
+
+    it("shortens the list in a short clipping pane, down to two rows, and keeps the slider", async () => {
       let paneTop = 44;
       container.style.overflowY = "hidden";
       vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
         return this === container ? box(paneTop, 400 - paneTop) : box(300);
       });
       Object.defineProperty(window, "innerHeight", { configurable: true, value: 400 });
-      await act(async () => root.render(<ChatModelControl adapters={effortAwareAdapters} harness="claude" model="opus" onChange={vi.fn()} effort="high" onEffortChange={vi.fn()} />));
-      await act(async () => trigger().click());
-      expect(panel().style.maxHeight).toBe("244px");
+      await act(async () => root.render(<ChatModelControl {...props} />));
+      await openPicker();
+      expect(listHeight()).toBe("135px");
+      expect(thinking()).not.toBeNull();
       paneTop = 140;
       await act(async () => window.dispatchEvent(new Event("resize")));
       expect(panel().className).toContain("bottom-full");
-      expect(panel().style.maxHeight).toBe("148px");
-    });
-
-    it("never crushes the list under the Thinking row on a short window", async () => {
-      vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(box(330));
-      Object.defineProperty(window, "innerHeight", { configurable: true, value: 380 });
-      await act(async () => root.render(<ChatModelControl adapters={effortAwareAdapters} harness="claude" model="opus" onChange={vi.fn()} effort="high" onEffortChange={vi.fn()} />));
-      await act(async () => trigger().click());
-      expect(panel().style.maxHeight).toBe("318px");
-      // The list keeps a floor of rows; whatever does not fit scrolls with
-      // the popover as a whole, and the switch caption gives up its line.
-      const list = panel().querySelector('[role="listbox"]')!;
-      expect(list.className).toContain("min-h-36");
-      expect(list.className).not.toContain("min-h-0");
-      expect(panel().className).toContain("overflow-y-auto");
-      expect(panel().textContent).not.toContain("Switching restarts the provider session");
+      expect(listHeight()).toBe("116px");
+      expect(thinking()).not.toBeNull();
     });
 
     it("leaves the defaults alone when the trigger has no box", async () => {
-      await act(async () => root.render(<ChatModelControl adapters={effortAwareAdapters} harness="claude" model="opus" onChange={vi.fn()} effort="high" onEffortChange={vi.fn()} />));
-      await act(async () => trigger().click());
+      await act(async () => root.render(<ChatModelControl {...props} />));
+      await openPicker();
       expect(panel().className).toContain("bottom-full");
-      expect(panel().style.maxHeight).toBe("");
+      expect(panel().getAttribute("style")).toBeNull();
+      expect(listHeight()).toBe("296px");
     });
 
-    it("shifts horizontally back inside the viewport when the trigger sits near the right edge", async () => {
+    it("shifts back inside the window when the pill sits near the right edge", async () => {
       vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue({
         top: 450, bottom: 478, left: 260, right: 410, width: 150, height: 28, x: 260, y: 450, toJSON: () => ({}),
       } as DOMRect);
       Object.defineProperty(window, "innerWidth", { configurable: true, value: 420 });
       Object.defineProperty(window, "innerHeight", { configurable: true, value: 800 });
-      await act(async () => root.render(<ChatModelControl adapters={effortAwareAdapters} harness="claude" model="opus" onChange={vi.fn()} effort="high" onEffortChange={vi.fn()} />));
+      await act(async () => root.render(<ChatModelControl {...props} />));
       await act(async () => trigger().click());
-      // Panel width is 380, viewport is 420, margin is 12 -> clampedLeft = 28 -> leftOffset = 28 - 260 = -232.
-      expect(panel().style.left).toBe("-232px");
+      // A 320px picker with a 12px margin starts at 88, which is 172 left of the pill.
+      expect(panel().style.left).toBe("-172px");
+    });
+
+    it("runs past the pill's right edge when a narrow window leaves no room on its left", async () => {
+      vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue({
+        top: 450, bottom: 478, left: 160, right: 300, width: 140, height: 28, x: 160, y: 450, toJSON: () => ({}),
+      } as DOMRect);
+      Object.defineProperty(window, "innerWidth", { configurable: true, value: 400 });
+      Object.defineProperty(window, "innerHeight", { configurable: true, value: 800 });
+      await act(async () => root.render(<div data-composer-frame=""><ChatModelControl {...props} /></div>));
+      await act(async () => trigger().click());
+      // A 320px picker held 12px from the left edge ends at 332, 32 past the pill.
+      expect(panel().style.right).toBe("-32px");
+    });
+
+    // Ending at the pill, the picker is a short reach from it and never gets
+    // to the panel that floats over the right side of a chat.
+    it("ends at the pill's right edge and sits right above it, over the composer", async () => {
+      const rect = (top: number, bottom: number, left: number, right: number) => ({ top, bottom, left, right, width: right - left, height: bottom - top, x: left, y: top, toJSON: () => ({}) }) as DOMRect;
+      vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+        return this.hasAttribute("data-composer-frame") ? rect(600, 700, 100, 760) : rect(660, 688, 600, 740);
+      });
+      Object.defineProperty(window, "innerWidth", { configurable: true, value: 1280 });
+      Object.defineProperty(window, "innerHeight", { configurable: true, value: 800 });
+      await act(async () => root.render(<div data-composer-frame=""><ChatModelControl {...props} /></div>));
+      await act(async () => trigger().click());
+      expect(panel().style.right).toBe("0px");
+      expect(panel().style.left).toBe("auto");
+      expect(panel().style.bottom).toBe("");
+      expect(panel().className).toContain("bottom-full");
     });
   });
 
   describe("across a model switch", () => {
-    it("keeps the popover open across a model switch, with the level row live", async () => {
+    it("stays open across a model switch, with the slider live", async () => {
       const onChange = vi.fn();
       const onEffortChange = vi.fn();
       await act(async () => root.render(<ChatModelControl adapters={effortAwareAdapters} harness="claude" model="opus" onChange={onChange} effort="high" onEffortChange={onEffortChange} />));
-      await act(async () => trigger().click());
-      expect(panel().className).toContain("w-[380px]");
-      const radios = control().querySelectorAll('[role="radio"]');
-      expect(radios).toHaveLength(5);
-      expect(control().querySelector('[role="radio"][aria-checked="true"]')!.getAttribute("data-effort")).toBe("high");
-      await act(async () => (radios[4] as HTMLButtonElement).click());
+      await openPicker();
+      await pickStop(slider(), 4);
       expect(onEffortChange).toHaveBeenLastCalledWith("max");
-
-      const sonnet = [...panel().querySelectorAll<HTMLButtonElement>('button[role="option"]')].find(button => button.textContent?.includes("Sonnet"))!;
-      await act(async () => sonnet.click());
+      await act(async () => row("Sonnet").click());
       expect(onChange).toHaveBeenCalledWith("claude", "sonnet", null);
       expect(panel()).not.toBeNull();
+      expect(slider().getAttribute("aria-disabled")).toBeNull();
     });
 
     it("rides through the disabled flip its own model switch causes, but still closes for a turn", async () => {
       const props = { adapters: effortAwareAdapters, harness: "claude" as const, model: "opus", onChange: vi.fn(), effort: "high", onEffortChange: vi.fn() };
       await act(async () => root.render(<ChatModelControl {...props} />));
-      await act(async () => trigger().click());
-      const sonnet = [...panel().querySelectorAll<HTMLButtonElement>('button[role="option"]')].find(button => button.textContent?.includes("Sonnet"))!;
-      await act(async () => sonnet.click());
+      await openPicker();
+      await act(async () => row("Sonnet").click());
       // The live session goes busy while the provider restarts…
       await act(async () => root.render(<ChatModelControl {...props} model="sonnet" disabled />));
       expect(panel()).not.toBeNull();
       // …and the popover is editable again once it settles.
       await act(async () => root.render(<ChatModelControl {...props} model="sonnet" />));
       expect(panel()).not.toBeNull();
-      expect([...panel().querySelectorAll<HTMLButtonElement>('[role="radio"]')].every(radio => !radio.disabled)).toBe(true);
+      expect(slider().getAttribute("aria-disabled")).toBeNull();
       // A disable that is not our switch — a turn starting — still closes it.
       await act(async () => root.render(<ChatModelControl {...props} model="sonnet" disabled />));
       expect(panel()).toBeNull();
     });
 
-    it("keeps the pane, and its width, for a model with no effort knob", async () => {
+    it("opens on the search box for a model with no levels, and says so under the list", async () => {
       await act(async () => root.render(<ChatModelControl adapters={effortAwareAdapters} harness="claude" model="haiku" onChange={vi.fn()} effort="high" onEffortChange={vi.fn()} />));
       await act(async () => trigger().click());
-      expect(panel().className).toContain("w-[380px]");
-      expect(panel().querySelector('[data-testid="effort-control"]')).toBeNull();
-      expect(panel().textContent).toContain("No thinking control for this model.");
+      expect(listbox()).not.toBeNull();
+      expect(document.activeElement?.getAttribute("aria-label")).toBe("Search models");
+      expect(slider()).toBeNull();
+      expect(panel().textContent).toContain("No thinking levels");
+      await key(document.activeElement!, "Escape");
+      expect(panel()).toBeNull();
     });
 
-    it("stays single-pane on a surface that does not do effort", async () => {
+    it("stays open on a pick with no levels to set, so another can be tried", async () => {
+      await act(async () => root.render(<ChatModelControl adapters={effortAwareAdapters} harness="claude" model="opus" onChange={vi.fn()} effort="high" onEffortChange={vi.fn()} />));
+      await openPicker();
+      await act(async () => row("Haiku").click());
+      expect(panel().textContent).toContain("No thinking levels");
+      expect(document.activeElement?.getAttribute("aria-label")).toBe("Search models");
+    });
+
+    it("has no thinking section on a surface that does not do effort", async () => {
       await act(async () => root.render(<ChatModelControl adapters={effortAwareAdapters} harness="claude" model="opus" onChange={vi.fn()} />));
       await act(async () => trigger().click());
-      expect(panel().className).toContain("w-[380px]");
       expect(panel().querySelector('[data-picker-zone="thinking"]')).toBeNull();
     });
   });
@@ -990,53 +984,28 @@ describe("ChatModelControl effort control", () => {
       },
     ];
 
-    it("shows an interactive effort control for a Codex model that advertises a ladder", async () => {
+    it("changes effort for a Codex model that advertises a ladder", async () => {
       const onEffortChange = vi.fn();
       await act(async () => root.render(<ChatModelControl adapters={codexThinking} harness="codex" model="gpt-5.6-sol" onChange={vi.fn()} effort="high" onEffortChange={onEffortChange} />));
-      await act(async () => trigger().click());
-      const badge = [...panel().querySelectorAll("span")].find(node => node.textContent === "thinking");
-      expect(badge).toBeTruthy();
-      const effort = panel().querySelector<HTMLElement>('[data-testid="effort-control"]')!;
-      expect(effort).not.toBeNull();
-      expect([...effort.querySelectorAll("[data-effort]")].map(node => node.getAttribute("data-effort"))).toEqual(codexLadder);
-      await act(async () => effort.querySelector<HTMLButtonElement>('[data-effort="xhigh"]')!.click());
-      expect(onEffortChange).toHaveBeenCalledWith("xhigh");
-      expect(panel().textContent).toContain("Switching restarts the provider session.");
+      await openPicker();
+      expect(await readStops(slider())).toEqual(["Low", "Medium", "High", "Extra", "Max", "Ultra"]);
+      await pickStop(slider(), 5);
+      expect(onEffortChange).toHaveBeenCalledWith("ultra");
+      expect(panel().textContent).toContain("Switching restarts the session, keeps history.");
     });
 
-    it("omits the effort footer when a Codex model advertises no levels", async () => {
+    it("has no slider when a Codex model advertises no levels", async () => {
       await act(async () => root.render(<ChatModelControl adapters={codexThinking} harness="codex" model="gpt-spark" onChange={vi.fn()} effort="high" onEffortChange={vi.fn()} />));
       await act(async () => trigger().click());
-      expect(panel().querySelector('[data-testid="effort-control"]')).toBeNull();
-      expect([...panel().querySelectorAll("span")].some(node => node.textContent === "thinking")).toBe(true);
-      expect(panel().textContent).toContain("Switching restarts the provider session.");
+      expect(slider()).toBeNull();
+      expect(panel().textContent).toContain("No thinking levels");
     });
 
     it("keeps Claude's own ladder when Codex is also in the catalog", async () => {
       const mixed = [...codexThinking, ...effortAwareAdapters];
       await act(async () => root.render(<ChatModelControl adapters={mixed} harness="claude" model="sonnet" onChange={vi.fn()} effort="high" onEffortChange={vi.fn()} />));
       await act(async () => trigger().click());
-      expect([...panel().querySelectorAll('[data-testid="effort-control"] [data-effort]')].map(node => node.getAttribute("data-effort"))).toEqual(["low", "high", "xhigh"]);
-    });
-
-    describe("Thinking row", () => {
-      it("names the missing control instead of leaving the effort pane blank", async () => {
-        await act(async () => root.render(<ChatModelControl adapters={codexThinking} harness="codex" model="gpt-spark" onChange={vi.fn()} effort="high" onEffortChange={vi.fn()} />));
-        await act(async () => trigger().click());
-        expect(panel().querySelector('[data-testid="effort-control"]')).toBeNull();
-        expect(panel().textContent).toContain("No thinking control for this model.");
-        expect(panel().querySelector('[data-picker-zone="thinking"]')!.textContent).toContain("Thinking");
-      });
-
-      it("changes effort from the row for GPT Sol", async () => {
-        const onEffortChange = vi.fn();
-        await act(async () => root.render(<ChatModelControl adapters={codexThinking} harness="codex" model="gpt-5.6-sol" onChange={vi.fn()} effort="medium" onEffortChange={onEffortChange} />));
-        await act(async () => trigger().click());
-        const effort = panel().querySelector<HTMLElement>('[data-testid="effort-control"]')!;
-        expect(effort).not.toBeNull();
-        await act(async () => effort.querySelector<HTMLButtonElement>('[data-effort="ultra"]')!.click());
-        expect(onEffortChange).toHaveBeenCalledWith("ultra");
-      });
+      expect(await readStops(slider())).toEqual(["Low", "High", "Extra"]);
     });
   });
 });
@@ -1072,7 +1041,7 @@ describe("ChatModelControl while the host resolves the model", () => {
   it("TestChatModelControl_ShowsKnownLabelInsteadOfLoading", async () => {
     await act(async () => root.render(<ChatModelControl adapters={discovering} harness="opencode" model="opencode-go/kimi" knownLabel="Kimi K2.5" loading onChange={vi.fn()} />));
     await act(async () => { vi.advanceTimersByTime(1_000); });
-    expect(trigger().textContent).toBe("OpenCode · Kimi K2.5");
+    expect(trigger().textContent).toBe("Kimi K2.5");
     expect(trigger().textContent).not.toContain("Loading models");
     expect(trigger().getAttribute("aria-busy")).toBeNull();
   });
@@ -1105,7 +1074,8 @@ describe("ChatModelControl speed", () => {
       defaultModel: "gpt-6-astra",
     },
   ];
-  const speedRadios = () => [...panel().querySelectorAll<HTMLButtonElement>('[role="radiogroup"][aria-label="Speed"] [role="radio"]')];
+  const speedItems = () => [...document.body.querySelectorAll<HTMLButtonElement>('[role="menu"][aria-label="Speed"] [role="menuitemradio"]')];
+  const bolt = () => panel().querySelector<HTMLButtonElement>('button[aria-label="Fast speed"], button[aria-label^="Speed:"]');
 
   it("offers standard plus each listed tier and emits the tier id", async () => {
     const onSpeedChange = vi.fn();
@@ -1113,9 +1083,11 @@ describe("ChatModelControl speed", () => {
       <ChatModelControl adapters={speedAdapters} harness="codex" model="gpt-6-astra" compact onChange={vi.fn()} speed={null} onSpeedChange={onSpeedChange} />,
     ));
     await act(async () => trigger().click());
-    expect(speedRadios().map(radio => radio.textContent)).toEqual(["Standard", "Fast", "Ultrafast"]);
-    expect(speedRadios().find(radio => radio.getAttribute("aria-checked") === "true")?.dataset.speed).toBe("standard");
-    await act(async () => speedRadios().find(radio => radio.dataset.speed === "ultrafast")!.click());
+    expect(bolt()!.getAttribute("aria-label")).toBe("Speed: Standard");
+    await act(async () => bolt()!.click());
+    expect(speedItems().map(item => item.textContent)).toEqual(["Standard", "Fast", "Ultrafast"]);
+    expect(speedItems().find(item => item.getAttribute("aria-checked") === "true")?.textContent).toBe("Standard");
+    await act(async () => speedItems().find(item => item.textContent === "Ultrafast")!.click());
     expect(onSpeedChange).toHaveBeenCalledWith("ultrafast");
   });
 
@@ -1125,9 +1097,9 @@ describe("ChatModelControl speed", () => {
       <ChatModelControl adapters={speedAdapters} harness="claude" model="claude-opus-5-5" compact onChange={vi.fn()} speed="fast" onSpeedChange={onSpeedChange} />,
     ));
     await act(async () => trigger().click());
-    expect(speedRadios().find(radio => radio.getAttribute("aria-checked") === "true")?.dataset.speed).toBe("fast");
-    expect(panel().textContent).toContain("Faster output on the same model");
-    await act(async () => speedRadios().find(radio => radio.dataset.speed === "standard")!.click());
+    expect(bolt()!.getAttribute("aria-pressed")).toBe("true");
+    expect(bolt()!.dataset.tip).toBe("Fast. Faster output on the same model");
+    await act(async () => bolt()!.click());
     expect(onSpeedChange).toHaveBeenCalledWith("standard");
   });
 
@@ -1136,11 +1108,11 @@ describe("ChatModelControl speed", () => {
       <ChatModelControl adapters={speedAdapters} harness="claude" model="claude-sonnet-5-5" compact onChange={vi.fn()} speed={null} onSpeedChange={vi.fn()} />,
     ));
     await act(async () => trigger().click());
-    expect(container.querySelector('[data-testid="speed-control"]')).toBeNull();
+    expect(bolt()).toBeNull();
     await act(async () => root.render(
       <ChatModelControl adapters={speedAdapters} harness="claude" model="claude-opus-5-5" compact onChange={vi.fn()} speed="fast" />,
     ));
-    expect(container.querySelector('[data-testid="speed-control"]')).toBeNull();
+    expect(bolt()).toBeNull();
   });
 });
 
@@ -1148,18 +1120,117 @@ describe("ChatModelControl with an agent that cannot start", () => {
   const old = "Codex codex-cli 0.147.0 is incompatible with Bridge. Upgrade to Codex 0.153.4 or newer.";
   const reasonLine = (id: string) => container.querySelector(`[data-testid="model-picker-reason-${id}"]`);
 
-  const rows: [string, AdapterDescriptor, string | null][] = [
+  const rows: [string, AdapterDescriptor, string][] = [
     ["with models and a reason", { ...adapters[0], available: false, unavailableReason: old }, old],
     ["with no models", { ...adapters[0], available: false, unavailableReason: old, models: [], defaultModel: undefined }, old],
-    ["with no reason", { ...adapters[0], available: false, unavailableReason: null }, null],
+    ["with no reason", { ...adapters[0], available: false, unavailableReason: null }, "Not available yet."],
   ];
-  it.each(rows)("renders the Codex tab %s", async (_case, codex, expected) => {
-    await act(async () => root.render(<ChatModelControl adapters={[...claudeAdapters, codex]} harness="claude" model="sonnet" onChange={vi.fn()} />));
+  it.each(rows)("keeps Codex under setup %s", async (_case, codex, expected) => {
+    const onSetUp = vi.fn();
+    await act(async () => root.render(<ChatModelControl adapters={[...claudeAdapters, codex]} harness="claude" model="sonnet" onChange={vi.fn()} onSetUp={onSetUp} />));
     await act(async () => trigger().click());
-    await act(async () => panel().querySelector<HTMLButtonElement>('[data-rail="codex"]')!.click());
-    expect(panel()).toBeTruthy();
-    expect(reasonLine("codex")?.textContent ?? null).toBe(expected);
+    expect(panel().querySelector('[data-rail="codex"]')).toBeNull();
+    expect(panel().querySelector('[data-rail="@setup"]')!.getAttribute("aria-label")).toBe("1 more needs setup");
+    await showProvider("@setup");
+    expect(reasonLine("codex")?.textContent).toBe(expected);
     expect(reasonLine("claude")).toBeNull();
-    expect(panel().querySelector('[data-rail="codex"]')!.getAttribute("title")).toBeNull();
+    await act(async () => panel().querySelector<HTMLButtonElement>('[aria-label="Set up Codex"]')!.click());
+    expect(onSetUp).toHaveBeenCalledOnce();
+  });
+
+  it("keeps the chat's own provider on the rail, with the reason beside its models", async () => {
+    await act(async () => root.render(<ChatModelControl adapters={[...claudeAdapters, { ...adapters[0], available: false, unavailableReason: old }]} harness="codex" model="gpt-balanced" onChange={vi.fn()} />));
+    await act(async () => trigger().click());
+    expect(panel().querySelector('[data-rail="codex"]')!.getAttribute("aria-current")).toBe("true");
+    expect(row("GPT Balanced").disabled).toBe(true);
+    expect(reasonLine("codex")?.textContent).toBe(old);
+  });
+});
+
+describe("ChatModelControl back to default", () => {
+  const defaults = { model: { harness: "claude" as const, model: "sonnet" }, effort: "high" };
+  const reset = () => panel().querySelector<HTMLButtonElement>('button[aria-label="Back to default"]');
+  const props = () => ({ adapters: effortAwareAdapters, harness: "claude" as const, onChange: vi.fn(), onEffortChange: vi.fn(), defaults });
+
+  it("is off on the defaults and absent without any", async () => {
+    const own = props();
+    await act(async () => root.render(<ChatModelControl {...own} model="sonnet" effort="high" />));
+    await act(async () => trigger().click());
+    expect(reset()!.disabled).toBe(true);
+    await act(async () => root.render(<ChatModelControl {...own} model="sonnet" effort="high" defaults={undefined} />));
+    expect(reset()).toBeNull();
+  });
+
+  it("puts only the level back on the default model", async () => {
+    const own = props();
+    await act(async () => root.render(<ChatModelControl {...own} model="sonnet" effort="low" />));
+    await act(async () => trigger().click());
+    await act(async () => reset()!.click());
+    expect(own.onEffortChange).toHaveBeenCalledTimes(1);
+    expect(own.onEffortChange).toHaveBeenCalledWith("high");
+    expect(own.onChange).not.toHaveBeenCalled();
+  });
+
+  it("switches the model back and sends the level once the switch settles", async () => {
+    const own = props();
+    await act(async () => root.render(<ChatModelControl {...own} model="opus" effort="max" />));
+    await act(async () => trigger().click());
+    await act(async () => reset()!.click());
+    expect(own.onChange).toHaveBeenCalledTimes(1);
+    expect(own.onChange).toHaveBeenCalledWith("claude", "sonnet", null);
+    expect(own.onEffortChange).not.toHaveBeenCalled();
+    expect(level()).toBe("High");
+    await act(async () => root.render(<ChatModelControl {...own} model="opus" effort="max" disabled />));
+    await act(async () => root.render(<ChatModelControl {...own} model="sonnet" effort={null} />));
+    expect(own.onEffortChange).toHaveBeenCalledTimes(1);
+    expect(own.onEffortChange).toHaveBeenCalledWith("high");
+  });
+
+  it("sends the level once to a host that never goes busy", async () => {
+    const own = props();
+    await act(async () => root.render(<ChatModelControl {...own} model="opus" effort="max" />));
+    await act(async () => trigger().click());
+    await act(async () => reset()!.click());
+    await act(async () => root.render(<ChatModelControl {...own} model="sonnet" effort={null} />));
+    await act(async () => root.render(<ChatModelControl {...own} model="sonnet" effort="high" />));
+    expect(own.onEffortChange).toHaveBeenCalledTimes(1);
+    expect(own.onEffortChange).toHaveBeenCalledWith("high");
+    expect(reset()!.disabled).toBe(true);
+  });
+});
+
+describe("ChatModelControl benchmark entry", () => {
+  const entry = () => [...document.querySelectorAll<HTMLButtonElement>("button")].find(item => item.textContent === "Benchmark this model");
+
+  it("passes the model on show, the default when none is chosen, and its effort", async () => {
+    const onBenchmark = vi.fn();
+    await act(async () => root.render(<ChatModelControl adapters={effortAwareAdapters} harness="claude" model={null} effort="high" onEffortChange={vi.fn()} onChange={vi.fn()} onBenchmark={onBenchmark} />));
+    expect(entry()).toBeUndefined();
+    await act(async () => trigger().click());
+    await act(async () => entry()!.click());
+    expect(onBenchmark).toHaveBeenCalledWith("claude", "sonnet", "high");
+    // It leaves for another screen, so the picker closes behind it.
+    expect(panel()).toBeNull();
+  });
+
+  it("drops an effort the model does not have", async () => {
+    const onBenchmark = vi.fn();
+    await act(async () => root.render(<ChatModelControl adapters={effortAwareAdapters} harness="claude" model="haiku" effort="high" onEffortChange={vi.fn()} onChange={vi.fn()} onBenchmark={onBenchmark} />));
+    await act(async () => trigger().click());
+    await act(async () => entry()!.click());
+    expect(onBenchmark).toHaveBeenCalledWith("claude", "haiku", null);
+  });
+
+  it("is absent for a harness Bridge cannot isolate, one that is unavailable, and a surface without it", async () => {
+    const show = async (props: Partial<Parameters<typeof ChatModelControl>[0]>) => {
+      await act(async () => root.render(<ChatModelControl key={JSON.stringify(props)} adapters={adapters} harness="codex" model="gpt-balanced" onChange={vi.fn()} {...props} />));
+      await act(async () => trigger().click());
+      expect(panel()).not.toBeNull();
+      return entry();
+    };
+    expect(await show({ onBenchmark: vi.fn() })).toBeTruthy();
+    expect(await show({ harness: "cursor", model: "cursor/default", onBenchmark: vi.fn() })).toBeUndefined();
+    expect(await show({ adapters: [{ ...adapters[0], available: false, unavailableReason: "Signed out" }], onBenchmark: vi.fn() })).toBeUndefined();
+    expect(await show({})).toBeUndefined();
   });
 });

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Workspace } from "./types";
-import { repoCloneTarget, selectedFolder, workspaceForFolder, workspaceTitleFromFolder } from "./workspaceFolder";
+import { isGitAddress, repoCloneTarget, selectedFolder, typedFolder, workspaceForFolder, workspaceTitleFromFolder } from "./workspaceFolder";
 
 const workspace = (path: string | null, id = "workspace"): Workspace => ({ id, path } as Workspace);
 
@@ -49,5 +49,26 @@ describe("repoCloneTarget", () => {
     expect(repoCloneTarget("can you open https://github.com/rimo/bridge-harness for me")).toBeUndefined();
     expect(repoCloneTarget("")).toBeUndefined();
     expect(repoCloneTarget("what does this repo do")).toBeUndefined();
+  });
+});
+
+describe("typedFolder", () => {
+  const server = "/home/dev/.bridge-server/data/bridge.db";
+  it("names the home of the machine's user", () => {
+    expect(typedFolder("~/app/", server)).toBe("/home/dev/app");
+    expect(typedFolder("~", server)).toBe("/home/dev");
+    expect(typedFolder("/srv/~app", server)).toBe("/srv/~app");
+    expect(typedFolder("/", server)).toBe("/");
+  });
+  it("leaves ~ to the server when its home is not known", () => {
+    expect(typedFolder("~/app", undefined)).toBe("~/app");
+    expect(typedFolder("~/app", "/data/bridge.db")).toBe("~/app");
+  });
+});
+
+describe("isGitAddress", () => {
+  it("tells a repository from a folder", () => {
+    for (const address of ["https://gitlab.com/a/b", "ssh://git@host/a", "git@gitlab.com:a/b.git"]) expect(isGitAddress(address), address).toBe(true);
+    for (const folder of ["/srv/app", "~/app", "team/app", "/srv/me@host:x"]) expect(isGitAddress(folder), folder).toBe(false);
   });
 });

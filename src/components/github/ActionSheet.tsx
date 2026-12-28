@@ -211,8 +211,7 @@ function SheetSurface({ icon: Icon, tone = "neutral", title, consequence, comman
       </details>)}
       {rise(3, "mt-3.5 flex items-center gap-2", <>
         <Button
-          variant="quiet"
-          size="xs"
+          variant="ghost"
           onClick={() => { if (!busy) onCancel(); }}
           disabled={busy}
         >
@@ -223,7 +222,6 @@ function SheetSurface({ icon: Icon, tone = "neutral", title, consequence, comman
         <Kbd>{modKey("↵")}</Kbd>
         <Button
           variant={destructive ? "destructive" : "default"}
-          size="xs"
           data-confirm=""
           onClick={onConfirm}
           disabled={busy || (requiresBody && !readOnlyBody && !(body ?? "").trim())}

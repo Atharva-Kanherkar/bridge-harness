@@ -235,6 +235,10 @@ pub struct Session {
     /// ordinary chats.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub incognito: Option<bool>,
+    /// True for a chat whose agent works on a cloud computer. Absent on chats
+    /// that run here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cloud: Option<bool>,
 }
 
 /// Lifecycle phase of an Auto mode chat.
@@ -659,6 +663,7 @@ mod tests {
                 auto_non_interactive: None,
                 background_tasks: None,
                 incognito: None,
+                cloud: None,
             }],
             events: vec![BridgeEvent {
                 id: JsSafeI64::new(9).unwrap(),

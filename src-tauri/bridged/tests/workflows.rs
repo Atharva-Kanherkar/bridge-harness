@@ -17,7 +17,6 @@ use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, MutexGuard, Once};
 use std::time::{Duration, Instant};
 
@@ -106,7 +105,7 @@ impl RunningDaemon {
     }
 
     fn stop(mut self) {
-        self.daemon.state.shutting_down.store(true, Ordering::SeqCst);
+        self.daemon.state.shutting_down.request();
         if let Some(handle) = self.accept_loop.take() {
             handle.join().unwrap();
         }
@@ -723,7 +722,7 @@ fn e8_a_linear_assignment_found_by_the_app_read_starts_one_run() {
         std::fs::write(&answer, json!({ "items": items }).to_string()).unwrap();
         // The production read: the signed-in connector, the ingress policy,
         // the real sidecar (answered by the fake model).
-        bridge_core::workflow_ingress::poll_scope(&running.daemon.core, bridge_core::work_connectors::ConnectorFamily::Linear, "", &bridge_core::workflow_ingress::LiveTurn, Utc::now()).unwrap()
+        bridge_core::workflow_ingress::poll_scope(&running.daemon.core, bridge_core::connector_family::ConnectorFamily::Linear, "", &bridge_core::workflow_ingress::LiveTurn, Utc::now()).unwrap()
     };
     assert_eq!(read(vec![issue("ENG-1", "Platform")]), 0, "the first read is a baseline");
     assert_eq!(read(vec![issue("ENG-1", "Platform"), issue("ENG-2", "Platform"), issue("WEB-3", "Web")]), 1, "only the new Platform issue");

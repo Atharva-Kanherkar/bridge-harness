@@ -6,7 +6,7 @@ import { App } from "./App";
 import { bridgeApi } from "./api";
 import { acceptApplicationChatDefaults, resetActiveTurnInputForTests } from "./activeTurnSettings";
 import { WARM_OPEN_MS } from "./chatWarmup";
-import { CONTINUATION_TEXT, DRAFT_FOLLOW_UP, INTERRUPTED_EXPLANATION } from "./components/InterruptedMarker";
+import { CONTINUATION_TEXT, CONTINUE, DRAFT_FOLLOW_UP, INTERRUPTED_EXPLANATION } from "./components/InterruptedMarker";
 
 // xterm paints to canvas, which jsdom lacks; the pane only needs to mount here.
 vi.mock("@xterm/xterm", () => ({
@@ -57,6 +57,8 @@ const composer = () => [...container.querySelectorAll<HTMLTextAreaElement>("text
   .find(field => field.placeholder.startsWith("Message Bridge") || field.placeholder.startsWith("Send a follow-up"));
 const marker = () => container.querySelector<HTMLElement>("[data-interrupted-marker]");
 const continueButton = () => [...(marker()?.querySelectorAll<HTMLButtonElement>("button") ?? [])].find(button => button.textContent === DRAFT_FOLLOW_UP);
+
+const sendNow = () => [...(marker()?.querySelectorAll<HTMLButtonElement>("button") ?? [])].find(button => button.textContent === CONTINUE);
 
 async function click(element: Element) {
   await act(async () => { element.dispatchEvent(new MouseEvent("click", { bubbles: true })); });
@@ -189,6 +191,20 @@ describe("a chat Bridge closed mid-turn", () => {
     await type("carry on");
     expect(warm).toHaveBeenCalledTimes(1);
   }, 15_000);
+
+  it("continues in one click, sends once, and leaves the draft in the composer alone", async () => {
+    await openCutOffChat();
+    await type("Also rename the table to event_ledger.");
+    // Never answered, so the demo chat stays cut off for the test below.
+    const start = vi.spyOn(bridgeApi, "startChatSession").mockReturnValue(new Promise(() => undefined));
+    const button = sendNow()!;
+    await click(button);
+    await click(button);
+    await settle(8);
+    expect(start).toHaveBeenCalledTimes(1);
+    expect(container.textContent!.split(CONTINUATION_TEXT), "one message in the transcript").toHaveLength(2);
+    expect(composer()!.value).toBe("Also rename the table to event_ledger.");
+  });
 
   it("stops saying cut off, in the transcript and the sidebar, once the person sends", async () => {
     await openCutOffChat();

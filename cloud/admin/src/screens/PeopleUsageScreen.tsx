@@ -9,7 +9,7 @@ import type { ScreenProps } from "../Console";
 import { downloadCsv, toCsv } from "../csv";
 import { usePath } from "../router";
 import { AppLink, Heading, Notice } from "../ui";
-import { formatCost, formatCount, formatPercent, formatTokens, harnessName, RANGES, type Range, rangeOf } from "../usage";
+import { exactTokens, formatCost, formatCount, formatPercent, formatTokens, harnessName, RANGES, type Range, rangeOf } from "../usage";
 import { PersonUsageScreen } from "./PersonUsageScreen";
 
 /**
@@ -92,7 +92,15 @@ function harnessColumns(item: Harnesses[number]): PeopleColumn[] {
   });
   const used = (entry: PeopleHarnessCell) => entry.turns > 0;
   return [
-    column("tokens", "Tokens", (entry) => (used(entry) ? formatTokens(entry.tokens) : NONE)),
+    {
+      // Short on screen, whole in the CSV.
+      ...column("tokens", "Tokens", (entry) => (used(entry) ? exactTokens(entry.tokens) : NONE)),
+      cell: (row) => {
+        const entry = cellOf(row, item.harness);
+        if (!entry) return NOT_USED;
+        return used(entry) ? formatTokens(entry.tokens) : NONE;
+      },
+    },
     ...(item.api_key
       ? [column("billed", "Billed", (entry) => (entry.api_key_turns > 0 ? formatCost(entry.billed_microusd) : NONE), "API keys")]
       : []),
@@ -331,10 +339,9 @@ function PeopleUsageList({ api, org }: ScreenProps) {
   };
 
   const filters = (
-    <div className="flex flex-wrap items-end gap-2">
+    <div className="flex flex-wrap items-center gap-2">
       <SelectField
         label="Range"
-        size="sm"
         className="w-36"
         value={String(days)}
         options={RANGES.map((value) => ({ value: String(value), label: `Last ${value} days` }))}
@@ -343,7 +350,6 @@ function PeopleUsageList({ api, org }: ScreenProps) {
       {teams.length > 0 ? (
         <SelectField
           label="Team"
-          size="sm"
           className="w-44"
           value={team}
           options={[{ value: "", label: "All teams" }, ...teams.map((item) => ({ value: item.id, label: item.name }))]}
@@ -352,7 +358,6 @@ function PeopleUsageList({ api, org }: ScreenProps) {
       ) : null}
       <Button
         variant="outline"
-       
         className={pendingClass(activeBusy === "export") || undefined}
         disabled={!shown || stale || activeBusy !== null}
         onClick={() => void exportCsv()}
@@ -454,7 +459,8 @@ function PeopleUsageList({ api, org }: ScreenProps) {
                             key={column.id}
                             className={cn(
                               "px-3 py-2 align-top",
-                              column.numeric && "text-right tabular-nums whitespace-nowrap",
+                              column.numeric && "text-right tabular-nums",
+                              (column.numeric || column.id === "top_model") && "whitespace-nowrap",
                               quiet && "text-muted-foreground",
                               firstOfGroup && "border-l border-border",
                               index === 0 && "sticky left-0 z-10 bg-background",
@@ -478,7 +484,6 @@ function PeopleUsageList({ api, org }: ScreenProps) {
             {shown.head.next_cursor ? (
               <Button
                 variant="outline"
-               
                 className={pendingClass(activeBusy === "more") || undefined}
                 disabled={stale || activeBusy !== null}
                 onClick={() => void more()}

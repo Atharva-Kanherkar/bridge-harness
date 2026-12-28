@@ -2,7 +2,6 @@
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { bridgeApi } from "../../api";
 import type { SharedCapabilities } from "../../protocol/generated/protocol";
 import { SharedCapabilitiesSettings, sharedSummary } from "./SharedCapabilitiesSettings";
 
@@ -109,6 +108,5 @@ describe("SharedCapabilitiesSettings", () => {
     const mounted = await mount(undefined);
     expect(mounted.container.textContent).toContain("Shared with all accounts");
     await mounted.unmount();
-    expect(bridgeApi.getSharedCapabilities).toBeTypeOf("function");
   });
 });

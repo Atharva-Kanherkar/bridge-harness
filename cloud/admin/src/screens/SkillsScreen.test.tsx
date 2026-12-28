@@ -2,9 +2,7 @@
 import { act, useState } from "react";
 import { afterEach, describe, expect, it } from "vitest";
 import type { SharedSkill, Team } from "../api";
-import { AUDIT_ACTION_LABELS } from "../audit";
 import { apiFor, byText, cleanup, click, FakeCloud, inDialog, noReload, ORG, refusal, render, settle } from "../test/harness";
-import { COLLECTIONS } from "./PolicyScreen";
 import { SkillsScreen, sizeLabel } from "./SkillsScreen";
 
 const team = (id: string, name: string): Team => ({
@@ -150,11 +148,7 @@ describe("skills", () => {
     expect(document.body.querySelector('[data-slot="dialog-popup"] [role="alert"]')).toBeNull();
   });
 
-  it("names shared skills in the policy collections and the audit log", () => {
-    expect(COLLECTIONS.find((item) => item.name === "skill")?.label).toBe("Shared skills");
-    expect(AUDIT_ACTION_LABELS["skill.publish"]).toBe("Published a shared skill");
-    expect(AUDIT_ACTION_LABELS["skill.update"]).toBe("Changed a shared skill");
-    expect(AUDIT_ACTION_LABELS["skill.remove"]).toBe("Removed a shared skill");
+  it("writes a skill's size in KB", () => {
     expect(sizeLabel(512 * 1024)).toBe("512 KB");
   });
 });

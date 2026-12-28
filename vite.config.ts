@@ -55,6 +55,11 @@ export default defineConfig(({ mode }) => ({
     // The sidecar and release scripts have dedicated runners.
     include: ["src/**/*.{test,spec}.{ts,tsx}"],
     setupFiles: ["src/testSetup.ts"],
+    // Local runs share the Mac with the app and with other agents' builds
+    // and tests. With one fork per core, a full run peaked at 7.8 GB and
+    // timing-sensitive files failed under the load, which caused reruns.
+    // CI runners do no other work, so they keep Vitest's default.
+    ...(process.env.CI ? {} : { maxWorkers: "50%", minWorkers: 1 }),
     // Excalidraw's package imports JSON without an import attribute, which
     // Node refuses; transforming it through Vite lets drawing tests load it.
     server: { deps: { inline: [/@excalidraw\//] } },

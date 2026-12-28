@@ -180,7 +180,7 @@ pub fn dream_records(db: &Connection, scope_key: &str) -> Result<Vec<DreamRecord
 
 /// A long message as its opening, which shows what kind of text it is, and the
 /// stretch that shares most words with the claim.
-fn excerpt(message: &str, claim: &str) -> String {
+pub(crate) fn excerpt(message: &str, claim: &str) -> String {
     let words: Vec<&str> = message.split_whitespace().collect();
     let text = words.join(" ");
     let chars: Vec<char> = text.chars().collect();

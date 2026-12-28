@@ -773,8 +773,17 @@ pub fn managed_root() -> Option<PathBuf> {
 /// must fall through to whatever the user already had working, not break the
 /// agent.
 pub fn managed_entrypoint(agent_id: &str) -> Option<PathBuf> {
-    let root = managed_root()?;
-    match ManagedPayloadStore::new(root).launch_status(agent_id) {
+    entrypoint_of(ManagedPayloadStore::new(managed_root()?).launch_status(agent_id))
+}
+
+/// [`managed_entrypoint`] for reading the installed version, never for a
+/// launch. See [`ManagedPayloadStore::shown_status`].
+pub(crate) fn shown_entrypoint(agent_id: &str) -> Option<PathBuf> {
+    entrypoint_of(ManagedPayloadStore::new(managed_root()?).shown_status(agent_id))
+}
+
+fn entrypoint_of(status: Result<ManagedPayloadStatus, BridgeError>) -> Option<PathBuf> {
+    match status {
         Ok(ManagedPayloadStatus::Installed { entrypoint, .. }) => Some(entrypoint),
         _ => None,
     }

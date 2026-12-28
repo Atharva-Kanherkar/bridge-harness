@@ -912,9 +912,7 @@ impl BridgeCore {
         }
         let descriptor = self
             .adapter_registry
-            .descriptors()
-            .into_iter()
-            .find(|descriptor| descriptor.id == adapter_id)
+            .launch_descriptor(&adapter_id)
             .ok_or_else(|| {
                 BridgeError::Invalid(format!("No model adapter is registered for {adapter_id}"))
             })?;
@@ -943,8 +941,9 @@ impl BridgeCore {
                         descriptor.label
                     ))
                 })?
-        } else if descriptor.models.is_empty() {
-            // The first user-owned session may be what publishes the catalog.
+        } else if descriptor.models.is_empty() || crate::cloud_pack::is_carried(&self.db.lock().unwrap()) {
+            // The first user-owned session may be what publishes the catalog,
+            // and a cloud chat without a model runs on the one its sign-in names.
             None
         } else {
             descriptor
@@ -1135,6 +1134,12 @@ impl BridgeCore {
             adapters::ShutdownReason::AppShutdown,
         );
         let runtime = self.adapters.lock().unwrap().remove(session_id);
+        // Its agent works on without this computer, so the chat stays as it is
+        // for the next start to follow (`crate::cloud_chat`).
+        if crate::cloud_chat::is_cloud(&self.db.lock().unwrap(), session_id)? {
+            self.deactivate_reader_launch(session_id);
+            return Ok(());
+        }
         // Provider shutdown can block and its reader may need the adapter map.
         // Hold neither the map nor the database while waiting for the process.
         if let Some(mut runtime) = runtime {
@@ -1620,10 +1625,12 @@ impl BridgeCore {
     pub fn refresh_account_usage(&self) -> Result<(), BridgeError> {
         // Claude: a global, read-only account query — no running session
         // required. The probe shells out and can be slow; it runs on its own
-        // thread and publishes when it returns.
-        if binary::resolve("claude").is_some() {
+        // thread and publishes when it returns. A request that arrives during
+        // a check is answered by that check.
+        if let Some(check) = binary::resolve("claude").and_then(|_| claude_adapter::begin_usage_check()) {
             let events = self.events.clone();
             std::thread::spawn(move || {
+                let _check = check;
                 let cwd = std::env::temp_dir();
                 let cwd = cwd.to_string_lossy();
                 if let Some(data) = claude_adapter::read_usage_snapshot(cwd.as_ref()) {
@@ -2535,7 +2542,7 @@ pub(crate) fn fork_session_records(
     // do neither. An imported chat is the same: it is history that never
     // starts, and a fork of it is an ordinary chat that can.
     let from_import = kind == "imported";
-    let kind = if kind == crate::workflow_run::WORKFLOW_SESSION_KIND || from_import { "direct".to_owned() } else { kind };
+    let kind = if kind == crate::workflow_run::WORKFLOW_SESSION_KIND || kind == crate::slack_bot::chats::SLACK_SESSION_KIND || from_import { "direct".to_owned() } else { kind };
     let fork_harness = harness.map(|value| store::harness_name(value).into_owned());
     let child_harness = fork_harness.as_deref().unwrap_or(&parent_harness);
     let child_model = match (model, parent_model.as_deref()) {
@@ -2719,6 +2726,9 @@ pub(crate) fn persist_chat_model_selection(
     // account: it takes the place of the cleared id, so the next start resumes
     // it rather than projecting stored history into a new one.
     if previous_harness != adapter_id {
+        if crate::cloud_chat::is_cloud(db, session_id)? && !crate::cloud_chat::runs(adapter_id) {
+            return Err(BridgeError::Invalid(crate::cloud_chat::OTHER_AGENT.into()));
+        }
         return Ok(db.execute(
             "UPDATE sessions SET context_usage_after_id=COALESCE((SELECT MAX(id) FROM usage_ledger WHERE session_id=?1),0),context_percent=NULL,harness=?2,model=?3,requested_tier=?4,provider_session_id=?7,backend_id=NULL,backend_version=NULL,backend_installation_id=NULL,status='idle',active_turn_id=NULL,ended_at=NULL WHERE id=?1 AND parent_session_id IS NULL AND kind IN ('direct','orchestrator') AND harness=?5 AND model IS ?6 AND active_turn_id IS NULL",
             params![session_id, adapter_id, model, tier.as_str(), previous_harness, previous_model, returning_to],
@@ -2800,7 +2810,7 @@ fn resolve_direct_selection(
     harness: Option<&Harness>,
     model: Option<&str>,
 ) -> Result<OrchestratorSelection, BridgeError> {
-    let descriptors = registry.descriptors();
+    let descriptors = registry.launch_descriptors();
     let selected_id = harness.map(store::harness_name);
     let descriptor = descriptors
         .iter()
@@ -2836,7 +2846,7 @@ pub fn resolve_orchestrator_selection(
     db: &Connection,
     registry: &adapters::AdapterRegistry,
 ) -> Result<OrchestratorSelection, BridgeError> {
-    let descriptors = registry.descriptors();
+    let descriptors = registry.launch_descriptors();
     let configured_agent = agent_config::default_orchestrator(db);
     if let Some(agent) = configured_agent.as_ref() {
         // Any harness the registry actually runs may be the configured
@@ -6259,6 +6269,24 @@ mod tests {
         ).unwrap();
         assert_eq!(model, "stub-opus");
         assert_eq!(provider.as_deref(), Some("thread-1"), "the thread survives the switch");
+    }
+
+    #[test]
+    fn a_cloud_chat_switched_without_a_model_runs_on_the_one_its_sign_in_names() {
+        let (_scratch, core) = resume_fixture();
+        seed_workspace(&core, false);
+        let core = std::sync::Arc::new(core);
+        let switched = |id: &str| {
+            core.db.lock().unwrap().execute(
+                "INSERT INTO sessions(id,workspace_id,harness,label,status,metric_source,kind,model,effort) VALUES(?1,'w','claude','Chat','idle','estimated','direct','stub-sonnet','high')", [id],
+            ).unwrap();
+            crate::api::update_chat_model(&core, id, &Harness::Codex, None, None).unwrap();
+            core.db.lock().unwrap().query_row("SELECT model,effort FROM sessions WHERE id=?1", [id], |row| Ok((row.get(0)?, row.get(1)?))).unwrap()
+        };
+        let here: (Option<String>, Option<String>) = switched("here");
+        assert!(here.0.is_some(), "on the person's computer the agent's default is picked");
+        crate::cloud_pack::apply(&core.db.lock().unwrap(), &Default::default()).unwrap();
+        assert_eq!(switched("cloud"), (None, None));
     }
 
     #[test]

@@ -30,7 +30,7 @@ Bridge looks like one app because feature code does not draw controls. Read
   `text-title`. Colours are theme tokens only.
 - Spacing between things comes from the parent (`gap-*`, `space-y-*`), on the
   Tailwind scale.
-- One accent of emphasis per view. Secondary actions are `quiet` or `ghost`;
+- One accent of emphasis per view. Secondary actions are `outline` or `ghost`;
   at most one `default` (filled) button is visible at a time.
 - Every pane handles four states: loading (`Skeleton*`), empty (`PaneState`
   or `Empty`), error (`Alert` or `PaneState role="alert"`), and content.

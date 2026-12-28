@@ -65,7 +65,6 @@ export function Composer({ label, placeholder, submitLabel, onSubmit, onCancel, 
 
   if (!open) return <Button
     variant="outline"
-    size="sm"
     disabled={disabled}
     onClick={() => setOpen(true)}
     className={cn("w-full justify-start", className)}
@@ -103,8 +102,8 @@ export function Composer({ label, placeholder, submitLabel, onSubmit, onCancel, 
     </AnimatePresence>
     <div className="mt-1 flex items-center justify-end gap-1.5">
       <span className="mr-auto flex items-center gap-1 text-caption text-muted-foreground">Markdown · <Kbd>{modKey("↵")}</Kbd></span>
-      {(collapsed || onCancel) && <Button variant="quiet" size="xs" disabled={busy} onClick={dismiss}>Cancel</Button>}
-      <Button variant="default" size="xs"
+      {(collapsed || onCancel) && <Button variant="ghost" disabled={busy} onClick={dismiss}>Cancel</Button>}
+      <Button variant="default"
         disabled={!ready}
         loading={busy}
         onClick={() => void send()}

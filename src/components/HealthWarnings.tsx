@@ -63,11 +63,11 @@ export function HealthWarnings({ warnings, className, glass = true }: { warnings
         </ul>}
       </AlertDescription>}
       <AlertAction className="sm:-my-1 sm:self-start">
-        <Button type="button" size="xs" variant="quiet" aria-expanded={expanded} aria-controls={expanded ? detailId : undefined} onClick={() => setOpen(expanded ? null : warning.id)}>
+        <Button type="button" variant="ghost" aria-expanded={expanded} aria-controls={expanded ? detailId : undefined} onClick={() => setOpen(expanded ? null : warning.id)}>
           {expanded ? "Hide" : warning.paths.length > 0 ? `${warning.paths.length} ${warning.paths.length === 1 ? "folder" : "folders"}` : "Details"}
           <ChevronDown size={12} aria-hidden="true" className={cn("transition-transform", expanded && "rotate-180")} />
         </Button>
-        <Button type="button" size="icon-xs" variant="quiet" aria-label="Dismiss warning" onClick={() => dismiss(warning.id)}><X size={14} aria-hidden="true" /></Button>
+        <Button type="button" size="icon" variant="ghost" aria-label="Dismiss warning" onClick={() => dismiss(warning.id)}><X size={14} aria-hidden="true" /></Button>
       </AlertAction>
     </Alert>;
   })}</>;

@@ -11,8 +11,8 @@ import { createServer } from "vite";
 const selectors = {
   "app-tabs": '[role=tablist][aria-label="Design system"]',
   dialog: '[data-slot="dialog-popup"]',
+  disclosure: '[data-slot="disclosure-row"]',
   "filter-menu": 'button[aria-label^="Date range"]',
-  look: 'body[data-look="app"]',
   composer: '[data-slot="composer-frame"] [data-slot="composer-field"]',
   "image-preview": '[role=dialog][data-slot="image-preview"]',
   "menu-panel": '[role=menu][aria-label="View options"]',
@@ -104,7 +104,7 @@ try {
 
   for (const theme of ["light", "dark"]) {
     if (theme === "dark") await button("Dark").click();
-    await page.locator(`html[data-theme="${theme}"] body[data-look="app"]`).waitFor();
+    await page.locator(`html[data-theme="${theme}"]`).waitFor();
     const missing = new Set(families);
     async function checkCoverage() {
       const found = await page.evaluate(entries => entries.filter(([, selector]) =>
@@ -166,11 +166,11 @@ try {
             await page.locator(selectors[key]).waitFor({ state: "hidden" });
             await page.waitForFunction(text => document.activeElement?.textContent === text, trigger);
           }
-          await button("Open Dune backdrop").click();
-          await page.locator(selectors["image-preview"]).waitFor();
+          await button("Open sample picture").click();
+          await page.locator('[data-slot="image-preview"]').waitFor();
           await checkCoverage();
           await page.keyboard.press("Escape");
-          await page.locator(selectors["image-preview"]).waitFor({ state: "hidden" });
+          await page.locator('[data-slot="image-preview"]').waitFor({ state: "hidden" });
           await button("Frame").click();
           await page.locator('[data-slot="card-frame"]').waitFor();
           await button("Expand").click();

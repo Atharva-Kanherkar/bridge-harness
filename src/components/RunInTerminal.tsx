@@ -58,7 +58,6 @@ export function RunButton({ lang, body, closed }: { lang: string; body: string; 
   return (
     <Button
       variant={state.kind === "failed" ? "destructive-ghost" : "ghost"}
-      size="xs"
       onClick={start}
       disabled={state.kind === "running"}
       loading={state.kind === "running"}

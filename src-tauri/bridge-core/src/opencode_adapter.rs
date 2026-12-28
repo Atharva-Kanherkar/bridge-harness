@@ -16,9 +16,9 @@ use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use reqwest::blocking::{Client, Response};
 use reqwest::header::{HeaderMap, HeaderValue, AUTHORIZATION};
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{json, value::RawValue, Value};
 use std::{
-    collections::HashSet,
+    collections::{BTreeMap, HashSet},
     env,
     io::BufRead,
     net::TcpListener,
@@ -1526,6 +1526,14 @@ fn endpoint(base_url: &str, path: &str, directory: &str) -> String {
 }
 
 fn checked_json(response: Response, action: &str) -> Result<Value, BridgeError> {
+    checked_json_with(response, action, |body| serde_json::from_str(body))
+}
+
+fn checked_json_with(
+    response: Response,
+    action: &str,
+    parse: impl FnOnce(&str) -> serde_json::Result<Value>,
+) -> Result<Value, BridgeError> {
     let status = response.status();
     let body = response.text().map_err(|error| {
         BridgeError::Adapter(format!(
@@ -1537,7 +1545,7 @@ fn checked_json(response: Response, action: &str) -> Result<Value, BridgeError> 
             "Failed to {action} ({status}): {body}"
         )));
     }
-    serde_json::from_str(&body).map_err(|error| {
+    parse(&body).map_err(|error| {
         BridgeError::Adapter(format!(
             "Invalid OpenCode response while trying to {action}: {error}"
         ))
@@ -2698,13 +2706,14 @@ pub fn discover_for(
         });
     }
     with_control_server_for(&executable, directory, api, account, |client, base_url| {
-        let providers = checked_json(
+        let providers = checked_json_with(
             client
                 .get(endpoint(base_url, "/provider", directory))
                 .timeout(Duration::from_secs(20))
                 .send()
                 .map_err(http_error("discover OpenCode providers"))?,
             "discover OpenCode providers",
+            provider_list,
         )?;
         let auth_methods = checked_json(
             client
@@ -2934,6 +2943,38 @@ fn with_control_server_for<T>(
         }
         Err(error) => Err(error),
     }
+}
+
+/// The `/provider` answer without the models of providers that are not
+/// connected, which [`parse_catalog`] never reads. The answer lists every model
+/// OpenCode knows, more than ten thousand, and as a `Value` they take over
+/// 80 MB while the daemon starts.
+fn provider_list(body: &str) -> serde_json::Result<Value> {
+    type Fields<'a> = BTreeMap<String, &'a RawValue>;
+    let object = |fields: Fields| {
+        fields
+            .into_iter()
+            .map(|(key, raw)| Ok((key, serde_json::from_str::<Value>(raw.get())?)))
+            .collect::<serde_json::Result<Value>>()
+    };
+    let mut answer = serde_json::from_str::<Fields>(body)?;
+    let all = answer.remove("all");
+    let mut list = object(answer)?;
+    let Some(all) = all else { return Ok(list) };
+    let mut providers = Vec::new();
+    for provider in serde_json::from_str::<Vec<&RawValue>>(all.get())? {
+        // Anything but an object has no id, so it is no provider.
+        let Ok(mut fields) = serde_json::from_str::<Fields>(provider.get()) else { continue };
+        let models = fields.remove("models");
+        let mut provider = object(fields)?;
+        let connected = list["connected"].as_array().is_some_and(|ids| ids.contains(&provider["id"]));
+        if let Some(models) = models.filter(|_| connected) {
+            provider["models"] = serde_json::from_str(models.get())?;
+        }
+        providers.push(provider);
+    }
+    list["all"] = Value::Array(providers);
+    Ok(list)
 }
 
 fn parse_catalog(
@@ -4135,8 +4176,8 @@ mod tests {
         }
     }
 
-    fn catalog_fixture() -> OpenCodeCatalog {
-        let providers = json!({
+    fn providers_fixture() -> Value {
+        json!({
             "connected": ["opencode-go"],
             "default": {"opencode-go":"standard", "other":"hidden"},
             "all": [
@@ -4151,12 +4192,41 @@ mod tests {
                 },
                 {"id":"other", "name":"Other", "source":"env", "env":["OTHER_KEY"], "models":{"hidden":{"id":"hidden","name":"Hidden"}}}
             ]
-        });
+        })
+    }
+
+    fn catalog_from(providers: &Value) -> OpenCodeCatalog {
         let auth = json!({
             "opencode-go":[{"type":"api","label":"API key","prompts":[]}],
             "other":[{"type":"oauth","label":"OAuth","prompts":[]}]
         });
-        parse_catalog(&providers, &auth, "/managed/opencode", "1.18.3").unwrap()
+        parse_catalog(providers, &auth, "/managed/opencode", "1.18.3").unwrap()
+    }
+
+    fn catalog_fixture() -> OpenCodeCatalog {
+        catalog_from(&providers_fixture())
+    }
+
+    #[test]
+    fn the_provider_list_leaves_out_only_models_nobody_can_use() {
+        let full = providers_fixture();
+        let list = provider_list(&full.to_string()).unwrap();
+        assert!(list["all"][1].get("models").is_none(), "a provider that is not connected");
+        assert_eq!(list["all"][0], full["all"][0]);
+        assert_eq!(
+            serde_json::to_value(catalog_from(&list)).unwrap(),
+            serde_json::to_value(catalog_from(&full)).unwrap()
+        );
+    }
+
+    #[test]
+    fn the_provider_list_is_as_strict_and_as_lenient_as_before() {
+        let odd = json!({"connected": ["a"], "default": {}, "all": [null, {"name": "no id"}, {"id": "a"}]});
+        assert_eq!(catalog_from(&provider_list(&odd.to_string()).unwrap()).providers.len(), 1);
+        let none = provider_list("{\"connected\":[],\"default\":{}}").unwrap();
+        assert!(parse_catalog(&none, &json!({}), "/managed/opencode", "1.18.3").is_err());
+        assert!(provider_list("{\"connected\":[],\"all\":[{\"id\":\"a\",\"models\":{]}").is_err());
+        assert!(provider_list("[]").is_err());
     }
 
     #[test]

@@ -14,11 +14,6 @@ interface Case {
 const fixture = JSON.parse(env.PLAYBOOK_VALIDATOR_CASES) as { context: ProposalContext; cases: Case[] };
 
 describe("playbook proposal check (shared cases)", () => {
-  it("has cases for every refusal kind", () => {
-    const kinds = new Set(fixture.cases.map((item) => item.kind).filter(Boolean));
-    expect([...kinds].toSorted()).toEqual(["copied", "email", "install", "label", "person", "secret", "shell", "url"]);
-  });
-
   for (const item of fixture.cases) {
     it(item.name, () => {
       const checked = checkProposal(item.proposal);

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { FileLock, FileText, Folder, GitBranch, Package } from "lucide-react";
+import { FileLock, FileText, GitBranch, Package } from "lucide-react";
 import { glyphFor } from "./fileGlyph";
 import { languageFromPath } from "./highlight";
 
@@ -65,7 +65,6 @@ describe("glyphFor", () => {
     // Guard on intent: `glyphFor` takes a file path only, and a directory
     // named like a file must not silently acquire a code glyph in the tree.
     // The tree passes directories through `Folder`/`FolderOpen` instead.
-    expect(Folder).toBeTruthy();
     expect(glyphFor("src/components").Icon).toBe(FileText);
   });
 });

@@ -215,18 +215,27 @@ it("lists local Metal models and saves cloud provider API keys", async () => {
   await render({ ...base, state: "ready" });
   expect(host.textContent).toContain("Nemotron 3.5 Streaming 0.6B");
   expect(host.textContent).toContain("SenseVoice Small");
-  expect(host.textContent).toContain("Deepgram API key");
+  const install = host.querySelector('button[aria-label="Install SenseVoice Small"]')!;
+  expect(install.closest('[class*="grid-cols"]')?.textContent).toContain("Fast · Multilingual · 241 MiB");
+  expect(host.textContent).toContain("Streaming · English · 716 MiB");
+  expect(host.textContent).toContain("In use");
+  expect(host.querySelector('button[aria-label="Remove Nemotron 3.5 Streaming 0.6B"]')).not.toBeNull();
+  // The provider is chosen in one place.
+  expect(host.querySelectorAll('[aria-label="Cloud provider"]')).toHaveLength(1);
+  expect(host.querySelector('[role="radiogroup"][aria-label="Cloud transcription providers"]')).toBeNull();
 
-  const input = host.querySelector('input[type="password"]') as HTMLInputElement;
+  const input = host.querySelector('input[aria-label="Deepgram API key"]') as HTMLInputElement;
   expect(input).not.toBeNull();
   await act(async () => {
     const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
     setter?.call(input, "dg_live_secret");
     input.dispatchEvent(new Event("input", { bubbles: true }));
   });
-  await act(async () => { button("Save key").click(); });
+  await act(async () => { button("Save").click(); });
   expect(saveKey).toHaveBeenCalledWith("deepgram", "dg_live_secret");
-  expect(host.textContent).toContain("Saved");
+  expect(host.textContent).toContain("Saved in Keychain");
+  await act(async () => { [...host.querySelectorAll("button")].find(item => item.textContent === "Remove")!.click(); });
+  expect(saveKey).toHaveBeenLastCalledWith("deepgram", undefined);
 });
 
 it("surfaces a failed non-active model install on that model's row while keeping the active model ready", async () => {

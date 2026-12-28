@@ -43,7 +43,6 @@ function ConnectorCard({ toast, index, onOpen, onDismiss }: {
     durationMs={CONNECTOR_TOAST_TTL_MS}
     onDismiss={onDismiss}
     entrance="connector-toast-in"
-    className="w-[min(23rem,calc(100vw-1.5rem))]"
     style={{ "--connector-toast-delay": `${Math.min(index, 4) * 60}ms` } as React.CSSProperties}
     icon={<KindIcon family={toast.family} />}
     onOpen={() => onOpen(toast)}

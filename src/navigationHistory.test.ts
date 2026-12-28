@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { placesEqual, recordPlace, type AppPlace, type AppView } from "./navigationHistory";
+import { placesEqual, recordPlace, type AppPlace } from "./navigationHistory";
 
 const workspace = (sessionId: string | null = null, paradigm: AppPlace["paradigm"] = "single"): AppPlace => ({ view: "workspace", sessionId, paradigm });
 
@@ -11,8 +11,8 @@ describe("recordPlace", () => {
 
   it("appends a new place and drops anything after the cursor", () => {
     const stack = [workspace("a"), workspace("b"), { view: "projects" as const, sessionId: "b", paradigm: "single" as const }];
-    expect(recordPlace(stack, 0, { view: "work", sessionId: "a", paradigm: "single" })).toEqual({
-      stack: [workspace("a"), { view: "work", sessionId: "a", paradigm: "single" }],
+    expect(recordPlace(stack, 0, { view: "projects", sessionId: "a", paradigm: "single" })).toEqual({
+      stack: [workspace("a"), { view: "projects", sessionId: "a", paradigm: "single" }],
       index: 1,
     });
   });
@@ -33,12 +33,10 @@ describe("placesEqual", () => {
   });
 
   it("treats a different view as a different place", () => {
-    expect(placesEqual(workspace("a"), { view: "work", sessionId: "a", paradigm: "single" })).toBe(false);
+    expect(placesEqual(workspace("a"), { view: "projects", sessionId: "a", paradigm: "single" })).toBe(false);
   });
 
   it("keeps workflows and contextual tools separate from the marketplace", () => {
-    const views: Record<AppView, true> = { workspace: true, "agent-fleet": true, "mission-control": true, work: true, projects: true, memory: true, notes: true, trails: true, marketplace: true, usage: true, pulls: true, reviews: true, settings: true, workflows: true, archives: true, "saved-setups": true, "briefing-settings": true, "personal-app": true };
-    expect(Object.keys(views)).toContain("workflows");
     const marketplace: AppPlace = { view: "marketplace", sessionId: null, paradigm: "single" };
     const scheduled: AppPlace = { ...marketplace, view: "workflows" };
     expect(recordPlace([marketplace], 0, scheduled).stack).toEqual([marketplace, scheduled]);

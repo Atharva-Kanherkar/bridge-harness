@@ -135,7 +135,7 @@ export function CloneSurface({ visible = true, sessionId, agentLabel = "Claude",
         <span className="ml-auto shrink-0 truncate text-caption text-muted-foreground">{statusLabel[status]}</span>
       </div>
       {live && remaining !== undefined && <Tip label="Time until the clone is wiped"><span className="flex h-8 shrink-0 items-center gap-1 rounded-lg border border-border px-2 text-caption tabular-nums text-muted-foreground"><Timer size={12} aria-hidden="true" />{remaining}m</span></Tip>}
-      {onClose && <Button variant="ghost" size="icon-xs" onClick={onClose} aria-label="Close Clone Surface"><ChevronRight size={14} /></Button>}
+      {onClose && <Button variant="ghost" size="icon" onClick={onClose} aria-label="Close Clone Surface"><ChevronRight size={14} /></Button>}
     </header>
 
     {!snapshot ? <div className="min-h-0 flex-1 overflow-hidden p-4"><SkeletonRows label="Loading clone" rows={3} lead="icon" /></div>
@@ -148,10 +148,10 @@ export function CloneSurface({ visible = true, sessionId, agentLabel = "Claude",
               <InputGroup>
                 <InputGroupAddon><Globe size={14} aria-hidden="true" /></InputGroupAddon>
                 <InputGroupInput mono aria-label="Site to clone" value={domainDraft} onChange={event => setDomainDraft(event.target.value)} placeholder="app.example.com" autoCapitalize="off" autoCorrect="off" spellCheck={false} />
-                <InputGroupAddon align="inline-end"><Button type="submit" size="xs" disabled={busy || !domainDraft.trim()}>Start clone<ArrowRight size={12} /></Button></InputGroupAddon>
+                <InputGroupAddon align="inline-end"><Button type="submit" disabled={busy || !domainDraft.trim()}>Start clone<ArrowRight size={12} /></Button></InputGroupAddon>
               </InputGroup>
             </form>
-            {onCancelStart && <Button variant="quiet" size="xs" className="mt-2" onClick={onCancelStart}>Back to browser</Button>}
+            {onCancelStart && <Button variant="ghost" className="mt-2" onClick={onCancelStart}>Back to browser</Button>}
             <div className="mt-3"><Select label="Source browser" value={startBrowser} options={CLONE_BROWSERS} disabled={busy} onChange={browser => setStartBrowser(browser as typeof startBrowser)} /></div>
             {startBrowser === "safari" && <p className="mt-2 text-caption text-muted-foreground">{SAFARI_SIGN_IN_HINT}</p>}
             <div className="mt-3 flex items-center justify-between gap-3">
@@ -192,14 +192,14 @@ export function CloneSurface({ visible = true, sessionId, agentLabel = "Claude",
           {confirmingDestroy
             ? <div className="ml-auto flex flex-wrap items-center gap-1.5">
               <span className="text-caption text-muted-foreground">Wipe this clone?</span>
-              <Button variant="ghost" size="xs" disabled={busy} onClick={() => setConfirmingDestroy(false)}>Cancel</Button>
-              <Button variant="destructive" size="xs" disabled={busy} onClick={() => void run(() => bridgeApi.destroyBrowserClone(sessionId))}><Trash2 size={12} />Destroy clone</Button>
+              <Button variant="ghost" disabled={busy} onClick={() => setConfirmingDestroy(false)}>Cancel</Button>
+              <Button variant="destructive" disabled={busy} onClick={() => void run(() => bridgeApi.destroyBrowserClone(sessionId))}><Trash2 size={12} />Destroy clone</Button>
             </div>
             : <div className="ml-auto flex items-center gap-1.5">
-              <Button variant="destructive-quiet" size="xs" disabled={busy} onClick={() => setConfirmingDestroy(true)}><Trash2 size={12} />Destroy</Button>
+              <Button variant="destructive-ghost" disabled={busy} onClick={() => setConfirmingDestroy(true)}><Trash2 size={12} />Destroy</Button>
               {status === "taken_over"
-                ? <Button size="xs" disabled={busy} onClick={() => void run(() => bridgeApi.handBackBrowserClone(sessionId))}><Bot size={12} />Hand back</Button>
-                : <Button variant={status === "waiting_for_you" ? "default" : "outline"} size="xs" disabled={busy || status === "starting"} onClick={() => void run(() => bridgeApi.takeoverBrowserClone(sessionId))}><Hand size={12} />Take over</Button>}
+                ? <Button disabled={busy} onClick={() => void run(() => bridgeApi.handBackBrowserClone(sessionId))}><Bot size={12} />Hand back</Button>
+                : <Button variant={status === "waiting_for_you" ? "default" : "outline"} disabled={busy || status === "starting"} onClick={() => void run(() => bridgeApi.takeoverBrowserClone(sessionId))}><Hand size={12} />Take over</Button>}
             </div>}
         </footer>
       </>}
@@ -210,8 +210,8 @@ export function CloneSurface({ visible = true, sessionId, agentLabel = "Claude",
         <p className="mt-2 text-ui leading-relaxed text-muted-foreground">{snapshot.pendingApproval.effect}</p>
         <p className="mt-1 break-all font-mono text-caption text-muted-foreground">{snapshot.pendingApproval.domain}</p>
         <div className="mt-4 flex justify-end gap-2">
-          <Button variant="ghost" size="sm" disabled={busy} onClick={() => void run(() => bridgeApi.resolveBrowserCloneApproval(snapshot.pendingApproval!.id, false))}>Deny</Button>
-          <Button size="sm" disabled={busy} onClick={() => void run(() => bridgeApi.resolveBrowserCloneApproval(snapshot.pendingApproval!.id, true))}>Approve once</Button>
+          <Button variant="ghost" disabled={busy} onClick={() => void run(() => bridgeApi.resolveBrowserCloneApproval(snapshot.pendingApproval!.id, false))}>Deny</Button>
+          <Button disabled={busy} onClick={() => void run(() => bridgeApi.resolveBrowserCloneApproval(snapshot.pendingApproval!.id, true))}>Approve once</Button>
         </div>
       </div>
     </div>}

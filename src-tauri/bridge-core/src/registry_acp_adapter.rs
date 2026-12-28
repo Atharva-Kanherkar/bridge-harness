@@ -775,6 +775,10 @@ impl crate::adapters::HarnessAdapter for RegistryAcpAdapter {
         self
     }
 
+    fn id(&self) -> String {
+        self.receipt.agent_id.clone()
+    }
+
     fn prepare_setup(&self) -> Result<(), BridgeError> {
         run_setup(&self.receipt, &self.state).map_err(|reason| BridgeError::Invalid(reason.reason(&self.receipt.name)))
     }
@@ -1240,7 +1244,7 @@ pub(crate) mod tests {
         assert!(error.contains("read-only"), "{error}");
         sandbox.cleanup();
 
-        let limits = bridge_protocol::messages::WorkBriefLimits {
+        let limits = bridge_protocol::messages::RunLimits {
             max_wall_seconds: 60,
             max_turns: 1,
             max_tool_calls: 1,
@@ -1272,7 +1276,7 @@ pub(crate) mod tests {
         );
         let error = adapter.start_reviewer(request(&cwd, Some(WriteMode::ReadOnly))).err().unwrap().to_string();
         assert!(error.contains("offline read-only sandbox"), "{error}");
-        let limits = bridge_protocol::messages::WorkBriefLimits {
+        let limits = bridge_protocol::messages::RunLimits {
             max_wall_seconds: 60,
             max_turns: 1,
             max_tool_calls: 1,

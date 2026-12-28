@@ -1,7 +1,7 @@
 // Bridge's own design rules for oxlint. They cover what @shadcn/lint does not:
 // feature code reaching past the primitives in src/components/ui.
 //
-// button-standard holds every button outside chat to one table of looks and
+// button-standard holds every button to one table of looks and
 // sizes (docs/design/design-system.md). It reads names, not pixels: the pixels
 // belong to src/components/ui/button.tsx.
 //
@@ -124,13 +124,9 @@ const HAS_A_BOX = /(?:^|\s)(?:border|bg-[\w/-]+)(?=\s|$)/u;
 const buttonStandard = {
   meta: {
     type: "problem",
-    docs: { description: "Hold every button outside chat to the button standard." },
-    schema: [{ type: "object", properties: { chat: { type: "boolean" } }, additionalProperties: false }],
+    docs: { description: "Hold every button to the button standard." },
   },
   create(context) {
-    // `chat`: a file chat also draws. It keeps chat's names, which the
-    // primitive maps to the standard everywhere else.
-    const chat = context.options[0]?.chat === true;
     const checkNames = (node, name, allowed) => {
       const attr = attribute(node, name);
       if (!attr) return;
@@ -147,8 +143,7 @@ const buttonStandard = {
     return {
       ImportDeclaration(node) {
         const source = String(node.source.value);
-        const raw = source.endsWith("components/ui/button-chat")
-          || (source.endsWith("components/ui/button") && node.specifiers.some((item) => item.imported?.name?.endsWith("ariants")));
+        const raw = source.endsWith("components/ui/button") && node.specifiers.some((item) => item.imported?.name?.endsWith("ariants"));
         if (raw) context.report({ node, message: `Do not draw a button from its class table. Render <Button>, with render= to change the element. See ${STANDARD_DOC}.` });
       },
       JSXElement(node) {
@@ -160,7 +155,7 @@ const buttonStandard = {
         context.report({ node: node.openingElement, message: `A toolbar has one filled button: the screen's main action. Make the others outline or ghost, or put them in MoreMenu. See ${STANDARD_DOC}.` });
       },
       JSXOpeningElement(node) {
-        if (!chat && elementName(node) === "a") {
+        if (elementName(node) === "a") {
           const classes = literalValue(attribute(node, "className"));
           if (typeof classes === "string" && SIDE_PADDING.test(classes) && HAS_A_BOX.test(classes)) {
             context.report({ node: node.name, message: `Do not style a link as a button. Use <Button render={<a href=… />}>. See ${STANDARD_DOC}.` });
@@ -168,14 +163,12 @@ const buttonStandard = {
           return;
         }
         if (elementName(node) !== "Button") return;
-        if (!chat) {
-          checkNames(node, "variant", BUTTON_VARIANTS);
-          checkNames(node, "size", BUTTON_SIZES);
-          const shape = attribute(node, "shape");
-          if (shape) context.report({ node: shape, message: `Buttons have one shape outside chat: 4px corners. Remove shape. See ${STANDARD_DOC}.` });
-          const height = classNames(attribute(node, "className")).find((name) => SETS_HEIGHT.test(name));
-          if (height) context.report({ node: attribute(node, "className"), message: `"${height}" changes how tall a Button is. Its height comes from size: ${BUTTON_SIZES.join(", ")}. See ${STANDARD_DOC}.` });
-        }
+        checkNames(node, "variant", BUTTON_VARIANTS);
+        checkNames(node, "size", BUTTON_SIZES);
+        const shape = attribute(node, "shape");
+        if (shape) context.report({ node: shape, message: `Buttons have one shape: 4px corners. Remove shape. See ${STANDARD_DOC}.` });
+        const height = classNames(attribute(node, "className")).find((name) => SETS_HEIGHT.test(name));
+        if (height) context.report({ node: attribute(node, "className"), message: `"${height}" changes how tall a Button is. Its height comes from size: ${BUTTON_SIZES.join(", ")}. See ${STANDARD_DOC}.` });
         const iconOnly = (possibleStrings(attribute(node, "size")) ?? []).some((value) => value.startsWith("icon"));
         if (iconOnly && !hasSpread(node) && !["aria-label", "aria-labelledby", "tooltip"].some((name) => attribute(node, name))) {
           context.report({ node: node.name, message: `An icon-only button needs a name: add aria-label, or a tooltip string. See ${STANDARD_DOC}.` });

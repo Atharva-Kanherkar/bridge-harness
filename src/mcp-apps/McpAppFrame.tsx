@@ -237,10 +237,10 @@ export function McpAppFrame({ input, theme, displayMode = "inline", className, i
           <AlertTitle>{title} didn't start.</AlertTitle>
           <AlertDescription>{reload ? `${failure.text} Reloading Bridge usually fixes this.` : failure.text}</AlertDescription>
           <AlertAction>
-            <Button size="sm" variant="outline" onClick={() => { setFailure(null); setAttempt(count => count + 1); }}>
+            <Button variant="outline" onClick={() => { setFailure(null); setAttempt(count => count + 1); }}>
               <RotateCcw aria-hidden="true" />{retryLabel}
             </Button>
-            {reload && <Button size="sm" variant="ghost" onClick={() => frameRuntime.reload()}>Reload Bridge</Button>}
+            {reload && <Button variant="ghost" onClick={() => frameRuntime.reload()}>Reload Bridge</Button>}
           </AlertAction>
         </Alert>
       </div>

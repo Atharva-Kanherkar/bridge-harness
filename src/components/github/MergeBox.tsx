@@ -39,135 +39,17 @@ import type {
 import { MergeGraph } from "./MergeGraph";
 import { RollupMeter } from "../GitHubPane";
 import { useResetOnChange } from "../../useResetOnChange";
+import { BYPASS_BUTTON_LABEL, MERGE_BUTTON_LABEL, defaultMergeSubject, mayBypassRules, type MergeEvent, type MergeState } from "./mergeFlow";
 
 // The merge box (issue #1028): one card that owns readiness, the strategy,
 // the confirm step and the receipt. Merge expands the card into the confirm
 // step in place — no dialog — the hairline sweeps while `gh` runs, the commits
 // gather into main on success, and a refusal shakes once and keeps the form.
 
-export type MergePhase = "idle" | "confirming" | "merging" | "merged" | "failed";
-
-export type MergeState = {
-  phase: MergePhase;
-  strategy: MergeStrategy;
-  subject: string;
-  deleteBranch: boolean;
-  /** Merge with admin rights, bypassing branch rules. Unchecked on every open. */
-  admin: boolean;
-  /** The refusal reason, verbatim from `gh`. */
-  message?: string;
-  /** GitHub refused the last attempt for its branch rules, which an admin may bypass. */
-  refusedByRules?: boolean;
-  /** The landing choreography plays once, on a real `executed: true`. */
-  celebrate: boolean;
-  /** False when the PR was already merged on load: the strategy is unknown. */
-  strategyKnown?: boolean;
-};
-
-export type MergeEvent =
-  | { type: "reset"; summary?: PullRequestSummary }
-  | { type: "config"; strategy: MergeStrategy }
-  | { type: "open"; subject: string }
-  | { type: "pick"; strategy: MergeStrategy; subject: string }
-  | { type: "collapse" }
-  | { type: "subject"; subject: string }
-  | { type: "deleteBranch"; value: boolean }
-  | { type: "admin"; value: boolean }
-  /** `admin` is what the write actually carries, so the receipt never claims a bypass that was not sent. */
-  | { type: "merging"; admin?: boolean }
-  | { type: "succeed" }
-  | { type: "fail"; message: string; refusedByRules?: boolean };
-
 /** Collapsed regions leave the tab order too, not just the pointer. */
 const inertWhen = (shut: boolean) => (shut ? ({ inert: "" } as Record<string, string>) : {});
 
-/** The default commit subject for a strategy, as `gh` would write it. */
-export function defaultMergeSubject(summary: PullRequestSummary, strategy: MergeStrategy): string {
-  return strategy === "merge"
-    ? `Merge pull request #${summary.number} from ${summary.headBranch}`
-    : `${summary.title} (#${summary.number})`;
-}
-
-export function mergeReducer(state: MergeState, event: MergeEvent): MergeState {
-  switch (event.type) {
-    case "reset":
-      return initialMergeState(event.summary);
-    case "config":
-      if (state.phase !== "idle" || state.strategy === event.strategy) return state;
-      // The repo default arrives late; a re-open recomputes the subject.
-      return { ...state, strategy: event.strategy };
-    case "open":
-      return state.phase === "idle"
-        ? { ...state, phase: "confirming", subject: event.subject, message: undefined, admin: false, refusedByRules: false }
-        : state;
-    case "pick":
-      // A merge in flight or done is not reopened by a stale menu.
-      if (state.phase === "merging" || state.phase === "merged") return state;
-      // Opening from idle starts unchecked; switching strategy in the open
-      // confirm keeps what the person already chose.
-      return {
-        ...state,
-        phase: "confirming",
-        strategy: event.strategy,
-        subject: event.subject,
-        message: undefined,
-        ...(state.phase === "idle" ? { admin: false, refusedByRules: false } : {}),
-      };
-    case "collapse":
-      return state.phase === "merging" ? state : { ...state, phase: "idle", message: undefined, celebrate: false, admin: false, refusedByRules: false };
-    case "subject":
-      return { ...state, subject: event.subject };
-    case "deleteBranch":
-      return { ...state, deleteBranch: event.value };
-    case "admin":
-      return state.phase === "merging" || state.phase === "merged" ? state : { ...state, admin: event.value };
-    case "merging":
-      return { ...state, phase: "merging", message: undefined, admin: event.admin ?? state.admin };
-    case "succeed":
-      return { ...state, phase: "merged", celebrate: true, message: undefined };
-    case "fail":
-      return { ...state, phase: "failed", message: event.message, celebrate: false, refusedByRules: event.refusedByRules ?? false };
-  }
-}
-
-/** A detail that already reports merged renders the receipt, never a replay. */
-export function initialMergeState(summary?: PullRequestSummary): MergeState {
-  if (summary?.state === "merged") {
-    return { phase: "merged", strategy: "squash", subject: "", deleteBranch: false, admin: false, celebrate: false, strategyKnown: false };
-  }
-  return { phase: "idle", strategy: "squash", subject: "", deleteBranch: false, admin: false, celebrate: false };
-}
-
-/** A `gh pr merge` refusal that came from the repository's branch rules
- *  (protection, required reviews or checks, rulesets, the merge queue), the
- *  kind an admin merge may bypass. Conflicts and auth failures are not. */
-export function refusedByBranchRules(message: string): boolean {
-  return /branch protection|protected branch|base branch policy|required status check|approving review|review is required|repository rule|rule violation|merge queue|--admin/i.test(message);
-}
-
-/** GitHub merge states where nothing stands in the way. */
-const CLEAR_MERGE_STATES = new Set(["CLEAN", "HAS_HOOKS", "UNSTABLE"]);
-
-/** Whether the confirm step offers the admin bypass: the viewer administers
- *  the repository and the branch rules hold this pull request back (or just
- *  refused it). Bypass never fixes a draft or a conflict, so neither offers it. */
-export function mayBypassRules(summary: PullRequestSummary, config: GithubMergeConfigResult | undefined, state: MergeState): boolean {
-  if (config?.viewerCanBypass !== true || summary.isDraft || summary.mergeability === "conflicting") return false;
-  return !CLEAR_MERGE_STATES.has(summary.mergeStateStatus.toUpperCase()) || state.refusedByRules === true;
-}
-
-export const MERGE_BUTTON_LABEL: Record<MergeStrategy, string> = {
-  merge: "Create a merge commit",
-  squash: "Squash and merge",
-  rebase: "Rebase and merge",
-};
-
-/** The confirm button once the admin bypass is checked, as GitHub words it. */
-export const BYPASS_BUTTON_LABEL: Record<MergeStrategy, string> = {
-  merge: "Bypass rules and merge",
-  squash: "Bypass rules and squash",
-  rebase: "Bypass rules and rebase",
-};
+export { BYPASS_BUTTON_LABEL, MERGE_BUTTON_LABEL, defaultMergeSubject, initialMergeState, mayBypassRules, mergeReducer, refusedByBranchRules, type MergeEvent, type MergePhase, type MergeState } from "./mergeFlow";
 
 export type OverflowItem = {
   label: string;
@@ -381,7 +263,7 @@ export function MergeBox({ summary, checks, commitCount, baseBranch, headBranch,
           {/* Wraps in a narrow dock rather than pushing the pane sideways. */}
           <div className="flex flex-wrap items-center gap-1.5 px-3.5 py-3">
             <span className="inline-flex shrink-0 overflow-hidden rounded-lg bg-primary text-primary-foreground">
-              <Button variant="default" size="xs"
+              <Button variant="default"
                 data-merge-button
                 onClick={() => dispatch({ type: "open", subject: defaultMergeSubject(summary, state.strategy) })}
                 disabled={busy || !config}
@@ -389,7 +271,7 @@ export function MergeBox({ summary, checks, commitCount, baseBranch, headBranch,
                 <GitMerge size={12} aria-hidden="true" />
                 {config ? MERGE_BUTTON_LABEL[state.strategy] : "Merge"}
               </Button>
-              <Button variant="default" size="icon-xs"
+              <Button variant="default" size="icon"
                 onClick={() => setMenuOpen(value => !value)}
                 disabled={busy || !config}
                 aria-haspopup="menu"
@@ -401,18 +283,18 @@ export function MergeBox({ summary, checks, commitCount, baseBranch, headBranch,
             </span>
             {/* Approve, Review and More wrap as one group: never one alone. */}
             <span className="ml-auto flex shrink-0 items-center gap-1.5">
-            <Button variant="ghost" size="xs" onClick={onApprove} disabled={busy}>
+            <Button variant="ghost" onClick={onApprove} disabled={busy}>
               <ThumbsUp className="size-3" aria-hidden="true" /> Approve
             </Button>
-            <Button variant="ghost" size="xs" onClick={onToggleReview} disabled={busy || reviewBusy} loading={reviewBusy} aria-busy={reviewBusy || reviewing > 0 || undefined} aria-expanded={reviewOpen} data-pressed={reviewOpen ? "" : undefined}>
+            <Button variant="ghost" onClick={onToggleReview} disabled={busy || reviewBusy} loading={reviewBusy} aria-busy={reviewBusy || reviewing > 0 || undefined} aria-expanded={reviewOpen} data-pressed={reviewOpen ? "" : undefined}>
               <Sparkles className="size-3" aria-hidden="true" />
               {reviewing > 0 && !reviewBusy ? "Reviewing" : "Review"}
             </Button>
             {overflow.length > 0 && <>
               <Button
                 ref={more.triggerRef}
-                variant="quiet"
-                size="icon-xs"
+                variant="ghost"
+                size="icon"
                 onClick={more.toggle}
                 disabled={busy}
                 aria-haspopup="menu"
@@ -487,7 +369,7 @@ export function MergeBox({ summary, checks, commitCount, baseBranch, headBranch,
                   <b className="font-semibold">GitHub refused the merge.</b> {state.message}
                   {canBypass && state.refusedByRules && !state.admin && (
                     <span className="mt-2 block">
-                      <Button variant="destructive-outline" size="xs" onClick={() => dispatch({ type: "admin", value: true })}>
+                      <Button variant="destructive-ghost" onClick={() => dispatch({ type: "admin", value: true })}>
                         <ShieldAlert size={12} aria-hidden="true" /> Merge with admin rights
                       </Button>
                     </span>
@@ -496,14 +378,13 @@ export function MergeBox({ summary, checks, commitCount, baseBranch, headBranch,
               </div>
             )}
             <div className="mt-3 flex flex-wrap items-center gap-2">
-              <Button variant="quiet" size="xs" onClick={() => dispatch({ type: "collapse" })} disabled={merging}>Cancel</Button>
+              <Button variant="ghost" onClick={() => dispatch({ type: "collapse" })} disabled={merging}>Cancel</Button>
               <span className="flex items-center gap-1 text-micro text-muted-foreground">
                 <Kbd>{modKey("↵")}</Kbd> to merge
               </span>
               <span className="flex-1" />
               <span className={cn("inline-flex", shaking && "merge-shake")} onAnimationEnd={() => setShaking(false)}>
               <Button
-                size="sm"
                 variant={bypassing ? "destructive" : "default"}
                 data-merge-go
                 onClick={onConfirm}
@@ -549,22 +430,16 @@ export function MergeBox({ summary, checks, commitCount, baseBranch, headBranch,
             </div>
             <div className={cn("mt-3 flex flex-wrap items-center gap-1.5", celebrate && "merge-rise d2")}>
               <Tip label="Revert on GitHub">
-                <a
-                  href={prUrl}
-                  data-system-browser
-                  aria-label="Open the revert flow on GitHub"
-                  className="inline-flex min-h-7 items-center gap-1.5 rounded-md border border-border-card bg-card px-2.5 text-meta font-medium text-foreground transition-colors hover:bg-accent"
-                ><RotateCcw size={12} aria-hidden="true" /> Revert</a>
+                <Button variant="outline" render={<a href={prUrl} data-system-browser aria-label="Open the revert flow on GitHub" />}>
+                  <RotateCcw size={12} aria-hidden="true" /> Revert
+                </Button>
               </Tip>
               <Tip label="View commit on GitHub">
-                <a
-                  href={`${prUrl}/commits`}
-                  data-system-browser
-                  aria-label="View the commit on GitHub"
-                  className="inline-flex min-h-7 items-center gap-1.5 rounded-md border border-border-card bg-card px-2.5 text-meta font-medium text-foreground transition-colors hover:bg-accent"
-                ><Eye size={12} aria-hidden="true" /> View commit</a>
+                <Button variant="outline" render={<a href={`${prUrl}/commits`} data-system-browser aria-label="View the commit on GitHub" />}>
+                  <Eye size={12} aria-hidden="true" /> View commit
+                </Button>
               </Tip>
-              <Button variant="quiet" size="xs" onClick={onRestore} disabled={busy}>Restore branch</Button>
+              <Button variant="ghost" onClick={onRestore} disabled={busy}>Restore branch</Button>
             </div>
           </div>
         </div>

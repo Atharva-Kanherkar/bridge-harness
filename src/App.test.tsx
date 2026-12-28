@@ -1,9 +1,8 @@
 // @vitest-environment jsdom
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { chooseModel } from "./components/modelPickerTestKit";
 // xterm paints to canvas, which jsdom lacks; the pane's own suite covers the
 // terminal wiring, and here it only needs to mount.
 vi.mock("@xterm/xterm", () => ({
@@ -79,60 +78,14 @@ describe("ChatModelControl", () => {
     await act(async () => root.render(<ChatModelControl adapters={adapters} harness="codex" model="gpt-balanced" roleLabel="Orchestrator" compact onChange={onChange} />));
 
     const trigger = container.querySelector<HTMLButtonElement>('button[aria-label="Orchestrator model: Codex GPT Balanced"]')!;
-    expect(trigger.textContent).toContain("Codex · GPT Balanced");
+    expect(trigger.textContent).toContain("GPT Balanced");
+    expect(trigger.textContent).not.toContain("Codex");
     await act(async () => trigger.click());
-    expect(container.textContent).toContain("Switching restarts the provider session. History stays.");
+    expect(container.textContent).toContain("Switching restarts the session, keeps history.");
 
-    const opus = [...container.querySelectorAll("button")].find(button => button.textContent?.includes("Claude Opus"))!;
-    await act(async () => opus.click());
+    await chooseModel(container, "Claude Opus");
     expect(onChange).toHaveBeenCalledWith("claude", "opus", null);
     await act(async () => root.unmount());
-  });
-});
-
-// The Cursor sidebar mock rendered invented repos and no session list. The
-// real rail is the only rail; this guard keeps the mock from coming back.
-describe("shell flags", () => {
-  it("ships the real rail, not the Cursor sidebar mock", () => {
-    const source = readFileSync(join(__dirname, "App.tsx"), "utf8");
-    expect(source).not.toContain("SHOW_CURSOR_SIDEBAR_MOCK");
-    expect(source).not.toContain("CursorSidebarMock");
-    expect(source).not.toContain("RightRailPreview");
-    expect(source).not.toContain("NewChatDialog");
-    expect(source).toContain("BridgeSidebar");
-    // Every screen the old rows opened is an app now, opened through one path.
-    expect(source).toContain("onOpenApps={() => setLauncherOpen(true)}");
-    expect(source).toContain("onOpenApp={openApp}");
-    expect(source).toContain('if (view !== "memory") setMemoryDraft(null)');
-    expect(source).toContain('view === "workflows"');
-    expect(source).not.toContain("Scheduled tasks");
-    expect(source).toContain("chromeFullscreen");
-    expect(source).toContain("data-flush-window");
-    expect(source).toContain("setLayoutFullscreenDocument");
-    expect(source).toContain("notifyLayoutFullscreen");
-    expect(source).not.toContain("chromeFullscreen && <AppTitleBar");
-    // A hidden rail has no header to hold them, so the chrome row does — and
-    // the panel button is then the only pointer route back to the sidebar.
-    expect(source).toContain("WindowHistoryChevrons");
-    expect(source).toContain("WindowPanelButton");
-    expect(source).toContain("sidebarHidden={sidebarCollapsed}");
-    expect(source).not.toContain('paradigm === "grid" ? "Focus" : "Agent Fleet"');
-    expect(source).toContain("showWindowNav");
-    expect(source).toContain("flex h-[100dvh] flex-row");
-  });
-
-  it("does not statically import the look-at preview in the production entry", () => {
-    const source = readFileSync(join(__dirname, "main.tsx"), "utf8");
-    expect(source).not.toMatch(/^import \{ RightRailPreview \}/m);
-    expect(source).toContain('import("./previews/RightRailPreview")');
-  });
-
-  it("mounts every window inside one tooltip group", () => {
-    // Without the provider each tooltip waits its full delay, even when the
-    // pointer only moved to the next button on the same toolbar.
-    const source = readFileSync(join(__dirname, "main.tsx"), "utf8");
-    expect(source).toContain("root.render(<TooltipProvider>");
-    expect(source.match(/root\.render\(/g)).toHaveLength(1);
   });
 });
 
@@ -261,10 +214,19 @@ describe("the dock in the session view", () => {
     expect(welcomeCalls.length).toBeGreaterThan(0);
     // Once the workspace resolves, the hero is fed the owning project ("Bridge").
     expect(welcomeCalls.at(-1)?.[0]).toBe("Bridge");
-    // The hero streams its lines in; the accessible copy is the whole first line.
-    expect(container.querySelector("h1 .sr-only")?.textContent).toBe("What should we build in Bridge?");
+    // By default the hero is one still line, whole from the first paint.
+    expect(container.querySelector("h1")?.textContent).toBe("What should we build in Bridge?");
+    expect(container.querySelector("h1 .sr-only")).toBeNull();
     // And it is never fed the workspace's own title, on any render.
     expect(welcomeCalls.some(args => args[0] === "Build session supervisor")).toBe(false);
+  });
+
+  it("streams the welcome hero's lines in when Rotating headline is on", async () => {
+    localStorage.setItem("bridge.chat.lastWorkspaceId", "demo-1");
+    localStorage.setItem("bridge.newChat.rotatingHeadline", "true");
+    await mountApp();
+    // The accessible copy is the whole first line while the drawn one streams.
+    expect(container.querySelector("h1 .sr-only")?.textContent).toBe("What should we build in Bridge?");
   });
 
   it("services a tray refresh without raising the app or opening an in-app meter", async () => {
@@ -861,12 +823,6 @@ describe("the dock in the session view", () => {
     } finally {state.mockRestore();stop.mockRestore();interrupt.mockRestore();}
   });
 
-  it("keeps the usage dot out of the title bar", async () => {
-    await mountApp();
-    expect(container.querySelector("header")).not.toBeNull();
-    expect(container.querySelector('header [aria-label^="Open usage"]')).toBeNull();
-  });
-
   it("puts the context ring in the composer and the usage dot in the sidebar rail", async () => {
     await mountApp();
     await openWorkspaceSession("2 files");
@@ -887,7 +843,6 @@ describe("the dock in the session view", () => {
     const lens = document.body.querySelector<HTMLElement>('[role="dialog"][aria-label="Context lens"]');
     expect(lens).not.toBeNull();
     expect(lens!.querySelector('[aria-label="Context pressure"]')).not.toBeNull();
-    expect([...container.querySelectorAll('[role="tab"]')].find(tab => tab.getAttribute("aria-label") === "Context")).toBeUndefined();
     await click(lens!.querySelector<HTMLButtonElement>('button[aria-label="Close"]')!);
     // The dialog unmounts after its exit animation frame, which a loaded
     // runner can push past a few event-loop turns.
@@ -941,7 +896,7 @@ describe("the dock in the session view", () => {
     const pickers = [...container.querySelectorAll<HTMLButtonElement>('button[aria-label*="model:"]')];
     expect(pickers).toHaveLength(1);
     await click(pickers[0]);
-    const panel = container.querySelector<HTMLElement>(".u-glass-popover")!;
+    const panel = container.querySelector<HTMLElement>('[role="dialog"][aria-label="Choose a model"]')!;
     expect(panel).not.toBeNull();
     expect(panel.className).toContain("bottom-full");
   });
@@ -1437,35 +1392,13 @@ describe("the dock in the session view", () => {
     expect(container.querySelector('nav[aria-label="Main navigation"]')?.closest(".hidden")).toBeNull();
   });
 
-  // #457 / #458: the screens stay in the tree, but nothing in the mounted
-  // shell — rail, title bar, session chrome, or the keymap/menu table —
-  // may offer a way into them. Sidebar-only tests would miss a later
-  // title-bar, menu, or chord entry point.
-  it("exposes Terminals while keeping the Work board out of navigation", async () => {
+  it("opens Terminals from the app launcher and gives it no chord or menu item", async () => {
     await mountApp();
 
     await click(container.querySelector('nav[aria-label="Main navigation"] button[aria-label^="Apps"]')!);
     expect(launcherOption("Terminals")).not.toBeNull();
-    expect(launcherOption("Work board")).toBeNull();
-    await key({ key: "Escape" });
-    await act(async () => { document.activeElement?.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
-    await settle(2);
-    const hiddenNav = /^Work board$/;
-    const namedControls = (root: ParentNode) =>
-      [...root.querySelectorAll<HTMLElement>("button, [role='menuitem'], [role='link'], a")]
-        .filter(node => hiddenNav.test((node.getAttribute("aria-label") ?? node.textContent ?? "").trim()));
-
-    expect(namedControls(container), "welcome chrome").toEqual([]);
-    expect(container.querySelector("h1")?.textContent).not.toMatch(hiddenNav);
-
-    await openWorkspaceSession("2 files");
-    expect(namedControls(container), "session chrome").toEqual([]);
-    expect(container.querySelector("h1")?.textContent).not.toMatch(hiddenNav);
-
-    // The sheet and the native menu both read this table; a new chord or
-    // menu item for either screen has to land here first.
-    expect(SHORTCUTS.some(shortcut => /mission|work-board|workboard/i.test(shortcut.id))).toBe(false);
-    expect(SHORTCUTS.some(shortcut => /Agent Fleet|Work board/i.test(shortcut.label))).toBe(false);
+    // The sheet and the native menu both read this table.
+    expect(SHORTCUTS.some(shortcut => /mission/i.test(shortcut.id) || /Agent Fleet/i.test(shortcut.label))).toBe(false);
   });
 
   it("forks a message into a new session and switches to it; rewind asks first", async () => {
@@ -1601,12 +1534,21 @@ describe("the dock in the session view", () => {
 // confirmed choice, or say it is loading, never a fallback it is about to drop.
 describe("a new chat's model before the host answers", () => {
   const LAST_DRAFT = "bridge.chat.lastDraftModel";
+  const options = () => container.querySelector<HTMLButtonElement>('[data-composer-frame] button[aria-label^="Options"]')!;
+  const toolsRow = () => [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"][aria-label="Options"] button')].find(button => button.textContent?.startsWith("Tools"));
+  const openTools = async () => {
+    await click(options());
+    await click(toolsRow()!);
+  };
+  const closeTools = async () => {
+    await act(async () => document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" })));
+  };
   let health: Awaited<ReturnType<typeof bridgeApi.health>>;
 
   beforeAll(async () => {
     vi.stubGlobal("ResizeObserver", MockResizeObserver);
-    // jsdom has no layout. Nothing covers the Tools chip in these tests.
-    Object.defineProperty(document, "elementFromPoint", { configurable: true, value: () => container.querySelector('button[aria-label^="Tools:"]') });
+    // jsdom has no layout. Nothing covers the Options trigger, which the tools panel anchors to.
+    Object.defineProperty(document, "elementFromPoint", { configurable: true, value: () => options() });
     health = await bridgeApi.health();
   });
 
@@ -1660,16 +1602,18 @@ describe("a new chat's model before the host answers", () => {
     expect(stored?.label).toBeTruthy();
   });
 
+  const pickModel = async (label: string) => {
+    if (pill()!.getAttribute("aria-expanded") !== "true") await click(pill()!);
+    await chooseModel(container, label);
+    await settle(2);
+  };
+
   it("does not store a one-off pick as the next chat's default", async () => {
     await mountApp();
     await settle(2);
     const before = JSON.parse(localStorage.getItem(LAST_DRAFT) ?? "null");
     expect(pill()).not.toBeNull();
-    await click(pill()!);
-    const opus = [...container.querySelectorAll<HTMLButtonElement>('[role="option"]')].find(option => option.textContent?.includes("Claude Opus"));
-    expect(opus).toBeTruthy();
-    await click(opus!);
-    await settle(2);
+    await pickModel("Claude Opus");
     // The next chat is created from saved defaults, not from this draft's
     // override, so remembering the pick would make the pill lie.
     expect(JSON.parse(localStorage.getItem(LAST_DRAFT) ?? "null")).toEqual(before);
@@ -1709,13 +1653,11 @@ describe("a new chat's model before the host answers", () => {
     await mountApp();
     await settle(2);
 
-    const chip = container.querySelector<HTMLButtonElement>('button[aria-label^="Tools:"]');
-    expect(chip).not.toBeNull();
     const draft = drafts.mock.calls.map(([params]) => params.draft).find(Boolean)!;
     expect(draft.harness).toBeTruthy();
-    await click(chip!);
+    await openTools();
     await click(document.querySelector('[data-tool-item="github"] [role="menuitemcheckbox"]')!);
-    expect(chip!.getAttribute("aria-label")).toBe("Tools: 1 left out");
+    expect(options().getAttribute("aria-label")).toBe("Options: 1 tool off");
 
     const box = composer()!;
     await act(async () => {
@@ -1745,13 +1687,6 @@ describe("a new chat's model before the host answers", () => {
     const create = vi.spyOn(bridgeApi, "createConfiguredChatSession");
     await mountApp();
     await settle(2);
-    const chip = () => container.querySelector<HTMLButtonElement>('button[aria-label^="Tools:"]')!;
-    const pick = async (label: string) => {
-      // The picker stays open after a pick that offers an effort.
-      if (pill()!.getAttribute("aria-expanded") !== "true") await click(pill()!);
-      await click([...container.querySelectorAll<HTMLElement>('[role="option"]')].find(option => option.textContent?.includes(label))!);
-      await settle(2);
-    };
     const send = async () => {
       const box = composer()!;
       await act(async () => {
@@ -1764,13 +1699,13 @@ describe("a new chat's model before the host answers", () => {
     };
 
     // Apps off in a Codex draft, then the draft moves to OpenCode before its first turn.
-    await pick("GPT Luna");
-    await click(chip());
+    await pickModel("GPT Luna");
+    await openTools();
     await click(document.querySelector('[data-tool-item="codex_apps"] [role="menuitemcheckbox"]')!);
-    expect(chip().getAttribute("aria-label")).toBe("Tools: 1 left out");
-    await click(chip());
-    await pick("Big Pickle");
-    expect(chip().getAttribute("aria-label")).toBe("Tools: not applied");
+    expect(options().getAttribute("aria-label")).toBe("Options: 1 tool off");
+    await closeTools();
+    await pickModel("Big Pickle");
+    expect(options().getAttribute("aria-label")).toBe("Options: Tools not applied");
 
     // The create refuses the choice and says why.
     await send();
@@ -1779,14 +1714,14 @@ describe("a new chat's model before the host answers", () => {
     expect(document.body.textContent).toContain("The tool choice was made for Codex (own login), but the chat starts on OpenCode (own login)");
 
     // The panel of the OpenCode draft clears the choice, and the next create starts the chat without one.
-    await click(chip());
+    await openTools();
     expect(document.querySelector('[role="menu"] [role="note"]')?.textContent).toBe("Chosen for Codex (own login), not applied");
     const clear = [...document.querySelectorAll<HTMLElement>('[role="menu"] [role="menuitem"]')].find(button => button.textContent === "Clear this choice");
     expect(clear, "the panel offers a way to clear the choice").toBeDefined();
     await click(clear!);
-    expect(chip().getAttribute("aria-label")).toBe("Tools: all on");
+    expect(options().getAttribute("aria-label")).toBe("Options");
     expect(document.querySelector('[role="menu"] [role="note"]')).toBeNull();
-    await click(chip());
+    await closeTools();
     await send();
     expect(create).toHaveBeenCalledTimes(2);
     expect(create.mock.calls[1]![0]).not.toHaveProperty("toolSelection");
@@ -1798,26 +1733,23 @@ describe("a new chat's model before the host answers", () => {
     const create = vi.spyOn(bridgeApi, "createConfiguredChatSession");
     await mountApp();
     await settle(2);
-    const chip = () => container.querySelector<HTMLButtonElement>('button[aria-label^="Tools:"]');
-    const pick = async (label: string) => {
-      if (pill()!.getAttribute("aria-expanded") !== "true") await click(pill()!);
-      await click([...container.querySelectorAll<HTMLElement>('[role="option"]')].find(option => option.textContent?.includes(label))!);
-      await settle(2);
-    };
 
     // Apps off in a Codex draft, then the draft moves to Cursor, which lists no tools.
-    await pick("GPT Luna");
-    await click(chip()!);
+    await pickModel("GPT Luna");
+    await openTools();
     await click(document.querySelector('[data-tool-item="codex_apps"] [role="menuitemcheckbox"]')!);
-    await click(chip()!);
-    await pick("Composer 2.5");
-    expect(chip()?.getAttribute("aria-label")).toBe("Tools: not applied");
+    await closeTools();
+    await pickModel("Composer 2.5");
+    expect(options().getAttribute("aria-label")).toBe("Options: Tools not applied");
 
-    await click(chip()!);
+    await openTools();
     expect(document.querySelector('[role="menu"] [role="note"]')?.textContent).toBe("Chosen for Codex (own login), not applied");
     const clear = [...document.querySelectorAll<HTMLElement>('[role="menu"] [role="menuitem"]')].find(button => button.textContent === "Clear this choice");
     await click(clear!);
-    expect(chip()).toBeNull();
+    expect(options().getAttribute("aria-label")).toBe("Options");
+    await click(options());
+    expect(toolsRow(), "a harness without tool rows offers no Tools row").toBeUndefined();
+    await closeTools();
 
     const box = composer()!;
     await act(async () => {

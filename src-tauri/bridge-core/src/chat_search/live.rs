@@ -44,7 +44,7 @@ pub struct ClaudeSearchModel {
 
 impl ClaudeSearchModel {
     pub fn start(core: &Arc<BridgeCore>, model: &str) -> Result<Self, String> {
-        let limits = wire::WorkBriefLimits {
+        let limits = wire::RunLimits {
             max_wall_seconds: PROVIDER_WALL_SECONDS,
             // The first turn plus one per lookup.
             max_turns: MAX_TOOL_CALLS as i64 + 1,

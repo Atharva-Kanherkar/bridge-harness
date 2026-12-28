@@ -57,3 +57,24 @@ it("TestUseResolvedChatDraft_ClearsWhenTheProjectChanges",async()=>{
   await act(async()=>root.render(<Keeping workspace="b"/>));
   expect(host.textContent).toBe("loading|");
 });
+it("hands a send the answer for exactly these choices, and nothing for others",async()=>{
+  let next!:(s:ResolvedChatSettings)=>void;
+  vi.spyOn(bridgeApi,"resolveChatSettings").mockResolvedValueOnce(settings("a")).mockImplementationOnce(()=>new Promise(r=>{next=r;})).mockRejectedValueOnce(new Error("Model is unavailable"));
+  const drew=vi.fn<(draft:ReturnType<typeof useResolvedChatDraft>)=>void>();
+  function Held({overrides={}}:{overrides?:ChatDefaults}){drew(useResolvedChatDraft("a",overrides,true));return null;}
+  const draft=()=>drew.mock.lastCall![0];
+  const other:ChatDefaults={model:{harness:"codex",model:"b"}};
+  await act(async()=>root.render(<Held/>));
+  expect(draft().settingsFor("a",{})?.model.model).toBe("a");
+  expect(draft().settingsFor("b",{}),"another project").toBeUndefined();
+  expect(draft().settingsFor("a",other),"other choices").toBeUndefined();
+  // While a pick is being resolved, the answer on screen is not its answer.
+  await act(async()=>root.render(<Held overrides={other}/>));
+  expect(draft().settings?.model.model).toBe("a");
+  expect(draft().settingsFor("a",other)).toBeUndefined();
+  await act(async()=>next(settings("b")));
+  expect(draft().settingsFor("a",other)?.model.model).toBe("b");
+  // A failed answer is not one to send with.
+  await act(async()=>draft().reload());
+  expect(draft().settingsFor("a",other)).toBeUndefined();
+});

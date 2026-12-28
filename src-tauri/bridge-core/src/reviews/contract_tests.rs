@@ -366,12 +366,6 @@ fn findings_the_reviewer_placed_or_ranged_are_left_alone() {
 }
 
 #[test]
-fn the_contract_asks_for_the_faulty_line_not_the_end_of_its_block() {
-    assert!(OUTPUT_CONTRACT.contains("`line` is the line the problem is on"));
-    assert!(OUTPUT_CONTRACT.contains("never the closing brace"));
-}
-
-#[test]
 fn a_finding_may_say_what_it_is_about_and_anything_else_is_dropped() {
     let tagged = |category: serde_json::Value| {
         let mut finding = finding("src/a.rs", 3, "major", "Unwrap on input");

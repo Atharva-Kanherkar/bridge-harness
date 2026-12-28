@@ -52,7 +52,7 @@ export function LimitRecoveryBanner({ sessionId, sessionStatus, adapters, onErro
       {notice.actionable ? <span className="flex shrink-0 items-center gap-2">
         <Button variant="link" size="inline" disabled={busy} onClick={() => void act("resume")}>Resume now</Button>
         <Button variant="link" size="inline" disabled={busy} onClick={() => void act("cancel")}>Cancel</Button>
-      </span> : dismissible && <Button variant="quiet" size="icon-3xs" className="shrink-0" aria-label="Dismiss" onClick={() => setDismissed(`${view.state}:${view.updatedAt}`)}><X size={11} aria-hidden="true" /></Button>}
+      </span> : dismissible && <Button variant="ghost" size="icon-compact" className="shrink-0" aria-label="Dismiss" onClick={() => setDismissed(`${view.state}:${view.updatedAt}`)}><X size={11} aria-hidden="true" /></Button>}
     </div>
   </div>;
 }

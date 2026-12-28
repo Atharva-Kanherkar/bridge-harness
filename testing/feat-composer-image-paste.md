@@ -30,9 +30,8 @@ Locked before implementation. Requirements changes amend this file first.
 - New turn: submitInput carries the images; disposition flows back unchanged.
 - Steered turn (provider supports active-turn steering, i.e. Claude): mid-turn
   submission with images steers; the image rides along in the same user frame.
-- Queued route + images → explicit refusal: "Images cannot be held in the
-  queue — wait for the current step to finish, then send again." Nothing is
-  enqueued and nothing silently drops.
+- Queued route + images → the images wait with the text and reach the
+  provider at the next boundary. See `testing/fix-queue-image-attachments.md`.
 - Provider without image support (Codex/OpenCode) + images → explicit
   `BridgeError::Invalid` naming image attachments; App surfaces it via
   `setError` toast. No silent drop anywhere.

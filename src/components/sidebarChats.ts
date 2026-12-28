@@ -37,7 +37,8 @@ export function visibleChats(chats: Session[]): Session[] {
   return chats.filter(chat => !isHiddenSession(chat));
 }
 
-export type ChatGroupBy = "date" | "project" | "agent" | "status" | "none";
+/** `trail` is drawn by `SidebarTrailBoard`, from `trailBoard`. */
+export type ChatGroupBy = "date" | "project" | "trail" | "agent" | "status" | "none";
 /** `manual` is the order the person dragged chats into: chats never arranged
  *  come first, newest first, then the arranged ones in their saved order. */
 export type ChatSortBy = "recency" | "name" | "manual";
@@ -60,13 +61,14 @@ export const DEFAULT_CHAT_VIEW: ChatView = { status: "all", agent: "all", groupB
 /** Rows shown per group before a "Show more" control takes over. */
 export const GROUP_ROW_CAP = 12;
 
-const GROUP_BY_VALUES: ChatGroupBy[] = ["date", "project", "agent", "status", "none"];
+const GROUP_BY_VALUES: ChatGroupBy[] = ["date", "project", "trail", "agent", "status", "none"];
 const SORT_BY_VALUES: ChatSortBy[] = ["recency", "name", "manual"];
 const STATUS_VALUES: ChatStatusFilter[] = ["all", "active", "waiting", "failed"];
 
 export const CHAT_GROUP_BY_LABELS: Record<ChatGroupBy, string> = {
   date: "Date",
   project: "Project",
+  trail: "Trail",
   agent: "Agent",
   status: "Status",
   none: "None",
@@ -265,6 +267,7 @@ export function filterChats(
     status = "all",
     agent = "all",
     workspaceTitle,
+    trailTitle,
     liveAgents,
   }: {
     query?: string;
@@ -275,6 +278,8 @@ export function filterChats(
      * project's name and every group above it) into the search haystack, so
      * looking up a project or a group by name surfaces its chats. */
     workspaceTitle?: (workspaceId: string | null | undefined) => string | undefined;
+    /** The trail a chat is on, so a search for the work finds its chats. */
+    trailTitle?: (chatId: string) => string | undefined;
   } = {},
 ): Session[] {
   const needle = query.trim().toLowerCase();
@@ -285,7 +290,7 @@ export function filterChats(
     const project = workspaceTitle?.(chat.workspaceId) ?? "";
     // The ladder's longer rungs carry detail the title drops, so they are searched too.
     const ladder = chat.titleLadder?.join(" ") ?? "";
-    const haystack = `${chatName(chat)} ${ladder} ${chat.label} ${harnessLabel(chat.harness)} ${chat.model ?? ""} ${project}`.toLowerCase();
+    const haystack = `${chatName(chat)} ${ladder} ${chat.label} ${harnessLabel(chat.harness)} ${chat.model ?? ""} ${project} ${trailTitle?.(chat.id) ?? ""}`.toLowerCase();
     return haystack.includes(needle);
   });
 }
@@ -349,6 +354,7 @@ const ALL_KEY = "all";
 export function chatGroupKey(chat: Session, groupBy: ChatGroupBy, liveAgents?: LiveAgents): string {
   switch (groupBy) {
     case "none":
+    case "trail":
       return ALL_KEY;
     case "date": {
       const at = chatTimestamp(chat);
@@ -384,7 +390,7 @@ export function groupChats(
 ): ChatGroup[] {
   const sortChats = (group: Session[], by: ChatSortBy) => sortChatsBy(group, by, ranks);
   const keyOf = (chat: Session) => chatGroupKey(chat, groupBy, liveAgents);
-  if (groupBy === "none") return [{ key: ALL_KEY, label: "", chats: sortChats(chats, sortBy) }];
+  if (groupBy === "none" || groupBy === "trail") return [{ key: ALL_KEY, label: "", chats: sortChats(chats, sortBy) }];
 
   if (groupBy === "date") {
     const buckets = bucketBy(chats, keyOf);

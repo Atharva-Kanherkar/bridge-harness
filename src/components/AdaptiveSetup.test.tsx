@@ -4,7 +4,7 @@ import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import { ModelSetupWizard } from "./ModelSetupWizard";
-import { evaluatorExecutionLabel, LearningRunSummary, RouterSettingsDialog, scheduleUserFieldsChanged } from "./RouterSettingsDialog";
+import { evaluatorExecutionLabel, LearningRunSummary, scheduleUserFieldsChanged } from "./RouterSettingsDialog";
 import type { AdapterDescriptor, LearningRun, LearningSchedule, LearningState } from "../types";
 import { ModelProfileEditor } from "./ModelProfileEditor";
 import { recommendedProfileDrafts } from "../modelProfiles";
@@ -118,23 +118,6 @@ describe("adaptive setup surfaces", () => {
     const html = renderToStaticMarkup(<ModelProfileEditor profiles={recommendedProfileDrafts([noEffort])} adapters={[noEffort]} onChange={() => undefined} />);
     expect(html).toContain("Orchestrator model");
     expect(html).not.toContain("Thinking");
-  });
-
-  it("explains the single local runner and truthful provider limitations", async () => {
-    const host = document.createElement("div"); document.body.append(host);
-    const root = createRoot(host);
-    await act(async () => root.render(<RouterSettingsDialog open workspaceId="workspace" adapters={adapters} onClose={() => undefined} onError={() => undefined} />));
-    const html = document.body.innerHTML;
-    await act(async () => root.unmount()); host.remove();
-    expect(html).toContain("Run learning now");
-    expect(html).toContain("Bridge cannot create or enumerate schedules");
-    expect(html).toContain("Cloud Routines remain experimental");
-    expect(html).toContain("Open Codex Scheduled setup");
-    expect(html).toContain("Role model profiles");
-    expect(html).toContain("helper picker");
-    expect(html).toContain("memory engine");
-    expect(html).toContain("/memory");
-    expect(html).toContain("/memories");
   });
 
   it("renders duplicate and failed learning jobs as explicit states", () => {

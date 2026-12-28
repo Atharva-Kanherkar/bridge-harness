@@ -1,6 +1,6 @@
 use super::*;
 use crate::bench::fixtures::result;
-use bridge_protocol::messages::BenchVerdict::{InfraError, Resolved, Unresolved};
+use bridge_protocol::messages::BenchVerdict::{Counterexample, InfraError, Resolved, Unresolved};
 use proptest::prelude::*;
 
 #[test]
@@ -29,6 +29,18 @@ fn infra_errors_and_pending_tasks_stay_out_of_the_success_rate() {
         vec![(BenchTier::HiddenTests, 1), (BenchTier::ReferenceReview, 1)],
         "an unresolved result is not evidence of anything resolved"
     );
+}
+
+#[test]
+fn a_counterexample_counts_against_the_model() {
+    let report = summarize(&[
+        result("a", Some(Resolved), Some(BenchTier::Proof), 1),
+        result("b", Some(Counterexample), Some(BenchTier::Proof), 1),
+        result("c", Some(Unresolved), Some(BenchTier::Checks), 1),
+        result("d", Some(Counterexample), Some(BenchTier::Proof), 1),
+    ]);
+    assert_eq!((report.resolved, report.unresolved, report.counterexamples, report.success_bps), (1, 1, 2, Some(2_500)));
+    assert_eq!(report.resolved_by_tier.iter().map(|count| (count.tier, count.results)).collect::<Vec<_>>(), [(BenchTier::Proof, 1)]);
 }
 
 #[test]
@@ -62,22 +74,22 @@ fn a_different_judge_or_tier_set_breaks_the_comparison() {
 
 proptest! {
     #[test]
-    fn the_report_is_the_sum_of_its_results(rows in proptest::collection::vec((0u8..4, 0u8..3, 0u64..5_000_000), 0..60)) {
+    fn the_report_is_the_sum_of_its_results(rows in proptest::collection::vec((0u8..5, 0u8..4, 0u64..5_000_000), 0..60)) {
         let results: Vec<_> = rows
             .iter()
             .enumerate()
             .map(|(index, (verdict, tier, cost))| {
-                let verdict = [Some(Resolved), Some(Unresolved), Some(InfraError), None][*verdict as usize];
+                let verdict = [Some(Resolved), Some(Unresolved), Some(InfraError), None, Some(Counterexample)][*verdict as usize];
                 result(&index.to_string(), verdict, Some(BenchTier::ALL[*tier as usize]), *cost)
             })
             .collect();
         let report = summarize(&results);
-        prop_assert_eq!(report.tasks, report.resolved + report.unresolved + report.infra_errors + report.pending);
+        prop_assert_eq!(report.tasks, report.resolved + report.unresolved + report.counterexamples + report.infra_errors + report.pending);
         prop_assert_eq!(report.tasks as usize, results.len());
         prop_assert_eq!(report.cost_microusd, results.iter().map(|result| result.cost_microusd).sum::<u64>());
         prop_assert_eq!(report.tokens_in, 100 * results.len() as u64);
         prop_assert_eq!(report.resolved, report.resolved_by_tier.iter().map(|count| count.results).sum::<u32>());
-        prop_assert_eq!(report.success_bps.is_none(), report.resolved + report.unresolved == 0);
+        prop_assert_eq!(report.success_bps.is_none(), report.resolved + report.unresolved + report.counterexamples == 0);
         prop_assert!(report.success_bps.unwrap_or(0) <= 10_000);
     }
 }

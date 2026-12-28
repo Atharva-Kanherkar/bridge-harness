@@ -171,7 +171,7 @@ describe("AgentConversation", () => {
     const chat: Session = { ...session, kind: "chat", status: "idle" };
     const long = (name: string) => Array.from({ length: 12 }, (_, index) => `${name} line ${index + 1}`).join("\n");
     const ask = (id: number, text: string, data = {}) => event(id, "message.completed", { itemId: `u${id}`, role: "user", status: "completed", text, data });
-    const reply = formatReplyPrompt({ entryId: "e1", excerpt: "The answer." }, long("reply"));
+    const reply = formatReplyPrompt([{ entryId: "e1", excerpt: "The answer." }], long("reply"));
     const toggles = () => [...host.querySelectorAll<HTMLButtonElement>("button[aria-expanded]")].filter(button => /^Show (more|less)$/.test(button.textContent ?? ""));
     const folded = () => [...host.querySelectorAll<HTMLElement>(".line-clamp-8")].filter(el => el.hasAttribute("data-clamped")).map(el => el.textContent);
     try {
@@ -677,6 +677,13 @@ describe("AgentConversation", () => {
     expect(html).toContain("What should we build?");
   });
 
+  it("names the project in an empty chat with one still line", () => {
+    const html = renderToStaticMarkup(<AgentConversation session={session} projectName="Bridge" onResolve={() => undefined} events={[]} forestEntries={[]} />);
+    expect(html.replace(/<[^>]+>/g, "")).toContain("What should we build in Bridge?");
+    expect(html).not.toContain("animate-caret-blink");
+    expect(html).not.toContain("Which bug is quietly haunting");
+  });
+
   it("shows live content through a forest refetch instead of the skeleton", () => {
     const html = renderToStaticMarkup(<AgentConversation session={session} onResolve={() => undefined} events={[
       event(1, "message.completed", { itemId: "m", role: "assistant", text: "Still here", status: "completed" }),
@@ -1165,18 +1172,6 @@ describe("AgentConversation", () => {
     const bare = new DOMParser().parseFromString(renderToStaticMarkup(<AgentConversation session={session} onResolve={() => undefined} events={[resultRow(23, "w4c", { status: undefined })]} workerRuntimes={[]}/>), "text/html");
     const plain = [...bare.querySelectorAll("span")].find(node => node.textContent?.startsWith("Worker finished"))!;
     expect(plain.className).toBe("min-w-0 flex-1 overflow-hidden whitespace-nowrap text-ellipsis");
-  });
-  it("hides the model tag by the row's own width, with or without facts", () => {
-    const rowOf = (html: string) => new DOMParser().parseFromString(html, "text/html");
-    const withModel = (child: string, runtimes: WorkerRuntimeRecord[], data: Record<string, unknown>) => rowOf(renderToStaticMarkup(<AgentConversation session={session} onResolve={() => undefined} events={[resultRow(23, child, { model: "GPT Terra", effort: "medium", ...data })]} workerRuntimes={runtimes}/>));
-    const reported = reportedRuntime("w4d", { status: "completed", filesChanged: ["a.rs"], tests: [test("passed")] });
-    for (const doc of [withModel("w4d", [reported], {}), withModel("w4e", [], { status: undefined })]) {
-      const tag = [...doc.querySelectorAll("em")].find(node => node.textContent?.includes("GPT Terra"))!;
-      expect(tag.className).toContain("hidden");
-      expect(tag.className).toContain("sm:@sm:inline");
-      expect(tag.className.split(" ")).not.toContain("sm:inline");
-      expect(tag.closest("button")!.className.split(" ")).toContain("@container");
-    }
   });
   it("names skipped checks separately and never counts them as passing", () => {
     const wording = (tests: unknown[]) => factsOf(renderToStaticMarkup(<AgentConversation session={session} onResolve={() => undefined} events={[resultRow(25, "w6")]} workerRuntimes={[reportedRuntime("w6", { status: "completed", tests })]}/>))[0];

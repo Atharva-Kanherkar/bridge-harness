@@ -316,6 +316,13 @@
             "reference_review"
           ],
           "type": "string"
+        },
+        {
+          "description": "A search for a counterexample: tests a model of another family wrote from the request, without seeing the accepted change. Passing means none was found, never that the replay is right.",
+          "enum": [
+            "proof"
+          ],
+          "type": "string"
         }
       ]
     },
@@ -378,6 +385,13 @@
           "enum": [
             "resolved",
             "unresolved"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "A test written from the request passes on the accepted change and fails on the replay.",
+          "enum": [
+            "counterexample"
           ],
           "type": "string"
         },

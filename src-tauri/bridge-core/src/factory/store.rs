@@ -12,6 +12,7 @@
 //! handler must therefore be idempotent by the row's idempotency key, which
 //! is what makes a restart mid-dispatch produce each side effect once.
 
+use crate::cached_sql::CachedSql;
 use chrono::{DateTime, Duration, Utc};
 use rusqlite::{params, Connection, OptionalExtension, Row, Transaction, TransactionBehavior};
 use serde_json::{json, Value};
@@ -653,7 +654,7 @@ pub fn list_outbox(db: &Connection, run_id: &str) -> Result<Vec<OutboxItem>, Fac
 pub fn claim_due(db: &Connection, worker: &str, now: DateTime<Utc>, lease: Duration, limit: usize) -> Result<Vec<OutboxItem>, FactoryError> {
     let at = stamp(now);
     // An idle outbox costs one indexed read, never a write lock.
-    let due: bool = db.query_row(
+    let due: bool = db.cached_row(
         "SELECT EXISTS(SELECT 1 FROM factory_outbox WHERE status = 'pending' AND next_retry_at <= ?1)
              OR EXISTS(SELECT 1 FROM factory_outbox WHERE status = 'claimed' AND lease_expires_at <= ?1)",
         params![at],

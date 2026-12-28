@@ -3,7 +3,6 @@ import { createPortal } from "react-dom";
 import { ChevronDown } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
-import { useLook } from "@/components/ui/look";
 
 // Where Bridge's notices go.
 //
@@ -41,7 +40,6 @@ export function useNoticeHost(): HTMLElement {
 }
 
 export function NoticeTray({ host, children }: { host: HTMLElement; children: ReactNode }) {
-  const row = useLook() === "app";
   const [cards, setCards] = useState<{ id: string; node: HTMLElement }[]>([]);
   const [expanded, setExpanded] = useState(false);
   const register = useCallback((id: string, node: HTMLElement) => {
@@ -49,14 +47,14 @@ export function NoticeTray({ host, children }: { host: HTMLElement; children: Re
       .sort((a, b) => a.node.compareDocumentPosition(b.node) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1));
     return () => setCards(current => current.filter(card => card.id !== id));
   }, []);
-  const waiting = row ? Math.max(0, cards.length - NOTICES_SHOWN) : 0;
+  const waiting = Math.max(0, cards.length - NOTICES_SHOWN);
   const open = expanded && waiting > 0;
   const tray = useMemo<Tray>(() => ({
     register,
-    folded: id => row && !open && cards.findIndex(card => card.id === id) >= NOTICES_SHOWN,
-  }), [register, row, open, cards]);
+    folded: id => !open && cards.findIndex(card => card.id === id) >= NOTICES_SHOWN,
+  }), [register, open, cards]);
   return createPortal(<TrayContext.Provider value={tray}>
-    <div data-slot="notices" className={row ? cn("relative z-20 shrink-0 bg-background", open && "max-h-[40vh] overflow-y-auto") : "contents"}>
+    <div data-slot="notices" className={cn("relative z-20 shrink-0 bg-background", open && "max-h-[40vh] overflow-y-auto")}>
       {children}
       {waiting > 0 && <div className="flex items-center border-b border-foreground/8 px-5 py-1">
         <Button variant="ghost" size="compact" aria-expanded={open} onClick={() => setExpanded(value => !value)}>

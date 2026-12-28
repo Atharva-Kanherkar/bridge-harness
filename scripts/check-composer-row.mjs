@@ -6,7 +6,9 @@
 // as a chat with the model picker and as an imported chat without one, and
 // walks the composer's width from 720px down to 320px. At every width, in both
 // composers, no two controls may intersect, every control must sit inside the
-// composer, and no label's text may run past its own control.
+// composer, and no label's text may run past its own control. The row below
+// the composer (the project menu and mode switch, or a started chat's labels)
+// is held to the same rules.
 //
 //   BRIDGE_PLAYWRIGHT_MODULE=<path to playwright> node scripts/check-composer-row.mjs \
 //     [--url http://127.0.0.1:5173] [--browsers chromium,webkit] [--out <screenshot dir>]
@@ -63,6 +65,8 @@ function measure(TOLERANCE_PX) {
       // closed <details> still reports boxes for its panel in WebKit.
       .filter(element => !element.closest('.u-glass-popover, [role="dialog"], [role="menu"]'))
       .filter(element => element.tagName === "SUMMARY" || !element.closest("details:not([open])"));
+    const strip = section.querySelector('[aria-label="Chat context"]');
+    if (strip) controls.push(...[...strip.querySelectorAll("button, [data-chat-mode], [data-chat-location]")].filter(visible));
     const formBox = rect(form);
     for (const control of controls) {
       const box = rect(control);

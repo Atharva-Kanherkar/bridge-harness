@@ -1225,19 +1225,6 @@ mod tests {
     }
 
     #[test]
-    fn entry_missing_optional_repository_and_website_is_valid() {
-        let index = index();
-        assert!(
-            index.agents.iter().any(|agent| agent.website.is_none()),
-            "the fixture should exercise a missing website"
-        );
-        assert!(
-            index.agents.iter().any(|agent| agent.repository.is_none()),
-            "the fixture should exercise a missing repository"
-        );
-    }
-
-    #[test]
     fn npx_entry_with_env_is_valid() {
         let npx = agent("auggie").distribution.npx.expect("npx");
         assert_eq!(

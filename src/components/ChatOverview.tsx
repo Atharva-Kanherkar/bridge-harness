@@ -49,7 +49,7 @@ function fileCount(files: number): string {
 
 function PaneButton({ label, pane, ariaLabel, icon: Icon, onClick }: { label: string; pane: DockPaneId; ariaLabel: string; icon?: LucideIcon; onClick: () => void }) {
   const chord = paneChord(pane);
-  return <Button variant="outline" size="2xs" onClick={onClick} aria-label={ariaLabel} tooltip={chord ? `${ariaLabel}  ${chord}` : ariaLabel}>
+  return <Button variant="outline" size="compact" onClick={onClick} aria-label={ariaLabel} tooltip={chord ? `${ariaLabel}  ${chord}` : ariaLabel}>
     {Icon && <Icon size={12} aria-hidden="true" />}
     {label}
     {chord && <Kbd>{chord}</Kbd>}
@@ -164,7 +164,7 @@ export function ChatOverviewView({ model, harness, onReview, onOpenCode, onOpenT
       <ul aria-label="Turn history" className="grid grid-cols-1 gap-px">
         {turns.map(turn => <TurnRow key={turn.key} turn={turn} harness={harness} onOpen={onOpenTurn} />)}
       </ul>
-      {(hidden > 0 || allTurns) && model.turns.length > TURNS_SHOWN && <Button variant="quiet" size="xs" className="mt-0.5"
+      {(hidden > 0 || allTurns) && model.turns.length > TURNS_SHOWN && <Button variant="ghost" className="mt-0.5"
         onClick={() => setAllTurns(value => !value)}
       >{allTurns ? "Show fewer" : `Show ${hidden} more`}</Button>}
     </div>}

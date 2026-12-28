@@ -104,8 +104,7 @@ export function TurnChangesCard({ changes, onReview, className }: { changes: Tur
       <span className="min-w-0 truncate text-caption text-faint">in this turn</span>
       <span className="ml-auto flex shrink-0 items-center gap-1">
         {expandable.length > 0 && <Button
-          variant="text"
-          size="xs"
+          variant="ghost"
           data-expand-all
           aria-expanded={allOpen}
           onClick={toggleAll}
@@ -115,7 +114,6 @@ export function TurnChangesCard({ changes, onReview, className }: { changes: Tur
         </Button>}
         {onReview && <Button
           variant={marked ? "default" : "outline"}
-          size="xs"
           data-review-changes
           data-first-run-review={marked || undefined}
           onClick={marked && mark ? () => { onReview(); mark.onReview(); } : onReview}

@@ -224,8 +224,8 @@ export function TasksPane({ chatSessionId, sessions, runtimes = [], queue = [], 
     return <div className="flex h-full flex-col">
       <div data-agent-header className="flex shrink-0 items-start gap-1.5 border-b border-border py-2 pl-1.5 pr-2">
         <Button
-          variant="quiet"
-          size="icon-xs"
+          variant="ghost"
+          size="icon"
           onClick={() => setSelected(undefined)}
           aria-label="All agents"
           tooltip="All agents"
@@ -248,8 +248,8 @@ export function TasksPane({ chatSessionId, sessions, runtimes = [], queue = [], 
         <PinButton name={name} pinned={isPinned} onToggle={() => onTogglePin(open.id)} />
         {onStopWorker && (open.kind === "harness_subagent" ? isActiveTone(status.tone) : runtime && !TERMINAL_LIFECYCLES.includes(runtime.lifecycleState)) && <StopButton name={name} subagent={open.kind === "harness_subagent"} onStop={() => void onStopWorker(open.id)} />}
         <Button
-          variant="quiet"
-          size="icon-xs"
+          variant="ghost"
+          size="icon"
           onClick={() => onOpenSession(open.id)}
           aria-label="Open session"
           tooltip="Open this agent as the conversation"
@@ -377,8 +377,8 @@ export function TasksPane({ chatSessionId, sessions, runtimes = [], queue = [], 
 function PinButton({ name, pinned, onToggle }: { name: string; pinned: boolean; onToggle: () => void }) {
   const Icon = pinned ? Pinned : Pin;
   return <Button
-    variant="quiet"
-    size="icon-xs"
+    variant="ghost"
+    size="icon"
     onClick={onToggle}
     aria-pressed={pinned}
     aria-label={`${pinned ? "Unpin" : "Pin"} ${name}`}
@@ -388,8 +388,8 @@ function PinButton({ name, pinned, onToggle }: { name: string; pinned: boolean; 
 
 function StopButton({ name, onStop, subagent = false }: { name: string; onStop: () => void; subagent?: boolean }) {
   return <Button
-    variant="quiet"
-    size="icon-xs"
+    variant="ghost"
+    size="icon"
     onClick={onStop}
     aria-label={`Stop ${subagent ? "subagent" : "worker"} ${name}`}
     tooltip={`Stop this ${subagent ? "subagent" : "worker"}`}

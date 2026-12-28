@@ -129,7 +129,7 @@ function DialogSurface({
               </p>
             </div>
           </div>
-          <Button variant="quiet" size="icon-xs" className="shrink-0"
+          <Button variant="ghost" size="icon" className="shrink-0"
             onClick={onClose}
             disabled={closeDisabled}
             aria-label={closeLabel}

@@ -42,6 +42,21 @@ pub fn delete(harness: &str, account: &str) -> Result<(), BridgeError> {
 pub(crate) mod keychain {
     use super::{BridgeError, Zeroizing};
 
+    /// `errSecInvalidOwnerEdit`, which the bindings do not name.
+    const INVALID_OWNER_EDIT: i32 = -25244;
+
+    /// Whether the item is gone.
+    fn delete_by_reference(service: &str, item: &str) -> bool {
+        use security_framework::item::{ItemClass, ItemSearchOptions, Reference, SearchResult};
+        let find = || ItemSearchOptions::new().class(ItemClass::generic_password()).service(service).account(item).load_refs(true).limit(1).search();
+        for found in find().unwrap_or_default() {
+            if let SearchResult::Ref(Reference::KeychainItem(found)) = found {
+                found.delete();
+            }
+        }
+        find().is_err_and(|error| error.code() == security_framework_sys::base::errSecItemNotFound)
+    }
+
     pub fn save(service: &str, item: &str, key: &str) -> Result<(), BridgeError> {
         security_framework::passwords::set_generic_password(service, item, key.as_bytes())
             .map_err(|_| BridgeError::Invalid("Bridge could not save the key in the macOS Keychain".into()))
@@ -61,6 +76,9 @@ pub(crate) mod keychain {
         match security_framework::passwords::delete_generic_password(service, item) {
             Ok(()) => Ok(()),
             Err(error) if error.code() == security_framework_sys::base::errSecItemNotFound => Ok(()),
+            // An item another build of Bridge made is not this one's to delete
+            // by name, and stays readable only through a password dialog.
+            Err(error) if error.code() == INVALID_OWNER_EDIT && delete_by_reference(service, item) => Ok(()),
             Err(_) => Err(BridgeError::Invalid("Bridge could not remove the key from the macOS Keychain".into())),
         }
     }

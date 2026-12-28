@@ -107,6 +107,18 @@ export function runningChats({ chats, liveAgents, sessions, sending, events = []
   return rows.sort((a, b) => b.since - a.since || byRecency(a.chat, b.chat) || a.chat.id.localeCompare(b.chat.id));
 }
 
+/** Everything the Running rows read from the live frames: when each turn in
+ *  flight started and the step it is on. Unchanged, the rows are too. */
+export function runningDigest(chats: readonly Session[], sending: ReadonlySet<string> | undefined, events: readonly AgentEvent[]): string {
+  return chats
+    .filter(chat => turnInFlight(chat, sending?.has(chat.id) ?? false))
+    .map(chat => {
+      const own = turnFrames(events, chat.id);
+      return JSON.stringify([chat.id, turnStartedAt(own), liveAction(own, reducerFor(chat.id))]);
+    })
+    .join("\n");
+}
+
 /** The clocks to carry into the next pass: one per chat still running, gone once it stops. */
 export function rememberRunning(rows: readonly RunningChat[]): Map<string, number> {
   return new Map(rows.map(row => [row.chat.id, row.since]));

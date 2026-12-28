@@ -77,4 +77,31 @@ describe("StreamingGreeting", () => {
     expect(visible()).toBe("What's next for harness?");
     expect(container.querySelector(".opacity-0")).toBeNull();
   });
+
+  it("finishes the line and rests while nobody is at the window, then goes on", () => {
+    act(() => root.render(<StreamingGreeting lines={[line("What should we build in "), line("Where are the sharp edges in ")]} />));
+    advance(300);
+    act(() => { window.dispatchEvent(new Event("blur")); });
+    advance(30_000);
+    expect(visible()).toBe("What should we build in harness?");
+    act(() => { window.dispatchEvent(new Event("focus")); });
+    expect(visible()).toBe("What should we build in harness?");
+    advance(3400 + 320 + 2500);
+    expect(visible()).toBe("Where are the sharp edges in harness?");
+  });
+
+  it("rests after a minute without input, and any input starts it again", () => {
+    act(() => root.render(<StreamingGreeting lines={[line("What should we build in "), line("Where are the sharp edges in ")]} />));
+    advance(50_000);
+    act(() => { window.dispatchEvent(new Event("pointermove")); });
+    advance(68_000);
+    const resting = visible();
+    expect(resting).toMatch(/harness\?$/);
+    advance(30_000);
+    expect(visible()).toBe(resting);
+    act(() => { window.dispatchEvent(new Event("keydown")); });
+    advance(3400 + 320 + 2500);
+    expect(visible()).toMatch(/harness\?$/);
+    expect(visible()).not.toBe(resting);
+  });
 });

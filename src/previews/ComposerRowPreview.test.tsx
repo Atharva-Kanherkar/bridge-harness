@@ -20,13 +20,14 @@ beforeEach(async () => {
 afterEach(() => { act(() => root.unmount()); host.remove(); });
 
 describe("the composer row preview", () => {
-  it("draws the picker and the no-picker composer at one width, each with Send and Set up voice", () => {
+  it("draws the picker and the no-picker composer at one width, each with Send and the voice setup mic", () => {
     const cases = [...host.querySelectorAll<HTMLElement>("[data-composer-case]")];
     expect(cases.map(section => section.dataset.composerCase)).toEqual(["picker", "no-picker"]);
     for (const section of cases) {
       expect(section.querySelector<HTMLElement>("[data-composer-width]")?.style.width).toBe("428px");
       expect(section.querySelector('button[type="submit"]')).not.toBeNull();
-      expect([...section.querySelectorAll("button")].some(button => button.textContent === "Set up voice")).toBe(true);
+      expect(section.querySelector('button[aria-label="Set up voice"]')).not.toBeNull();
+      expect(section.querySelector('[aria-label="Chat context"]')).not.toBeNull();
     }
   });
 
@@ -35,6 +36,14 @@ describe("the composer row preview", () => {
     expect(plain.querySelector("[data-composer-harness-label]")?.textContent).toBe("Claude");
     expect(plain.querySelector('button[aria-label="Access: Full access"]')).not.toBeNull();
     expect(picker.querySelector("[data-composer-harness-label]")).toBeNull();
-    expect(picker.querySelector('button[aria-haspopup="dialog"]')?.getAttribute("aria-label")).toMatch(/^Chat model: /);
+    expect(picker.querySelector('button[aria-label^="Chat model: "]')).not.toBeNull();
+  });
+
+  it("draws a new chat's project menu beside a chosen agent, and a started chat's context as labels", () => {
+    const [picker, plain] = [...host.querySelectorAll<HTMLElement>("[data-composer-case]")];
+    expect(picker.querySelector('button[aria-label="Options: Reviewer"]')).not.toBeNull();
+    expect(picker.querySelector('[aria-label="Chat context"] button[aria-label^="Project and branch: "]')).not.toBeNull();
+    expect(plain.querySelector('[aria-label="Chat context"] button')).toBeNull();
+    expect(plain.querySelector("[data-chat-mode]")?.textContent).toBe("Direct");
   });
 });

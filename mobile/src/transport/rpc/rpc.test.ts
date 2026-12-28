@@ -46,8 +46,9 @@ describe('envelope', () => {
     expect(JSON.parse(encodeRequest(2, 'x/y', { a: 1 }))).toEqual({ jsonrpc: '2.0', id: 2, method: 'x/y', params: { a: 1 } })
   })
 
-  it('gives probes a short timeout and everything else the read default', () => {
+  it('gives probes a short timeout, a clone minutes, and everything else the read default', () => {
     expect(timeoutFor('health/health')).toBeLessThan(timeoutFor('sessions/list_sessions'))
+    expect(timeoutFor('workspaces/clone_workspace_repo')).toBeGreaterThanOrEqual(10 * 60_000)
   })
 })
 

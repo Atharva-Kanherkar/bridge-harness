@@ -3,6 +3,7 @@ import { cn } from "@/lib/utils";
 import type { VoiceProviderId } from "../../protocol/generated/protocol";
 import { useVoiceDictation } from "../../useVoiceDictation";
 import { VoiceControls, VoiceStatus } from "../VoiceControls";
+import { DictatedWords } from "../DictatedWords";
 import { useSmoothDictation } from "../smoothText";
 import { SettingsBlockRow, TextButton } from "./kit";
 import { Textarea } from "@/components/ui/textarea";
@@ -70,13 +71,8 @@ export function VoiceMicrophoneTest({
       ? voice.segments.finalized + voice.segments.separator + voice.segments.provisional
       : voice.preview
     : "";
-  const finalizedLen = voice.active && voice.segments ? voice.segments.finalized.length : 0;
   const smooth = useSmoothDictation(dictatedTarget, voice.active);
   const showOverlay = voice.active && dictatedTarget.length > 0;
-  const shownFinalized = showOverlay ? smooth.text.slice(0, finalizedLen) : "";
-  const shownProvisional = showOverlay ? smooth.text.slice(finalizedLen) : "";
-  const voicePrefix = voice.segments ? voice.segments.before + voice.segments.lead : "";
-  const voiceSuffix = voice.segments ? voice.segments.trail + voice.segments.after : "";
   const providerLabel = provider === "cloud"
     ? `Cloud dictation · ${providerName ?? "Cloud"}`
     : "Local dictation · audio stays on this Mac";
@@ -107,10 +103,7 @@ export function VoiceMicrophoneTest({
             data-voice-overlay=""
             className={cn(fieldMetrics, "pointer-events-none absolute inset-0 select-none overflow-hidden")}
           >
-            {voicePrefix && <span className="text-foreground">{voicePrefix}</span>}
-            {shownFinalized && <span data-voice-finalized="" className="text-foreground">{shownFinalized}</span>}
-            {shownProvisional && <span data-voice-provisional="" className="text-muted-foreground">{shownProvisional}</span>}
-            {voiceSuffix && <span className="text-foreground">{voiceSuffix}</span>}
+            <DictatedWords segments={voice.segments} spoken={smooth.text} />
           </div>
         )}
         <div className={cn("absolute inset-0 z-10", showOverlay && "opacity-0")}>
@@ -133,7 +126,7 @@ export function VoiceMicrophoneTest({
           />
         </div>
       </div>
-      <VoiceStatus {...voice} providerLabel={providerLabel} />
+      <VoiceStatus {...voice} />
       <div className="mt-2 flex items-center justify-between gap-2 border-t border-border/60 pt-2">
         <span className="text-meta text-muted-foreground">
           {provider === "cloud"

@@ -126,15 +126,15 @@ function FindingItem({ finding, harnesses, rules, repositoryUrl, draft, busy, on
             }}
           />
           <div className="flex justify-end gap-1.5">
-            <Button variant="quiet" size="2xs" onClick={onCancelEdit}>Cancel</Button>
-            <Button size="2xs" disabled={busy || !text.trim()} onClick={() => onDecide("edited", text)}>Save edit</Button>
+            <Button variant="ghost" size="compact" onClick={onCancelEdit}>Cancel</Button>
+            <Button size="compact" disabled={busy || !text.trim()} onClick={() => onDecide("edited", text)}>Save edit</Button>
           </div>
         </div>
       : <div className="mt-1.5 text-meta text-foreground/90"><GithubMarkdown text={savedBody(finding)} repositoryUrl={repositoryUrl} /></div>}
     {!editing && <div className="mt-1.5 flex gap-1">
-      <Button variant="ghost" size="2xs" disabled={busy} aria-pressed={finding.decision === "kept"} onClick={() => onDecide("kept")}><Check className="size-3" aria-hidden="true" /> Keep</Button>
-      <Button variant="ghost" size="2xs" disabled={busy} aria-pressed={dropped} onClick={() => onDecide("dropped")}><X className="size-3" aria-hidden="true" /> Drop</Button>
-      <Button variant="ghost" size="2xs" disabled={busy} onClick={onEdit}><Pencil className="size-3" aria-hidden="true" /> Edit</Button>
+      <Button variant="ghost" size="compact" disabled={busy} aria-pressed={finding.decision === "kept"} onClick={() => onDecide("kept")}><Check className="size-3" aria-hidden="true" /> Keep</Button>
+      <Button variant="ghost" size="compact" disabled={busy} aria-pressed={dropped} onClick={() => onDecide("dropped")}><X className="size-3" aria-hidden="true" /> Drop</Button>
+      <Button variant="ghost" size="compact" disabled={busy} onClick={onEdit}><Pencil className="size-3" aria-hidden="true" /> Edit</Button>
     </div>}
   </li>;
 }
@@ -226,8 +226,8 @@ export function ReviewDraft({ job, repositoryUrl, onPosting }: {
   const label = findings.length === 0 ? "Post summary" : count === 0 ? "Post" : `Post ${count} ${count === 1 ? "finding" : "findings"}`;
   return <div data-review-draft={job.id} className="border-t border-border/70 bg-muted/20 px-3 py-2.5">
     {findings.length > 0 && <div className="mb-2 flex flex-wrap items-center gap-1.5">
-      <Button variant="outline" size="2xs" disabled={busy} onClick={() => void decide(settled.map(finding => ({ findingId: finding.id, decision: "kept" })))}>Keep all</Button>
-      <Button variant="outline" size="2xs" disabled={busy} onClick={() => void decide(settled.map(finding => ({ findingId: finding.id, decision: "dropped" })))}>Drop all</Button>
+      <Button variant="outline" size="compact" disabled={busy} onClick={() => void decide(settled.map(finding => ({ findingId: finding.id, decision: "kept" })))}>Keep all</Button>
+      <Button variant="outline" size="compact" disabled={busy} onClick={() => void decide(settled.map(finding => ({ findingId: finding.id, decision: "dropped" })))}>Drop all</Button>
       <span className="ml-auto text-caption text-muted-foreground"><kbd>K</kbd> keep · <kbd>D</kbd> drop · <kbd>E</kbd> edit · arrows move</span>
     </div>}
     {findings.length === 0 && <p className="mb-2 text-meta text-muted-foreground">The reviewer found nothing to flag. Posting leaves its summary as a comment review.</p>}
@@ -261,7 +261,7 @@ export function ReviewDraft({ job, repositoryUrl, onPosting }: {
           <span className={cn("text-caption font-semibold", SEVERITY_TEXT[finding.severity])}>{finding.severity.charAt(0).toUpperCase() + finding.severity.slice(1)}</span>
           <span className="min-w-0 flex-1 text-meta text-foreground">{finding.title}</span>
           <span className="text-caption text-muted-foreground">{finding.hiddenReason}</span>
-          <Button variant="ghost" size="2xs" disabled={busy}
+          <Button variant="ghost" size="compact" disabled={busy}
             onClick={() => setShown(current => new Set(current).add(finding.id))}>Show again</Button>
         </li>)}
       </ul>
@@ -272,7 +272,7 @@ export function ReviewDraft({ job, repositoryUrl, onPosting }: {
       {!reason && (undecided > 0 || hidden.length > 0) && <span className="text-caption text-muted-foreground">
         {count} kept{undecided > 0 ? `, ${undecided} not decided` : ""}{hidden.length > 0 ? `, ${hidden.length} hidden` : ""}
       </span>}
-      <Button size="xs" disabled={busy || blocked} loading={posting} onClick={() => void post()}>
+      <Button disabled={busy || blocked} loading={posting} onClick={() => void post()}>
         <Send className="size-3" aria-hidden="true" /> {label}
       </Button>
     </div>

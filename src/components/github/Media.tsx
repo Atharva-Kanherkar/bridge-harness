@@ -143,10 +143,10 @@ function Lightbox({ source, alt, original, onClose }: { source: string; alt: str
       onClick={event => event.stopPropagation()}
     />
     <div className="absolute right-4 top-4 flex items-center gap-1.5" onClick={event => event.stopPropagation()}>
-      <a href={original} target="_blank" rel="noreferrer" data-system-browser className="inline-flex h-8 items-center gap-1.5 rounded-md border border-border bg-card px-2.5 text-meta text-foreground shadow-xs transition-colors hover:bg-accent">
+      <Button variant="outline" render={<a href={original} target="_blank" rel="noreferrer" data-system-browser />}>
         <ExternalLink size={12} aria-hidden="true" /> Open original
-      </a>
-      <Button variant="outline" size="icon-sm" ref={close} onClick={onClose} aria-label="Close image">
+      </Button>
+      <Button variant="outline" size="icon" ref={close} onClick={onClose} aria-label="Close image">
         <X size={14} aria-hidden="true" />
       </Button>
     </div>
@@ -161,13 +161,13 @@ function GithubImage({ item }: { item: GithubMediaItem }) {
 
   if (media.phase === "waiting") return <MediaNotice icon={ImageIcon}>
     <span className="min-w-0 flex-1 truncate">{label}</span>
-    <Button variant="outline" size="2xs" onClick={media.allow}>
+    <Button variant="outline" size="compact" onClick={media.allow}>
       Load from {hostOf(item.url)}
     </Button>
   </MediaNotice>;
   if (media.phase === "failed") return <MediaNotice icon={ImageOff}>
     <span className="min-w-0 flex-1 truncate">Couldn’t load {label}</span>
-    <Button variant="quiet" size="2xs" onClick={media.retry}>Retry</Button>
+    <Button variant="ghost" size="compact" onClick={media.retry}>Retry</Button>
     <OpenOriginal url={item.href ?? item.url} what="original" />
   </MediaNotice>;
 
@@ -200,13 +200,13 @@ function GithubVideo({ item }: { item: GithubMediaItem }) {
   const media = useMediaSource(item.url);
   if (media.phase === "waiting") return <MediaNotice icon={Play}>
     <span className="min-w-0 flex-1 truncate">{item.alt || "video"}</span>
-    <Button variant="outline" size="2xs" onClick={media.allow}>
+    <Button variant="outline" size="compact" onClick={media.allow}>
       Load from {hostOf(item.url)}
     </Button>
   </MediaNotice>;
   if (media.phase === "failed") return <MediaNotice icon={ImageOff}>
     <span className="min-w-0 flex-1 truncate">Couldn’t play this video</span>
-    <Button variant="quiet" size="2xs" onClick={media.retry}>Retry</Button>
+    <Button variant="ghost" size="compact" onClick={media.retry}>Retry</Button>
     <OpenOriginal url={item.url} what="original" />
   </MediaNotice>;
   const ready = media.phase === "ready";

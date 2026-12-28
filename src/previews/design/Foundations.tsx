@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
-import { useKit } from "@/components/ui/look";
+import { useKit } from "@/components/ui/kit";
 
 const surfaces = [
   ["Sidebar", "bg-sidebar"], ["Canvas", "bg-background"], ["Card", "bg-card"], ["Popover", "bg-popover"],

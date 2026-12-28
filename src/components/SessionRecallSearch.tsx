@@ -12,37 +12,9 @@ import { useResetOnChange } from "../useResetOnChange";
 import { useNow } from "../useNow";
 import { queryTerms } from "../searchMarks";
 import { MarkedText } from "./MarkedText";
+import { RECALL_PAGE_SIZE, RECALL_UNAVAILABLE, recallPosition, recallRole } from "../sessionRecall";
 
-export type SessionRecallSearchProps = {
-  sessionId: string;
-  search?: (sessionId: string, query: string, limit?: number | null, offset?: number | null) => Promise<SearchSessionEntriesResult>;
-  onClose: () => void;
-  /** Reveal the entry in the open chat. Resolves false when its row cannot
-   *  be shown there (not loaded, or on another branch); the chat and branch
-   *  are never changed to reach it. */
-  onJump: (entryId: string) => boolean | void | Promise<boolean | void>;
-};
-
-/** One page. A long forest is paged rather than truncated, so a match late in
- *  a thousand-turn session is reachable instead of merely absent. */
-export const RECALL_PAGE_SIZE = 20;
-
-export const RECALL_UNAVAILABLE = "That message isn't loaded in this view.";
-
-const ROLE_NAMES: Record<string, string> = {
-  "user.message": "You",
-  "assistant.message": "Assistant",
-  "worker.result": "Worker result",
-  compaction: "Summary",
-  checkpoint: "Checkpoint",
-  "branch.summary": "Branch summary",
-};
-
-/** Who said it, in words: the entry kinds recall indexes, and a plain name
- *  for any kind a newer daemon adds. */
-export function recallRole(kind: string): string {
-  return ROLE_NAMES[kind] ?? "Event";
-}
+export { RECALL_PAGE_SIZE, RECALL_UNAVAILABLE, recallPosition, recallRole };
 
 const UNITS: Array<[Intl.RelativeTimeFormatUnit, number]> = [
   ["year", 31_536_000_000],
@@ -65,13 +37,15 @@ export function recallTime(iso: string, now: number, locale?: string): string {
   return format.format(0, "second");
 }
 
-/** "2 of 3", "2 of 20 loaded" while more pages exist, or a plain count
- *  before any match is current. */
-export function recallPosition(active: number, loaded: number, hasMore: boolean): string {
-  const total = hasMore ? `${loaded} loaded` : String(loaded);
-  if (active < 0) return hasMore ? total : `${loaded} ${loaded === 1 ? "match" : "matches"}`;
-  return `${active + 1} of ${total}`;
-}
+export type SessionRecallSearchProps = {
+  sessionId: string;
+  search?: (sessionId: string, query: string, limit?: number | null, offset?: number | null) => Promise<SearchSessionEntriesResult>;
+  onClose: () => void;
+  /** Reveal the entry in the open chat. Resolves false when its row cannot
+   *  be shown there (not loaded, or on another branch); the chat and branch
+   *  are never changed to reach it. */
+  onJump: (entryId: string) => boolean | void | Promise<boolean | void>;
+};
 
 // One function for every render: a default made inline was a new `search`
 // each render, which re-ran the search effect after every state change.
@@ -235,14 +209,14 @@ export function SessionRecallSearch({
               className="min-w-0 flex-1"
             />
             {position && <span className="shrink-0 px-1 text-meta tabular-nums text-muted-foreground" aria-live="polite">{position}</span>}
-            <Button variant="quiet" size="icon-xs" className="shrink-0"
+            <Button variant="ghost" size="icon" className="shrink-0"
               disabled={!hits.length || loadingMore}
               onClick={() => void step(-1)}
               aria-label="Previous match"
             >
               <ArrowUp size={14} strokeWidth={1.8} aria-hidden="true" />
             </Button>
-            <Button variant="quiet" size="icon-xs" className="shrink-0"
+            <Button variant="ghost" size="icon" className="shrink-0"
               disabled={!hits.length || loadingMore}
               onClick={() => void step(1)}
               aria-label="Next match"
@@ -250,7 +224,7 @@ export function SessionRecallSearch({
               <ArrowDown size={14} strokeWidth={1.8} aria-hidden="true" />
             </Button>
           </label>
-          <Button variant="quiet" size="icon-sm" className="shrink-0"
+          <Button variant="ghost" size="icon" className="shrink-0"
             onClick={onClose}
             aria-label="Close search"
           >
@@ -260,8 +234,8 @@ export function SessionRecallSearch({
         <div className="flex items-center justify-between gap-3">
           <p className="text-caption text-muted-foreground">This chat only</p>
           <span aria-hidden="true" className="flex items-center gap-1.5 text-caption text-muted-foreground">
-            <Kbd look="app"><CornerDownLeft /></Kbd><span className="pr-1.5">Next</span>
-            <Kbd look="app"><span>⇧</span><CornerDownLeft /></Kbd><span>Previous</span>
+            <Kbd><CornerDownLeft /></Kbd><span className="pr-1.5">Next</span>
+            <Kbd><span>⇧</span><CornerDownLeft /></Kbd><span>Previous</span>
           </span>
         </div>
         {error && <p className="text-meta text-destructive">{error}</p>}
@@ -293,7 +267,7 @@ export function SessionRecallSearch({
           </ul>
         )}
         {hasMore && (
-          <Button variant="quiet" size="xs" className="self-start"
+          <Button variant="ghost" className="self-start"
             disabled={loadingMore}
             loading={loadingMore}
             onClick={() => void loadMore()}

@@ -76,7 +76,7 @@ export function TrailPeekCard({ trail, detail, failed, onOpen }: {
         <p className="mt-1 line-clamp-2 text-ui font-semibold leading-snug text-foreground">{summary.title}</p>
         <div className="mt-2 flex items-center gap-2 whitespace-nowrap">
           <StateWord state={summary.state} />
-          <StageBar stage={summary.stage} state={summary.state} />
+          <StageBar stage={summary.stage} />
           <span className="truncate text-caption text-faint">{stageLabel(summary.stage)}</span>
         </div>
         {summary.needsYouReason && (

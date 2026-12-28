@@ -120,7 +120,7 @@ describe("incognito chat", () => {
     expect(container.querySelector("[data-incognito-intro]")).toBeNull();
     expect(container.querySelector('[data-auto-mode="auto"]')).toBeTruthy();
     expect(container.querySelector('[aria-label="Choose a project"]')).toBeTruthy();
-    const workMode = () => container.querySelector('[aria-label^="Work mode:"]');
+    const workMode = () => container.querySelector('[aria-label^="Project and branch:"]');
     expect(workMode()).toBeTruthy();
 
     await openIncognito();

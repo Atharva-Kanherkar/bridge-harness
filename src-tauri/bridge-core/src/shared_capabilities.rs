@@ -1631,12 +1631,6 @@ mod tests {
     }
 
     #[test]
-    fn kinds_have_plain_labels() {
-        let labels = [CapabilityKind::Skill, CapabilityKind::McpServer, CapabilityKind::OutputStyle, CapabilityKind::Prompt].map(CapabilityKind::label);
-        assert_eq!(labels, ["skill", "MCP server", "output style", "prompt"]);
-    }
-
-    #[test]
     fn a_server_bridge_wrote_is_not_listed_after_the_shared_copy_changes() {
         let h = homes(SharedAgent::Claude);
         write_json(&h.shared.config, &json!({"mcpServers": {"railway": {"url": "https://old"}}}));

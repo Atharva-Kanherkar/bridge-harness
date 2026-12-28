@@ -255,12 +255,6 @@ describe("the syntax palette", () => {
     }
   });
 
-  it("carries no leftover .tok-* rules", () => {
-    // `@lezer/highlight`'s stock `classHighlighter` is gone; any `.tok-*`
-    // rule left behind is by definition dead, because nothing emits it.
-    expect(RULES.match(/^\.tok-[a-zA-Z-]+/gm) ?? []).toEqual([]);
-  });
-
   it("keeps chrome achromatic — no chrome token takes a syntax hue", () => {
     // Graphite & Paper: colour belongs to code, not to the app around it. The
     // `--color-syn-*` family is the one deliberate exception, because those
@@ -273,9 +267,8 @@ describe("the syntax palette", () => {
 });
 
 describe("the chrome ink on graphite", () => {
-  // Soft graphite nudged the reference's muted ink (#7c7d84) to #80818a so
-  // row subtitles still clear AA on every surface they sit on, and the link
-  // blue and inline code ink have to read on the canvas and on a card.
+  // Row subtitles have to clear AA on every surface they sit on, and the link
+  // blue and inline code ink on the canvas and on a card.
   const dark = () => themeBlocks()[1];
   const surfaces = (names: string[]) => names.map(name => [name, resolveColor(`var(${name})`, dark())] as const);
 

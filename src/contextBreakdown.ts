@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, useLayoutEffect } from "react";
 import { bridgeApi } from "./api";
 import { errorMessage } from "./errors";
 import { startSerialPoll } from "./polling";
+import { formatTokens } from "./contextReading";
 import type { ContextBreakdownResult, ContextBreakdownSegment } from "./protocol/generated/protocol";
 import { useResetOnChange } from "./useResetOnChange";
 
@@ -82,9 +83,7 @@ export function breakdownMath(result: ContextBreakdownResult): BreakdownMath {
   };
 }
 
-export function formatTokens(value: number): string {
-  return Math.round(value).toLocaleString("en-US");
-}
+export { formatTokens };
 
 export function formatCompactTokens(value: number): string {
   if (value < 10_000) return formatTokens(value);

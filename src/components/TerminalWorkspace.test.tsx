@@ -80,8 +80,6 @@ afterEach(async () => { await act(async () => root.unmount()); host.remove(); vi
 it("T1 draws one tab strip in place of the old toolbar", async () => {
   await mount();
   expect(host.querySelectorAll('[role="tablist"][aria-label="Terminal tabs"]')).toHaveLength(1);
-  expect(button("New Terminal")).toBeUndefined();
-  expect(button("New Agent")).toBeUndefined();
   expect(button("New tab")).toBeDefined();
   // A lone tab needs no underline to say which one is active.
   expect(host.querySelectorAll("[data-tab-underline]")).toHaveLength(0);

@@ -20,7 +20,7 @@ If a design need seems to require stepping outside Tailwind, that is a signal to
 
 **Feature code decides what is on screen and where. `src/components/ui/` decides what a control looks like.** The full rules, and what to reach for, are in [`docs/design/ui-rules.md`](docs/design/ui-rules.md). `bun run lint` enforces them.
 
-- **Outside chat every button is one standard**: 29px tall, 4px corners, a 13px label, one of seven `variant`s and five `size`s. `bridge/button-standard` fails CI on anything else. Read [`docs/design/design-system.md`](docs/design/design-system.md) before building or changing a screen; it has the parts, where actions go, and a live gallery at `?preview=design-system`.
+- **Every button is one standard**: 29px tall, 4px corners, a 13px label, one of seven `variant`s and five `size`s. `bridge/button-standard` fails CI on anything else. Read [`docs/design/design-system.md`](docs/design/design-system.md) before building or changing a screen; it has the parts, where actions go, and a live gallery at `?preview=design-system`.
 - **Build screens from the parts**: `AppScreen`, `AppTabs`, `ListRow`, `DataGrid`, `MoreMenu`, `FilterMenu`, `SearchReveal`, `PaneState`. Lists sit on hairlines, not in cards.
 - **Pick a `variant` and `size`; never restyle a primitive with `className`.** Layout classes (width, flex, margin, position) are fine. Padding, colour, type, radius and shadow belong to the primitive.
 - **No raw `<button>`, `<input>`, `<select>` or `<textarea>` in feature code.** Use `Button`, `RowButton`, `Input`, `Textarea`, `Select`, `Switch`, `Checkbox`, `Segmented`.
@@ -66,6 +66,13 @@ The Rust adapter finds the sidecar via `BRIDGE_CLAUDE_SIDECAR`, then a copy next
 to the executable, then the in-repo path.
 
 Always run `bun run build`, `bun run lint` and `bun run test` before opening or merging a PR; all three must be green.
+
+**Share the machine.** Several agents often work on one 15-core, 24 GB Mac. Full runs started together pushed the load to 35, took `bridge-core` tests from about 12 to 44 minutes, and made Vitest files fail only under load, so the reruns added more load.
+
+- While you iterate, run the narrowest test that covers your change (see "Narrower runs" in `CLAUDE.md`). Run the full `bun run test` once, when the change is done.
+- Before a full `bun run test` or `cargo test --workspace`, run `pgrep -fl 'cargo test|node \(vitest\)'` (Vitest renames its process to `node (vitest)`). If another full run is going, run your narrow tests and wait for it.
+- Do not set a new `CARGO_TARGET_DIR` for a scratch build. Bridge already gives each repository one shared target dir, and a new one is a cold build of about 12 GB.
+- When a test fails only in the full run, rerun that file alone before you change code. A pass alone under high `uptime` load is a load flake. Report it; do not loop the suite.
 
 ## Pre-PR testing: mutation testing and fuzzing only where they pay off
 

@@ -36,7 +36,7 @@ export function UpdateToast({ update, onInstall, onDismiss }: {
     </>}
     footer={<>
       {installError && <span className="mt-1 block text-meta text-destructive">{installError}</span>}
-      {developmentBuild ? <span className="mt-2 block text-meta text-muted-foreground">Install updates from a packaged Bridge app.</span> : <Button variant="default" size="xs" className="mt-2"
+      {developmentBuild ? <span className="mt-2 block text-meta text-muted-foreground">Install updates from a packaged Bridge app.</span> : <Button variant="default" className="mt-2"
         loading={installing}
         onClick={() => void install()}
       >

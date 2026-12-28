@@ -5,9 +5,8 @@ import { useRender } from "@base-ui/react/use-render";
 import { cva, type VariantProps } from "class-variance-authority";
 import * as React from "react";
 import { cn } from "@/lib/utils";
-import { chatButtonVariants } from "@/components/ui/button-chat";
 import { nextButtonVariants } from "@/components/ui/button-next";
-import { useKit, useLook } from "@/components/ui/look";
+import { useKit } from "@/components/ui/kit";
 import { pendingClass } from "@/components/ui/skeleton";
 import { Tip } from "@/components/ui/tooltip";
 
@@ -29,7 +28,7 @@ export const buttonVariants = cva(
         icon: "h-control w-8 [&_svg:not([class*='size-'])]:size-4",
         "icon-compact": "size-control-sm [&_svg:not([class*='size-'])]:size-3.5",
         // Sits in a line of text: no box of its own, so it takes the text's size.
-        inline: "h-auto gap-1 rounded-sm p-0 font-normal text-[length:inherit] [&_svg:not([class*='size-'])]:size-[1em]",
+        inline: "h-auto gap-1 rounded-control p-0 font-normal text-[length:inherit] [&_svg:not([class*='size-'])]:size-[1em]",
       },
       variant: {
         // The screen's one main action: filled ink.
@@ -56,38 +55,9 @@ export const buttonVariants = cva(
   },
 );
 
-type StandardVariant = NonNullable<VariantProps<typeof buttonVariants>["variant"]>;
-type StandardSize = NonNullable<VariantProps<typeof buttonVariants>["size"]>;
-type ChatVariant = NonNullable<VariantProps<typeof chatButtonVariants>["variant"]>;
-type ChatSize = NonNullable<VariantProps<typeof chatButtonVariants>["size"]>;
-
-// Components shared with chat still use its names. Outside chat each one
-// resolves to a standard button, so an app screen never draws a second style.
-const STANDARD_VARIANT: Partial<Record<ChatVariant, StandardVariant>> = {
-  quiet: "ghost", inherit: "ghost", tab: "ghost", text: "ghost",
-  chip: "outline", dashed: "outline",
-  "destructive-outline": "destructive-ghost", "destructive-quiet": "destructive-ghost",
-};
-const STANDARD_SIZE: Partial<Record<ChatSize, StandardSize>> = {
-  "2xs": "compact", xs: "default", sm: "default", lg: "default", xl: "default",
-  "icon-3xs": "icon-compact", "icon-2xs": "icon-compact", "icon-xs": "icon", "icon-sm": "icon", "icon-lg": "icon", "icon-xl": "icon",
-};
-// The other way round, for a shared control that uses the standard's names.
-const CHAT_SIZE: Partial<Record<StandardSize, ChatSize>> = { compact: "2xs", "icon-compact": "icon-2xs" };
-
-/** The standard button a name stands for outside chat. */
-export function standardButton(variant: ChatVariant | StandardVariant = "default", size: ChatSize | StandardSize = "default"): { variant: StandardVariant; size: StandardSize } {
-  const resolvedSize = STANDARD_SIZE[size as ChatSize] ?? (size as StandardSize);
-  // Words in a sentence have no fill to hover, whichever name they used.
-  const resolvedVariant = variant === "text" && resolvedSize === "inline" ? "link" : STANDARD_VARIANT[variant as ChatVariant] ?? (variant as StandardVariant);
-  return { variant: resolvedVariant, size: resolvedSize };
-}
-
 export interface ButtonProps extends useRender.ComponentProps<"button"> {
-  variant?: StandardVariant | ChatVariant;
-  size?: StandardSize | ChatSize;
-  /** Chat only: the composer's round send and stop. Ignored elsewhere. */
-  shape?: VariantProps<typeof chatButtonVariants>["shape"];
+  variant?: NonNullable<VariantProps<typeof buttonVariants>["variant"]>;
+  size?: NonNullable<VariantProps<typeof buttonVariants>["size"]>;
   loading?: boolean;
   /**
    * Hover and focus hint, shown in the app's Tooltip. A string also names an
@@ -109,7 +79,6 @@ export const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(
       className,
       variant,
       size,
-      shape,
       render,
       children,
       loading = false,
@@ -118,7 +87,6 @@ export const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(
       disabled: disabledProp,
       ...props
     } = allProps;
-    const look = useLook();
     const standard = useKit() === "next" ? nextButtonVariants : buttonVariants;
     const isDisabled: boolean = Boolean(loading || disabledProp);
     const typeValue: React.ButtonHTMLAttributes<HTMLButtonElement>["type"] =
@@ -128,7 +96,7 @@ export const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(
       children,
       // A busy button keeps its label and wears the skeleton's sweep.
       className: cn(
-        look === "chat" ? chatButtonVariants({ shape, variant, size: CHAT_SIZE[size as StandardSize] ?? (size as ChatSize | undefined) }) : standard(standardButton(variant, size)),
+        standard({ variant, size }),
         className,
         pendingClass(loading),
       ),

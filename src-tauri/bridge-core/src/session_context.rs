@@ -29,6 +29,8 @@ pub struct SessionContext {
     digest: String,
     /// It carries what a returned thread missed.
     catches_up: bool,
+    /// The same frame without what it missed, when it carries that.
+    standing: Option<Box<SessionContext>>,
 }
 
 impl SessionContext {
@@ -105,7 +107,13 @@ pub fn build_with_handoff(
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect();
-    Some(SessionContext { text, digest, catches_up: !since_you_left.is_empty() })
+    // What the thread missed is history once it has been told; a compaction
+    // keeps history as a summary, so only the standing sections are owed again.
+    let standing = (!since_you_left.is_empty())
+        .then(|| build(&capabilities, Some(&memory_packet)))
+        .flatten()
+        .map(Box::new);
+    Some(SessionContext { text, digest, catches_up: !since_you_left.is_empty(), standing })
 }
 
 #[derive(Debug, Clone)]
@@ -114,10 +122,10 @@ struct Pending {
     context: SessionContext,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 struct Delivered {
     provider_session_id: String,
-    digest: String,
+    context: SessionContext,
 }
 
 #[derive(Debug, Default)]
@@ -157,7 +165,7 @@ impl SessionContextLedger {
         };
         let already_holds = entry.delivered.as_ref().is_some_and(|delivered| {
             delivered.provider_session_id == provider_session_id
-                && delivered.digest == context.digest
+                && delivered.context.digest == context.digest
         });
         entry.pending = (!already_holds).then_some(Pending {
             provider_session_id: provider_session_id.to_owned(),
@@ -193,9 +201,29 @@ impl SessionContextLedger {
         let caught_up = pending.context.catches_up.then(|| pending.provider_session_id.clone());
         entry.delivered = Some(Delivered {
             provider_session_id: pending.provider_session_id,
-            digest: pending.context.digest,
+            context: pending.context,
         });
         caught_up
+    }
+
+    /// The provider compacted its own thread, so the frame it was handed is no
+    /// longer in its history word for word. Owe the standing sections to the
+    /// next turn, unless a newer frame is already waiting.
+    pub fn compacted(&mut self, session_id: &str) {
+        let Some(entry) = self.entries.get_mut(session_id) else { return };
+        if entry.pending.is_some() {
+            return;
+        }
+        let Some(delivered) = entry.delivered.take() else { return };
+        let context = if delivered.context.catches_up {
+            delivered.context.standing.map(|standing| *standing)
+        } else {
+            Some(delivered.context)
+        };
+        entry.pending = context.map(|context| Pending {
+            provider_session_id: delivered.provider_session_id,
+            context,
+        });
     }
 
     /// The conversation is gone (`/clear`), so nothing Bridge believes it
@@ -331,6 +359,45 @@ mod tests {
         // Forgotten means forgotten: the next launch owes the frame again.
         ledger.arm("chat", "thread-a", Some(context.clone()));
         assert_eq!(ledger.pending("chat").as_ref(), Some(&context));
+    }
+
+    #[test]
+    fn a_compacted_thread_is_owed_the_frame_once_more() {
+        let mut ledger = SessionContextLedger::default();
+        ledger.compacted("unknown");
+        let context = build(CAPABILITIES, Some("Prefers tabs")).unwrap();
+        ledger.arm("chat", "thread-a", Some(context.clone()));
+        ledger.record_delivered("chat", context.digest());
+
+        ledger.compacted("chat");
+        assert_eq!(ledger.pending("chat").as_ref(), Some(&context));
+        // Two boundary events in a row owe it once.
+        ledger.compacted("chat");
+        ledger.record_delivered("chat", context.digest());
+        assert!(ledger.pending("chat").is_none());
+
+        // A newer frame that is already waiting wins.
+        let newer = build(OTHER_CAPABILITIES, None).unwrap();
+        ledger.arm("chat", "thread-a", Some(newer.clone()));
+        ledger.compacted("chat");
+        assert_eq!(ledger.pending("chat").as_ref(), Some(&newer));
+    }
+
+    #[test]
+    fn a_compacted_thread_is_not_told_again_what_it_missed() {
+        let mut ledger = SessionContextLedger::default();
+        let returned =
+            build_with_handoff(CAPABILITIES, Some("Prefers tabs"), Some("user.message: asked codex")).unwrap();
+        ledger.arm("chat", "thread-a", Some(returned.clone()));
+        assert_eq!(ledger.record_delivered("chat", returned.digest()).as_deref(), Some("thread-a"));
+        ledger.compacted("chat");
+        assert_eq!(ledger.pending("chat"), build(CAPABILITIES, Some("Prefers tabs")));
+
+        let only = build_with_handoff("", None, Some("user.message: hi")).unwrap();
+        ledger.arm("chat", "thread-b", Some(only.clone()));
+        ledger.record_delivered("chat", only.digest());
+        ledger.compacted("chat");
+        assert!(ledger.pending("chat").is_none());
     }
 
     #[test]

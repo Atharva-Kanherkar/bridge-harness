@@ -25,7 +25,7 @@ function NavButton({
   children: ReactNode;
 }) {
   return (
-    <Button variant="quiet" size="icon-xs" tooltip={label} aria-label={label} disabled={disabled} onClick={onClick}>
+    <Button variant="ghost" size="icon" tooltip={label} aria-label={label} disabled={disabled} onClick={onClick}>
       {children}
     </Button>
   );

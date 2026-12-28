@@ -10,7 +10,7 @@ use std::{
 };
 use uuid::Uuid;
 
-const LATEST_SCHEMA_VERSION: i64 = 150;
+const LATEST_SCHEMA_VERSION: i64 = 156;
 pub(crate) const MIGRATION_BACKUP_TIMESTAMP_FORMAT: &str = "%Y%m%dT%H%M%S%fZ";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -70,6 +70,7 @@ pub fn open(path: &Path) -> Result<Connection, BridgeError> {
     connection.execute_batch(
         "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;",
     )?;
+    connection.set_prepared_statement_cache_capacity(crate::cached_sql::STATEMENTS);
     // Per-frame lookups ask "does this session have any compaction marker?"
     // and "which entries of this kind exist?"; without this index each one
     // walked every entry of the session. Idempotent and cheap to build, so it
@@ -113,6 +114,9 @@ pub fn open(path: &Path) -> Result<Connection, BridgeError> {
         crate::screen_time::skip_waiting_agents(&transaction)?;
         transaction.commit()?;
     }
+    // Trails that make themselves: what a person kept apart, open questions,
+    // and which chats a model has read. See `trails::grouping`.
+    crate::trails::grouping::install_store(&connection)?;
     // Why a chat stopped when nobody stopped it. See `session_interruption`.
     crate::session_interruption::install_store(&mut connection)?;
     // Auto mode chat flags and plan proposal history. See `auto_run`.
@@ -121,6 +125,8 @@ pub fn open(path: &Path) -> Result<Connection, BridgeError> {
     // Then erase any a crash left behind. See `incognito`.
     crate::incognito::install(&mut connection)?;
     crate::incognito::sweep(&connection, path);
+    // Chats whose agent works on a cloud computer. See `cloud_chat`.
+    crate::cloud_chat::install(&mut connection)?;
     // Chats created before titles existed still read "Orchestrator"; name them
     // from what they already contain. Local-only, so opening stays cheap.
     let _ = crate::session_titles::backfill_from_messages(&connection);
@@ -844,10 +850,13 @@ fn run_migrations(connection: &mut Connection, path: &Path) -> Result<Option<Pat
             }
             // The Insights tab's stored report: one row, replaced on each run.
             56 => crate::usage_insights::install_store(&transaction)?,
-            57 => {
+            // Guarded: a database that dropped the Work tables can be replayed
+            // from here.
+            57 if table_exists(&transaction, "work_tasks")? => {
                 add_column_if_missing(&transaction, "work_tasks", "source_activity_at", "TEXT")?;
                 add_column_if_missing(&transaction, "work_evidence", "source_activity_at", "TEXT")?;
             }
+            57 => {}
             58 => migration_58_connector_inbox(&transaction)?,
             59 => crate::memory_extraction::install_run_modes(&transaction)?,
             // Fork origin on the sessions table. Deliberately separate from
@@ -1165,6 +1174,23 @@ fn run_migrations(connection: &mut Connection, path: &Path) -> Result<Option<Pat
             149 => crate::taste::signals::install_corrections(&transaction)?,
             // Reading one chat for memory when a person asks.
             150 => crate::memory_extraction::install_asked_runs(&transaction)?,
+            // The Slack messages already taken, so a repeat gives one answer.
+            151 => crate::slack_bot::store::install(&transaction)?,
+            // Index usage_ledger by timestamp for cross-workspace range reads
+            // and track usage/pricing mutations so overview caches survive
+            // unrelated database writes.
+            152 => migration_152_usage_summary_index_and_version(&transaction)?,
+            // Benchmark results may rest on a search for a counterexample.
+            153 => crate::bench::store::allow_counterexamples(&transaction)?,
+            // Work briefing is gone, and so is what it stored.
+            154 => migration_154_remove_work_briefing(&transaction)?,
+            // The first build of migration 45 kept one audit per chat by a
+            // unique index. A database that ran it refuses the audit of every
+            // later launch, and the launch then went out without its memories
+            // and rules.
+            155 => crate::memory_packet::install_bounded_audit_retention(&transaction)?,
+            // Images that wait in the queue with their message.
+            156 => crate::session_input::install_images(&transaction)?,
             _ => {
                 return Err(BridgeError::Invalid(format!(
                     "unknown schema migration {version}"
@@ -1178,6 +1204,112 @@ fn run_migrations(connection: &mut Connection, path: &Path) -> Result<Option<Pat
         transaction.commit()?;
     }
     Ok(migration_backup)
+}
+
+/// Work briefing was removed. Its hidden chats are left to the storage sweep,
+/// which deletes them in small batches instead of holding up a launch.
+fn migration_154_remove_work_briefing(transaction: &Transaction<'_>) -> Result<(), BridgeError> {
+    transaction.execute_batch(
+        "DROP TABLE IF EXISTS work_tasks;
+         DROP TABLE IF EXISTS work_evidence;
+         DROP TABLE IF EXISTS work_brief_sources;
+         DROP TABLE IF EXISTS work_brief_runs;
+         DROP TABLE IF EXISTS work_fact_cache;
+         DELETE FROM configuration_entries WHERE kind='work';",
+    )?;
+    Ok(())
+}
+
+fn migration_152_usage_summary_index_and_version(transaction: &Transaction<'_>) -> Result<(), BridgeError> {
+    // Early usage builds also wrote version 151. Their databases skipped Slack.
+    if !table_exists(transaction, "slack_events")? {
+        crate::slack_bot::store::install(transaction)?;
+    }
+    transaction.execute_batch(
+        "CREATE INDEX IF NOT EXISTS idx_usage_ledger_created_at
+            ON usage_ledger(created_at);
+         CREATE TABLE IF NOT EXISTS usage_summary_version (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            version INTEGER NOT NULL DEFAULT 0
+         );
+         INSERT OR IGNORE INTO usage_summary_version(id, version) VALUES(1, 0);
+         CREATE TRIGGER IF NOT EXISTS trg_usage_ver_obs_ins
+            AFTER INSERT ON agent_usage_observations
+            BEGIN UPDATE usage_summary_version SET version = version + 1 WHERE id = 1; END;
+         CREATE TRIGGER IF NOT EXISTS trg_usage_ver_obs_upd
+            AFTER UPDATE ON agent_usage_observations
+            BEGIN UPDATE usage_summary_version SET version = version + 1 WHERE id = 1; END;
+         CREATE TRIGGER IF NOT EXISTS trg_usage_ver_obs_del
+            AFTER DELETE ON agent_usage_observations
+            BEGIN UPDATE usage_summary_version SET version = version + 1 WHERE id = 1; END;
+         CREATE TRIGGER IF NOT EXISTS trg_usage_ver_aus_ins
+            AFTER INSERT ON agent_usage_sessions
+            BEGIN UPDATE usage_summary_version SET version = version + 1 WHERE id = 1; END;
+         CREATE TRIGGER IF NOT EXISTS trg_usage_ver_aus_upd
+            AFTER UPDATE ON agent_usage_sessions
+            BEGIN UPDATE usage_summary_version SET version = version + 1 WHERE id = 1; END;
+         CREATE TRIGGER IF NOT EXISTS trg_usage_ver_aus_del
+            AFTER DELETE ON agent_usage_sessions
+            BEGIN UPDATE usage_summary_version SET version = version + 1 WHERE id = 1; END;
+         CREATE TRIGGER IF NOT EXISTS trg_usage_ver_src_ins
+            AFTER INSERT ON agent_usage_sources
+            BEGIN UPDATE usage_summary_version SET version = version + 1 WHERE id = 1; END;
+         CREATE TRIGGER IF NOT EXISTS trg_usage_ver_src_upd
+            AFTER UPDATE ON agent_usage_sources
+            BEGIN UPDATE usage_summary_version SET version = version + 1 WHERE id = 1; END;
+         CREATE TRIGGER IF NOT EXISTS trg_usage_ver_src_del
+            AFTER DELETE ON agent_usage_sources
+            BEGIN UPDATE usage_summary_version SET version = version + 1 WHERE id = 1; END;
+         CREATE TRIGGER IF NOT EXISTS trg_usage_ver_ovr_ins
+            AFTER INSERT ON usage_price_overrides
+            BEGIN UPDATE usage_summary_version SET version = version + 1 WHERE id = 1; END;
+         CREATE TRIGGER IF NOT EXISTS trg_usage_ver_ovr_upd
+            AFTER UPDATE ON usage_price_overrides
+            BEGIN UPDATE usage_summary_version SET version = version + 1 WHERE id = 1; END;
+         CREATE TRIGGER IF NOT EXISTS trg_usage_ver_ovr_del
+            AFTER DELETE ON usage_price_overrides
+            BEGIN UPDATE usage_summary_version SET version = version + 1 WHERE id = 1; END;
+         CREATE TRIGGER IF NOT EXISTS trg_usage_ver_rc_ins
+            AFTER INSERT ON usage_rate_cache
+            BEGIN UPDATE usage_summary_version SET version = version + 1 WHERE id = 1; END;
+         CREATE TRIGGER IF NOT EXISTS trg_usage_ver_rc_upd
+            AFTER UPDATE ON usage_rate_cache
+            BEGIN UPDATE usage_summary_version SET version = version + 1 WHERE id = 1; END;
+         CREATE TRIGGER IF NOT EXISTS trg_usage_ver_rc_del
+            AFTER DELETE ON usage_rate_cache
+            BEGIN UPDATE usage_summary_version SET version = version + 1 WHERE id = 1; END;
+         CREATE TRIGGER IF NOT EXISTS trg_usage_ver_sess_ins
+            AFTER INSERT ON sessions WHEN NEW.provider_session_id IS NOT NULL
+            BEGIN UPDATE usage_summary_version SET version = version + 1 WHERE id = 1; END;
+         CREATE TRIGGER IF NOT EXISTS trg_usage_ver_sess_upd
+            AFTER UPDATE OF provider_session_id ON sessions WHEN OLD.provider_session_id IS NOT NEW.provider_session_id
+            BEGIN UPDATE usage_summary_version SET version = version + 1 WHERE id = 1; END;
+         CREATE TRIGGER IF NOT EXISTS trg_usage_ver_sess_del
+            AFTER DELETE ON sessions WHEN OLD.provider_session_id IS NOT NULL
+            BEGIN UPDATE usage_summary_version SET version = version + 1 WHERE id = 1; END;",
+    )?;
+    // Match fold_live_rows. Gauges and policy records do not affect history.
+    // An update can move a row into or out of the eligible set.
+    let eligible = |row: &str| format!(
+        "({row}.source LIKE 'provider.%' AND (
+            {row}.uncached_input_tokens IS NOT NULL OR {row}.cache_read_tokens IS NOT NULL
+            OR {row}.cache_write_tokens IS NOT NULL OR {row}.output_tokens IS NOT NULL
+            OR ({row}.cost_source = 'provider_reported' AND {row}.cost_microusd IS NOT NULL)))"
+    );
+    let old = eligible("OLD");
+    let new = eligible("NEW");
+    transaction.execute_batch(&format!(
+        "CREATE TRIGGER IF NOT EXISTS trg_usage_ver_ledger_ins
+            AFTER INSERT ON usage_ledger WHEN {new}
+            BEGIN UPDATE usage_summary_version SET version = version + 1 WHERE id = 1; END;
+         CREATE TRIGGER IF NOT EXISTS trg_usage_ver_ledger_upd
+            AFTER UPDATE ON usage_ledger WHEN {old} OR {new}
+            BEGIN UPDATE usage_summary_version SET version = version + 1 WHERE id = 1; END;
+         CREATE TRIGGER IF NOT EXISTS trg_usage_ver_ledger_del
+            AFTER DELETE ON usage_ledger WHEN {old}
+            BEGIN UPDATE usage_summary_version SET version = version + 1 WHERE id = 1; END;"
+    ))?;
+    Ok(())
 }
 
 fn migration_147_collect_claude_limits(transaction: &Transaction<'_>) -> Result<(), BridgeError> {
@@ -2449,6 +2581,9 @@ fn migration_24_work_board(transaction: &Transaction<'_>) -> Result<(), BridgeEr
 /// Successful connector results without a stable provider id remain valid run-scoped
 /// evidence. Their tasks are ephemeral and are never deduplicated across runs.
 fn migration_25_ephemeral_work_evidence(transaction: &Transaction<'_>) -> Result<(), BridgeError> {
+    if !table_exists(transaction, "work_evidence")? {
+        return Ok(());
+    }
     transaction.execute_batch(
         "DROP INDEX IF EXISTS idx_work_evidence_resource;
          ALTER TABLE work_evidence RENAME TO work_evidence_v24;
@@ -2485,6 +2620,9 @@ fn migration_25_ephemeral_work_evidence(transaction: &Transaction<'_>) -> Result
 /// new table because a lease without a run is meaningless — it is the run row
 /// that is leased.
 fn migration_26_briefing_run_leases(transaction: &Transaction<'_>) -> Result<(), BridgeError> {
+    if !table_exists(transaction, "work_brief_runs")? {
+        return Ok(());
+    }
     // Guarded per column: the repair path replays migrations over a database
     // whose tables may already carry them, and a blind ALTER would refuse the
     // whole replay over a column that is exactly what it should be.
@@ -3616,9 +3754,9 @@ pub fn workspace(db: &Connection, workspace_id: &str) -> Result<Option<Workspace
 const SESSION_COLUMNS: &str = concat!(
     "s.id,s.workspace_id,s.harness,s.label,s.status,COALESCE(s.listed_at,s.started_at),s.ended_at,s.context_percent,s.usage_percent,s.metric_source,s.provider_session_id,s.active_turn_id,s.model,s.requested_tier,s.effort,s.parent_session_id,s.depth,COALESCE(h.restoration_mode,'fresh'),s.continuation_fidelity,s.title,s.kind,s.cwd,s.fork_parent_session_id,s.fork_parent_entry_id,s.account,CASE WHEN s.title_ladder_for IS s.title THEN s.title_ladder END,s.speed,CASE WHEN s.status='stopped' THEN s.stop_reason END,s.auto_mode,s.auto_run_state,s.auto_non_interactive,",
     crate::background_activity::open_background_count_column!(),
-    ",s.incognito"
+    ",s.incognito,s.cloud_seen IS NOT NULL"
 );
-const SESSION_COLUMN_COUNT: usize = 33;
+const SESSION_COLUMN_COUNT: usize = 34;
 
 fn session_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Session> {
     let auto_mode_flag = r.get::<_, i64>(28)? != 0;
@@ -3671,6 +3809,7 @@ fn session_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Session> {
         auto_non_interactive,
         background_tasks: Some(r.get::<_, u32>(31)?).filter(|count| *count > 0),
         incognito: (r.get::<_, i64>(32)? != 0).then_some(true),
+        cloud: r.get::<_, bool>(33)?.then_some(true),
     })
 }
 
@@ -7775,6 +7914,29 @@ mod tests {
     }
 
     #[test]
+    fn migration_156_keeps_text_only_queued_rows() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("bridge.db");
+        let db = open(&path).unwrap();
+        db.execute_batch(
+            "DROP TRIGGER queued_session_input_image_settled;
+             DROP TRIGGER queued_session_input_image_deleted;
+             DROP TABLE queued_session_input_image;
+             DELETE FROM schema_version WHERE version>=156;
+             INSERT INTO queued_session_input(id,session_id,provider_text,display_text,state,created_at)
+                 VALUES('old','s','older words','older words','queued','now');",
+        )
+        .unwrap();
+        drop(db);
+
+        let db = open(&path).unwrap();
+        let queued = crate::session_input::next_queued(&db, "s").unwrap().unwrap();
+
+        assert_eq!((queued.id.as_str(), queued.provider_text.as_str()), ("old", "older words"));
+        assert!(crate::session_input::queued_images(&db, "old").unwrap().is_empty());
+    }
+
+    #[test]
     fn the_migration_drops_integration_rows_and_keeps_parent_rows() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("bridge.db");
@@ -7800,6 +7962,36 @@ mod tests {
             .unwrap();
         ids.sort();
         assert_eq!(ids, vec!["other-1".to_owned(), "result-1".to_owned()]);
+    }
+
+    #[test]
+    fn migration_155_lets_a_chat_get_its_packet_again_after_a_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("bridge.db");
+        let db = open(&path).unwrap();
+        db.execute_batch(
+            "DROP TRIGGER memory_retrieval_audits_compact_previous;
+             DROP TRIGGER memory_retrieval_audits_delete_with_session;
+             DROP INDEX idx_memory_retrieval_audits_recipient;
+             CREATE UNIQUE INDEX idx_memory_retrieval_audits_one_per_recipient
+                 ON memory_retrieval_audits(recipient_session_id);
+             DELETE FROM schema_version WHERE version>=155;
+             INSERT INTO sessions(id,workspace_id,harness,label,status,started_at,metric_source,kind)
+             VALUES('chat',NULL,'claude','Chat','ready','now','estimated','direct');",
+        )
+        .unwrap();
+        crate::memory_packet::for_compile(&db, "chat").unwrap();
+        drop(db);
+
+        let db = open(&path).unwrap();
+        crate::memory_packet::for_compile(&db, "chat").unwrap();
+        crate::memory_packet::for_compile(&db, "chat").unwrap();
+        let audits = |db: &Connection| -> i64 {
+            db.query_row("SELECT COUNT(*) FROM memory_retrieval_audits WHERE recipient_session_id='chat'", [], |row| row.get(0)).unwrap()
+        };
+        assert_eq!(audits(&db), 3, "every launch is recorded");
+        db.execute("DELETE FROM sessions WHERE id='chat'", []).unwrap();
+        assert_eq!(audits(&db), 0, "a deleted chat takes its records with it");
     }
 
     #[test]
@@ -8612,17 +8804,6 @@ mod tests {
         assert_eq!(head.resume_eligibility, ResumeEligibility::Fresh);
     }
 
-    /// Inserts one run and returns its id, satisfying every NOT NULL column.
-    fn insert_work_run(db: &Connection, id: &str) {
-        db.execute(
-            "INSERT INTO work_brief_runs(id,trigger_kind,status,max_wall_seconds,max_turns,
-                 max_tool_calls,started_at)
-             VALUES(?1,'manual','running',600,12,24,'2026-08-19T09:00:00+00:00')",
-            params![id],
-        )
-        .unwrap();
-    }
-
     #[test]
     fn migration_73_adds_the_outgoing_store() {
         let dir = tempfile::tempdir().unwrap();
@@ -8836,41 +9017,62 @@ mod tests {
         assert!(current_schema_version(&db).unwrap() >= 78);
     }
 
+    fn work_objects(db: &Connection) -> i64 {
+        db.query_row("SELECT COUNT(*) FROM sqlite_master WHERE name LIKE 'work_brief_%' OR name LIKE 'work_task%' OR name LIKE 'work_evidence%' OR name LIKE 'work_fact%'", [], |row| row.get(0)).unwrap()
+    }
+
     #[test]
-    fn migration_24_adds_the_work_tables_to_an_existing_database() {
+    fn migration_154_removes_what_work_briefing_stored_and_keeps_its_chats_for_the_sweep() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("bridge.db");
-        create_legacy_fixture(&path);
+        let mut db = open(&path).unwrap();
+        assert_eq!(work_objects(&db), 0, "a new install has no Work tables");
+        let transaction = db.transaction().unwrap();
+        migration_24_work_board(&transaction).unwrap();
+        migration_25_ephemeral_work_evidence(&transaction).unwrap();
+        migration_26_briefing_run_leases(&transaction).unwrap();
+        transaction
+            .execute_batch(
+                "INSERT INTO sessions(id,harness,label,status,metric_source,kind) VALUES('run','claude','Briefing','idle','reported','briefing');
+                 INSERT INTO work_brief_runs(id,trigger_kind,status,session_id,max_wall_seconds,max_turns,max_tool_calls,started_at)
+                 VALUES('r','manual','succeeded','run',600,12,24,'now');
+                 INSERT INTO work_brief_sources(run_id,connector_instance_id,connector_family,status) VALUES('r','slack','slack','succeeded');
+                 INSERT INTO work_tasks(id,connector_instance_id,source_kind,title,why,rank,confidence_bps,first_run_id,created_at,updated_at)
+                 VALUES('t','slack','slack.message','Task','why',1,8000,'r','now','now');
+                 INSERT INTO configuration_entries(kind,id,payload,created_at,updated_at) VALUES('work','settings','{}','now','now'),('menu_bar','default','{}','now','now');
+                 DELETE FROM schema_version WHERE version>=154;",
+            )
+            .unwrap();
+        transaction.commit().unwrap();
+        assert!(work_objects(&db) > 0);
+        drop(db);
+
         let db = open(&path).unwrap();
-        for table in [
-            "work_brief_runs",
-            "work_brief_sources",
-            "work_evidence",
-            "work_tasks",
-            "work_fact_cache",
-        ] {
-            assert!(
-                db.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1)",
-                    params![table],
-                    |row| row.get::<_, bool>(0),
-                )
-                .unwrap(),
-                "missing migration-24 table {table}"
-            );
-        }
-        // The upgrade is additive: the fixture's own rows are still there, which
-        // is what "readable by the previous binary" rests on.
-        let sessions: i64 = db
-            .query_row("SELECT COUNT(*) FROM sessions", [], |row| row.get(0))
+        assert_eq!(work_objects(&db), 0);
+        let kinds: Vec<String> = db
+            .prepare("SELECT kind FROM configuration_entries WHERE kind IN ('work','menu_bar')")
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
             .unwrap();
-        assert_eq!(sessions, 1);
-        let entries: i64 = db
-            .query_row("SELECT COUNT(*) FROM session_entries", [], |row| row.get(0))
-            .unwrap();
-        // Two backfilled entries plus the interrupted mark for the fixture's
-        // `working` chat.
-        assert_eq!(entries, 3, "backfilled entries survive the Work migration");
+        assert_eq!(kinds, ["menu_bar"]);
+        let chats: i64 = db.query_row("SELECT COUNT(*) FROM sessions WHERE id='run'", [], |row| row.get(0)).unwrap();
+        assert_eq!(chats, 1);
+    }
+
+    #[test]
+    fn earlier_migrations_can_be_replayed_after_the_work_tables_are_gone() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("bridge.db");
+        let mut db = open(&path).unwrap();
+        let transaction = db.transaction().unwrap();
+        migration_25_ephemeral_work_evidence(&transaction).unwrap();
+        migration_26_briefing_run_leases(&transaction).unwrap();
+        transaction.execute("DELETE FROM schema_version WHERE version=57 OR version>=147", []).unwrap();
+        transaction.commit().unwrap();
+        drop(db);
+        assert_eq!(work_objects(&open(&path).unwrap()), 0);
     }
 
     #[test]
@@ -9026,147 +9228,6 @@ mod tests {
             .query_row("SELECT COUNT(*) FROM worktrees", [], |row| row.get(0))
             .unwrap();
         assert_eq!(total, 3);
-    }
-
-    #[test]
-    fn work_tables_declare_their_unique_constraints() {
-        let db = open(Path::new(":memory:")).unwrap();
-        insert_work_run(&db, "run-1");
-        insert_work_run(&db, "run-2");
-
-        db.execute(
-            "INSERT INTO work_brief_sources(run_id,connector_instance_id,connector_family,status)
-             VALUES('run-1','github:acme','github','eligible')",
-            [],
-        )
-        .unwrap();
-        assert!(
-            db.execute(
-                "INSERT INTO work_brief_sources(run_id,connector_instance_id,connector_family,status)
-                 VALUES('run-1','github:acme','github','failed')",
-                [],
-            )
-            .is_err(),
-            "one row per run and connector instance, or coverage can say two things at once"
-        );
-        db.execute(
-            "INSERT INTO work_brief_sources(run_id,connector_instance_id,connector_family,status)
-             VALUES('run-2','github:acme','github','eligible')",
-            [],
-        )
-        .expect("the same connector in a different run is a different row");
-
-        db.execute(
-            "INSERT INTO work_evidence(run_id,evidence_ref,tool_call_id,connector_instance_id,
-                 canonical_resource_id,source_kind,tool_definition_digest,result_digest,succeeded,observed_at)
-             VALUES('run-1','ev-1','call-1','github:acme','acme/bridge#204','github_issue',
-                    'sha256:tool','sha256:result',1,'2026-08-19T09:00:00+00:00')",
-            [],
-        )
-        .unwrap();
-        assert!(
-            db.execute(
-                "INSERT INTO work_evidence(run_id,evidence_ref,tool_call_id,connector_instance_id,
-                     canonical_resource_id,source_kind,tool_definition_digest,result_digest,succeeded,observed_at)
-                 VALUES('run-1','ev-1','call-2','github:acme','acme/bridge#9','github_issue',
-                        'sha256:tool','sha256:other',1,'2026-08-19T09:00:00+00:00')",
-                [],
-            )
-            .is_err(),
-            "an evidence reference must mean one thing inside a run"
-        );
-
-        let insert_task = |id: &str, fingerprint: Option<&str>| {
-            db.execute(
-                "INSERT INTO work_tasks(id,fingerprint,connector_instance_id,canonical_resource_id,
-                     source_kind,title,why,rank,confidence_bps,created_at,updated_at)
-                 VALUES(?1,?2,'github:acme','acme/bridge#204','github_issue','Review','because',
-                        1,8200,'now','now')",
-                params![id, fingerprint],
-            )
-        };
-        insert_task("t-1", Some("fp-1")).unwrap();
-        assert!(
-            insert_task("t-2", Some("fp-1")).is_err(),
-            "two tasks cannot share a fingerprint"
-        );
-        insert_task("t-3", None).unwrap();
-        insert_task("t-4", None)
-            .expect("ephemeral tasks have no fingerprint, and SQLite counts NULLs as distinct");
-
-        db.execute(
-            "INSERT INTO work_fact_cache(kind,cache_key,status,observed_at)
-             VALUES('workspace_behind_base','w','ok','2026-08-19T09:00:00+00:00')",
-            [],
-        )
-        .unwrap();
-        assert!(
-            db.execute(
-                "INSERT INTO work_fact_cache(kind,cache_key,status,observed_at)
-                 VALUES('workspace_behind_base','w','failed','2026-08-19T09:05:00+00:00')",
-                [],
-            )
-            .is_err(),
-            "one observation per kind and key; a second row would make freshness ambiguous"
-        );
-    }
-
-    #[test]
-    fn work_tables_cascade_from_their_run() {
-        let db = open(Path::new(":memory:")).unwrap();
-        insert_work_run(&db, "run-1");
-        db.execute(
-            "INSERT INTO work_brief_sources(run_id,connector_instance_id,connector_family,status)
-             VALUES('run-1','github:acme','github','succeeded')",
-            [],
-        )
-        .unwrap();
-        db.execute(
-            "INSERT INTO work_evidence(run_id,evidence_ref,tool_call_id,connector_instance_id,
-                 canonical_resource_id,source_kind,tool_definition_digest,result_digest,succeeded,observed_at)
-             VALUES('run-1','ev-1','call-1','github:acme','acme/bridge#204','github_issue',
-                    'sha256:tool','sha256:result',1,'2026-08-19T09:00:00+00:00')",
-            [],
-        )
-        .unwrap();
-        db.execute("DELETE FROM work_brief_runs WHERE id='run-1'", [])
-            .unwrap();
-        for table in ["work_brief_sources", "work_evidence"] {
-            let remaining: i64 = db
-                .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
-                    row.get(0)
-                })
-                .unwrap();
-            assert_eq!(remaining, 0, "{table} must not outlive its run");
-        }
-    }
-
-    #[test]
-    fn migration_24_rolls_back_every_object_when_one_fails() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("bridge.db");
-        let mut db = Connection::open(&path).unwrap();
-        // A view cannot be indexed, and `CREATE TABLE IF NOT EXISTS` over a view
-        // is a silent no-op — so this fails partway through the batch, after
-        // `work_brief_runs` has already been created.
-        db.execute_batch("CREATE VIEW work_brief_sources AS SELECT 1 AS run_id;")
-            .unwrap();
-        let transaction = db
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .unwrap();
-        assert!(migration_24_work_board(&transaction).is_err());
-        drop(transaction);
-        let created: i64 = db
-            .query_row(
-                "SELECT COUNT(*) FROM sqlite_master WHERE name LIKE 'work_%' AND type='table'",
-                [],
-                |row| row.get(0),
-            )
-            .unwrap();
-        assert_eq!(
-            created, 0,
-            "a half-applied Work schema must not survive the failure"
-        );
     }
 
     #[test]
@@ -10954,24 +11015,6 @@ mod tests {
     }
 
     #[test]
-    fn integration_activity_migration_preserves_legacy_rows_without_faking_dates() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("bridge.db");
-        let db = open(&path).unwrap();
-        db.execute_batch("INSERT INTO work_tasks(id,connector_instance_id,source_kind,title,why,rank,confidence_bps,created_at,updated_at)
-            VALUES('legacy','slack','slack.message','Old task','old',1,8000,'now','now');
-            ALTER TABLE work_tasks DROP COLUMN source_activity_at;
-            ALTER TABLE work_evidence DROP COLUMN source_activity_at;
-            DELETE FROM schema_version WHERE version>=57;").unwrap();
-        drop(db);
-        let db = open(&path).unwrap();
-        let (title, date): (String, Option<String>) = db.query_row("SELECT title,source_activity_at FROM work_tasks WHERE id='legacy'", [], |row| Ok((row.get(0)?, row.get(1)?))).unwrap();
-        assert_eq!(title, "Old task");
-        assert!(date.is_none());
-        assert!(crate::work::board(&db).unwrap().tasks.is_empty());
-    }
-
-    #[test]
     fn migration_147_turns_on_claude_limits_in_a_saved_menu_and_keeps_the_rest() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("bridge.db");
@@ -11021,6 +11064,31 @@ mod tests {
             .unwrap();
         assert_eq!(rows, 0);
         assert!(crate::menu_bar::load(&db).unwrap().claude_enabled);
+    }
+
+    #[test]
+    fn migration_152_upgrades_both_versions_of_151() {
+        for missing in ["slack_events", "usage_summary_version"] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("bridge.db");
+            let db = open(&path).unwrap();
+            db.execute_batch(&format!(
+                "DELETE FROM schema_version WHERE version >= 152;
+                 DROP TABLE {missing};"
+            )).unwrap();
+            drop(db);
+
+            let db = open(&path).unwrap();
+            db.prepare("SELECT event_id FROM slack_events").unwrap();
+            db.execute(
+                "INSERT INTO usage_ledger(workspace_id,source,output_tokens,created_at)
+                 VALUES('w','provider.codex',10,'now')", [],
+            ).unwrap();
+            let version: i64 = db.query_row(
+                "SELECT version FROM usage_summary_version WHERE id=1", [], |row| row.get(0),
+            ).unwrap();
+            assert!(version > 0);
+        }
     }
 
     #[test]

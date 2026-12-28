@@ -69,8 +69,8 @@ async function mountView(props: Partial<Parameters<typeof McpAppFrame>[0]> = {})
 
 describe("McpAppFrame", () => {
   it("reads the host tokens where the frame sits, not only on the document", () => {
-    // Mission Control's classic scope re-declares the tokens on the canvas;
-    // a view inside it must be themed from there.
+    // A scope can re-declare the tokens below <html>; a view inside it must be
+    // themed from there.
     document.documentElement.style.setProperty("--card", "#0b0b0c");
     const scope = document.createElement("div");
     scope.style.setProperty("--card", "#141416");

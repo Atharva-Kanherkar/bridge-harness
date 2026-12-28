@@ -5,7 +5,7 @@ import type { PrewarmChatParams } from "./protocol/generated/protocol";
 /** What a prewarm asks for: the draft's settings, without its reservation. */
 export type ChatPrewarmRequest = Omit<PrewarmChatParams, "reservedId">;
 
-/** A settings change is sent this long after the last one, so a burst of picker changes is one call. */
+/** A settings change is sent this long after the last one, so a burst of picker changes is one call. A draft's first call does not wait. */
 export const PREWARM_DEBOUNCE_MS = 400;
 /** While the person types, the warm process is touched at most this often; the host keeps it 3 minutes idle. */
 export const PREWARM_TOUCH_MS = 60_000;
@@ -41,6 +41,8 @@ class DraftPrewarm implements ChatPrewarm {
   private request: ChatPrewarmRequest | null | undefined = undefined;
   private key = RESOLVING;
   private armed = false;
+  /** This draft has asked for a warm process, so what follows is a change. */
+  private asked = false;
   private reserved: string | undefined;
   private timer: ReturnType<typeof setTimeout> | undefined;
   private lastCall = 0;
@@ -60,6 +62,7 @@ class DraftPrewarm implements ChatPrewarm {
       // The draft closed: selected chat, another view, or Send. A sent
       // reservation was already handed over, so this cancels only a live one.
       this.armed = false;
+      this.asked = false;
       this.sent = false;
       this.cancel();
       return;
@@ -72,7 +75,9 @@ class DraftPrewarm implements ChatPrewarm {
     if (this.key === INELIGIBLE) { this.cancel(); return; }
     this.stopTimer();
     if (this.key === RESOLVING) return;
-    this.timer = setTimeout(() => { this.timer = undefined; this.send(); }, PREWARM_DEBOUNCE_MS);
+    // Even the first call goes out after the click has rendered: New Chat arms
+    // before its own draft's settings are here.
+    this.timer = setTimeout(() => { this.timer = undefined; this.send(); }, this.asked ? PREWARM_DEBOUNCE_MS : 0);
   }
 
   private stopTimer() {
@@ -97,6 +102,7 @@ class DraftPrewarm implements ChatPrewarm {
       this.again = true;
       return;
     }
+    this.asked = true;
     this.inFlight = true;
     this.lastCall = Date.now();
     const asked = this.reserved;

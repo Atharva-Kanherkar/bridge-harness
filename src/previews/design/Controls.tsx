@@ -2,7 +2,7 @@ import { useState, type ComponentProps } from "react";
 import { ArrowUp, FolderGit2, Paperclip, Copy, HelpCircle, Plus, Search, SlidersHorizontal } from "lucide-react";
 import { Alert, AlertAction, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
-import { Button, type standardButton } from "@/components/ui/button";
+import { Button, type ButtonProps } from "@/components/ui/button";
 import { ComposerCaretPreview, ComposerField, ComposerFrame } from "@/components/ui/composer";
 import { BlockAction } from "@/components/ui/block-action";
 import { Card, CardDescription, CardFooter, CardHeader, CardPanel, CardTitle } from "@/components/ui/card";
@@ -11,6 +11,7 @@ import { Input } from "@/components/ui/input";
 import { InputGroup, InputGroupAddon, InputGroupInput, InputGroupText, InputGroupTextarea } from "@/components/ui/input-group";
 import { Kbd } from "@/components/ui/kbd";
 import { Label } from "@/components/ui/label";
+import { LevelSlider } from "@/components/ui/level-slider";
 import { Radio, RadioGroup } from "@/components/ui/radio-group";
 import { RowButton, type RowButtonProps } from "@/components/ui/row";
 import { Segmented, SegmentedRadio } from "@/components/ui/segmented";
@@ -29,7 +30,12 @@ function examples<T extends string>(labels: Record<T, string>) {
   return Object.entries(labels) as [T, string][];
 }
 
-const actions = examples<ReturnType<typeof standardButton>["variant"]>({
+const DEPTHS = [
+  { value: "low", label: "Low" }, { value: "medium", label: "Medium" }, { value: "high", label: "High" },
+  { value: "max", label: "Max" }, { value: "team", label: "Team" },
+];
+
+const actions = examples<NonNullable<ButtonProps["variant"]>>({
   default: "Main action", outline: "Alternative", secondary: "Row action", ghost: "Quiet action",
   destructive: "Confirm removal", "destructive-ghost": "Offer removal", link: "Within text",
 });
@@ -192,6 +198,7 @@ export function Choices() {
   const [density, setDensity] = useState("normal");
   const [blur, setBlur] = useState(12);
   const [metric, setMetric] = useState<"cost" | "tokens">("cost");
+  const [depth, setDepth] = useState("high");
   return <div className="space-y-5 text-ui">
     <div className="flex flex-wrap items-center gap-5">
       <Label><Checkbox defaultChecked />Auto-save</Label>
@@ -203,6 +210,10 @@ export function Choices() {
     <div className="flex max-w-80 items-center gap-3">
       <span className="shrink-0">Blur</span>
       <Slider label="Blur" value={blur} max={40} unit="px" onSlide={setBlur} />
+    </div>
+    <div className="flex max-w-80 items-center gap-3">
+      <span className="shrink-0">Depth</span>
+      <LevelSlider label="Depth" tone="claude" gated levels={DEPTHS} value={depth} onChange={setDepth} />
     </div>
     <RadioGroup aria-label="Run location" defaultValue="here">
       <div className="flex flex-wrap gap-5">
@@ -259,7 +270,7 @@ export function TabExamples() {
 
 const tones = examples<NonNullable<RowButtonProps["tone"]>>({
   default: "Open item", muted: "Secondary action", selection: "Search result", nav: "Sidebar",
-  rail: "Settings", tab: "Vertical tab", strip: "Tab strip", choice: "Option",
+  rail: "Settings", section: "App section", tab: "Vertical tab", strip: "Tab strip", choice: "Option",
   tile: "Preview", surface: "Card", destructive: "Remove", plain: "Disclosure",
 });
 

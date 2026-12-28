@@ -2,7 +2,7 @@
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { READING_FROM, chatViewState } from "../chatViewState";
+import { READING_BACK, chatViewState } from "../chatViewState";
 import { AgentConversation } from "./AgentConversation";
 import { INITIAL_TRANSCRIPT_ROWS } from "./transcriptWindow";
 import type { Session, SessionEntry } from "../types";
@@ -88,6 +88,28 @@ describe("AgentConversation scroll placement", () => {
     el.scrollTop = top;
     await act(async () => { el.dispatchEvent(new Event("scroll")); });
   };
+
+  // The main chat's top fade waits for something scrolled above, so the first
+  // message of a chat is never dimmed; over a picture the text fades itself.
+  it("marks the edge-faded scroller while anything is scrolled above it", async () => {
+    const entries = history("fade", 40);
+    const el = await show({ session: chat("fade"), forestEntries: entries, activeLeafId: entries[entries.length - 1].id, edgeFade: true }, 40);
+    expect(el.className).toContain("peer/transcript");
+    expect(el.className).toContain("u-picture-edge-fade");
+    expect(el.hasAttribute("data-scrolled-from-top")).toBe(true);
+
+    await scrollTo(el, 0);
+    expect(el.hasAttribute("data-scrolled-from-top")).toBe(false);
+    await scrollTo(el, 200);
+    expect(el.hasAttribute("data-scrolled-from-top")).toBe(true);
+  });
+
+  it("leaves a chat without edge fades unmasked", async () => {
+    const entries = history("plain", 4);
+    const el = await show({ session: chat("plain"), forestEntries: entries, activeLeafId: entries[entries.length - 1].id }, 4);
+    expect(el.className).not.toContain("peer/transcript");
+    expect(el.className).not.toContain("u-picture-edge-fade");
+  });
 
   // The bug: history arrives from the forest snapshot after the first commit,
   // so the transcript used to mount at `scrollTop = 0` and stay there.
@@ -189,14 +211,13 @@ describe("AgentConversation scroll placement", () => {
     const entries = history("left", 40);
     const el = await show({ session, forestEntries: entries, activeLeafId: entries[entries.length - 1].id }, 40);
     await scrollTo(el, 0);
-    // What the scroll handler records where there is layout to measure.
-    chatViewState.set("left", READING_FROM, "left-e3");
+    expect(chatViewState.get("left", READING_BACK)).toBe(true);
 
     await act(async () => { jumpButton()!.click(); });
     expect(el.scrollTop).toBe(bottom());
-    // History retention no longer keeps that row, and a return lands on the
+    // The top of the chat may be trimmed again, and a return lands on the
     // newest message rather than where the reader was before the jump.
-    expect(chatViewState.get("left", READING_FROM)).toBeUndefined();
+    expect(chatViewState.get("left", READING_BACK)).toBeUndefined();
     const other = chat("other");
     const otherEntries = history("other", 30);
     await show({ session: other, forestEntries: otherEntries, activeLeafId: otherEntries[otherEntries.length - 1].id }, 30);
@@ -365,6 +386,26 @@ describe("AgentConversation scroll placement", () => {
       expect(el.scrollTop).toBe(reading);
     });
 
+    // WebKit can apply our last follow after the reader's first tick, and drops
+    // a move to the offset it already has.
+    it.each([[true, 1], [false, 0]])("with a turn running: %s, replaces the follow still under way with where the wheel went", async (working, times) => {
+      const id = `wheel-pending-${working}`;
+      const session = { ...chat(id), ...(working ? { status: "working", activeTurnId: "turn" } : {}) } as Session;
+      const entries = history(id, 20);
+      const el = await show({ session, working, forestEntries: entries, activeLeafId: entries[entries.length - 1].id }, 20);
+      const row = el.querySelector("[data-row-key]")!;
+      scrolls = [];
+      const top = bottom() - 80;
+      await wheel(row, -40);
+      await wheel(row, -40);
+      await scrollTo(el, top);
+      await wheel(row, -40);
+      await scrollTo(el, top - 40);
+      expect(scrolls.map(scroll => scroll.top)).toEqual(Array(times).fill([top - 1, top]).flat());
+      expect(el.scrollTop).toBe(top - 40);
+      expect(jumpButton()).not.toBeNull();
+    });
+
     it("goes on when the wheel turns down, or scrolls something inside a row", async () => {
       const session = chat("wheel-inside");
       const el = await longer(session, "wheel-inside", 20);
@@ -417,7 +458,11 @@ describe("AgentConversation scroll placement", () => {
       await show({ session, forestEntries: entries, activeLeafId: entries[entries.length - 1].id, pendingMessages: [{ text: "One more thing", attachments: [] }] }, 41);
       expect(el.scrollTop).toBe(bottom());
       // The button fades out before it leaves the page.
-      await act(async () => { await vi.waitFor(() => expect(jumpButton()).toBeNull(), { timeout: 5000 }); });
+      // React holds an update back until its `act` ends, so each look is its own.
+      await vi.waitFor(async () => {
+        await act(async () => { await new Promise(resolve => setTimeout(resolve, 50)); });
+        expect(jumpButton()).toBeNull();
+      }, { timeout: 4000 });
     });
 
     describe("when the layout changes on its own", () => {
@@ -452,12 +497,12 @@ describe("AgentConversation scroll placement", () => {
       it("leaves the viewport and the row read last alone until the opened chat has its rows", async () => {
         const el = await longer(chat("left"), "left", 40);
         await scrollTo(el, 700);
-        chatViewState.set("opened", READING_FROM, "opened-e6");
+        chatViewState.set("opened", READING_BACK, true);
         const left = history("left", 40);
         await show({ session: chat("opened"), forestEntries: left, activeLeafId: left[left.length - 1].id }, 40);
         await changed();
         expect(el.scrollTop).toBe(700);
-        expect(chatViewState.get("opened", READING_FROM)).toBe("opened-e6");
+        expect(chatViewState.get("opened", READING_BACK)).toBe(true);
       });
 
       it("does not take back a scroll whose event is still on its way", async () => {
@@ -467,6 +512,42 @@ describe("AgentConversation scroll placement", () => {
         await changed();
         expect(el.scrollTop).toBe(reading);
         await scrollTo(el, reading);
+        expect(jumpButton()).not.toBeNull();
+      });
+
+      // WebKit cuts the offset while a commit has the rows shorter, and the
+      // commit ends with them as tall as before: no size changed.
+      const cutBy = async (el: HTMLDivElement, pixels: number) => {
+        await act(async () => {
+          el.scrollTop -= pixels;
+          [...el.querySelectorAll("[data-row-key]")].at(-1)!.append(document.createElement("span"));
+        });
+        await act(async () => { el.dispatchEvent(new Event("scroll")); });
+      };
+
+      it("goes on following when the browser cut the offset during a commit", async () => {
+        const session = chat("cut");
+        const el = await longer(session, "cut", 20);
+        await cutBy(el, 175);
+        expect(el.scrollTop).toBe(bottom());
+        expect(jumpButton()).toBeNull();
+        await longer(session, "cut", 24);
+        expect(el.scrollTop).toBe(bottom());
+      });
+
+      it("leaves a reader who scrolls up during a commit where they went", async () => {
+        const el = await longer(chat("cut-up"), "cut-up", 20);
+        const reading = bottom() - 100;
+        await scrollTo(el, reading);
+        await cutBy(el, 75);
+        expect(el.scrollTop).toBe(reading - 75);
+      });
+
+      it("lets a jump to the top go through when a commit lands before its scroll event", async () => {
+        const el = await longer(chat("cut-jump"), "cut-jump", 20);
+        expect(el.scrollTop).toBeGreaterThan(el.clientHeight);
+        await cutBy(el, el.scrollTop);
+        expect(el.scrollTop).toBe(0);
         expect(jumpButton()).not.toBeNull();
       });
 
@@ -588,8 +669,11 @@ describe("AgentConversation scroll placement", () => {
 
     for (const mounted of [80, 128, 176]) {
       contentHeight = VIEWPORT + mounted * 120;
-      await act(async () => { await new Promise(resolve => setTimeout(resolve, 40)); });
-      expect(el.scrollTop).toBe(bottom());
+      // Slices run when the machine is idle, which a busy one is later.
+      await vi.waitFor(async () => {
+        await act(async () => { await new Promise(resolve => setTimeout(resolve, 40)); });
+        expect(el.scrollTop).toBe(bottom());
+      }, 4_000);
     }
   });
 
@@ -606,9 +690,11 @@ describe("AgentConversation scroll placement", () => {
     // webviews Bridge ships on do not implement it, so the added height moves
     // the offset by the same amount before paint.
     contentHeight = VIEWPORT + 80 * 120;
-    await act(async () => { await new Promise(resolve => setTimeout(resolve, 40)); });
     const kept = 120 + (80 - INITIAL_TRANSCRIPT_ROWS) * 120;
-    expect(el.scrollTop).toBe(kept);
+    await vi.waitFor(async () => {
+      await act(async () => { await new Promise(resolve => setTimeout(resolve, 40)); });
+      expect(el.scrollTop).toBe(kept);
+    }, 4_000);
 
     // The remembered offset follows the same text, not the old pixel. Reopening
     // this chat must land where the reader actually is.

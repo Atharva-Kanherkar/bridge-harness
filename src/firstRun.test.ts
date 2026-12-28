@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  FIRST_RUN_EXAMPLE_TASK, FIRST_RUN_KEY, armFirstRun, chatRunsInWorktree, firstRunChangesMeasured, firstRunChangesReady, firstRunChat, firstRunProgress, readFirstRun, writeFirstRun,
+  FIRST_RUN_KEY, armFirstRun, chatRunsInWorktree, firstRunChangesMeasured, firstRunChangesReady, firstRunChat, firstRunProgress, readFirstRun, writeFirstRun,
 } from "./firstRun";
 import type { Session, SessionChangesResult, Workspace } from "./types";
 
@@ -140,11 +140,5 @@ describe("first-run changes", () => {
     expect(firstRunChangesMeasured(changes(1))).toBe(true);
     expect(firstRunChangesMeasured(changes(0))).toBe(false);
     expect(firstRunChangesMeasured(changes(2, { available: false, unavailableReason: "no_turns" }))).toBe(false);
-  });
-});
-
-describe("the example task", () => {
-  it("is the agreed sentence", () => {
-    expect(FIRST_RUN_EXAMPLE_TASK).toBe("Read this project and suggest one small improvement. Then make it.");
   });
 });

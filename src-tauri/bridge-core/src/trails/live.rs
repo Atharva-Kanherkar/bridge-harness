@@ -1,13 +1,17 @@
 //! The trail maintenance loop: follow new hard links shortly after the records
-//! that carry them move, and tell clients once.
+//! that carry them move, and tell clients once. For a person who groups the
+//! sidebar by trail it also makes trails: by link here, and by reading new
+//! chats on a thread of its own ([`start_placement`]).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
+use std::sync::mpsc;
 use std::sync::Arc;
 use std::time::Duration;
 
 use bridge_protocol::messages::{TrailMemberAdded, TrailsChanged};
 
-use super::auto;
+use super::grouping::{self, Subjects};
+use super::{auto, place};
 use super::timeline::NoteSnapshot;
 use crate::events::{CoreEvent, ReceiveError};
 use crate::BridgeCore;
@@ -151,6 +155,146 @@ pub fn read_github(core: &Arc<BridgeCore>) {
     }
 }
 
+/// Follow what new members bring, and keep of all of it what is worth telling
+/// the person: nothing about chats from before they chose trails, and one
+/// notice for a trail that was just made, not one for each of its records.
+fn worth_telling(
+    db: &rusqlite::Connection,
+    notes: &NoteSnapshot,
+    mut added: Vec<TrailMemberAdded>,
+    enabled_at: Option<&str>,
+    now: &str,
+) -> Result<Vec<TrailMemberAdded>, crate::BridgeError> {
+    let swept = auto::sweep(db, notes, now)?;
+    let made: HashSet<String> = added.iter().filter(|added| added.new_trail).map(|added| added.trail_id.clone()).collect();
+    let moment = |at: &str| chrono::DateTime::parse_from_rfc3339(at).ok();
+    let since = enabled_at.and_then(moment);
+    let mut recent: HashSet<String> = HashSet::new();
+    for item in &added {
+        let started = grouping::chat(db, &item.member.reference)?.and_then(|chat| moment(&chat.started));
+        if started.zip(since).is_some_and(|(started, since)| started >= since) {
+            recent.insert(if item.new_trail { item.trail_id.clone() } else { item.member.reference.clone() });
+        }
+    }
+    let joined: HashSet<String> = added.iter().map(|added| added.trail_id.clone()).collect();
+    added.retain(|item| recent.contains(if item.new_trail { &item.trail_id } else { &item.member.reference }));
+    let told: HashSet<String> = added.iter().map(|added| added.trail_id.clone()).collect();
+    added.extend(swept.into_iter().filter(|item| !made.contains(&item.trail_id) && (!joined.contains(&item.trail_id) || told.contains(&item.trail_id))));
+    Ok(added)
+}
+
+/// Make the trails that links already describe, when the person asked for
+/// that. Returns whether they did.
+pub fn group_and_publish(core: &Arc<BridgeCore>, subjects: &mut Subjects) -> Result<bool, crate::BridgeError> {
+    let plan = core.with_read(|db| {
+        if grouping::setting(db)?.enabled { grouping::prepare(db, subjects, chrono::Utc::now()).map(Some) } else { Ok(None) }
+    })?;
+    let Some(plan) = plan else { return Ok(false) };
+    if plan.is_empty() {
+        return Ok(true);
+    }
+    let notes = NoteSnapshot::all(core.notes.as_ref());
+    let now = chrono::Utc::now().to_rfc3339();
+    let told = {
+        let db = core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let setting = grouping::setting(&db)?;
+        if !setting.enabled {
+            return Ok(false);
+        }
+        let added = grouping::apply(&db, &plan, &now)?;
+        worth_telling(&db, &notes, added, setting.enabled_at.as_deref(), &now)?
+    };
+    announce(core, &told);
+    Ok(true)
+}
+
+/// Tell clients what joined, and to read the trails again: some of what
+/// changed may not be worth a notice.
+fn announce(core: &Arc<BridgeCore>, told: &[TrailMemberAdded]) {
+    publish_added(core, told);
+    core.events.publish(CoreEvent::TrailsChanged(TrailsChanged { trail_id: None, added: Vec::new() }));
+}
+
+/// How long after something moved the new chats are read. A chat is named
+/// and answered in that time, and its name says more than its first message.
+const PLACEMENT_SETTLE: Duration = Duration::from_secs(20);
+/// Chats also come due with time: one that gets no reply, a failed read.
+const PLACEMENT_IDLE: Duration = Duration::from_secs(300);
+/// Between reads, so a backlog never runs turns back to back.
+const PLACEMENT_PAUSE: Duration = Duration::from_secs(3);
+/// Every read shares one scratch directory.
+const PLACEMENT_SCRATCH: &str = "trail-runs";
+
+/// Read one batch of new chats with a model. False when none is due.
+fn place_new_chats(core: &Arc<BridgeCore>, subjects: &mut Subjects) -> Result<bool, crate::BridgeError> {
+    let registry = &core.adapter_registry;
+    let scratch = core.chat_scratch_dir(PLACEMENT_SCRATCH);
+    let settled = place::read_once(
+        core,
+        subjects,
+        chrono::Utc::now,
+        &|harness| registry.descriptor(harness).is_some_and(|descriptor| descriptor.available),
+        &|harness, model, instructions, prompt| crate::title_jobs_live::one_hidden_turn(registry, &scratch, harness, model, instructions, prompt, None),
+    )?;
+    let Some(settled) = settled else { return Ok(false) };
+    follow_placed(core, settled)?;
+    Ok(true)
+}
+
+/// Bring in what the placed chats carry with them, and tell clients.
+fn follow_placed(core: &Arc<BridgeCore>, settled: place::Settled) -> Result<(), crate::BridgeError> {
+    if let Some(trail_id) = settled.added.first().map(|added| added.trail_id.clone()) {
+        let notes = NoteSnapshot::all(core.notes.as_ref());
+        let now = chrono::Utc::now().to_rfc3339();
+        let told = {
+            let db = core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let enabled_at = grouping::setting(&db)?.enabled_at;
+            worth_telling(&db, &notes, settled.added, enabled_at.as_deref(), &now)?
+        };
+        announce(core, &told);
+        // The pull requests and issues that came along still have to be read
+        // from GitHub and watched. That is the other thread's work, and only
+        // an edit without additions wakes it.
+        core.events.publish(CoreEvent::TrailsChanged(TrailsChanged { trail_id: Some(trail_id), added: Vec::new() }));
+    } else if settled.asked > 0 {
+        announce(core, &[]);
+    }
+    Ok(())
+}
+
+/// The thread that reads new chats. It sleeps until told that something
+/// moved, and costs nothing for a person who does not group by trail.
+fn start_placement(core: Arc<BridgeCore>) -> mpsc::Sender<()> {
+    let (poke, poked) = mpsc::channel();
+    let started = std::thread::Builder::new().name("bridge-trail-placement".into()).spawn(move || {
+        let mut subjects = Subjects::default();
+        loop {
+            match poked.recv_timeout(PLACEMENT_IDLE) {
+                Ok(()) => {
+                    std::thread::sleep(PLACEMENT_SETTLE);
+                    while poked.try_recv().is_ok() {}
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            }
+            loop {
+                match place_new_chats(&core, &mut subjects) {
+                    Ok(true) => std::thread::sleep(PLACEMENT_PAUSE),
+                    Ok(false) => break,
+                    Err(error) => {
+                        eprintln!("trails: placing new chats failed: {error}");
+                        break;
+                    }
+                }
+            }
+        }
+    });
+    if let Err(error) = started {
+        eprintln!("trails: new chats will not be read: {error}");
+    }
+    poke
+}
+
 pub fn publish_added(core: &Arc<BridgeCore>, added: &[TrailMemberAdded]) {
     let mut by_trail: BTreeMap<&str, Vec<TrailMemberAdded>> = BTreeMap::new();
     for item in added {
@@ -204,6 +348,18 @@ pub fn start_trail_maintenance(core: Arc<BridgeCore>) {
     std::thread::Builder::new()
         .name("bridge-trails".into())
         .spawn(move || {
+            let placement = start_placement(core.clone());
+            let mut subjects = Subjects::default();
+            let mut group = || match group_and_publish(&core, &mut subjects) {
+                Ok(true) => {
+                    if placement.send(()).is_err() {
+                        eprintln!("trails: nothing is reading new chats");
+                    }
+                }
+                Ok(false) => {}
+                Err(error) => eprintln!("trails: grouping failed: {error}"),
+            };
+            group();
             sweep_and_publish(&core, false);
             read_github(&core);
             arm_trail_pulls(&core);
@@ -233,6 +389,7 @@ pub fn start_trail_maintenance(core: Arc<BridgeCore>) {
                         Err(false) => break,
                     }
                 }
+                group();
                 sweep_and_publish(&core, strongest == Relevance::State);
                 read_github(&core);
                 arm_trail_pulls(&core);
@@ -254,12 +411,42 @@ mod tests {
             trail_title: "T".into(),
             member: TrailMemberRef { kind: TrailMemberKind::Issue, reference: "https://github.com/o/r/issues/1".into() },
             label: "Issue #1".into(),
+            new_trail: false,
         };
         assert_eq!(relevance(&CoreEvent::TrailsChanged(TrailsChanged { trail_id: Some("t".into()), added: vec![announced] })), Relevance::None);
         // A person's edit wakes the loop, so a new issue or PR is read and watched.
         assert_eq!(relevance(&CoreEvent::TrailsChanged(TrailsChanged { trail_id: Some("t".into()), added: Vec::new() })), Relevance::Links);
         assert_eq!(relevance(&CoreEvent::StateChanged), Relevance::Links);
         assert_eq!(relevance(&CoreEvent::OutgoingChanged { session_id: "s".into(), id: "o".into() }), Relevance::State);
+    }
+
+    #[test]
+    fn a_placed_chat_wakes_the_loop_that_reads_and_watches_its_pull_requests() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = Arc::new(BridgeCore::for_tests(dir.path()));
+        let url = "https://github.com/o/r/pull/12";
+        let added = {
+            let db = core.db.lock().unwrap();
+            for id in ["a", "b"] {
+                crate::trails::timeline::tests::add_session(&db, id, "claude", id, Some("2026-12-24T00:00:00Z"));
+            }
+            crate::trails::timeline::tests::attach_pr(&db, "b", url, "t", None);
+            grouping::form(&db, &["a".into(), "b".into()], None, TrailAddedBy::Auto, "t").unwrap()
+        };
+        let mut events = core.events.subscribe();
+        let wakes = |events: &mut crate::events::EventReceiver| {
+            let mut wakes = 0;
+            while let Ok(event) = events.try_recv() {
+                wakes += usize::from(relevance(&event) == Relevance::Links);
+            }
+            wakes
+        };
+        follow_placed(&core, place::Settled { added, asked: 0 }).unwrap();
+        assert_eq!(wakes(&mut events), 1);
+        let pull = TrailMemberRef { kind: TrailMemberKind::PullRequest, reference: url.into() };
+        assert!(crate::trails::store::trail_of(&core.db.lock().unwrap(), &pull).unwrap().is_some(), "the pull request came along");
+        follow_placed(&core, place::Settled { added: Vec::new(), asked: 1 }).unwrap();
+        assert_eq!(wakes(&mut events), 0, "a question brings nothing to read");
     }
 
     #[test]
@@ -502,5 +689,104 @@ esac
             assert!(core.github_poller.is_watching(live, 12), "archived {archived}: the PR is armed under {live}");
             assert!(!core.github_poller.is_watching(archived, 12));
         }
+    }
+
+    /// A chat that built a pull request and one that reviews it, both started
+    /// `ago` before now.
+    fn built_and_reviewed(core: &Arc<BridgeCore>, number: u32, ago: chrono::Duration) {
+        let started = (chrono::Utc::now() - ago).to_rfc3339();
+        let db = core.db.lock().unwrap();
+        let url = format!("https://github.com/o/r/pull/{number}");
+        for (role, title, said) in [("build", "Archive a chat", "let people archive a chat".to_owned()), ("review", "Review", format!("{url} review this"))] {
+            let id = format!("{role}-{number}");
+            crate::trails::timeline::tests::add_session(&db, &id, "codex", title, Some(&started));
+            db.execute(
+                "INSERT INTO session_entries(id,session_id,sequence,kind,payload,context_visibility,created_at) VALUES(?1,?1,1,'user.message',?2,'eligible',?3)",
+                rusqlite::params![id, serde_json::json!({ "text": said }).to_string(), started],
+            )
+            .unwrap();
+        }
+        crate::trails::timeline::tests::attach_pr(&db, &format!("build-{number}"), &url, &started, None);
+    }
+
+    fn told(events: &mut crate::events::EventReceiver) -> Vec<TrailsChanged> {
+        std::iter::from_fn(|| events.try_recv().ok())
+            .filter_map(|event| match event {
+                CoreEvent::TrailsChanged(changed) => Some(changed),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn turning_it_on_groups_at_once_and_says_nothing_about_old_chats() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = Arc::new(BridgeCore::for_tests(dir.path()));
+        built_and_reviewed(&core, 12, chrono::Duration::days(2));
+        assert!(!group_and_publish(&core, &mut Subjects::default()).unwrap());
+        assert!(crate::api::list_trails(&core, true).unwrap().trails.is_empty(), "off by default, so nothing is made");
+        let preview = crate::api::get_trail_grouping(&core, true).unwrap();
+        assert_eq!(preview.preview.map(|preview| (preview.chats, preview.trails)), Some((2, 1)));
+
+        let mut events = core.events.subscribe();
+        crate::api::set_trail_grouping(&core, true).unwrap();
+        let heard = told(&mut events);
+        assert!(!heard.is_empty() && heard.iter().all(|changed| changed.added.is_empty()), "{heard:?}");
+        let trails = crate::api::list_trails(&core, true).unwrap().trails;
+        assert_eq!((trails.len(), trails[0].title.as_str(), trails[0].session_ids.len()), (1, "Archive a chat", 2));
+        assert_eq!(trails[0].member_count, 3, "the pull request came along");
+        assert!(told(&mut events).is_empty(), "and nothing is said about it later");
+        assert_eq!(crate::api::get_trail_grouping(&core, true).unwrap().preview, None);
+    }
+
+    #[test]
+    fn a_trail_made_of_new_chats_is_one_notice() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = Arc::new(BridgeCore::for_tests(dir.path()));
+        crate::api::set_trail_grouping(&core, true).unwrap();
+        built_and_reviewed(&core, 12, -chrono::Duration::seconds(1));
+        let mut events = core.events.subscribe();
+        assert!(group_and_publish(&core, &mut Subjects::default()).unwrap());
+        sweep_and_publish(&core, false);
+        let notices: Vec<_> = told(&mut events).into_iter().filter(|changed| !changed.added.is_empty()).collect();
+        assert_eq!(notices.len(), 1, "{notices:?}");
+        assert!(notices[0].added.len() == 2 && notices[0].added.iter().all(|added| added.new_trail && added.member.kind == TrailMemberKind::Session));
+    }
+
+    #[test]
+    fn ungrouping_keeps_the_chats_and_turning_it_off_keeps_the_trails() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = Arc::new(BridgeCore::for_tests(dir.path()));
+        built_and_reviewed(&core, 12, chrono::Duration::days(2));
+        built_and_reviewed(&core, 13, chrono::Duration::days(1));
+        crate::api::set_trail_grouping(&core, true).unwrap();
+        let trails = crate::api::list_trails(&core, true).unwrap().trails;
+        assert_eq!(trails.len(), 2);
+        assert_eq!(crate::api::dissolve_trail(&core, &trails[0].id).unwrap().chats, 2);
+        assert!(crate::api::dissolve_trail(&core, &trails[0].id).is_err());
+        crate::api::set_trail_grouping(&core, false).unwrap();
+        crate::api::set_trail_grouping(&core, true).unwrap();
+        assert_eq!(crate::api::list_trails(&core, true).unwrap().trails.len(), 1, "what was taken apart stays apart");
+        let chats: i64 = core.db.lock().unwrap().query_row("SELECT COUNT(*) FROM sessions", [], |row| row.get(0)).unwrap();
+        assert_eq!(chats, 4);
+    }
+
+    #[test]
+    fn questions_are_listed_only_while_it_is_on() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = Arc::new(BridgeCore::for_tests(dir.path()));
+        {
+            let db = core.db.lock().unwrap();
+            for id in ["a", "b"] {
+                crate::trails::timeline::tests::add_session(&db, id, "codex", id, Some(&chrono::Utc::now().to_rfc3339()));
+            }
+            db.execute("INSERT INTO trail_suggestions(session_id,with_session_id,title,created_at) VALUES('b','a','Docs dark mode','t')", []).unwrap();
+        }
+        assert!(crate::api::list_trails(&core, false).unwrap().suggestions.is_empty());
+        crate::api::set_trail_grouping(&core, true).unwrap();
+        assert_eq!(crate::api::list_trails(&core, false).unwrap().suggestions[0].with_session_id.as_deref(), Some("a"));
+        let answered = crate::api::answer_trail_suggestion(&core, "b", true).unwrap();
+        assert_eq!(answered.trail.unwrap().session_ids.len(), 2);
+        assert!(crate::api::list_trails(&core, false).unwrap().suggestions.is_empty());
     }
 }

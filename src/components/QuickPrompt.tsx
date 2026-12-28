@@ -62,7 +62,7 @@ export function QuickPrompt({ emit = emitToShell }: { emit?: (event: string, pay
       />
       <div className="flex items-center justify-between text-caption text-muted-foreground">
         <span>↵ send · ⇧↵ new line · {modKey("N")} in Bridge for more options</span>
-        <Button variant="default" size="icon-xs"
+        <Button variant="default" size="icon"
           aria-label="Send"
           disabled={!text.trim()}
           onClick={submit}

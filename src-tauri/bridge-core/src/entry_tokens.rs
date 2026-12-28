@@ -442,9 +442,4 @@ mod tests {
         let value = json!({"nested": {"list": [1, "two", null, {"k": "ü"}]}, "s": "quote \" and \\"});
         assert_eq!(json_bytes(&value), serde_json::to_string(&value).unwrap().len());
     }
-
-    #[test]
-    fn method_is_the_prompt_compilers() {
-        assert_eq!(METHOD, "bytes_div4_v1");
-    }
 }

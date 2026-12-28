@@ -165,16 +165,15 @@ function SessionsList({ api, org, selfId }: ScreenProps) {
   };
 
   const controls = (
-    <div className="flex flex-wrap items-end gap-2">
+    <div className="flex flex-wrap items-center gap-2">
       <SelectField
         label="Range"
-        size="sm"
         className="w-36"
         value={String(filters.days)}
         options={RANGES.map((value) => ({ value: String(value), label: `Last ${value} days` }))}
         onChange={(value) => set({ days: Number(value) as Range })}
       />
-      <SelectField label="Sort" size="sm" className="w-44" value={filters.sort} options={SORTS} onChange={(value) => set({ sort: value as SessionSort })} />
+      <SelectField label="Sort" className="w-44" value={filters.sort} options={SORTS} onChange={(value) => set({ sort: value as SessionSort })} />
     </div>
   );
 
@@ -194,7 +193,6 @@ function SessionsList({ api, org, selfId }: ScreenProps) {
         {names && people.length > 0 ? (
           <SelectField
             label="Person"
-            size="sm"
             className="w-48"
             value={filters.person}
             options={options("Everyone", people.map((item) => ({ value: item.id, label: item.name })), filters.person)}
@@ -204,7 +202,6 @@ function SessionsList({ api, org, selfId }: ScreenProps) {
         {names && teams.length > 0 ? (
           <SelectField
             label="Team"
-            size="sm"
             className="w-44"
             value={filters.team}
             options={options("All teams", teams.map((item) => ({ value: item.id, label: item.name })), filters.team)}
@@ -213,7 +210,6 @@ function SessionsList({ api, org, selfId }: ScreenProps) {
         ) : null}
         <SelectField
           label="Harness"
-          size="sm"
           className="w-40"
           value={filters.harness}
           options={options("All harnesses", HARNESSES.map((value) => ({ value, label: harnessName(value) })), filters.harness)}
@@ -222,7 +218,6 @@ function SessionsList({ api, org, selfId }: ScreenProps) {
         {repos.length > 0 ? (
           <SelectField
             label="Repository"
-            size="sm"
             className="w-52"
             value={filters.repo}
             options={options("All repositories", repos.map((value) => ({ value, label: value })), filters.repo)}
@@ -261,7 +256,6 @@ function SessionsList({ api, org, selfId }: ScreenProps) {
             {shown.head.next_cursor ? (
               <Button
                 variant="outline"
-               
                 className={pendingClass(busy === key) || undefined}
                 disabled={stale || busy !== null}
                 onClick={() => void more()}
@@ -434,7 +428,6 @@ function PromptSearchBox({
           <Input
             id="prompt-search"
             type="search"
-            size="sm"
             maxLength={200}
             value={draft}
             placeholder="Words a prompt contains"

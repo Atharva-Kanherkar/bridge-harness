@@ -234,6 +234,7 @@ fn create(world: &World, draft: &Draft) -> String {
         tool_selection: draft.tools.clone().map(|tools| serde_json::from_value(tools).unwrap()),
         auto_mode: None,
         incognito: None,
+        cloud: None,
     };
     let created = crate::api::create_configured_chat_session(&world.core, &params).unwrap();
     let id = created.session.id;

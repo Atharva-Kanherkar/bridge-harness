@@ -31,7 +31,7 @@ picker and the windows; the color engine was tried first to find its limits.
 | | Test |
 |---|---|
 | A1 to A4, A11 | `src/themes/tokens.test.ts`, which measures by itself and uses nothing from `readable.ts` |
-| A2 | the same file, 10,000 seeded palettes |
+| A2 | the same file; 10,000 seeded palettes with `THEME_PALETTES=10000` |
 | A5 | the same file reads `src/index.css` |
 | A6, A7 | `scripts/bench/themes.mjs`, production build in WebKit; the counts and times go in the PR |
 | A8, A9 | `scripts/bench/themes.mjs --starts` and `src/themes/active.test.ts` |

@@ -1,6 +1,5 @@
 import type React from "react";
 import { cn } from "@/lib/utils";
-import { useLook } from "@/components/ui/look";
 
 // The one way Bridge draws content that has not arrived yet. Placeholders are
 // shaped like what replaces them, fade in only after a beat (so a fast load
@@ -40,8 +39,8 @@ const LINE_WIDTHS = ["w-full", "w-11/12", "w-10/12", "w-full"] as const;
 
 const LEAD = {
   dot: "size-3.5 rounded-full",
-  icon: "size-7 rounded-lg",
-  tile: "size-9 rounded-lg",
+  icon: "size-7 rounded-tile",
+  tile: "size-9 rounded-tile",
 } as const;
 
 /** One placeholder shape. Decorative: the region around it carries the label. */
@@ -132,16 +131,15 @@ export function SkeletonRows({ label, rows = 4, lead, meta = true, trailing = fa
   density?: keyof typeof ROW_DENSITY;
   className?: string;
 }): React.ReactElement {
-  // On an app screen a list is hairlines, not a card; its placeholder too.
-  const app = useLook() === "app";
-  const frame = cn(density !== "menu" && (app ? "divide-y divide-foreground/8" : "divide-y divide-border"), framed && !app && "overflow-hidden rounded-panel border border-border-card bg-card", className);
-  const items = Array.from({ length: rows }, (_, row) => <div key={row} data-skeleton-row="" className={cn("flex items-center", app && framed && density === "default" ? "min-h-[62px] gap-4 py-3" : ROW_DENSITY[density])}>
+  // A list is hairlines, not a card; its placeholder too.
+  const frame = cn(density !== "menu" && "divide-y divide-foreground/8", className);
+  const items = Array.from({ length: rows }, (_, row) => <div key={row} data-skeleton-row="" className={cn("flex items-center", framed && density === "default" ? "min-h-[62px] gap-4 py-3" : ROW_DENSITY[density])}>
     {lead && <Skeleton index={row} className={cn("shrink-0", LEAD[lead])} />}
     <span className="flex min-w-0 flex-1 flex-col gap-2">
       <Skeleton index={row} className={TITLE_WIDTHS[row % TITLE_WIDTHS.length]} />
       {meta && <Skeleton index={row} className={cn("h-2.5", META_WIDTHS[row % META_WIDTHS.length])} />}
     </span>
-    {trailing && <Skeleton index={row} className="h-6 w-14 shrink-0 rounded-md" />}
+    {trailing && <Skeleton index={row} className="h-6 w-14 shrink-0 rounded-control" />}
   </div>);
   return label === undefined
     ? <div aria-hidden="true" className={frame}>{items}</div>

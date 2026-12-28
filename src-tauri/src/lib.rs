@@ -23,13 +23,14 @@ pub mod quick_prompt;
 mod diagnostics;
 mod nightly_updater;
 mod export_file;
+mod machines;
 mod preview_isolation;
 mod recovery_prompt;
+mod host_start;
 
 use bridge_core::api;
 use bridge_core::managed_agents;
 use bridge_core::live_turn;
-use bridge_core::work_observation;
 use bridge_core::model::*;
 use bridge_core::{
     agent_config, automations, browser_bridge, marketplace, opencode_adapter,
@@ -545,6 +546,30 @@ async fn list_trail_candidates(trail_id: String, kind: wire::TrailMemberKind, qu
 }
 
 #[tauri::command]
+async fn get_trail_grouping(preview: Option<bool>, state: State<'_, Arc<BridgeCore>>) -> Result<wire::GetTrailGroupingResult, BridgeError> {
+    let core = state.inner().clone();
+    blocking("read trail grouping", move || api::get_trail_grouping(&core, preview.unwrap_or_default())).await
+}
+
+#[tauri::command]
+async fn set_trail_grouping(enabled: bool, state: State<'_, Arc<BridgeCore>>) -> Result<wire::SetTrailGroupingResult, BridgeError> {
+    let core = state.inner().clone();
+    blocking("set trail grouping", move || api::set_trail_grouping(&core, enabled)).await
+}
+
+#[tauri::command]
+async fn answer_trail_suggestion(session_id: String, accept: bool, state: State<'_, Arc<BridgeCore>>) -> Result<wire::AnswerTrailSuggestionResult, BridgeError> {
+    let core = state.inner().clone();
+    blocking("answer a trail question", move || api::answer_trail_suggestion(&core, &session_id, accept)).await
+}
+
+#[tauri::command]
+async fn dissolve_trail(trail_id: String, state: State<'_, Arc<BridgeCore>>) -> Result<wire::DissolveTrailResult, BridgeError> {
+    let core = state.inner().clone();
+    blocking("ungroup a trail", move || api::dissolve_trail(&core, &trail_id)).await
+}
+
+#[tauri::command]
 async fn list_outgoing(session_id: String, state: State<'_, Arc<BridgeCore>>) -> Result<wire::ListOutgoingResult, BridgeError> {
     let core = state.inner().clone();
     blocking("drafted messages", move || api::list_outgoing(&core, &session_id)).await
@@ -825,105 +850,6 @@ async fn marketplace_catalog() -> Result<marketplace::MarketplaceCatalog, Bridge
 async fn marketplace_app_auth_states(
 ) -> Result<Vec<marketplace::MarketplaceAppAuthState>, BridgeError> {
     blocking("Marketplace auth", api::marketplace_app_auth_states).await
-}
-
-#[tauri::command]
-async fn get_work_board(
-    state: State<'_, Arc<BridgeCore>>,
-) -> Result<bridge_protocol::messages::WorkBoard, BridgeError> {
-    api::get_work_board(state.inner())
-}
-
-#[tauri::command]
-async fn task_action(
-    state: State<'_, Arc<BridgeCore>>,
-    task_id: String,
-    action: bridge_protocol::messages::WorkTaskActionKind,
-    snoozed_until: Option<String>,
-) -> Result<(), BridgeError> {
-    api::work_task_action(
-        state.inner(),
-        &bridge_protocol::messages::TaskActionParams { task_id, action, snoozed_until },
-    )
-}
-
-#[tauri::command]
-async fn task_pin(
-    state: State<'_, Arc<BridgeCore>>,
-    task_id: String,
-    pinned: bool,
-) -> Result<(), BridgeError> {
-    api::work_task_pin(
-        state.inner(),
-        &bridge_protocol::messages::TaskPinParams { task_id, pinned },
-    )
-}
-
-#[tauri::command]
-async fn task_prepare_session(
-    state: State<'_, Arc<BridgeCore>>,
-    task_id: String,
-    harness: bridge_protocol::messages::HarnessId,
-    model: Option<String>,
-) -> Result<bridge_protocol::messages::WorkTaskDraft, BridgeError> {
-    api::work_task_prepare_session(
-        state.inner(),
-        &bridge_protocol::messages::TaskPrepareSessionParams { task_id, harness, model },
-    )
-}
-
-#[tauri::command]
-async fn task_open_evidence(
-    state: State<'_, Arc<BridgeCore>>,
-    task_id: String,
-) -> Result<bridge_protocol::messages::WorkEvidenceTarget, BridgeError> {
-    api::work_task_open_evidence(
-        state.inner(),
-        &bridge_protocol::messages::TaskOpenEvidenceParams { task_id },
-    )
-}
-
-#[tauri::command]
-async fn read_settings(
-    state: State<'_, Arc<BridgeCore>>,
-) -> Result<bridge_protocol::messages::WorkSettingsSnapshot, BridgeError> {
-    api::read_work_settings(state.inner())
-}
-
-#[tauri::command]
-async fn write_settings(
-    state: State<'_, Arc<BridgeCore>>,
-    settings: bridge_protocol::messages::WorkSettings,
-) -> Result<bridge_protocol::messages::WorkSettingsSnapshot, BridgeError> {
-    api::write_work_settings(
-        state.inner(),
-        &bridge_protocol::messages::WriteSettingsParams { settings },
-    )
-}
-
-#[tauri::command]
-async fn briefing_options(
-    state: State<'_, Arc<BridgeCore>>,
-) -> Result<bridge_protocol::messages::WorkBriefingOptions, BridgeError> {
-    Ok(api::work_briefing_options(state.inner()))
-}
-
-#[tauri::command]
-async fn run_briefing(
-    state: State<'_, Arc<BridgeCore>>,
-    trigger: bridge_protocol::messages::WorkBriefTrigger,
-) -> Result<bridge_protocol::messages::WorkBriefReceipt, BridgeError> {
-    api::run_work_briefing(
-        state.inner(),
-        &bridge_protocol::messages::RunBriefingParams { trigger },
-    )
-}
-
-#[tauri::command]
-async fn cancel_briefing(
-    state: State<'_, Arc<BridgeCore>>,
-) -> Result<bridge_protocol::messages::WorkBriefReceipt, BridgeError> {
-    api::cancel_work_briefing(state.inner())
 }
 
 #[tauri::command]
@@ -1969,6 +1895,11 @@ async fn unarchive_chat(session_id: String, state: State<'_, Arc<BridgeCore>>) -
 }
 
 #[tauri::command]
+async fn rename_chat(session_id: String, title: String, state: State<'_, Arc<BridgeCore>>) -> Result<(), BridgeError> {
+    api::rename_chat(state.inner(), &session_id, &title)
+}
+
+#[tauri::command]
 async fn get_worker_settings(workspace_id: String, state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::WorkerSettings, BridgeError> {
     api::get_worker_settings(state.inner(), &workspace_id)
 }
@@ -2094,6 +2025,41 @@ async fn send_companion_test(state: State<'_, Arc<BridgeCore>>) -> Result<bridge
     blocking("Send a test to iPhone", move || api::send_companion_test(&core)).await
 }
 #[tauri::command]
+async fn slack_status(state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::SlackStatus, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Read the Slack connection", move || api::slack_status(&core)).await
+}
+#[tauri::command]
+async fn connect_slack(app_token: String, bot_token: String, state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::SlackStatus, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Connect Slack", move || api::connect_slack(&core, &bridge_protocol::messages::ConnectSlackParams { app_token, bot_token })).await
+}
+#[tauri::command]
+async fn disconnect_slack(state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::SlackStatus, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Disconnect Slack", move || api::disconnect_slack(&core)).await
+}
+#[tauri::command]
+async fn slack_directory(state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::SlackDirectory, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Read the Slack channels and people", move || api::slack_directory(&core)).await
+}
+#[tauri::command]
+async fn set_slack_channel(channel_id: String, project_id: Option<String>, state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::SlackStatus, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Set the Slack channel's project", move || api::set_slack_channel(&core, &bridge_protocol::messages::SetSlackChannelParams { channel_id, project_id })).await
+}
+#[tauri::command]
+async fn set_slack_person(person_id: String, allowed: bool, state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::SlackStatus, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Set who may ask in Slack", move || api::set_slack_person(&core, &bridge_protocol::messages::SetSlackPersonParams { person_id, allowed })).await
+}
+#[tauri::command]
+async fn set_slack_team_key(key: Option<String>, state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::SlackStatus, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Save the Claude API key for Slack", move || api::set_slack_team_key(&core, &bridge_protocol::messages::SetSlackTeamKeyParams { key })).await
+}
+#[tauri::command]
 async fn phone_link_status(state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::PhoneLinkStatus, BridgeError> {
     let core = state.inner().clone();
     blocking("Read the phone link", move || api::phone_link_status(&core)).await
@@ -2132,6 +2098,11 @@ async fn reset_phone_link(state: State<'_, Arc<BridgeCore>>) -> Result<bridge_pr
 async fn get_app_preferences(state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::AppPreferences, BridgeError> { api::get_app_preferences(state.inner()) }
 #[tauri::command]
 async fn save_app_preferences(values: bridge_protocol::messages::AppPreferenceValues, state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::AppPreferences, BridgeError> { api::save_app_preferences(state.inner(), &bridge_protocol::messages::SaveAppPreferencesParams { values }) }
+#[tauri::command]
+async fn get_folder_trust(workspace_id: String, account: Option<String>, state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::FolderTrust, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Folder trust", move || api::get_folder_trust(&core, &bridge_protocol::messages::GetFolderTrustParams { workspace_id, account })).await
+}
 #[tauri::command]
 async fn list_themes(state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::ThemeLibrary, BridgeError> {
     let core = state.inner().clone();
@@ -2222,14 +2193,14 @@ async fn download_open_vsx_pack(extension_id: String) -> Result<bridge_protocol:
 #[tauri::command]
 async fn resolve_chat_settings(workspace_id: Option<String>, overrides:bridge_protocol::messages::ChatDefaults, expected_revision:Option<bridge_protocol::messages::ChatDefaultsRevision>, state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::ResolvedChatSettings, BridgeError> { api::resolve_chat_settings(state.inner(),&bridge_protocol::messages::ResolveChatSettingsParams {workspace_id,overrides,expected_revision}) }
 #[tauri::command]
-async fn create_configured_chat(workspace_id: Option<String>, overrides:bridge_protocol::messages::ChatDefaults, expected_revision:bridge_protocol::messages::ChatDefaultsRevision, title:Option<String>, tool_selection:Option<bridge_protocol::messages::ChatToolSelection>, auto_mode:Option<bool>, incognito:Option<bool>, state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::ConfiguredChatResult, BridgeError> {
+async fn create_configured_chat(workspace_id: Option<String>, overrides:bridge_protocol::messages::ChatDefaults, expected_revision:bridge_protocol::messages::ChatDefaultsRevision, title:Option<String>, tool_selection:Option<bridge_protocol::messages::ChatToolSelection>, auto_mode:Option<bool>, incognito:Option<bool>, cloud:Option<bool>, state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::ConfiguredChatResult, BridgeError> {
     let core=state.inner().clone();
-    tauri::async_runtime::spawn_blocking(move ||api::create_configured_chat(&core,&bridge_protocol::messages::CreateConfiguredChatParams {workspace_id,overrides,expected_revision,title,tool_selection,auto_mode,incognito})).await.map_err(|e|BridgeError::Invalid(e.to_string()))?
+    tauri::async_runtime::spawn_blocking(move ||api::create_configured_chat(&core,&bridge_protocol::messages::CreateConfiguredChatParams {workspace_id,overrides,expected_revision,title,tool_selection,auto_mode,incognito,cloud})).await.map_err(|e|BridgeError::Invalid(e.to_string()))?
 }
 #[tauri::command]
-async fn create_configured_chat_session(workspace_id: Option<String>, overrides:bridge_protocol::messages::ChatDefaults, expected_revision:bridge_protocol::messages::ChatDefaultsRevision, title:Option<String>, tool_selection:Option<bridge_protocol::messages::ChatToolSelection>, auto_mode:Option<bool>, reserved_id:Option<String>, incognito:Option<bool>, state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::ConfiguredChatSessionResult, BridgeError> {
+async fn create_configured_chat_session(workspace_id: Option<String>, overrides:bridge_protocol::messages::ChatDefaults, expected_revision:bridge_protocol::messages::ChatDefaultsRevision, title:Option<String>, tool_selection:Option<bridge_protocol::messages::ChatToolSelection>, auto_mode:Option<bool>, reserved_id:Option<String>, incognito:Option<bool>, cloud:Option<bool>, state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::ConfiguredChatSessionResult, BridgeError> {
     let core=state.inner().clone();
-    tauri::async_runtime::spawn_blocking(move ||api::create_configured_chat_session_reserved(&core,bridge_protocol::messages::CreateConfiguredChatSessionParams {workspace_id,overrides,expected_revision,title,tool_selection,auto_mode,reserved_id,incognito})).await.map_err(|e|BridgeError::Invalid(e.to_string()))?
+    tauri::async_runtime::spawn_blocking(move ||api::create_configured_chat_session_reserved(&core,bridge_protocol::messages::CreateConfiguredChatSessionParams {workspace_id,overrides,expected_revision,title,tool_selection,auto_mode,reserved_id,incognito,cloud})).await.map_err(|e|BridgeError::Invalid(e.to_string()))?
 }
 /// Answers at once; the warm spawn runs on the core's prewarm worker. The
 /// embedded host has one window, so it names no owner.
@@ -2314,9 +2285,15 @@ async fn list_attention(after_sequence: Option<i64>, limit: Option<u32>, unseen_
 
 /// Resuming an adapter spawns a provider process, so off the async runtime.
 #[tauri::command]
-async fn deliver_queued_input(session_id: String, state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::DeliverQueuedInputResult, BridgeError> {
+async fn deliver_queued_input(session_id: String, queue_id: Option<String>, state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::DeliverQueuedInputResult, BridgeError> {
     let core = state.inner().clone();
-    blocking("Queued input delivery", move || api::deliver_queued_input(&core, &bridge_protocol::messages::DeliverQueuedInputParams { session_id })).await
+    blocking("Queued input delivery", move || api::deliver_queued_input(&core, &bridge_protocol::messages::DeliverQueuedInputParams { session_id, queue_id })).await
+}
+
+#[tauri::command]
+async fn discard_queued_input(session_id: String, queue_id: String, state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::DiscardQueuedInputResult, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Queued input removal", move || api::discard_queued_input(&core, &bridge_protocol::messages::DiscardQueuedInputParams { session_id, queue_id })).await
 }
 
 #[tauri::command]
@@ -2706,6 +2683,23 @@ async fn get_org_change(id: String, core: State<'_, Arc<BridgeCore>>) -> Result<
 async fn decide_org_change(id: String, decision: bridge_protocol::messages::ArtifactAccessDecision, core: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::OrgChange, BridgeError> {
     let core = core.inner().clone();
     blocking("decide an agent's organization change", move || api::decide_org_change(&core, &bridge_protocol::messages::DecideOrgChangeParams { id, decision })).await
+}
+
+#[tauri::command]
+async fn call_cloud_projects(
+    verb: bridge_protocol::messages::CloudProjectsVerb,
+    path: String,
+    body: Option<serde_json::Value>,
+    core: State<'_, Arc<BridgeCore>>,
+) -> Result<bridge_protocol::messages::CloudProjectsAnswer, BridgeError> {
+    let core = core.inner().clone();
+    blocking("call cloud projects", move || api::call_cloud_projects(&core, &bridge_protocol::messages::CallCloudProjectsParams { verb, path, body })).await
+}
+
+#[tauri::command]
+async fn sign_in_cloud_agent(agent: String, start: bool, core: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::CloudAgentSignIn, BridgeError> {
+    let core = core.inner().clone();
+    blocking("sign an agent in for the cloud", move || api::sign_in_cloud_agent(&core, &bridge_protocol::messages::SignInCloudAgentParams { agent, start })).await
 }
 
 #[tauri::command]
@@ -3331,6 +3325,13 @@ async fn list_everywhere_connectors(
         api::list_everywhere_connectors(&core, &bridge_protocol::messages::ListEverywhereConnectorsParams { refresh })
     })
     .await
+}
+
+#[tauri::command]
+async fn list_chat_agents(
+    state: State<'_, Arc<BridgeCore>>,
+) -> Result<bridge_protocol::messages::ChatAgentsResult, BridgeError> {
+    api::list_chat_agents(state.inner())
 }
 
 #[tauri::command]
@@ -4758,6 +4759,31 @@ async fn get_topics(
 }
 
 #[tauri::command]
+async fn get_memory_sources(
+    state: State<'_, Arc<BridgeCore>>,
+) -> Result<bridge_protocol::messages::MemorySources, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Get memory sources", move || api::get_memory_sources(&core)).await
+}
+
+#[tauri::command]
+async fn get_memory_story(
+    record_id: String,
+    state: State<'_, Arc<BridgeCore>>,
+) -> Result<bridge_protocol::messages::MemoryStory, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Get memory story", move || api::get_memory_story(&core, &record_id)).await
+}
+
+#[tauri::command]
+async fn get_new_chat_memories(
+    state: State<'_, Arc<BridgeCore>>,
+) -> Result<bridge_protocol::messages::NewChatMemories, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Get new chat memories", move || api::get_new_chat_memories(&core)).await
+}
+
+#[tauri::command]
 async fn list_memory_projects(
     state: State<'_, Arc<BridgeCore>>,
 ) -> Result<bridge_protocol::messages::ListMemoryProjectsResult, BridgeError> {
@@ -4949,6 +4975,21 @@ async fn run_shell_command(
     let core = state.inner().clone();
     blocking("Run shell command", move || {
         api::run_shell_command(&core, &wire::RunShellCommandParams { session_id, command })
+    })
+    .await
+}
+
+/// Writes a file into the data dir, so off the async runtime.
+#[tauri::command]
+async fn save_chat_upload(
+    session_id: String,
+    name: String,
+    data: String,
+    state: State<'_, Arc<BridgeCore>>,
+) -> Result<wire::SaveChatUploadResult, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Save chat upload", move || {
+        api::save_chat_upload(&core, &wire::SaveChatUploadParams { session_id, name, data })
     })
     .await
 }
@@ -5263,6 +5304,10 @@ pub enum HostMode {
 
 const PACKAGED_SMOKE_ENV: &str = "BRIDGE_PACKAGED_SMOKE";
 const PACKAGED_SMOKE_LINK_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+/// How long the smoke run keeps the window open once the daemon answers. A bad
+/// AppKit reference crashes only when the run loop drains its pool, seconds
+/// after launch, so an immediate exit would miss it.
+const PACKAGED_SMOKE_SETTLE: std::time::Duration = std::time::Duration::from_secs(30);
 const PACKAGED_SMOKE_PASS_MARKER: &str = "bridge: packaged smoke health check passed";
 const PACKAGED_SMOKE_FAIL_MARKER: &str = "bridge: packaged smoke health check failed:";
 
@@ -5345,6 +5390,7 @@ fn start_packaged_smoke(app: &AppHandle, host: Option<&HostMode>) {
                 .and_then(|health| validate_packaged_smoke_health(&health, &expected_database));
             match result {
                 Ok(()) => {
+                    std::thread::sleep(PACKAGED_SMOKE_SETTLE);
                     eprintln!(
                         "{PACKAGED_SMOKE_PASS_MARKER}: {}",
                         expected_database.display()
@@ -5366,6 +5412,12 @@ pub struct DaemonHostRuntime {
 }
 
 impl DaemonHostRuntime {
+    /// One without a connection.
+    #[cfg(test)]
+    fn idle() -> Self {
+        Self { proxy: Arc::default(), stop: Arc::default(), supervisor: std::sync::Mutex::new(None) }
+    }
+
     fn shutdown(&self) {
         self.stop.store(true, std::sync::atomic::Ordering::SeqCst);
         self.proxy.disconnect();
@@ -5406,10 +5458,15 @@ fn linux_default_data_dir() -> Option<PathBuf> {
     Some(base.join("dev.bridge.deck"))
 }
 
+/// The start of this process's host, and the webview calls waiting for it.
+type DesktopHostStart = host_start::HostStart<Result<HostMode, FailedHostStart>, tauri::ipc::Invoke<tauri::Wry>>;
+
+/// Open the window and begin starting the host behind it. `ended` runs on the
+/// main thread once that start has ended.
 fn select_host(
     app: &tauri::App,
-    host: &std::sync::OnceLock<HostMode>,
-    damaged: &std::sync::Mutex<Option<recovery_prompt::DamagedStart>>,
+    start: &Arc<DesktopHostStart>,
+    ended: impl FnOnce(&AppHandle) + Send + 'static,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let data = daemon_host::desktop_data_dir(
         app.path().app_data_dir()?,
@@ -5418,6 +5475,7 @@ fn select_host(
     // The single-instance plugin focuses an existing window. This OS lease
     // also closes simultaneous-launch races before either copy starts a backend.
     app.manage(daemon_host::DesktopLease::acquire(&data)?);
+    app.manage(machines::Machines::new(&data));
     // Config windows normally build before our setup hook, where a failure
     // becomes a Tauri panic in did_finish_launching. Build explicitly so the
     // same startup-error handling covers the window and the runtime host.
@@ -5492,33 +5550,80 @@ fn select_host(
     } else {
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../browser-extension")
     };
-    match start_host(app, &data, &extension_path) {
-        Ok(mode) => {
-            let _ = host.set(mode);
-            Ok(())
+    let (handle, ending) = (app.handle().clone(), app.handle().clone());
+    start.begin(
+        move |cancelled| {
+            diagnostics::native_boundary(|| start_host(&handle, &data, &extension_path, cancelled))
+                .unwrap_or_else(|panic| Err(HostStartError::Other(panic.into())))
+                .map_err(|error| match error {
+                    HostStartError::Damaged { detail, recover_with } => {
+                        FailedHostStart::Damaged(recovery_prompt::DamagedStart { data, extension_path, detail, recover_with })
+                    }
+                    HostStartError::Other(error) => FailedHostStart::Other(error.to_string()),
+                })
+        },
+        move || {
+            let app = ending.clone();
+            if let Err(error) = ending.run_on_main_thread(move || ended(&app)) {
+                diagnostics::record(&format!("Bridge could not finish starting on the main thread: {error}"));
+            }
+        },
+    )?;
+    Ok(())
+}
+
+/// Why the host did not start, as the main thread acts on it.
+enum FailedHostStart {
+    /// The recovery prompt starts the host once a person has chosen, or quits.
+    Damaged(recovery_prompt::DamagedStart),
+    /// Today's "Bridge could not start".
+    Other(String),
+}
+
+/// The menu-bar meter and Everywhere. Both are best-effort: neither may fail
+/// startup. Both read their settings from the host as they start, so they
+/// start once it is up. The panel is built hidden and up front so the first
+/// click shows a rendered window rather than booting one.
+fn install_native_surfaces(app: &AppHandle, host: &Arc<std::sync::OnceLock<HostMode>>, started: bool) {
+    let native_menu = if started {
+        diagnostics::native_boundary(|| menu_bar::install(app, host.clone())).and_then(|r| r)
+    } else { Ok(false) };
+    if !matches!(native_menu, Ok(true)) {
+        if let Err(error) = native_menu { diagnostics::record(&format!("Native Menu Bar unavailable: {error}")); }
+        if let Err(error) = meter_tray::build_panel(app) {
+            eprintln!("bridge: could not create the usage panel ({error})");
         }
-        // The host stays unset: the recovery prompt shown at Ready starts it
-        // once a person has chosen, or quits.
-        Err(HostStartError::Damaged { detail, recover_with }) => {
-            diagnostics::record(&format!("Bridge's database is damaged: {detail}"));
-            *damaged.lock().unwrap_or_else(std::sync::PoisonError::into_inner) =
-                Some(recovery_prompt::DamagedStart { data, extension_path, detail, recover_with });
-            Ok(())
+        if let Err(error) = meter_tray::build(app) {
+            eprintln!("bridge: could not create the usage tray ({error})");
         }
-        Err(HostStartError::Other(error)) => Err(error),
+    }
+    if started {
+        let everywhere = diagnostics::native_boundary(|| everywhere_native::install(app, host.clone())).and_then(|r| r);
+        if let Err(error) = everywhere {
+            diagnostics::record(&format!("Bridge Everywhere unavailable: {error}"));
+        }
     }
 }
 
 /// Start the host `BRIDGE_DESKTOP_HOST` selects.
-fn start_host(app: &tauri::App, data: &std::path::Path, extension_path: &std::path::Path) -> Result<HostMode, HostStartError> {
+///
+/// `cancelled` is set when the app quits meanwhile. The daemon launch then
+/// gives up, and the in-app host never takes its place.
+fn start_host(
+    app: &AppHandle,
+    data: &std::path::Path,
+    extension_path: &std::path::Path,
+    cancelled: &std::sync::atomic::AtomicBool,
+) -> Result<HostMode, HostStartError> {
     let preference = daemon_host::host_preference().map_err(|error| HostStartError::Other(error.into()))?;
     let (data, extension_path) = (data.to_path_buf(), extension_path.to_path_buf());
     match preference {
         daemon_host::HostPreference::EmbeddedOnly => {
-            setup_embedded(app.handle(), data.clone(), extension_path.clone()).map(|()| HostMode::Embedded)
+            setup_embedded(app, data.clone(), extension_path.clone()).map(|()| HostMode::Embedded)
         }
-        preference => match start_daemon_host(app.handle().clone(), data.clone(), extension_path.clone(), None) {
+        preference => match start_daemon_host(app.clone(), data.clone(), extension_path.clone(), None, cancelled) {
             Ok(proxy) => Ok(HostMode::Daemon(proxy)),
+            Err(error) if cancelled.load(std::sync::atomic::Ordering::SeqCst) => Err(HostStartError::Other(error.into())),
             Err(error) => match after_daemon_failure(preference, &error) {
                 AfterDaemonFailure::PromptRecovery => Err(HostStartError::Damaged {
                     detail: error.to_string(),
@@ -5526,7 +5631,7 @@ fn start_host(app: &tauri::App, data: &std::path::Path, extension_path: &std::pa
                 }),
                 AfterDaemonFailure::RunEmbedded => {
                     eprintln!("bridge: daemon host unavailable ({error}); running embedded");
-                    setup_embedded(app.handle(), data.clone(), extension_path.clone()).map(|()| HostMode::Embedded)
+                    setup_embedded(app, data.clone(), extension_path.clone()).map(|()| HostMode::Embedded)
                 }
                 AfterDaemonFailure::Fail => {
                     eprintln!("bridge: {error}");
@@ -5580,6 +5685,7 @@ fn start_daemon_host(
     data_dir: PathBuf,
     browser_extension: PathBuf,
     recovery: Option<bridge_core::database_recovery::RecoveryChoice>,
+    cancelled: &std::sync::atomic::AtomicBool,
 ) -> Result<Arc<DaemonHostRuntime>, daemon_host::LaunchError> {
     let mut launcher = daemon_host::Launcher::new(
         data_dir,
@@ -5589,8 +5695,41 @@ fn start_daemon_host(
     if let Some(choice) = recovery {
         launcher = launcher.with_recovery(choice);
     }
-    let clients = launcher.ensure()?;
+    let clients = launcher.ensure_unless(cancelled)?;
     eprintln!("bridge: attached to bridged (desktop runs as a daemon client)");
+    run_daemon_client(app, launcher, clients, EventSource::ThisComputer)
+}
+
+/// Whose events a daemon connection carries. Only the main window can show
+/// another machine: the meter, the quick prompt and the menu bar are always
+/// about this computer.
+pub(crate) enum EventSource {
+    ThisComputer,
+    /// Another machine, and whether the main window shows it now.
+    Machine(Arc<std::sync::atomic::AtomicBool>),
+}
+
+impl EventSource {
+    /// Whether a listener hears an event from here. `away` is whether the
+    /// main window shows another machine.
+    fn reaches(&self, listener: &tauri::EventTarget, away: bool) -> bool {
+        use tauri::EventTarget::{AnyLabel, Webview, WebviewWindow, Window};
+        let main = matches!(listener, AnyLabel { label } | Webview { label } | WebviewWindow { label } | Window { label } if label == main_window::LABEL);
+        match self {
+            EventSource::ThisComputer => !(main && away),
+            EventSource::Machine(shown) => main && shown.load(std::sync::atomic::Ordering::SeqCst),
+        }
+    }
+}
+
+/// Hand a connection to a supervisor thread that keeps it alive and forwards
+/// its notifications to the windows that are about its machine.
+fn run_daemon_client(
+    app: AppHandle,
+    connector: impl daemon_host::Connector + Send + 'static,
+    clients: Vec<Arc<bridge_client::DaemonClient>>,
+    source: EventSource,
+) -> Result<Arc<DaemonHostRuntime>, daemon_host::LaunchError> {
     let proxy = Arc::new(daemon_host::DaemonProxy::default());
     let supervisor_proxy = proxy.clone();
     let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -5601,7 +5740,8 @@ fn start_daemon_host(
         agent_batch::FLUSH_WINDOW,
         agent_batch::MAX_BATCH,
         move |kind, payload| {
-            let _ = app.emit(kind, payload);
+            let away = machines::elsewhere(&app);
+            let _ = app.emit_filter(kind, payload, |listener| source.reaches(listener, away));
         },
     );
     let supervisor = std::thread::Builder::new()
@@ -5609,11 +5749,12 @@ fn start_daemon_host(
         .spawn(move || {
             daemon_host::supervise(
                 &supervisor_proxy,
-                launcher,
+                connector,
                 Some(clients),
                 &supervisor_stop,
                 |kind, payload| batcher.emit(kind, payload),
             );
+            batcher.stop();
         })
         .map_err(|error| daemon_host::LaunchError::Other(format!("could not start the daemon supervisor: {error}")))?;
     Ok(Arc::new(DaemonHostRuntime {
@@ -5719,9 +5860,7 @@ fn start_embedded(
     app.manage(core.clone());
     live_turn::start_worker_maintenance(core.clone());
     live_turn::start_completion_check_maintenance(core.clone());
-    work_observation::start_work_fact_maintenance(core.clone());
     live_turn::start_learning_maintenance(core.clone());
-    bridge_core::work_briefing_live::start_briefing_maintenance(core.clone());
     bridge_core::github_poll::start_github_poll_maintenance(core.clone());
     bridge_core::agent_updates::start_agent_update_maintenance(core.clone());
     bridge_core::connector_runs_live::start_connector_poll_maintenance(core.clone());
@@ -5741,8 +5880,10 @@ fn start_embedded(
     bridge_core::cloud_sync::start_cloud_sync(core.clone());
     bridge_core::team_telemetry::start_team_telemetry(core.clone());
     bridge_core::companion::start_companion_relay(core.clone());
+    bridge_core::slack_bot::start_slack_bot(core.clone());
     bridge_core::notes::live::start_note_maintenance(core.clone());
     live_turn::start_queued_input_maintenance(core.clone());
+    bridge_core::cloud_chat::start_maintenance(core.clone());
     live_turn::start_worktree_maintenance(core.clone());
     live_turn::start_history_snapshot_maintenance(core);
     Ok(())
@@ -5775,11 +5916,8 @@ pub fn run() -> i32 {
     let host: Arc<std::sync::OnceLock<HostMode>> = Arc::new(std::sync::OnceLock::new());
     let setup_slot = host.clone();
     let exit_host = host.clone();
-    // Filled in setup when the database is damaged; taken at Ready to ask
-    // a person what to do.
-    let damaged: Arc<std::sync::Mutex<Option<recovery_prompt::DamagedStart>>> =
-        Arc::new(std::sync::Mutex::new(None));
-    let setup_damaged = damaged.clone();
+    let host_start = DesktopHostStart::new();
+    let (setup_start, exit_start) = (host_start.clone(), host_start.clone());
     let embedded_commands: Box<dyn Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send + Sync> =
         Box::new(tauri::generate_handler![
             health,
@@ -5849,6 +5987,10 @@ pub fn run() -> i32 {
             preview_trail_brief,
             carry_trail_brief,
             list_trail_candidates,
+            get_trail_grouping,
+            set_trail_grouping,
+            answer_trail_suggestion,
+            dissolve_trail,
             list_outgoing,
             update_outgoing,
             copy_outgoing,
@@ -5893,16 +6035,6 @@ pub fn run() -> i32 {
             uninstall_acp_agent,
             authenticate_acp_agent,
             marketplace_action,
-            get_work_board,
-            task_action,
-            task_pin,
-            task_prepare_session,
-            task_open_evidence,
-            read_settings,
-            write_settings,
-            briefing_options,
-            run_briefing,
-            cancel_briefing,
             skill_catalog,
             skill_suggestions,
             preview_skill_change,
@@ -5985,6 +6117,7 @@ pub fn run() -> i32 {
             get_chat_layout,
             arrange_chats,
             run_shell_command,
+            save_chat_upload,
             stop_shell_command,
             get_project_layout,
             create_project_group,
@@ -5995,6 +6128,7 @@ pub fn run() -> i32 {
             stop_background_task,
             list_archived_chats,
             unarchive_chat,
+            rename_chat,
             get_worker_settings,
             save_worker_settings,
             get_chat_defaults,
@@ -6023,6 +6157,13 @@ pub fn run() -> i32 {
             begin_companion_pairing,
             remove_companion,
             save_companion_settings,
+            slack_status,
+            connect_slack,
+            disconnect_slack,
+            slack_directory,
+            set_slack_channel,
+            set_slack_person,
+            set_slack_team_key,
             send_companion_test,
             phone_link_status,
             save_phone_link_settings,
@@ -6032,6 +6173,7 @@ pub fn run() -> i32 {
             revoke_phone_device,
             reset_phone_link,
             get_app_preferences,
+            get_folder_trust,
             save_app_preferences,
             list_themes,
             save_theme,
@@ -6076,6 +6218,7 @@ pub fn run() -> i32 {
             post,
             wait,
             deliver_queued_input,
+            discard_queued_input,
             get_attribution_settings,
             save_attribution_settings,
             get_chat_search_settings,
@@ -6126,6 +6269,8 @@ pub fn run() -> i32 {
             decide_agent_artifact_change,
             get_org_change,
             decide_org_change,
+            call_cloud_projects,
+            sign_in_cloud_agent,
             create_database,
             update_schema,
             save_view,
@@ -6197,6 +6342,7 @@ pub fn run() -> i32 {
             get_everywhere_overview,
             list_everywhere_connectors,
             get_config_state,
+            list_chat_agents,
             save_harness_config,
             reset_harness_config,
             refresh_opencode_catalog,
@@ -6336,6 +6482,9 @@ pub fn run() -> i32 {
             get_cleanup_suggestions,
             clean_up,
             get_topics,
+            get_memory_sources,
+            get_memory_story,
+            get_new_chat_memories,
             list_memory_projects,
             move_memory_record,
             learn_from_chat,
@@ -6366,6 +6515,30 @@ pub fn run() -> i32 {
             github_prepare_open_pull_request,
             github_open_pull_request
         ]);
+    // One webview call through whichever host runs.
+    let call_host = host.clone();
+    let host_calls: Arc<dyn Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send + Sync> =
+        Arc::new(move |invoke| match call_host.get() {
+            Some(HostMode::Daemon(_)) if machines::COMMANDS.contains(&invoke.message.command()) => machines::commands(invoke),
+            Some(HostMode::Daemon(runtime)) => {
+                // The menu bar meter is about this computer's accounts.
+                let away = (invoke.message.webview_ref().label() != meter_tray::PANEL_LABEL)
+                    .then(|| invoke.message.webview_ref().try_state::<machines::Machines>()?.proxy())
+                    .flatten();
+                daemon_host::proxy_invoke(away.unwrap_or_else(|| runtime.proxy.clone()), invoke)
+            }
+            Some(HostMode::Embedded) => embedded_commands(invoke),
+            Some(HostMode::Failed(message)) => {
+                invoke.resolver.reject(message.clone());
+                true
+            }
+            // A damaged database is waiting for a person's choice.
+            None => {
+                invoke.resolver.reject(recovery_prompt::not_ready_message());
+                true
+            }
+        });
+    let setup_calls = host_calls.clone();
     let application = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(move |app, args, _cwd| {
             // A second launch hands its argv over here and exits.
@@ -6405,34 +6578,47 @@ pub fn run() -> i32 {
             // Tauri panics on a setup Err inside tao's non-unwinding Cocoa
             // did_finish_launching callback. Preserve the actual error and
             // show it once Ready arrives, outside the setup callback.
-            let result = diagnostics::native_boundary(|| select_host(app, &setup_slot, &setup_damaged))
+            let (started_slot, start, calls) = (setup_slot.clone(), setup_start.clone(), setup_calls.clone());
+            let ended = move |app: &AppHandle| {
+                let Some(outcome) = start.take_outcome() else {
+                    return;
+                };
+                let mut damaged = None;
+                let mut failure = None;
+                match outcome {
+                    Ok(mode) => {
+                        let _ = started_slot.set(mode);
+                    }
+                    Err(FailedHostStart::Damaged(start)) => {
+                        diagnostics::record(&format!("Bridge's database is damaged: {}", start.detail));
+                        damaged = Some(start);
+                    }
+                    Err(FailedHostStart::Other(error)) => {
+                        let message = format!("Bridge could not start: {error}");
+                        diagnostics::record(&message);
+                        let _ = started_slot.set(HostMode::Failed(message.clone()));
+                        failure = Some(message);
+                    }
+                }
+                for call in start.release() {
+                    calls(call);
+                }
+                install_native_surfaces(app, &started_slot, failure.is_none());
+                if packaged_smoke {
+                    start_packaged_smoke(app, started_slot.get());
+                } else if let Some(start) = damaged {
+                    recovery_prompt::show(app.clone(), started_slot, start);
+                } else if let Some(message) = failure {
+                    show_startup_failure(app, &message);
+                }
+            };
+            let result = diagnostics::native_boundary(|| select_host(app, &setup_start, ended))
                 .and_then(|result| result.map_err(|error| error.to_string()));
-            // The menu-bar meter is best-effort: neither the panel nor the
-            // tray may fail startup. The panel is built hidden and up front so
-            // the first click shows a rendered window rather than booting one.
-            let native_menu = if result.is_ok() {
-                diagnostics::native_boundary(|| menu_bar::install(app, setup_slot.clone())).and_then(|r| r)
-            } else { Ok(false) };
-            if !matches!(native_menu, Ok(true)) {
-                if let Err(error) = native_menu { diagnostics::record(&format!("Native Menu Bar unavailable: {error}")); }
-                if let Err(error) = meter_tray::build_panel(app) {
-                    eprintln!("bridge: could not create the usage panel ({error})");
-                }
-                if let Err(error) = meter_tray::build(app) {
-                    eprintln!("bridge: could not create the usage tray ({error})");
-                }
-            }
-            // Everywhere is best-effort too: without it the app runs as before.
-            if result.is_ok() {
-                let everywhere = diagnostics::native_boundary(|| everywhere_native::install(app, setup_slot.clone())).and_then(|r| r);
-                if let Err(error) = everywhere {
-                    diagnostics::record(&format!("Bridge Everywhere unavailable: {error}"));
-                }
-            }
             if let Err(error) = result {
                 let message = format!("Bridge could not start: {error}");
                 diagnostics::record(&message);
                 let _ = setup_slot.set(HostMode::Failed(message));
+                install_native_surfaces(app.handle(), &setup_slot, false);
             }
             Ok(())
         })
@@ -6495,22 +6681,16 @@ pub fn run() -> i32 {
             if dev_capture::COMMANDS.contains(&invoke.message.command()) {
                 return dev_capture::commands(invoke);
             }
-            match host.get() {
-                Some(HostMode::Daemon(runtime)) => {
-                    daemon_host::proxy_invoke(runtime.proxy.clone(), invoke)
+            // The page loads while the host starts; what it asks for waits.
+            let invoke = if host.get().is_none() {
+                match host_start.hold(invoke) {
+                    Some(invoke) => invoke,
+                    None => return true,
                 }
-                Some(HostMode::Embedded) => embedded_commands(invoke),
-                Some(HostMode::Failed(message)) => {
-                    invoke.resolver.reject(message.clone());
-                    true
-                }
-                // Invokes cannot arrive before setup finishes; refuse rather
-                // than panic if that assumption ever breaks.
-                None => {
-                    invoke.resolver.reject(recovery_prompt::not_ready_message());
-                    true
-                }
-            }
+            } else {
+                invoke
+            };
+            host_calls(invoke)
         })
         .build(tauri::generate_context!());
     let app = match application {
@@ -6523,16 +6703,14 @@ pub fn run() -> i32 {
     diagnostics::install(app.path().app_log_dir().ok());
     app.run_return(move |app, event| {
         if matches!(event, tauri::RunEvent::Ready) {
-            let damaged_start = damaged
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .take();
-            if packaged_smoke {
-                start_packaged_smoke(app, exit_host.get());
-            } else if let Some(start) = damaged_start {
-                recovery_prompt::show(app.clone(), exit_host.clone(), start);
-            } else if let Some(HostMode::Failed(message)) = exit_host.get() {
-                show_startup_failure(app, message);
+            // Only setup itself can have failed by now; the host start ends on
+            // this thread after it.
+            if let Some(HostMode::Failed(message)) = exit_host.get() {
+                if packaged_smoke {
+                    start_packaged_smoke(app, exit_host.get());
+                } else {
+                    show_startup_failure(app, message);
+                }
             }
         }
         // A Dock-icon click brings back a main window that close hid.
@@ -6565,6 +6743,15 @@ pub fn run() -> i32 {
             menu_bar::shutdown();
             everywhere_native::shutdown();
             bridge_core::provider_usage::shutdown();
+            // A quit during the start: stop it, and take over a host that came
+            // up in the meantime so it is shut down like any other.
+            exit_start.cancel();
+            if let Some(Ok(mode)) = exit_start.take_outcome() {
+                let _ = exit_host.set(mode);
+            }
+            if let Some(machines) = app.try_state::<machines::Machines>() {
+                machines.shutdown();
+            }
             match exit_host.get() {
                 Some(HostMode::Daemon(runtime)) => runtime.shutdown(),
                 Some(HostMode::Embedded) => {
@@ -6924,6 +7111,26 @@ mod tests {
             "bridge-protocol declares methods for commands that are not registered; \
              the registry and generate_handler![...] must stay 1:1"
         );
+    }
+
+    #[test]
+    fn each_window_hears_its_own_machine() {
+        let shown = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let machine = EventSource::Machine(shown.clone());
+        let main = tauri::EventTarget::webview_window(main_window::LABEL);
+        let meter = tauri::EventTarget::webview_window("meter");
+        let menu_bar = tauri::EventTarget::app();
+        for (listener, away, local, remote) in [
+            (&main, false, true, true),
+            (&main, true, false, true),
+            (&meter, true, true, false),
+            (&menu_bar, true, true, false),
+        ] {
+            assert_eq!(EventSource::ThisComputer.reaches(listener, away), local, "{listener:?} away={away}");
+            assert_eq!(machine.reaches(listener, away), remote, "{listener:?} away={away}");
+        }
+        shown.store(false, std::sync::atomic::Ordering::SeqCst);
+        assert!(!machine.reaches(&main, true), "a machine that was left stays quiet");
     }
 
     #[test]
@@ -7829,11 +8036,6 @@ mod tests {
         ] {
             assert_eq!(store::status(value), expected);
         }
-    }
-
-    #[test]
-    fn local_history_snapshot_schedule_is_periodic() {
-        assert_eq!(HISTORY_SNAPSHOT_INTERVAL, Duration::from_secs(15 * 60));
     }
 
     #[test]

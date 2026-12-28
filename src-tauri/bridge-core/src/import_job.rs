@@ -448,6 +448,19 @@ pub(crate) fn run_with(
     agent_roots: &dyn Fn(Source) -> Vec<PathBuf>,
 ) {
     let source = Source::of(&job.tool).unwrap_or(Source::Claude);
+    // Composite imports replay from the beginning without a cursor. The store
+    // deduplicates committed chats, but one-time workspace warnings cannot be replayed.
+    if matches!(source, Source::T3Code | Source::Orca | Source::Superset) && job.processed > 0 {
+        job = wire::ImportJob {
+            job_id: job.job_id,
+            tool: job.tool,
+            status: job.status,
+            started_at: job.started_at,
+            updated_at: job.updated_at,
+            warnings: job.warnings,
+            ..wire::ImportJob::default()
+        };
+    }
     let outcome = if source == Source::Conductor {
         run_conductor(core, &mut job, roots)
     } else if source == Source::T3Code {

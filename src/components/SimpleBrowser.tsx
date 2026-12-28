@@ -233,7 +233,7 @@ export function SimpleBrowser({ sessionId = "preview", initialUrl = "", visible 
         {workspace.tabs.map((tab, index) => {
           const selected = tab.id === active.id;
           return <div key={tab.id} className={cn("group/tab flex shrink-0 items-center rounded-md transition-colors", selected ? "bg-accent text-foreground" : "text-muted-foreground hover:bg-accent/50 hover:text-foreground")}>
-            <Button variant={selected ? "ghost" : "text"} size="xs" role="tab" id={`browser-tab-${tab.id}`} aria-controls={`browser-page-${tab.id}`} aria-selected={selected} tabIndex={selected ? 0 : -1} className="min-w-0 max-w-40 shrink" tooltip={tab.url || "New tab"} onClick={() => selectTab(tab.id)} onKeyDown={event => {
+            <Button variant={selected ? "ghost" : "ghost"} role="tab" id={`browser-tab-${tab.id}`} aria-controls={`browser-page-${tab.id}`} aria-selected={selected} tabIndex={selected ? 0 : -1} className="min-w-0 max-w-40 shrink" tooltip={tab.url || "New tab"} onClick={() => selectTab(tab.id)} onKeyDown={event => {
               let target = index;
               if (event.key === "ArrowRight") target = (index + 1) % workspace.tabs.length;
               else if (event.key === "ArrowLeft") target = (index + workspace.tabs.length - 1) % workspace.tabs.length;
@@ -244,31 +244,31 @@ export function SimpleBrowser({ sessionId = "preview", initialUrl = "", visible 
               event.preventDefault(); selectTab(workspace.tabs[target].id);
               document.getElementById(`browser-tab-${workspace.tabs[target].id}`)?.focus();
             }}>{snapshots[tab.id]?.loading ? <SkeletonDot label="Loading page" /> : <Globe size={12} className="shrink-0" aria-hidden="true" />}<span className="truncate">{tab.title || (tab.url ? new URL(tab.url).hostname : "New tab")}</span></Button>
-            <span className={cn("mr-0.5 flex transition-opacity", !selected && "opacity-0 group-focus-within/tab:opacity-100 group-hover/tab:opacity-100")}><Button variant="quiet" size="icon-2xs" aria-label={`Close ${tab.title || "browser tab"}`} tooltip="Close tab" onClick={() => closeTab(tab.id)}><X /></Button></span>
+            <span className={cn("mr-0.5 flex transition-opacity", !selected && "opacity-0 group-focus-within/tab:opacity-100 group-hover/tab:opacity-100")}><Button variant="ghost" size="icon-compact" aria-label={`Close ${tab.title || "browser tab"}`} tooltip="Close tab" onClick={() => closeTab(tab.id)}><X /></Button></span>
           </div>;
         })}
       </div>
-      <Button variant="quiet" size="icon-xs" aria-label="New browser tab" tooltip={`New tab  ${modKey("T")}`} disabled={workspace.tabs.length >= 20} onClick={() => createTab()}><Plus /></Button>
-      <Button variant="quiet" size="icon-xs" aria-label="Reopen closed browser tab" tooltip={`Reopen closed tab  ${formatShortcut({ meta: true, shift: true }, "T")}`} disabled={!workspace.recentlyClosed.length || workspace.tabs.length >= 20} onClick={reopenTab}><Undo2 /></Button>
+      <Button variant="ghost" size="icon" aria-label="New browser tab" tooltip={`New tab  ${modKey("T")}`} disabled={workspace.tabs.length >= 20} onClick={() => createTab()}><Plus /></Button>
+      <Button variant="ghost" size="icon" aria-label="Reopen closed browser tab" tooltip={`Reopen closed tab  ${formatShortcut({ meta: true, shift: true }, "T")}`} disabled={!workspace.recentlyClosed.length || workspace.tabs.length >= 20} onClick={reopenTab}><Undo2 /></Button>
     </div>
     <form className="flex min-h-9 shrink-0 items-center gap-1 border-b border-border py-1 pl-1.5 pr-2" onSubmit={event => { event.preventDefault(); navigate(draft); }}>
-      <Button variant="quiet" size="icon-xs" aria-label="Back" tooltip="Back" disabled={!canBack} onClick={() => act("back")}><ArrowLeft /></Button>
-      <Button variant="quiet" size="icon-xs" aria-label="Forward" tooltip="Forward" disabled={!canForward} onClick={() => act("forward")}><ArrowRight /></Button>
-      <Button variant="quiet" size="icon-xs" aria-label={live?.loading ? "Stop loading" : "Reload"} tooltip={live?.loading ? "Stop loading" : "Reload"} disabled={!active.url} onClick={() => act(live?.loading ? "stop" : "reload")}>{live?.loading ? <Square size={11} className="size-3" /> : <RotateCw />}</Button>
+      <Button variant="ghost" size="icon" aria-label="Back" tooltip="Back" disabled={!canBack} onClick={() => act("back")}><ArrowLeft /></Button>
+      <Button variant="ghost" size="icon" aria-label="Forward" tooltip="Forward" disabled={!canForward} onClick={() => act("forward")}><ArrowRight /></Button>
+      <Button variant="ghost" size="icon" aria-label={live?.loading ? "Stop loading" : "Reload"} tooltip={live?.loading ? "Stop loading" : "Reload"} disabled={!active.url} onClick={() => act(live?.loading ? "stop" : "reload")}>{live?.loading ? <Square size={11} className="size-3" /> : <RotateCw />}</Button>
       <Input size="sm" ref={address} className="min-w-0 flex-1" value={draft} onChange={event => setDraft(event.target.value)} aria-label="Address" placeholder="Search or enter address" spellCheck={false} autoComplete="off"/>
-      <Button variant="quiet" size="icon-xs" aria-label="Select page element" aria-pressed={inspecting} disabled={!active.url || !!pageError} tooltip="Select an element to edit" onClick={() => inspecting ? cancelSelection() : act("inspect")}><MousePointer2 /></Button>
-      <Button variant="quiet" size="icon-xs" aria-label="Open in system browser" tooltip="Open in system browser" disabled={!active.url} onClick={() => void run(() => openExternalUrl(live?.url || active.url))}><ExternalLink /></Button>
+      <Button variant="ghost" size="icon" aria-label="Select page element" aria-pressed={inspecting} disabled={!active.url || !!pageError} tooltip="Select an element to edit" onClick={() => inspecting ? cancelSelection() : act("inspect")}><MousePointer2 /></Button>
+      <Button variant="ghost" size="icon" aria-label="Open in system browser" tooltip="Open in system browser" disabled={!active.url} onClick={() => void run(() => openExternalUrl(live?.url || active.url))}><ExternalLink /></Button>
     </form>
     {!hasNativeBrowser() && <p className="border-b border-border px-3 py-1.5 text-caption leading-4 text-muted-foreground">Web preview: some pages cannot be embedded. Full navigation and element selection are available in the desktop app.</p>}
-    {error && <div role="alert" className="flex items-start gap-2 border-b border-border px-3 py-1.5 text-xs text-destructive"><span className="flex-1 leading-4">{error}</span><Button variant="destructive-ghost" size="icon-2xs" onClick={() => setError(undefined)} aria-label="Dismiss browser error"><X /></Button></div>}
+    {error && <div role="alert" className="flex items-start gap-2 border-b border-border px-3 py-1.5 text-xs text-destructive"><span className="flex-1 leading-4">{error}</span><Button variant="destructive-ghost" size="icon-compact" onClick={() => setError(undefined)} aria-label="Dismiss browser error"><X /></Button></div>}
     {slow && <div role="status" className="border-b border-border px-3 py-1.5 text-caption leading-4 text-muted-foreground">Still loading. You can wait, stop loading, or open this page in your browser.</div>}
-    {inspecting && <div role="status" className="flex items-center justify-between gap-2 border-b border-border px-3 py-1.5 text-xs text-muted-foreground"><span>Select an element in the page. Escape cancels.</span><Button variant="quiet" size="2xs" onClick={cancelSelection}>Cancel</Button></div>}
+    {inspecting && <div role="status" className="flex items-center justify-between gap-2 border-b border-border px-3 py-1.5 text-xs text-muted-foreground"><span>Select an element in the page. Escape cancels.</span><Button variant="ghost" size="compact" onClick={cancelSelection}>Cancel</Button></div>}
     <div className="relative min-h-0 flex-1">
       {workspace.tabs.map(tab => <div key={tab.id} id={`browser-page-${tab.id}`} role="tabpanel" aria-labelledby={`browser-tab-${tab.id}`} className={cn("h-full", tab.id !== active.id && "hidden")}>
         <BrowserPage ref={page => { if (page) pages.current.set(tab.id, page); else pages.current.delete(tab.id); }} sessionId={sessionId} tabId={tab.id} initialUrl={tab.url} visible={visible && tab.id === active.id && !!tab.url && !snapshots[tab.id]?.error && !selection} onSnapshot={next => acceptSnapshot(tab.id, next)} onError={message => { if (stateRef.current.activeTabId === tab.id) setError(message); }} />
       </div>)}
       {!active.url && <div className="absolute inset-0 bg-background picture:bg-transparent"><PaneState icon={Globe} title="New browser tab">Enter an address above to open a page.</PaneState></div>}
-      {pageError && <div className="absolute inset-0 overflow-auto bg-background"><PaneState role="alert" icon={Globe} title="Page could not load" action={<><Button variant="outline" size="sm" onClick={() => act("reload")}>Retry</Button><Button variant="outline" size="sm" onClick={() => void run(() => openExternalUrl(active.url))}>Open in system browser</Button></>}>{friendlyError(pageError, "The page didn't load. Check the address and try again.")}</PaneState></div>}
+      {pageError && <div className="absolute inset-0 overflow-auto bg-background"><PaneState role="alert" icon={Globe} title="Page could not load" action={<><Button variant="outline" onClick={() => act("reload")}>Retry</Button><Button variant="outline" onClick={() => void run(() => openExternalUrl(active.url))}>Open in system browser</Button></>}>{friendlyError(pageError, "The page didn't load. Check the address and try again.")}</PaneState></div>}
       {selection && <section aria-label="Selected page element" className="absolute inset-0 flex flex-col gap-3 overflow-auto bg-background p-4">
         <h3 className="font-display text-sm font-semibold">Selected element</h3>
         <p className="break-all text-xs leading-4 text-muted-foreground">{selection.url}</p>
@@ -276,7 +276,7 @@ export function SimpleBrowser({ sessionId = "preview", initialUrl = "", visible 
         <pre className="max-h-40 overflow-auto whitespace-pre-wrap break-words rounded-lg bg-muted px-2.5 py-2 font-mono text-caption leading-4">{selection.snippet}</pre>
         <p className="text-xs leading-4 text-muted-foreground">Describe the change in the composer.</p>
         <label className="flex flex-col gap-1.5 text-xs">Annotation<Textarea size="sm" aria-label="Selection annotation" maxLength={1000} value={annotation} onChange={event => setAnnotation(event.target.value)} placeholder="Describe the area or mark what should change…" className="min-h-24" /></label>
-        <div className="flex gap-2"><Button size="sm" disabled={!onAttachSelection || attaching} loading={attaching} onClick={() => void attach()}>Attach to prompt</Button><Button variant="outline" size="sm" onClick={cancelSelection}>Cancel</Button></div>
+        <div className="flex gap-2"><Button disabled={!onAttachSelection || attaching} loading={attaching} onClick={() => void attach()}>Attach to prompt</Button><Button variant="outline" onClick={cancelSelection}>Cancel</Button></div>
         <p className="text-caption text-muted-foreground">Select the element again after navigating to a different page.</p>
       </section>}
     </div>

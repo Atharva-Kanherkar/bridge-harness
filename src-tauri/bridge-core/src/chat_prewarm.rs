@@ -9,8 +9,9 @@
 //!   memory, never a row. A create that names an outstanding reservation uses
 //!   it as the chat id; anything else gets a fresh id.
 //! - One **warm slot** for the whole core, filled by one worker thread with
-//!   latest-wins coalescing: it stops the current warm process before it
-//!   spawns the next, so two never coexist.
+//!   latest-wins coalescing. The process it replaces stops on a thread of its
+//!   own while the next one starts, one at a time, so a change of settings
+//!   just before Send does not wait for the old agent to end.
 //! - Claude's whole launch is made ahead. Its stdout belongs to a **pump** from
 //!   the moment of spawn. Before adoption it drops every line whole, so nothing
 //!   a warm process says reaches the forest, events, usage or app control.
@@ -285,9 +286,11 @@ impl Candidate {
         Ok((started, ledger))
     }
 
-    /// Stop the warm process instead of adopting it.
-    pub(crate) fn stop(self, core: &BridgeCore) {
-        stop_warm(Some(core), self.warm, ShutdownReason::Replaced);
+    /// Stop the warm process instead of adopting it. The chat launches cold
+    /// meanwhile, on the folders of the same id.
+    pub(crate) fn stop(self, core: &Arc<BridgeCore>) {
+        let id = self.warm.reserved_id.clone();
+        retire(core, &core.chat_prewarm.shared, self.warm, &id);
     }
 }
 
@@ -388,6 +391,9 @@ struct State {
     spawning: Option<(String, String)>,
     epoch: u64,
     warm: Option<Warm>,
+    /// Processes ending outside the slot lock: one replaced ([`retire`]), and
+    /// a spawn that landed after it was superseded.
+    stopping: usize,
     worker: bool,
     shut: bool,
 }
@@ -409,6 +415,42 @@ struct Shared {
 impl Shared {
     fn lock(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The state once no replaced process is ending.
+    fn lock_with_none_stopping(&self) -> MutexGuard<'_, State> {
+        let mut state = self.lock();
+        while state.stopping > 0 {
+            state = self.changed.wait(state).unwrap_or_else(PoisonError::into_inner);
+        }
+        state
+    }
+
+    /// The state once no spawn is in flight and no process is ending.
+    fn lock_when_settled(&self) -> MutexGuard<'_, State> {
+        let mut state = self.lock();
+        while state.spawning.is_some() || state.stopping > 0 {
+            state = self.changed.wait(state).unwrap_or_else(PoisonError::into_inner);
+        }
+        state
+    }
+}
+
+/// Counts a process as ending until it is dropped.
+struct Stopping(Arc<Shared>);
+
+impl Stopping {
+    /// Count one more ending process in `state`, the lock of `shared`.
+    fn begin(state: &mut State, shared: &Arc<Shared>) -> Self {
+        state.stopping += 1;
+        Self(shared.clone())
+    }
+}
+
+impl Drop for Stopping {
+    fn drop(&mut self) {
+        self.0.lock().stopping -= 1;
+        self.0.changed.notify_all();
     }
 }
 
@@ -468,12 +510,12 @@ impl ChatPrewarm {
             .unwrap_or_default()
     }
 
-    /// Wait until no request is pending and no spawn is in flight. For tests
-    /// and for callers that need the slot settled.
+    /// Wait until no request is pending, no spawn is in flight and no replaced
+    /// process is ending. For tests and for callers that need the slot settled.
     pub fn wait_idle(&self, timeout: Duration) -> bool {
         let deadline = Instant::now() + timeout;
         let mut state = self.shared.lock();
-        while state.pending.is_some() || state.spawning.is_some() {
+        while state.pending.is_some() || state.spawning.is_some() || state.stopping > 0 {
             let now = Instant::now();
             if now >= deadline {
                 return false;
@@ -794,6 +836,8 @@ impl ChatPrewarm {
         self.shared.changed.notify_all();
         drop(state);
         self.stop_all_of(core, stopped, ShutdownReason::AppShutdown);
+        // A spawn in flight lands superseded, and the worker stops it.
+        drop(self.shared.lock_when_settled());
     }
 
     /// Apply the TTL, the pin and process death as of `now`. The worker calls
@@ -920,6 +964,15 @@ fn expire(state: &mut State, now: Instant) -> Vec<Warm> {
 /// ledger file, and, when no chat row uses its id, what the warm-up left in
 /// Bridge's own folders: the scratch folder and the team rules file.
 fn stop_warm(core: Option<&BridgeCore>, warm: Warm, reason: ShutdownReason) {
+    let (reserved_id, scratch) = stop_process(core, warm, reason);
+    if let Some(core) = core {
+        forget_draft(core, &reserved_id, scratch);
+    }
+}
+
+/// Stop the process and close its ledger file. Returns its draft's id and the
+/// scratch folder the warm-up created.
+fn stop_process(core: Option<&BridgeCore>, warm: Warm, reason: ShutdownReason) -> (String, Option<PathBuf>) {
     let Warm { reserved_id, adapter_id, process, ledger, scratch, .. } = warm;
     match (process, core) {
         (Process::Started { mut runtime, pump, .. }, core) => {
@@ -933,9 +986,37 @@ fn stop_warm(core: Option<&BridgeCore>, warm: Warm, reason: ShutdownReason) {
         (Process::Unopened(waiting), _) => drop(waiting),
     }
     drop(ledger);
-    if let Some(core) = core {
-        forget_draft(core, &reserved_id, scratch);
+    (reserved_id, scratch)
+}
+
+/// Stop a process the launch of `next` replaces, without making that launch
+/// wait for it: a harness can take most of a second to end. Only one ends at a
+/// time, so a second replacement waits here for the first.
+///
+/// When both have the same id they share the draft's folders, which stay for
+/// the next one. The scratch folder it then has to remove is returned.
+fn retire(core: &Arc<BridgeCore>, shared: &Arc<Shared>, mut warm: Warm, next: &str) -> Option<PathBuf> {
+    let same_draft = warm.reserved_id == next;
+    let inherited = if same_draft { warm.scratch.take() } else { None };
+    shared.stops.fetch_add(1, Ordering::SeqCst);
+    let stopping = Stopping::begin(&mut shared.lock_with_none_stopping(), shared);
+    let ending = Arc::new(Mutex::new(Some((warm, stopping))));
+    let stop = {
+        let core = core.clone();
+        move || {
+            let taken = ending.lock().unwrap_or_else(PoisonError::into_inner).take();
+            let Some((warm, _stopping)) = taken else { return };
+            if same_draft {
+                stop_process(Some(&core), warm, ShutdownReason::Replaced);
+            } else {
+                stop_warm(Some(&core), warm, ShutdownReason::Replaced);
+            }
+        }
+    };
+    if std::thread::Builder::new().name("chat-prewarm-stop".into()).spawn(stop.clone()).is_err() {
+        stop();
     }
+    inherited
 }
 
 /// Remove what a warm-up left in Bridge's own folders, unless a chat has
@@ -1025,24 +1106,21 @@ fn worker(core: Weak<BridgeCore>, shared: Arc<Shared>) {
         drop(state);
         let Some(core) = core.upgrade() else {
             shared.lock().spawning = None;
+            shared.changed.notify_all();
             return;
         };
-        // The old process stops before the new one spawns: two never coexist.
-        if let Some(replaced) = replaced {
-            shared.stops.fetch_add(1, Ordering::SeqCst);
-            stop_warm(Some(&core), replaced, ShutdownReason::Replaced);
-        }
+        let inherited = replaced.and_then(|replaced| retire(&core, &shared, replaced, &request.reserved_id));
         let launched = match crate::live_turn::prewarm_chat_launch(&core, &request.reserved_id, &request.draft) {
             Ok(Some(launched)) => launched,
             Ok(None) => {
-                forget_draft(&core, &request.reserved_id, None);
+                forget_draft(&core, &request.reserved_id, inherited);
                 shared.lock().spawning = None;
                 shared.changed.notify_all();
                 continue;
             }
             Err(error) => {
                 crate::diagnostics::record(&format!("bridge: chat prewarm did not start: {error}"));
-                forget_draft(&core, &request.reserved_id, None);
+                forget_draft(&core, &request.reserved_id, inherited);
                 shared.lock().spawning = None;
                 shared.changed.notify_all();
                 continue;
@@ -1071,12 +1149,14 @@ fn worker(core: Weak<BridgeCore>, shared: Arc<Shared>) {
             deadline: now + IDLE_TTL,
             // A create took the id while this spawned: the chat is sent.
             pinned_until: (held == Some(Held::Consumed) || held == Some(Held::Claimed)).then(|| now + PIN),
-            scratch: launched.scratch,
+            scratch: launched.scratch.or(inherited),
         };
         if current {
             state.warm = Some(warm);
             shared.changed.notify_all();
         } else {
+            // Counted before the lock goes, so a shutdown waits for this stop.
+            let _stopping = Stopping::begin(&mut state, &shared);
             shared.changed.notify_all();
             drop(state);
             shared.stops.fetch_add(1, Ordering::SeqCst);

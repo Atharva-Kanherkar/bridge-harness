@@ -1,18 +1,18 @@
 //! Per-app state on this Mac: whether each app is on, and the sidebar pins.
 //!
 //! Built-in manifests are code, so the tables hold departures only: a row in
-//! `apps` exists once an app was turned off (or back on), and a missing row
-//! means on. An id is known when it is a built-in or a locked personal app
+//! `apps` exists once an app was moved from where it starts, and a missing row
+//! means on, or off for a beta app. An id is known when it is a built-in or a locked personal app
 //! (the two never share an id). Rows whose id is unknown (an app a newer
 //! build added, one an older build removed, or a deleted personal app) are
 //! ignored on read.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use bridge_protocol::messages::{AppSlot, MAX_APP_PINS};
-use rusqlite::{params, Connection, Transaction};
+use rusqlite::{params, Connection, OptionalExtension, Transaction};
 
-use super::builtin::{builtin, BuiltinApp};
+use super::builtin::{builtin, builtins, BuiltinApp};
 use crate::BridgeError;
 
 pub fn install_store(transaction: &Transaction<'_>) -> Result<(), BridgeError> {
@@ -72,19 +72,23 @@ fn is_known(db: &Connection, id: &str) -> bool {
     builtin(id).is_some() || personal_exists(db, id).unwrap_or(false)
 }
 
+/// Whether an app is on before the person chose. A beta app is not.
+fn starts_on(id: &str) -> bool {
+    builtin(id).is_none_or(|app| !app.beta)
+}
+
 /// Ids of known apps that are off.
 pub fn disabled_ids(db: &Connection) -> Result<BTreeSet<String>, BridgeError> {
-    let mut statement = db.prepare("SELECT id FROM apps WHERE enabled=0")?;
-    let ids = statement.query_map([], |row| row.get::<_, String>(0))?.collect::<Result<Vec<_>, _>>()?;
-    Ok(ids.into_iter().filter(|id| is_known(db, id)).collect())
+    let mut statement = db.prepare("SELECT id, enabled FROM apps")?;
+    let chosen = statement.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, bool>(1)?)))?.collect::<Result<BTreeMap<_, _>, _>>()?;
+    let beta = builtins().iter().filter(|app| app.beta && !chosen.contains_key(&app.manifest.id)).map(|app| app.manifest.id.clone());
+    let off = chosen.iter().filter(|(id, on)| !**on && is_known(db, id)).map(|(id, _)| id.clone());
+    Ok(off.chain(beta).collect())
 }
 
 pub fn is_enabled(db: &Connection, id: &str) -> Result<bool, BridgeError> {
-    let off: Option<i64> = db
-        .query_row("SELECT 1 FROM apps WHERE id=?1 AND enabled=0", [id], |row| row.get(0))
-        .map(Some)
-        .or_else(|error| if error == rusqlite::Error::QueryReturnedNoRows { Ok(None) } else { Err(error) })?;
-    Ok(off.is_none())
+    let chosen: Option<bool> = db.query_row("SELECT enabled FROM apps WHERE id=?1", [id], |row| row.get(0)).optional()?;
+    Ok(chosen.unwrap_or_else(|| starts_on(id)))
 }
 
 /// Pinned known apps, in sidebar order.
@@ -181,15 +185,17 @@ pub fn set_enabled(db: &Connection, id: &str, enabled: bool, now: &str) -> Resul
     }
     let was = is_enabled(&transaction, id)?;
     let mut changed = was != enabled;
-    if enabled {
+    if enabled == starts_on(id) {
         // Back to the default: the departure row goes away.
         transaction.execute("DELETE FROM apps WHERE id=?1", [id])?;
     } else {
         transaction.execute(
-            "INSERT INTO apps(id, source, enabled, updated_at) VALUES(?1, ?2, 0, ?3)
-             ON CONFLICT(id) DO UPDATE SET enabled=0, updated_at=excluded.updated_at",
-            params![id, source, now],
+            "INSERT INTO apps(id, source, enabled, updated_at) VALUES(?1, ?2, ?3, ?4)
+             ON CONFLICT(id) DO UPDATE SET enabled=excluded.enabled, updated_at=excluded.updated_at",
+            params![id, source, enabled, now],
         )?;
+    }
+    if !enabled {
         if source == "personal" {
             super::open::revoke_app(&transaction, id)?;
         }
@@ -216,12 +222,29 @@ mod tests {
     }
 
     #[test]
-    fn fresh_db_lists_thirteen_apps_on_and_unpinned() {
+    fn fresh_db_lists_every_app_unpinned_and_on_but_the_beta() {
         let db = database();
-        assert_eq!(state(&db), (Vec::new(), BTreeSet::new()));
+        assert_eq!(state(&db), (Vec::new(), BTreeSet::from(["bench".to_owned()])));
         for app in super::super::builtins() {
-            assert!(is_enabled(&db, &app.manifest.id).unwrap());
+            assert_eq!(is_enabled(&db, &app.manifest.id).unwrap(), !app.beta);
         }
+    }
+
+    #[test]
+    fn a_beta_app_stays_as_the_person_left_it() {
+        let scratch = tempfile::tempdir().unwrap();
+        let path = scratch.path().join("bridge.db");
+        {
+            let db = crate::store::open(&path).unwrap();
+            assert!(set_pinned(&db, "bench", true, "t").unwrap_err().to_string().contains("Turn Bench on before pinning it."));
+            assert!(!set_enabled(&db, "bench", false, "t").unwrap(), "already off");
+            assert!(set_enabled(&db, "bench", true, "t").unwrap());
+            set_pinned(&db, "bench", true, "t").unwrap();
+        }
+        let db = crate::store::open(&path).unwrap();
+        assert_eq!(state(&db), (vec!["bench".to_owned()], BTreeSet::new()), "on survives a restart");
+        assert!(set_enabled(&db, "bench", false, "t").unwrap());
+        assert_eq!(state(&db), (Vec::new(), BTreeSet::from(["bench".to_owned()])));
     }
 
     #[test]
@@ -314,7 +337,7 @@ mod tests {
         assert!(set_enabled(&db, "linear", false, "t").is_err());
         db.execute("INSERT INTO apps(id, source, enabled, updated_at) VALUES('linear','community',0,'t')", []).unwrap();
         db.execute("INSERT INTO app_pins(app_id, position, pinned_at) VALUES('linear',0,'t')", []).unwrap();
-        assert_eq!(state(&db), (Vec::new(), BTreeSet::new()));
+        assert_eq!(state(&db), (Vec::new(), BTreeSet::from(["bench".to_owned()])));
         for id in ["notes", "pulls", "usage"] {
             set_pinned(&db, id, true, "t").unwrap();
         }

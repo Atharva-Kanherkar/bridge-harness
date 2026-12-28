@@ -4,6 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { bridgeApi } from "../api";
 import type { EverywhereWorkSession } from "../protocol/generated/protocol";
+import { useUndo } from "../useUndo";
 import { MemorySessions } from "./MemorySessions";
 
 let container: HTMLDivElement;
@@ -36,15 +37,14 @@ async function settle(ms = 0) {
   await act(async () => { await new Promise(resolve => setTimeout(resolve, ms)); });
 }
 
-function type(input: HTMLInputElement, value: string) {
-  const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")!.set!;
-  setter.call(input, value);
-  input.dispatchEvent(new Event("input", { bubbles: true }));
+function Sessions({ query = "" }: { query?: string }) {
+  const undo = useUndo(() => {});
+  return <MemorySessions query={query} undo={undo} onError={() => {}} />;
 }
 
-describe("Memory → Sessions", () => {
+describe("Memory, Activity, Work sessions", () => {
   it("groups sessions by day with their apps and duration", async () => {
-    await act(async () => { root.render(<MemorySessions onError={() => {}} />); });
+    await act(async () => { root.render(<Sessions />); });
     await settle();
     const days = [...container.querySelectorAll("section")].map(section => section.getAttribute("aria-label"));
     expect(days.length).toBeGreaterThanOrEqual(2);
@@ -54,18 +54,20 @@ describe("Memory → Sessions", () => {
     expect(container.textContent).toContain("2 h");
   });
 
-  it("searches and deletes one session", async () => {
+  it("searches, and deletes one session once the time to undo is up", async () => {
     const remove = vi.spyOn(bridgeApi, "deleteEverywhereHistory").mockResolvedValue({ sessions: 1, activity: 4, assists: 0, samples: 0 });
-    await act(async () => { root.render(<MemorySessions onError={() => {}} />); });
+    await act(async () => { root.render(<Sessions />); });
     await settle();
-    await act(async () => { type(container.querySelector<HTMLInputElement>('input[aria-label="Search work sessions"]')!, "refund"); });
+    await act(async () => { root.render(<Sessions query="refund" />); });
     await settle(260);
     expect(bridgeApi.listEverywhereSessions).toHaveBeenLastCalledWith("refund", 200);
     expect(container.textContent).toContain("Refund flow for annual plans");
     expect(container.textContent).not.toContain("Acme October invoice");
     const button = container.querySelector<HTMLButtonElement>('button[aria-label="Delete Refund flow for annual plans"]')!;
     await act(async () => { button.dispatchEvent(new MouseEvent("click", { bubbles: true })); });
-    expect(remove).toHaveBeenCalledWith({ kind: "session", id: "s2" });
     expect(container.textContent).not.toContain("Refund flow for annual plans");
+    expect(remove).not.toHaveBeenCalled();
+    await act(async () => { window.dispatchEvent(new Event("pagehide")); });
+    expect(remove).toHaveBeenCalledWith({ kind: "session", id: "s2" });
   });
 });

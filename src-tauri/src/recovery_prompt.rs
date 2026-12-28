@@ -46,8 +46,8 @@ pub(crate) struct DamagedStart {
     pub recover_with: RecoveryHost,
 }
 
-/// Show the recovery prompt. Called once, at `RunEvent::Ready`, with the
-/// host slot still empty. The snapshot lookup reads and hashes whole files,
+/// Show the recovery prompt. Called once, when the host start has ended, with
+/// the host slot still empty. The snapshot lookup reads and hashes whole files,
 /// so it runs on its own thread; the dialog plugin then shows the dialog on
 /// the main thread.
 pub(crate) fn show(app: AppHandle, host: Arc<OnceLock<HostMode>>, start: DamagedStart) {
@@ -191,7 +191,7 @@ fn recover_and_start(
             // start writes.
             let log = data.join(crate::daemon_host::DAEMON_LOG_FILE);
             let offset = log_length(&log);
-            let runtime = crate::start_daemon_host(app.clone(), data, extension_path, Some(choice))
+            let runtime = crate::start_daemon_host(app.clone(), data, extension_path, Some(choice), &AtomicBool::new(false))
                 .map_err(|error| format!("Bridge could not start: {error}"))?;
             let kept = database_recovery::kept_paths_in_log(&log_since(&log, offset));
             Ok(Some((HostMode::Daemon(runtime), kept)))

@@ -1549,6 +1549,10 @@ impl crate::adapters::HarnessAdapter for CursorAdapter {
         self
     }
 
+    fn id(&self) -> String {
+        HARNESS_ID.into()
+    }
+
     fn prepare_setup(&self) -> Result<(), BridgeError> {
         let result = setup_and_record(&self.probe, &self.probing, locate());
         if let Some(notify) = &self.notify {
@@ -2931,8 +2935,8 @@ mod tests {
         sandbox.cleanup();
     }
 
-    fn limits() -> bridge_protocol::messages::WorkBriefLimits {
-        bridge_protocol::messages::WorkBriefLimits {
+    fn limits() -> bridge_protocol::messages::RunLimits {
+        bridge_protocol::messages::RunLimits {
             max_wall_seconds: 60,
             max_turns: 1,
             max_tool_calls: 1,

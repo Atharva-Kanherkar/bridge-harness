@@ -154,6 +154,11 @@ pub struct AppPreferenceValues {
     /// `settings_change`: an agent must not give itself a phone.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub allow_device_tools: Option<bool>,
+    /// Let Bridge Bench end its grading with a search for a counterexample.
+    /// Experimental and off unless the person turns it on: each graded chat
+    /// costs one more model conversation.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bench_proof: Option<bool>,
     /// The agents the person chose to start while a new chat's first message
     /// is typed, by harness id: true to start, false not to. An id that is
     /// missing has not been asked. Only for agents whose start leaves a trace
@@ -162,6 +167,34 @@ pub struct AppPreferenceValues {
     /// chat's `settings_change`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub warm_start: Option<std::collections::BTreeMap<String, bool>>,
+    /// The project folders the person answered for, by path: true to let
+    /// Claude load the folder's own `CLAUDE.md`, settings and hooks, false not
+    /// to. Covers the folders inside it and its linked worktrees. A save
+    /// merges its folders into the record. Stays on this Mac, and never
+    /// changeable by a chat's `settings_change`: an agent must not trust a
+    /// folder for the person.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub folder_trust: Option<std::collections::BTreeMap<String, bool>>,
+}
+
+/// A new Claude chat in a project, before it starts.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct GetFolderTrustParams {
+    pub workspace_id: String,
+    /// The extra Claude account the chat signs in with, by its id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<String>,
+}
+
+/// The folder to ask about, and the project files Claude skips until it is
+/// trusted. Both are empty when there is nothing to ask.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct FolderTrust {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
+    pub files: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

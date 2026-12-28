@@ -35,11 +35,15 @@ pub fn save(db: &Connection, values: &AppPreferenceValues) -> Result<(AppPrefere
     macro_rules! merge {
         ($($field:ident),*) => { $(if values.$field.is_some() { next.$field = values.$field; })* };
     }
-    merge!(theme, skin, show_thinking, auto_expand_edits, tool_calls_in_chat, caret, allow_opencode_app_courier, allow_device_tools);
+    merge!(theme, skin, show_thinking, auto_expand_edits, tool_calls_in_chat, caret, allow_opencode_app_courier, allow_device_tools, bench_proof);
     // One agent's choice at a time: a window that saves one never undoes
     // another window's choice for a different agent.
     if let Some(choices) = &values.warm_start {
         next.warm_start.get_or_insert_with(Default::default).extend(choices.iter().map(|(id, on)| (id.clone(), *on)));
+    }
+    // One folder's answer at a time, for the same reason.
+    if let Some(answers) = &values.folder_trust {
+        next.folder_trust.get_or_insert_with(Default::default).extend(answers.iter().map(|(folder, trusted)| (folder.clone(), *trusted)));
     }
     if next == current.values {
         return Ok((current, false));
@@ -123,7 +127,9 @@ mod tests {
             }),
             allow_opencode_app_courier: Some(true),
             allow_device_tools: Some(true),
+            bench_proof: Some(true),
             warm_start: Some([("antigravity-acp".to_owned(), true)].into()),
+            folder_trust: Some([("/work/repo".to_owned(), true)].into()),
         };
         assert_eq!(save(&db, &all).unwrap().0.values, all);
         assert_eq!(read(&db).unwrap().values, all);
@@ -144,5 +150,15 @@ mod tests {
         assert!(!changed, "the same choice again is no change");
         save(&db, &choose("antigravity-acp", false)).unwrap();
         assert!(!warm_start_on(&read(&db).unwrap().values, "antigravity-acp"), "turned off");
+    }
+
+    #[test]
+    fn a_folder_trust_answer_merges_by_folder() {
+        let db = crate::store::open(std::path::Path::new(":memory:")).unwrap();
+        let answer = |folder: &str, trusted: bool| AppPreferenceValues { folder_trust: Some([(folder.to_owned(), trusted)].into()), ..Default::default() };
+        save(&db, &answer("/work/a", true)).unwrap();
+        save(&db, &answer("/work/b", false)).unwrap();
+        save(&db, &answer("/work/a", false)).unwrap();
+        assert_eq!(read(&db).unwrap().values.folder_trust, Some([("/work/a".to_owned(), false), ("/work/b".to_owned(), false)].into()));
     }
 }

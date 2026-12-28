@@ -257,12 +257,12 @@ mod tests {
         );
         for kind in &sql_kinds {
             assert!(
-                crate::work_briefing_config::is_hidden_session_kind(Some(kind)),
+                bridge_protocol::is_hidden_session_kind(Some(kind)),
                 "{kind} is listed hidden here but not in core"
             );
         }
         for kind in [
-            crate::work_briefing_config::BRIEFING_SESSION_KIND,
+            crate::usage_insights::BRIEFING_SESSION_KIND,
             crate::suggestion_engine::SUGGESTION_SESSION_KIND,
             crate::memory_extraction::EXTRACTION_SESSION_KIND,
             crate::routing_evaluation::EVALUATION_SESSION_KIND,

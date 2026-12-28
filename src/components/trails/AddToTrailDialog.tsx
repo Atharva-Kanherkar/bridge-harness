@@ -59,7 +59,7 @@ export function AddToTrailDialog({ member, title: subjectTitle, workspaceId, tra
                     disabled={busy}
                     onClick={() => void run(async () => { await bridgeApi.addTrailMember(trail.id, member); })}><span className="flex w-full items-center gap-3 px-3 py-2">
                     <span className="min-w-0 flex-1 truncate text-ui text-foreground">{trail.title}</span>
-                    <StageBar stage={trail.stage} state={trail.state} />
+                    <StageBar stage={trail.stage} />
                   </span></RowButton>
                 </li>
               ))}
@@ -75,7 +75,7 @@ export function AddToTrailDialog({ member, title: subjectTitle, workspaceId, tra
                 onChange={event => setTitle(event.target.value)}
                 aria-label="Trail title"
               />
-              <Button type="submit" size="sm" disabled={busy || !title.trim()}><Plus aria-hidden="true" />Create</Button>
+              <Button type="submit" disabled={busy || !title.trim()}><Plus aria-hidden="true" />Create</Button>
             </div>
             {noun === "chat" && <p className="text-caption text-muted-foreground">Its pull requests, drafts, notes and forks join the trail with it.</p>}
           </form>

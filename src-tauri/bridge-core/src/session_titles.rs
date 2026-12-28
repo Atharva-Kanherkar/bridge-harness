@@ -436,6 +436,11 @@ pub fn claude_projects_dir() -> Option<PathBuf> {
 /// than a rail full of "Orchestrator". If the opening turns are *all* greetings the
 /// session stays unnamed until it says something worth naming.
 pub fn naming_message(db: &Connection, session_id: &str) -> Result<Option<String>, BridgeError> {
+    first_message(db, session_id, |text| !is_low_signal(text))
+}
+
+/// The first of a chat's opening messages that `says` something.
+pub fn first_message(db: &Connection, session_id: &str, says: impl Fn(&str) -> bool) -> Result<Option<String>, BridgeError> {
     let mut statement = db.prepare(
         "SELECT payload FROM session_entries WHERE session_id=?1 AND kind='user.message' ORDER BY rowid LIMIT 8",
     )?;
@@ -452,7 +457,7 @@ pub fn naming_message(db: &Connection, session_id: &str) -> Result<Option<String
         let Some(text) = text.map(str::trim).filter(|text| !text.is_empty()) else {
             continue;
         };
-        if !is_low_signal(text) {
+        if says(text) {
             return Ok(Some(text.to_owned()));
         }
     }

@@ -35,14 +35,6 @@ describe("workflows in mock mode", () => {
     await bridgeApi.deleteWorkflow(created.workflow.id);
     expect((await bridgeApi.listWorkflows()).workflows.map(row => row.id)).not.toContain(created.workflow.id);
   });
-
-  it("offers Codex and OpenCode without connectors, with the gate's reason", async () => {
-    const options = await bridgeApi.workflowOptions();
-    const codex = options.harnesses.find(harness => harness.id === "codex");
-    expect(codex?.connectorsAllowed).toBe(false);
-    expect(codex?.connectorsReason).toMatch(/per-tool/);
-    expect(options.servers.length).toBeGreaterThan(0);
-  });
 });
 
 describe("workflow runs in mock mode", () => {

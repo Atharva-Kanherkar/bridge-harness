@@ -20,6 +20,7 @@
 //! named, or one named before ladders existed, is queued for its ladder alone and
 //! keeps its title. A user's title gets no ladder: it is shown as they wrote it.
 
+use crate::cached_sql::CachedSql;
 use std::collections::{HashMap, HashSet};
 
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
@@ -189,7 +190,7 @@ pub fn claim_batch(db: &Connection, owner: &str, now: DateTime<Utc>) -> Result<V
     let now = stamp(now);
     let order = "ORDER BY (j.reason='turn') DESC, s.started_at DESC, j.session_id";
     let harness: Option<String> = db
-        .query_row(
+        .cached_row(
             &format!(
                 "SELECT s.harness FROM session_title_jobs j JOIN sessions s ON s.id=j.session_id
                  WHERE j.status='pending' AND j.available_at<=?1 {order} LIMIT 1"
@@ -426,7 +427,7 @@ pub fn excerpt(db: &Connection, session_id: &str) -> Result<Option<Excerpt>, Bri
 
 /// Keep the head and the tail of a long message: a pasted log or document often
 /// carries the actual ask after it.
-fn clip(text: &str, limit: usize) -> String {
+pub(crate) fn clip(text: &str, limit: usize) -> String {
     let collapsed = text.split_whitespace().collect::<Vec<_>>().join(" ");
     let count = collapsed.chars().count();
     if count <= limit {

@@ -178,7 +178,7 @@ impl bridge_everywhere::Backend for ShellBackend {
 
 /// Starts the native layer and keeps it on the stored settings. Returns
 /// whether it is running; off macOS there is none.
-pub fn install(app: &tauri::App, host: Arc<OnceLock<HostMode>>) -> Result<bool, String> {
+pub fn install(app: &tauri::AppHandle, host: Arc<OnceLock<HostMode>>) -> Result<bool, String> {
     #[cfg(not(target_os = "macos"))]
     {
         let _ = (app, host);
@@ -188,7 +188,7 @@ pub fn install(app: &tauri::App, host: Arc<OnceLock<HostMode>>) -> Result<bool, 
     {
         use std::sync::mpsc;
         use tauri::{Emitter, Listener};
-        let handle = app.handle().clone();
+        let handle = app.clone();
         let backend = bridge_everywhere::Newest::new(ShellBackend { app: handle.clone(), host: host.clone() });
         let announce = handle.clone();
         // A save the native layer made (the edge handle) reaches the webview

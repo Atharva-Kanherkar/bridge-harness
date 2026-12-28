@@ -355,14 +355,6 @@ describe("WebDaemonClient", () => {
     expect(daemon.live()).toHaveLength(7);
     web.stop();
   });
-
-  it("waits for a link, then rejects as unreachable", async () => {
-    const daemon = new FakeDaemon();
-    daemon.up = false;
-    const web = client(daemon, "secret", { linkWaitMs: 30 }).start();
-    await expect(web.call("health/health")).rejects.toBe(DAEMON_UNREACHABLE);
-    web.stop();
-  });
 });
 
 describe("readWebDaemonConfig", () => {

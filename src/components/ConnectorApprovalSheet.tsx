@@ -48,8 +48,8 @@ export function ConnectorApprovalSheet({ effect, detail, busy, onApprove, onDeny
     {detail !== undefined && <pre aria-label="Exact arguments" className="mt-2 max-h-64 overflow-auto whitespace-pre-wrap break-all rounded-lg bg-muted/60 p-2 font-mono text-caption leading-relaxed text-foreground">{detail}</pre>}
   </>;
   const actions = <div className="mt-3 flex shrink-0 justify-end gap-2">
-      <Button ref={cancel} variant="ghost" size="sm" onClick={onDeny} disabled={busy}><X size={12} />Cancel</Button>
-      <Button size="sm" loading={busy} onClick={onApprove}><Send size={12} />Send</Button>
+      <Button ref={cancel} variant="ghost" onClick={onDeny} disabled={busy}><X size={12} />Cancel</Button>
+      <Button loading={busy} onClick={onApprove}><Send size={12} />Send</Button>
   </div>;
   const body = <>{heading}{request}{actions}</>;
   // Escape asks to close; a send already on its way cannot be declined.

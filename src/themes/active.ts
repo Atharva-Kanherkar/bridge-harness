@@ -54,10 +54,9 @@ export interface Painted {
 
 export type ThemeChoice = Partial<Record<ThemeAppearance, string | null>>;
 
-/** Above every scope in src/index.css that sets colors, and never under Omarchy's skin, which paints its own. */
-function scopes(half: ThemeAppearance): string {
-  const root = `html[data-painted~="${half}"]:not([data-skin="omarchy"])${half === "dark" ? ".dark" : ":not(.dark)"}`;
-  return `${root},${root} [data-look]`;
+/** Above every rule in src/index.css that sets colors, and never under Omarchy's skin, which paints its own. */
+function scope(half: ThemeAppearance): string {
+  return `html[data-painted~="${half}"]:not([data-skin="omarchy"])${half === "dark" ? ".dark" : ":not(.dark)"}`;
 }
 
 /** Colors that fade to their next value cost WebKit more than half of a switch, and in a drag they would start over in each frame. */
@@ -67,7 +66,7 @@ const STILL = "html[data-still] *,html[data-still] ::before,html[data-still] ::a
 export function sheetOf(sample: Palette): string {
   const names = [...new Set([...Object.keys(sample.variables), ...FADE_NAMES])];
   const each = (value: (half: ThemeAppearance, name: string) => string, of: readonly string[]) =>
-    HALVES.map(half => `${scopes(half)}{${of.map(name => `--${name}:${value(half, name)}`).join(";")}}`).join("\n");
+    HALVES.map(half => `${scope(half)}{${of.map(name => `--${name}:${value(half, name)}`).join(";")}}`).join("\n");
   return `${each((half, name) => `var(--${half}-${name})`, names)}\n@media (prefers-contrast:more){${each((half, name) => `var(--${half}-more-${name})`, Object.keys(sample.moreContrast))}}\n${STILL}`;
 }
 let sheet: string | undefined;

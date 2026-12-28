@@ -47,15 +47,6 @@ describe("SettingsScreen", () => {
     for (const label of ["Presets", "Harnesses", "Clones", "Runtimes"]) expect(html).not.toContain(`>${label}<`);
   });
 
-  // The header bar and the shield note are both gone: one described a Settings
-  // screen that no longer exists, the other stated a prompt fact on a surface
-  // that is not only prompts.
-  it("drops the old header subtitle and the rail's shield note", () => {
-    const html = renderToStaticMarkup(<SettingsScreen {...props} />);
-    expect(html).not.toContain("Providers, models, prompts, and agent presets.");
-    expect(html).not.toContain("Prompts change behavior, never permissions");
-  });
-
   it("keeps Reset all out of the rail, in the page's More menu", async () => {
     const html = renderToStaticMarkup(<SettingsScreen {...props} />);
     expect(html).toContain('aria-label="More settings actions"');
@@ -214,12 +205,6 @@ describe("SettingsScreen", () => {
 
       await act(async () => { button(container, "Solid").click(); await flush(); });
       expect(document.documentElement.dataset.skin).toBe("graphite");
-    });
-
-    it("offers no thinking control style: the model picker has one effort control", async () => {
-      await render({ initialSection: "appearance" });
-      expect(container.textContent).not.toContain("Thinking control");
-      expect(container.querySelector('[role="radiogroup"][aria-label="Thinking control"]')).toBeNull();
     });
 
     it("opens Permissions from initialSection, which is what the bypass badge does", async () => {

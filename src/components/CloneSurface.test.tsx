@@ -115,14 +115,6 @@ describe("CloneSurface as a dock tenant", () => {
     expect(onError).toHaveBeenCalledWith("Clone expired.");
   });
 
-  it("fills its host instead of positioning itself", async () => {
-    await render();
-    const rootNode = container.firstElementChild as HTMLElement;
-    expect(rootNode.className).toContain("h-full");
-    expect(rootNode.className).not.toContain("flex-[0_0_48%]");
-    expect(rootNode.className).not.toContain("border-l");
-  });
-
   it("shows the live view with Take over and Destroy for a running clone", async () => {
     state.mockResolvedValue(clone());
     await render();
