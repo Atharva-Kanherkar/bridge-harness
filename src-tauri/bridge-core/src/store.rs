@@ -10,7 +10,7 @@ use std::{
 };
 use uuid::Uuid;
 
-const LATEST_SCHEMA_VERSION: i64 = 154;
+const LATEST_SCHEMA_VERSION: i64 = 155;
 pub(crate) const MIGRATION_BACKUP_TIMESTAMP_FORMAT: &str = "%Y%m%dT%H%M%S%fZ";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1184,6 +1184,11 @@ fn run_migrations(connection: &mut Connection, path: &Path) -> Result<Option<Pat
             153 => crate::bench::store::allow_counterexamples(&transaction)?,
             // Work briefing is gone, and so is what it stored.
             154 => migration_154_remove_work_briefing(&transaction)?,
+            // The first build of migration 45 kept one audit per chat by a
+            // unique index. A database that ran it refuses the audit of every
+            // later launch, and the launch then went out without its memories
+            // and rules.
+            155 => crate::memory_packet::install_bounded_audit_retention(&transaction)?,
             _ => {
                 return Err(BridgeError::Invalid(format!(
                     "unknown schema migration {version}"
@@ -7932,6 +7937,36 @@ mod tests {
             .unwrap();
         ids.sort();
         assert_eq!(ids, vec!["other-1".to_owned(), "result-1".to_owned()]);
+    }
+
+    #[test]
+    fn migration_155_lets_a_chat_get_its_packet_again_after_a_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("bridge.db");
+        let db = open(&path).unwrap();
+        db.execute_batch(
+            "DROP TRIGGER memory_retrieval_audits_compact_previous;
+             DROP TRIGGER memory_retrieval_audits_delete_with_session;
+             DROP INDEX idx_memory_retrieval_audits_recipient;
+             CREATE UNIQUE INDEX idx_memory_retrieval_audits_one_per_recipient
+                 ON memory_retrieval_audits(recipient_session_id);
+             DELETE FROM schema_version WHERE version>=155;
+             INSERT INTO sessions(id,workspace_id,harness,label,status,started_at,metric_source,kind)
+             VALUES('chat',NULL,'claude','Chat','ready','now','estimated','direct');",
+        )
+        .unwrap();
+        crate::memory_packet::for_compile(&db, "chat").unwrap();
+        drop(db);
+
+        let db = open(&path).unwrap();
+        crate::memory_packet::for_compile(&db, "chat").unwrap();
+        crate::memory_packet::for_compile(&db, "chat").unwrap();
+        let audits = |db: &Connection| -> i64 {
+            db.query_row("SELECT COUNT(*) FROM memory_retrieval_audits WHERE recipient_session_id='chat'", [], |row| row.get(0)).unwrap()
+        };
+        assert_eq!(audits(&db), 3, "every launch is recorded");
+        db.execute("DELETE FROM sessions WHERE id='chat'", []).unwrap();
+        assert_eq!(audits(&db), 0, "a deleted chat takes its records with it");
     }
 
     #[test]

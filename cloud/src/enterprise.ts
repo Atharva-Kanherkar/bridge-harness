@@ -1,6 +1,7 @@
 import type { AuditAction } from "./audit";
 import type { OffboardTarget } from "./offboard-artifacts";
 import {
+  acceptInviteStatements,
   addMembershipStatements,
   auditStatement,
   newAuditId,
@@ -8,11 +9,13 @@ import {
   type AuditActor,
   bumpAuthzEpoch,
   bumpMembersAuthzEpoch,
+  getOrgPolicy,
 } from "./directory";
 import type { Env } from "./env";
 import { HttpError } from "./http";
+import { inviteStanding } from "./invites";
 import type { WorkosEvent } from "./webhooks";
-import { listWorkosOrgMemberships, listWorkosUserIdsByEmail } from "./workos";
+import { getWorkosUser, listWorkosOrgMemberships, listWorkosUserIdsByEmail } from "./workos";
 
 /**
  * What a WorkOS event does to the directory, worked out before anything is
@@ -578,6 +581,59 @@ async function planDirectoryUser(env: Env, event: WorkosEvent, now: string): Pro
   return planOffboard(env, org, personId, event.created_at, now);
 }
 
+/** How long after a membership event WorkOS may still call its invitation pending. */
+const INVITE_SETTLE_MS = 10 * 60 * 1000;
+
+/**
+ * Someone who accepted an invitation joins now, before they open Bridge. The
+ * event only says who to look at: an invitation is applied when it went to
+ * their WorkOS address and WorkOS says they accepted it. When WorkOS still
+ * calls it pending, a recent event is refused so WorkOS delivers it again.
+ */
+async function planJoin(
+  env: Env,
+  org: BridgeOrg,
+  workosOrganizationId: string,
+  personId: string,
+  createdAt: string | null,
+  now: string,
+): Promise<EventPlan | "ignored"> {
+  const pending = (await getOrgPolicy(env.DB, org.id)).pending_invites ?? [];
+  if (pending.length === 0) return "ignored";
+  const user = await getWorkosUser(env, personId);
+  if (!user) return "ignored";
+  const email = user.email.trim().toLowerCase();
+  const inviting = { orgId: org.id, orgOwnerId: org.orgOwnerId, workosOrganizationId };
+  const joined = [];
+  let unsettled = false;
+  for (const invite of pending.filter((item) => item.email.toLowerCase() === email)) {
+    const standing = await inviteStanding(env, inviting, invite, personId);
+    if (standing === "joined") joined.push(invite);
+    if (standing === "pending") unsettled = true;
+  }
+  if (joined.length === 0) {
+    const recent = createdAt !== null && Date.parse(now) - Date.parse(createdAt) < INVITE_SETTLE_MS;
+    if (unsettled && recent) throw new HttpError(503, "invitation_pending");
+    return "ignored";
+  }
+  return {
+    orgId: org.id,
+    statements: [
+      // They may have no Bridge account yet; their first `/v1/me` adds their own space.
+      env.DB
+        .prepare(
+          `INSERT INTO persons (id, email, verified_email, created_at) VALUES (?1, ?2, ?3, ?4)
+           ON CONFLICT (id) DO UPDATE SET
+             email = coalesce(persons.email, excluded.email),
+             verified_email = coalesce(excluded.verified_email, persons.verified_email)`,
+        )
+        .bind(personId, email, user.email_verified ? email : null, now),
+      ...joined.flatMap((invite) => acceptInviteStatements(env.DB, inviting, invite, personId, now)),
+    ],
+    detail: { person_id: personId, owner_id: org.orgOwnerId, effect: "add" },
+  };
+}
+
 /** AuthKit's own view: `organization_membership.*` carries the user id. */
 async function planMembership(env: Env, event: WorkosEvent, now: string): Promise<EventPlan | "ignored"> {
   const org = await orgForWorkos(env.DB, event.data.organization_id);
@@ -588,6 +644,9 @@ async function planMembership(env: Env, event: WorkosEvent, now: string): Promis
   }
   if (event.data.status === "active" && event.data.directory_managed === true) {
     return planManage(env, org, personId, event.created_at, now);
+  }
+  if (event.data.status === "active" && typeof event.data.organization_id === "string") {
+    return planJoin(env, org, event.data.organization_id, personId, event.created_at, now);
   }
   return "ignored";
 }
