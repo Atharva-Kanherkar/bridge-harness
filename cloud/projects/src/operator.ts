@@ -4,7 +4,7 @@ import { randomHex, seal, unseal } from "./crypto";
 import type { Env } from "./env";
 import type { App } from "./github";
 import { networkRules } from "./sites";
-import { Sprites } from "./sprites";
+import { ComputerError, Sprites, UNPAID } from "./sprites";
 
 export const operator = (env: Env) => env.OPERATOR.getByName("operator");
 
@@ -52,6 +52,11 @@ export class Operator extends DurableObject<Env> {
     return ready?.name ?? null;
   }
 
+  /** When the provider last refused to make the plain computer for want of payment. */
+  unpaid(): number | null {
+    return this.kv.get<number>("unpaid") ?? null;
+  }
+
   override async alarm(): Promise<void> {
     const making = this.kv.get<Making>("making");
     if (!making) return;
@@ -62,7 +67,9 @@ export class Operator extends DurableObject<Env> {
     } catch (error) {
       const failures = making.failures + 1;
       console.log(JSON.stringify({ event: "plain_failed", failures, error: error instanceof Error ? error.message.slice(0, 80) : "unknown" }));
-      if (failures < MAX_FAILURES) {
+      const unpaid = error instanceof ComputerError && error.status === UNPAID;
+      if (unpaid) this.kv.put("unpaid", Date.now());
+      if (!unpaid && failures < MAX_FAILURES) {
         this.kv.put("making", { ...making, failures } satisfies Making);
         return void this.ctx.storage.setAlarm(Date.now() + 3_000 * failures);
       }

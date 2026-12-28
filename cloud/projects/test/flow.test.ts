@@ -357,6 +357,23 @@ describe("setting a project up", () => {
     expect(world.prompts.at(-1)).toMatch(/Fix the cart\n\nAgain\?$/);
   });
 
+  it("says at once when the computer provider wants to be paid, with and without a computer, and works again after", async () => {
+    await world.connect();
+    await world.signIn();
+    world.unpaid = true;
+    await world.say(1, "Hello");
+    expect((await world.settle(1)).phase).toBe("ready");
+    expect((await world.shown(1)).join("\n")).toContain("switched off right now");
+    world.unpaid = false;
+    await world.say(1, "Hello again");
+    await world.settle(1);
+    expect((await world.shown(1)).at(-1)).toBe("= completed");
+    world.unpaid = true;
+    await world.say(2, "Another");
+    await world.settle(2);
+    expect((await world.shown(2)).join("\n")).toContain("switched off right now");
+  });
+
   it("makes one project per repository, however it is asked for", async () => {
     await world.connect();
     await Promise.all([world.say(1, "One"), world.say(2, "Two"), world.call("POST", "/v1/projects", { repo: REPO.id })]);

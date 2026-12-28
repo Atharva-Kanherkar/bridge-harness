@@ -16,7 +16,7 @@ import { keyIn, redact } from "./redact";
 import { replyTo, type Reply } from "./reply";
 import { isKeyName, parseSetup } from "./setup";
 import { networkRules, parseSite, type NetworkRule } from "./sites";
-import { AWAKE_MS, ComputerError, Sprites } from "./sprites";
+import { AWAKE_MS, ComputerError, Sprites, UNPAID } from "./sprites";
 import { CLOUD_AGENTS, type AgentId } from "../../../shared/cloud-projects/agents";
 import type { ChatView, Phase } from "../../../shared/cloud-projects/view";
 
@@ -61,6 +61,7 @@ const MAX_FAILURES = 8;
 const MAX_LINES = 20_000;
 const MAX_ANSWER = 1_500_000;
 const PLAIN_WAIT_MS = 30 * 60_000;
+const SWITCHED_OFF = "Bridge Cloud is switched off right now: the company that runs its computers is waiting for a payment from Bridge. Nothing is wrong with your chat. Write again later.";
 /** What agents say when they are not, or no longer, signed in. */
 const SIGNED_OUT = /\b401\b|unauthorized|authentication_error|not (logged|signed) in|run \/login|(log|sign) in again|(invalid|incorrect) (x-)?(bearer|auth|api.key|credential)|(token|api key|session) (has |was |is )?(been |already )?(expired|revoked|invalid|used)/i;
 
@@ -279,6 +280,7 @@ export class Chat extends DurableObject<Env> {
       this.kv.put("failures", failures);
       this.log("step_failed", { step, failures, error: error instanceof ComputerError || error instanceof GitHubError ? error.message : error instanceof Error ? error.name : "unknown" });
       if (error instanceof Problem) this.halt(error.message);
+      else if (error instanceof ComputerError && error.status === UNPAID) this.halt(SWITCHED_OFF);
       else if (this.kv.get("made") && error instanceof ComputerError && error.status === 404) this.halt("This chat's computer is gone. Start a new chat.");
       else if (failures >= MAX_FAILURES) this.halt("Bridge could not reach this chat's computer. Write again in a few minutes.");
       else this.go(step, 3_000 * failures);
@@ -313,9 +315,13 @@ export class Chat extends DurableObject<Env> {
   private async make(): Promise<void> {
     this.forget();
     const { build } = await this.material();
+    const since = this.kv.get<number>("plainSince");
+    if (!build && since !== undefined && ((await operator(this.env).unpaid()) ?? 0) >= since) {
+      this.kv.delete("plainSince");
+      throw new Problem(SWITCHED_OFF);
+    }
     const from = build ?? (await operator(this.env).plain());
     if (!from) {
-      const since = this.kv.get<number>("plainSince");
       if (since === undefined) {
         this.kv.put("plainSince", Date.now());
         this.write(lines.said("Bridge is getting its first computer ready. That takes a few minutes and happens once."));

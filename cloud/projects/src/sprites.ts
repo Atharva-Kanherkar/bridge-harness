@@ -14,6 +14,9 @@ export class ComputerError extends Error {
   }
 }
 
+/** The status of an answer that says the provider wants to be paid first. */
+export const UNPAID = 402;
+
 export interface Output {
   code: number;
   out: string;

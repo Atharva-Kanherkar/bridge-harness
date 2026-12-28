@@ -72,6 +72,8 @@ export class World {
   /** The newest commit of the default branch. */
   newest = BASE_SHA;
   repos: unknown[] = [REPO];
+  /** The computer provider wants to be paid first. */
+  unpaid = false;
   /** Answers the next computer calls with this status. */
   failing = 0;
   private readonly state = new Map<string, Doing>();
@@ -125,6 +127,7 @@ export class World {
   }
 
   private computer(method: string, path: string, body: Record<string, unknown> | null): Response {
+    if (this.unpaid && method === "POST") return Response.json({ code: "payment_method_required" }, { status: 402 });
     if (this.failing > 0) {
       this.failing--;
       return Response.json({ code: "busy" }, { status: 503 });
