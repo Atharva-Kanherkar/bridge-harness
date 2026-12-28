@@ -3,13 +3,13 @@
 import { MAX_IMAGE_EDGE, shrinkToFit, type ImageEncoder, type TurnImage } from '@bridge/shared'
 import { ImageManipulator, SaveFormat } from 'expo-image-manipulator'
 import * as ImagePicker from 'expo-image-picker'
+import { imageData } from './composer-state'
 
 export type Photo = TurnImage & { id: string; uri: string }
 
 /** A photo that was already on its way, from the data URI it was shown with. */
 export function photoFrom(id: string, uri: string): Photo {
-  const comma = uri.indexOf(',')
-  return { id, uri, mediaType: uri.slice('data:'.length, uri.indexOf(';')), base64Data: uri.slice(comma + 1) }
+  return { id, uri, ...imageData(uri) }
 }
 
 /** Opens the system picker. It asks for no library permission: the app sees only what is picked. */

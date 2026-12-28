@@ -433,6 +433,7 @@ fn the_allowlists_leave_management_out() {
         MethodName::VoiceStart,
         MethodName::VoiceAppend,
         MethodName::DeliverQueuedInput,
+        MethodName::ForkSession,
     ] {
         assert!(PHONE_METHODS.contains(&needed), "{}", needed.as_str());
     }

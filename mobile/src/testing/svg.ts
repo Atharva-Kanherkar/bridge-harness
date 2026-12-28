@@ -7,4 +7,7 @@ const Shape = (props: { children?: ReactNode }) => createElement('span', null, p
 
 export default Shape
 export const Circle = Shape
+export const G = Shape
+export const Line = Shape
 export const Path = Shape
+export const Text = Shape

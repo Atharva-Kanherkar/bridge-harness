@@ -6,6 +6,7 @@ import {
   attachmentUris,
   describeError,
   humanizeApprovalReason,
+  htmlRenderInput,
   isHtmlRenderItem,
   isShellRunItem,
   keyRuns,
@@ -17,13 +18,30 @@ import {
   resolutionCopy,
   sameItem,
   userMessageParts,
+  replyCopyText,
   type ConversationItem,
   type DeliveryNote,
+  type FailedTurn,
   type FoldedPage,
   type Rendered,
   type ReplyTarget
 } from '@bridge/shared'
-import { AppWindow, Check, ChevronDown, ChevronRight, Circle, CircleDot, CornerDownRight, Reply } from 'lucide-react-native'
+import {
+  AppWindow,
+  Check,
+  ChevronDown,
+  ChevronRight,
+  Circle,
+  CircleDot,
+  Copy,
+  CornerDownRight,
+  GitFork,
+  Maximize2,
+  PenLine,
+  Reply,
+  RotateCcw,
+  TextCursorInput
+} from 'lucide-react-native'
 import { createContext, memo, useContext, useMemo, useState } from 'react'
 import { Image, Pressable, StyleSheet, Text, View } from 'react-native'
 import { AppText } from '../../components/AppText'
@@ -31,13 +49,28 @@ import { TextButton } from '../../components/TextButton'
 import { t } from '../../i18n'
 import { mono, radius, space, type, useTheme } from '../../theme'
 import type { SentMessage } from '../session-feed'
-import { MarkdownText } from './MarkdownText'
+import { ActionMenu, type MenuAction } from './ActionMenu'
+import { IconAction, useCopy } from './actions'
+import { MarkdownText, RunCommandContext } from './MarkdownText'
+import { SelectSheet } from './SelectSheet'
 import { ShellRun } from './ShellRun'
 import { ToolCard } from './ToolCard'
+import { FullView, PageFrame } from './view/FullView'
+import { htmlPage } from './view/page'
 
 /** What a row can do beyond showing itself. The chat screen supplies it. */
 export type RowActions = {
   onReply?: (target: ReplyTarget) => void
+  /** Words picked from a message, for the composer to answer. Never sends. */
+  onCite?: (target: ReplyTarget) => void
+  /** Fork the chat at this message; the screen finds its stored entry. */
+  onFork?: (item: ConversationItem) => void
+  /** Runs a shell block from a reply in the chat's folder. */
+  onRun?: (command: string) => Promise<void>
+  /** The turn that failed last, when nothing has followed it; its error row offers Retry and Edit. */
+  failed?: FailedTurn | null
+  onRetry?: (prompt: ConversationItem) => Promise<void>
+  onEdit?: (prompt: ConversationItem) => void
   onStopShell?: (itemId: string) => Promise<void>
   onOpenWorker?: (sessionId: string) => void
 }
@@ -76,14 +109,14 @@ function ItemRow(props: { item: ConversationItem; turnActive: boolean }) {
     return <ShellRun item={item} onStop={actions.onStopShell} />
   }
   if (isHtmlRenderItem(item)) {
-    return <Line text={t('row.visual', 'A visual reply. Open this chat on your Mac to see it.')} />
+    return <HtmlRender item={item} />
   }
   switch (item.type) {
     case 'message':
       return item.role === 'user' ? (
-        <UserMessage text={item.text} images={attachmentUris(item.data)} windows={attachedWindowLabels(item.data)} />
+        <MineWithActions item={item} actions={actions} />
       ) : item.text.trim() ? (
-        <AgentMessage item={item} onReply={actions.onReply} />
+        <AgentMessage item={item} actions={actions} />
       ) : null
     case 'reasoning':
       return <Thought item={item} />
@@ -96,7 +129,15 @@ function ItemRow(props: { item: ConversationItem; turnActive: boolean }) {
       return <Ask item={item} />
     case 'error': {
       const error = describeError(item.text || item.title)
-      return <Failure title={error.title} message={error.message} />
+      const prompt = actions.failed?.errorKey === item.key && !props.turnActive ? actions.failed.prompt : undefined
+      return (
+        <Failure
+          title={error.title}
+          message={error.message}
+          {...(prompt && error.retry && actions.onRetry ? { onRetry: () => actions.onRetry?.(prompt) ?? Promise.resolve() } : {})}
+          {...(prompt && actions.onEdit ? { onEdit: () => actions.onEdit?.(prompt) } : {})}
+        />
+      )
     }
     case 'activity':
     case 'diff':
@@ -117,22 +158,87 @@ function ItemRow(props: { item: ConversationItem; turnActive: boolean }) {
   }
 }
 
-function AgentMessage(props: { item: ConversationItem; onReply: RowActions['onReply'] }) {
-  const { onReply } = props
-  const target = onReply ? replyTargetFor(props.item) : null
+function settled(item: ConversationItem): boolean {
+  return item.status !== 'streaming' && item.text.trim() !== ''
+}
+
+/** An agent reply and, once it has finished, what can be done with it: the desktop's reply bar. */
+function AgentMessage(props: { item: ConversationItem; actions: RowActions }) {
+  const { item, actions } = props
+  const { onReply, onFork, onRun } = actions
+  const done = settled(item)
+  const target = onReply && done ? replyTargetFor(item) : null
+  const [selecting, setSelecting] = useState(false)
+  const { copied, copy } = useCopy()
+  const prose = <MarkdownText text={item.text} />
   return (
     <View style={styles.agent}>
-      <MarkdownText text={props.item.text} />
-      {onReply && target ? (
+      {done && onRun ? <RunCommandContext.Provider value={onRun}>{prose}</RunCommandContext.Provider> : prose}
+      {done ? (
         <View style={styles.agentActions}>
-          <TextButton
-            label={t('row.reply', 'Reply')}
-            accessibilityLabel={t('row.replyTo', 'Reply to this response')}
-            tone="muted"
-            onPress={() => onReply(target)}
-          />
+          <IconAction icon={copied ? Check : Copy} name={copied ? t('row.copied', 'Copied') : t('row.copy', 'Copy')} onPress={() => copy(item.text)} />
+          {onReply && target ? (
+            <IconAction icon={Reply} name={t('row.replyTo', 'Reply to this response')} label={t('row.reply', 'Reply')} onPress={() => onReply(target)} />
+          ) : null}
+          <IconAction icon={TextCursorInput} name={t('row.select', 'Select text')} onPress={() => setSelecting(true)} />
+          {onFork ? <IconAction icon={GitFork} name={t('row.fork', 'Fork from here')} onPress={() => onFork(item)} /> : null}
         </View>
       ) : null}
+      {selecting ? (
+        <SelectSheet visible text={item.text} entryId={item.entryId} onCite={actions.onCite} onClose={() => setSelecting(false)} />
+      ) : null}
+    </View>
+  )
+}
+
+/** What the person sent, with its actions a hold away: Copy, Select text, and Fork from here. */
+function MineWithActions(props: { item: ConversationItem; actions: RowActions }) {
+  const { item, actions } = props
+  const { onFork } = actions
+  const [menu, setMenu] = useState(false)
+  const [selecting, setSelecting] = useState(false)
+  const { copy } = useCopy()
+  const words = replyCopyText(item.text)
+  const menuActions: MenuAction[] = settled(item)
+    ? [
+        { key: 'copy', label: t('row.copy', 'Copy'), icon: Copy, onPress: () => copy(words) },
+        { key: 'select', label: t('row.select', 'Select text'), icon: TextCursorInput, onPress: () => setSelecting(true) },
+        ...(onFork ? [{ key: 'fork', label: t('row.fork', 'Fork from here'), icon: GitFork, onPress: () => onFork(item) }] : [])
+      ]
+    : []
+  return (
+    <>
+      <UserMessage
+        text={item.text}
+        images={attachmentUris(item.data)}
+        windows={attachedWindowLabels(item.data)}
+        {...(menuActions.length ? { onHold: () => setMenu(true) } : {})}
+      />
+      {menu ? <ActionMenu visible actions={menuActions} onClose={() => setMenu(false)} /> : null}
+      {selecting ? (
+        <SelectSheet visible text={words} entryId={item.entryId} onCite={actions.onCite} onClose={() => setSelecting(false)} />
+      ) : null}
+    </>
+  )
+}
+
+/** A page the agent drew with `html_render`: named here, open full screen. */
+function HtmlRender(props: { item: ConversationItem }) {
+  const { colors, scheme } = useTheme()
+  const [open, setOpen] = useState(false)
+  const page = htmlRenderInput(props.item)
+  if (!page) {
+    return <Line text={props.item.title || t('row.pageWriting', 'Writing a page')} />
+  }
+  return (
+    <View style={[styles.card, styles.pageCard, { backgroundColor: colors.card, borderColor: colors.border }]}>
+      <AppText variant="label" style={styles.flex} numberOfLines={2}>
+        {page.title}
+      </AppText>
+      <IconAction icon={Maximize2} name={t('row.openFull', 'Open full screen')} label={t('row.open', 'Open')} onPress={() => setOpen(true)} />
+      <FullView title={page.title} visible={open} onClose={() => setOpen(false)}>
+        {open ? <PageFrame label={page.title} html={htmlPage(page.html, colors, scheme)} /> : null}
+      </FullView>
     </View>
   )
 }
@@ -148,7 +254,7 @@ function isLong(text: string): boolean {
  * What the person sent, as they wrote it. The reply it answers is a card, a
  * page that rode along folds into a chip, and a key Bridge kept is its name.
  */
-export function UserMessage(props: { text: string; images: readonly string[]; windows?: readonly string[] }) {
+export function UserMessage(props: { text: string; images: readonly string[]; windows?: readonly string[]; onHold?: () => void }) {
   const { colors } = useTheme()
   const parts = useMemo(() => userMessageParts(props.text), [props.text])
   const words = parts.words.trim()
@@ -182,11 +288,23 @@ export function UserMessage(props: { text: string; images: readonly string[]; wi
         </View>
       ) : null}
       {words || parts.reply ? (
-        <View style={[styles.bubble, { backgroundColor: colors.muted, borderColor: colors.border }]}>
+        <Pressable
+          disabled={!props.onHold}
+          // Holding opens the actions, so the words are picked in Select text instead.
+          {...(props.onHold
+            ? {
+                onLongPress: props.onHold,
+                accessibilityHint: t('row.holdHint', 'Hold for Copy, Select text and Fork'),
+                accessibilityActions: [{ name: 'longpress', label: t('row.actions', 'Message actions') }],
+                onAccessibilityAction: props.onHold
+              }
+            : {})}
+          style={({ pressed }) => [styles.bubble, { backgroundColor: pressed ? colors.selection : colors.muted, borderColor: colors.border }]}
+        >
           {parts.reply ? <ReplyQuote target={parts.reply} /> : null}
           {words ? (
             <Text
-              selectable
+              selectable={!props.onHold}
               style={[type.body, { color: colors.foreground }]}
               {...(long && !open ? { numberOfLines: CLAMP_LINES } : {})}
             >
@@ -210,7 +328,7 @@ export function UserMessage(props: { text: string; images: readonly string[]; wi
               />
             </View>
           ) : null}
-        </View>
+        </Pressable>
       ) : null}
       {parts.page ? <FoldedPageChip page={parts.page} /> : null}
     </View>
@@ -436,8 +554,20 @@ function Worker(props: { item: ConversationItem; onOpen: RowActions['onOpenWorke
   )
 }
 
-function Failure(props: { title: string; message: string }) {
+/** A turn that failed. The last one, with nothing after it, offers the desktop's way back: Retry and Edit. */
+function Failure(props: { title: string; message: string; onRetry?: () => Promise<void>; onEdit?: () => void }) {
   const { colors } = useTheme()
+  const [retrying, setRetrying] = useState(false)
+  const { onRetry, onEdit } = props
+  const retry = (): void => {
+    if (!onRetry || retrying) {
+      return
+    }
+    setRetrying(true)
+    void onRetry()
+      .catch(() => {})
+      .finally(() => setRetrying(false))
+  }
   return (
     <View
       accessibilityRole="alert"
@@ -449,6 +579,28 @@ function Failure(props: { title: string; message: string }) {
       <AppText variant="caption" selectable>
         {props.message}
       </AppText>
+      {onRetry || onEdit ? (
+        <View style={styles.failureActions}>
+          {onRetry ? (
+            <IconAction
+              icon={RotateCcw}
+              name={t('row.retryName', 'Retry the same message')}
+              label={t('row.retry', 'Retry')}
+              disabled={retrying}
+              onPress={retry}
+            />
+          ) : null}
+          {onEdit ? (
+            <IconAction
+              icon={PenLine}
+              name={t('row.editName', 'Edit in composer')}
+              label={t('row.edit', 'Edit')}
+              disabled={retrying}
+              onPress={onEdit}
+            />
+          ) : null}
+        </View>
+      ) : null}
     </View>
   )
 }
@@ -463,7 +615,9 @@ function Line(props: { text: string }) {
 
 const styles = StyleSheet.create({
   agent: { gap: space.xs },
-  agentActions: { flexDirection: 'row' },
+  agentActions: { flexDirection: 'row', gap: space.xs, marginLeft: -space.sm + 2 },
+  failureActions: { flexDirection: 'row', gap: space.xs, marginLeft: -space.sm + 2 },
+  pageCard: { flexDirection: 'row', alignItems: 'center' },
   delivery: { flexDirection: 'row', alignItems: 'center', justifyContent: 'flex-end', gap: space.xs, marginBottom: space.xs },
   flex: { flex: 1 },
   mine: { alignItems: 'flex-end', gap: space.sm, paddingLeft: space.xxl + space.sm },

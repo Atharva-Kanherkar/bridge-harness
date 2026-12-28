@@ -10,7 +10,7 @@ const src = path.resolve(__dirname, '../../src')
 
 function resolveImport(from: string, name: string): string {
   const base = name.startsWith('@/') ? path.join(src, name.slice(2)) : path.resolve(path.dirname(from), name)
-  const found = ['.ts', '.tsx', '/index.ts'].map((end) => base + end).find(existsSync)
+  const found = ['.ts', '.tsx', '/index.ts', ...(base.endsWith('.json') ? [''] : [])].map((end) => base + end).find(existsSync)
   if (!found) {
     throw new Error(`${from} imports ${name}, which is not there`)
   }

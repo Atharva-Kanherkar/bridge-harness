@@ -155,6 +155,22 @@ export class SessionFeed {
     this.reload?.request(0)
   }
 
+  /**
+   * The stored entry a message is, for an action that names one, such as Fork.
+   * A reply drawn from the live stream has none until its stored copy is read,
+   * so a missing one reads the forest again first.
+   */
+  async entryOf(item: ConversationItem): Promise<string | null> {
+    if (item.entryId) {
+      return item.entryId
+    }
+    this.digest = null
+    await this.read()
+    const same = (one: ConversationItem): boolean =>
+      one.type === item.type && one.role === item.role && (item.itemId ? one.itemId === item.itemId : one.text === item.text)
+    return this.snapshot.items.find((one) => one.entryId && same(one))?.entryId ?? null
+  }
+
   /** The page before the oldest entry held. One at a time. */
   async loadEarlier(): Promise<void> {
     const { earlier } = this.snapshot

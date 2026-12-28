@@ -1,6 +1,6 @@
 import { parseReplyPrompt, type AdapterDescriptor } from '@bridge/shared'
 import { expect, it, vi } from 'vitest'
-import { sendFromChat, type SendContext } from './chat-input'
+import { retryTurn, sendFromChat, type SendContext } from './chat-input'
 
 vi.mock('./files', () => ({ pickFiles: async () => [] }))
 
@@ -71,4 +71,12 @@ it('a command the Mac cannot resolve still goes as typed', async () => {
   }
   await sendFromChat(base, '/compact', [])
   expect(calls).toEqual([['send', '/compact', [], 'queue']])
+})
+
+it('Retry sends the failed message as it was stored, with its photos and the chat’s choice', async () => {
+  const { base, calls } = context()
+  const text = '<!-- bridge-reply e1: The user is replying to this earlier assistant message. -->\n> Done.\n\nnow the docs '
+  const prompt = { key: 'u', type: 'message' as const, role: 'user' as const, text, data: { attachments: [{ dataUri: 'data:image/png;base64,aGk=' }] }, eventId: 1, sequence: 1, turn: 1 }
+  await retryTurn(base.feed, prompt, 'steer')
+  expect(calls).toEqual([['send', text.trim(), [{ mediaType: 'image/png', base64Data: 'aGk=' }], 'steer']])
 })

@@ -149,7 +149,7 @@ it('a reply shows a card and the words, never the marker Bridge sent the agent',
   expect(view.text()).toContain('Disk: 10 GB free')
   expect(text).not.toContain('<br>')
   expect(text).not.toContain('graph TD')
-  expect(text).toContain('Open this chat on your Mac')
+  expect(view.has('Open full screen')).toBe(true)
   await view.close()
 })
 

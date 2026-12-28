@@ -10,13 +10,14 @@ import {
   insertComposerSlash,
   mentionCandidates,
   rankFileMentions,
+  restoreFailedTurnText,
   shellCommand,
   type ReplyTarget,
   type SlashCommand
 } from '@bridge/shared'
 import { ArrowUp, ImagePlus, Mic, Paperclip, Square, X } from 'lucide-react-native'
 import { useEffect, useImperativeHandle, useMemo, useRef, useState, type ReactNode, type Ref } from 'react'
-import { Image, Pressable, StyleSheet, TextInput, View } from 'react-native'
+import { Image, Pressable, StyleSheet, TextInput, View, type TextInputInstance } from 'react-native'
 import { AppText } from '../components/AppText'
 import { failureText } from '../components/failure'
 import { t } from '../i18n'
@@ -56,6 +57,9 @@ export type ComposerHandle = {
   putBack: (message: { id: string; text: string; images: readonly string[] }, problem?: string) => void
   /** Words for the person to read and send, put before what they typed. */
   draft: (text: string) => void
+  /** A failed turn back in the box to add to: its words once, ahead of what is typed, and its photos. */
+  edit: (text: string, images: readonly string[]) => void
+  focus: () => void
 }
 
 export function Composer(props: {
@@ -81,6 +85,7 @@ export function Composer(props: {
   const [problem, setProblem] = useState<string | null>(null)
   const [attaching, setAttaching] = useState(false)
   const typed = useRef('')
+  const field = useRef<TextInputInstance>(null)
   const revision = useRef(0)
   const extras = props.extras ?? {}
 
@@ -153,7 +158,17 @@ export function Composer(props: {
         message.images.map((uri, index) => photoFrom(`${message.id}-${index}`, uri)),
         why ?? null
       ),
-    draft: (words) => write(restoredText(words, typed.current))
+    draft: (words) => write(restoredText(words, typed.current)),
+    edit: (words, images) => {
+      write(restoreFailedTurnText(typed.current, words))
+      setPhotos((current) => {
+        const held = new Set(current.map((photo) => photo.uri))
+        const back = images.filter((uri) => !held.has(uri)).map((uri, index) => photoFrom(`edit-${Date.now()}-${index}`, uri))
+        return [...back, ...current].slice(0, MAX_PHOTOS)
+      })
+      field.current?.focus()
+    },
+    focus: () => field.current?.focus()
   }))
 
   const state = composerState({ text, photos: photos.length, online: props.online, sending, turnActive: props.turnActive })
@@ -311,6 +326,7 @@ export function Composer(props: {
           </View>
         ) : (
           <TextInput
+            ref={field}
             value={text}
             onChangeText={write}
             placeholder={props.placeholder}
