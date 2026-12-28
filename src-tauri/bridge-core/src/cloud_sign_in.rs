@@ -13,7 +13,6 @@ use std::time::{Duration, Instant};
 
 use bridge_protocol::messages as wire;
 use portable_pty::{native_pty_system, ChildKiller, CommandBuilder, PtySize};
-use regex::Regex;
 use serde_json::json;
 
 use crate::runtime::BridgeCore;
@@ -21,9 +20,6 @@ use crate::BridgeError;
 
 /// How long the person has to finish in the browser.
 const PATIENCE: Duration = Duration::from_secs(10 * 60);
-/// What `claude setup-token` prints once, good for a year.
-static CLAUDE_TOKEN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"sk-ant-oat[A-Za-z0-9_-]{20,}").expect("a valid pattern"));
-
 struct Attempt {
     number: u64,
     state: wire::CloudAgentSignIn,
@@ -92,9 +88,16 @@ fn claude(agent: &str, number: u64) -> Result<serde_json::Value, String> {
     for name in ["CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL"] {
         command.env_remove(name);
     }
-    let output = run(command, agent, number, |output| CLAUDE_TOKEN.is_match(output) && output.contains("Store this token"))?;
-    let token = CLAUDE_TOKEN.find(&output).ok_or("The sign-in to Claude was not finished. Try again.")?;
-    Ok(json!({ "token": token.as_str() }))
+    let output = run(command, agent, number, |output| claude_token(output).is_some() && output.contains("Store this token"))?;
+    let token = claude_token(&output).ok_or("The sign-in to Claude was not finished. Try again.")?;
+    Ok(json!({ "token": token }))
+}
+
+/// What `claude setup-token` prints once, good for a year.
+fn claude_token(output: &str) -> Option<&str> {
+    let found = &output[output.find("sk-ant-oat")?..];
+    let end = found.find(|char: char| !char.is_ascii_alphanumeric() && !"_-".contains(char)).unwrap_or(found.len());
+    (end >= 30).then(|| &found[..end])
 }
 
 /// A home of its own, so this sign-in and the one of this Mac never renew
@@ -168,6 +171,14 @@ fn run(mut command: CommandBuilder, agent: &str, number: u64, enough: impl Fn(&s
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_token_is_found_among_what_claude_shows() {
+        let token = format!("sk-ant-oat{}", "01-not_a-real-token-000");
+        assert_eq!(claude_token(&format!("Your token:\r\n\u{1b}[33m{token}\u{1b}[39m\r\nStore this token")), Some(token.as_str()));
+        assert_eq!(claude_token("sk-ant-oat01-cut"), None);
+        assert_eq!(claude_token("Paste code here"), None);
+    }
 
     #[test]
     fn only_a_finished_codex_sign_in_is_sent() {

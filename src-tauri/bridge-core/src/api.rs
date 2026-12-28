@@ -3786,16 +3786,18 @@ pub fn update_chat_selection(
     crate::chat_defaults::validate_model_switch(&core.db.lock().unwrap(), &core.adapter_registry, session_id, &store::harness_name(harness))?;
     let account = account.map_or(crate::sessions::AccountRequest::Keep, crate::sessions::AccountRequest::Choose);
     let change = core.plan_chat_selection_change(session_id, harness, model, account)?;
-    let (previous_model, previous_effort, previous_speed): (Option<String>, Option<String>, Option<String>) = core.db.lock().unwrap().query_row(
-        "SELECT model,effort,speed FROM sessions WHERE id=?1", params![session_id],
-        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-    )?;
+    type Choice = (Option<String>, Option<String>, Option<String>);
+    let ((previous_model, previous_effort, previous_speed), on_cloud_computer, in_cloud): (Choice, bool, bool) = {
+        let db = core.db.lock().unwrap();
+        let previous = db.query_row("SELECT model,effort,speed FROM sessions WHERE id=?1", params![session_id], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
+        (previous, crate::cloud_pack::is_carried(&db), crate::cloud_chat::is_cloud(&db, session_id)?)
+    };
     let target_model = change.as_ref().map(|change| change.selected_model())
         .unwrap_or(previous_model.as_deref());
     let descriptor = core.adapter_registry.descriptors().into_iter()
         .find(|adapter| adapter.id == store::harness_name(harness))
         .ok_or_else(|| BridgeError::Invalid("Model adapter is unavailable".into()))?;
-    let own_model = descriptor.models.is_empty() || crate::cloud_pack::is_carried(&core.db.lock().unwrap());
+    let own_model = descriptor.models.is_empty() || on_cloud_computer;
     let (next_effort, next_speed) = if target_model.is_none() && own_model && effort.is_none() && speed.is_none() {
         // Provider defaults have no advertised effort controls. Drop the
         // outgoing provider's effort rather than carrying it into this launch.
@@ -3833,7 +3835,6 @@ pub fn update_chat_selection(
         // switch itself proceeds on Bridge's mechanical projection, which
         // loses nothing the stored history did not already hold.
         // The Bridge of a cloud chat hands over by itself, on its own computer.
-        let in_cloud = crate::cloud_chat::is_cloud(&core.db.lock().unwrap(), session_id)?;
         let detached = if !in_cloud && !change.resumes_natively() {
             detach_switch_summary(core, session_id)
         } else {

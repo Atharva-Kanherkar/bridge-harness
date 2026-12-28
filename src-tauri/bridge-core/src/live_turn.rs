@@ -5185,6 +5185,12 @@ fn handle_agent_value_timed(
                 crate::latency::record(&db, "latency.turn", session_id, &body);
             }
         }
+        // A cloud computer is turned off after the turn, with whatever still ran on it.
+        if turn_completed && crate::cloud_chat::is_cloud(&db, session_id).unwrap_or(false) {
+            for event in crate::background_activity::interrupt(&db, Some(session_id)).unwrap_or_default() {
+                state.events.publish(CoreEvent::Agent(event));
+            }
+        }
         if turn_completed && checkpoint_prompt_after_turn.is_none() {
             if let Some(pending) = compaction_controller::CompactionController::pending(&db, session_id)
                 .ok()
