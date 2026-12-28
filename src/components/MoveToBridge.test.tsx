@@ -4,7 +4,9 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { bridgeApi } from "../api";
 import type { ImportJob } from "../protocol/generated/protocol";
-import { MoveToBridge } from "./MoveToBridge";
+import { ImportHarnessSection } from "./ImportHarnessSection";
+
+if (!Element.prototype.getAnimations) Element.prototype.getAnimations = () => [];
 
 async function flush() {
   for (let i = 0; i < 5; i += 1) await new Promise(resolve => setTimeout(resolve, 0));
@@ -30,6 +32,7 @@ describe("MoveToBridge", () => {
 
   beforeEach(() => {
     (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
     container = document.createElement("div");
     document.body.append(container);
     root = createRoot(container);
@@ -40,12 +43,13 @@ describe("MoveToBridge", () => {
 
   afterEach(async () => {
     await act(async () => root.unmount());
+    vi.unstubAllGlobals();
     vi.restoreAllMocks();
     container.remove();
   });
 
   const render = async () => {
-    await act(async () => { root.render(<MoveToBridge onError={error => { throw new Error(error); }} />); await flush(); });
+    await act(async () => { root.render(<ImportHarnessSection onError={error => { throw new Error(error); }} />); await flush(); });
   };
   // Counts glide to each new value over 450 ms; wait for them to land.
   const send = async (next: ImportJob) => {
@@ -53,6 +57,12 @@ describe("MoveToBridge", () => {
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 600)); });
   };
 
+  const openReport = async (tool: string) => {
+    await act(async () => { section(tool).querySelector("button")!.click(); await flush(); });
+    await act(async () => { button(document.body, "Last import report").click(); await flush(); });
+    return document.querySelector<HTMLElement>("[data-import-report]")!;
+  };
+  const close = async () => { await act(async () => { button(document.body, "Done").click(); await flush(); }); };
   const section = (tool: string) => container.querySelector(`[data-import-tool="${tool}"]`) as HTMLElement;
 
   it("gives every tool its own section, with its mark and, where Bridge can import it, its own button", async () => {
@@ -63,33 +73,27 @@ describe("MoveToBridge", () => {
     const tools = [...container.querySelectorAll("[data-import-tool]")].map(item => item.getAttribute("data-import-tool"));
     expect(tools).toEqual(["claude_code", "codex", "opencode", "conductor", "t3code", "orca", "superset"]);
     expect(section("claude_code").textContent).toContain("3 chats in 1 project · 1 setup item");
-    expect(section("claude_code").textContent).toContain("Claude Code keeps using its own memory");
-    expect(section("codex").textContent).toContain("Codex keeps using its own memory");
-    expect(section("claude_code").querySelector("[data-tool-mark] svg[data-harness='claude']")).not.toBeNull();
-    expect(section("codex").querySelector("[data-tool-mark] svg[data-harness='codex']")).not.toBeNull();
-    expect(section("opencode").textContent).toContain("9 chats in 3 projects");
-    expect(section("opencode").textContent).toContain("OpenCode keeps its own memory and setup");
-    expect(section("opencode").querySelector("[data-tool-mark] svg[data-harness='opencode']")).not.toBeNull();
-    expect(section("conductor").querySelector("[data-tool-mark]")?.textContent).toBe("C");
-    expect(button(section("claude_code"), "Import").disabled).toBe(false);
-    expect(button(section("codex"), "Import").disabled).toBe(false);
-    expect(button(section("opencode"), "Import").disabled).toBe(false);
-    expect(button(section("conductor"), "Import").disabled).toBe(false);
-    expect(section("conductor").textContent).toContain("5 workspaces in 2 repos");
-    expect(section("conductor").textContent).toContain("left where they are");
-    expect(button(section("t3code"), "Import").disabled).toBe(false);
-    expect(section("t3code").textContent).toContain("6 chats · 2 workspaces in 2 repos");
-    expect(section("t3code").textContent).toContain("T3 Code's own copy when that is gone");
-    expect(section("t3code").querySelector("[data-tool-mark]")?.textContent).toBe("T");
-    expect(button(section("orca"), "Import").disabled).toBe(false);
-    expect(section("orca").textContent).toContain("4 chats · 2 workspaces in 1 repo");
-    expect(section("orca").textContent).toContain("workers under the chat that led them");
-    expect(section("orca").querySelector("[data-tool-mark]")?.textContent).toBe("O");
-    expect(button(section("superset"), "Import").disabled).toBe(false);
-    expect(section("superset").textContent).toContain("5 chats · 2 workspaces in 1 repo");
-    expect(section("superset").textContent).toContain("arrive switched off, without their secret values");
-    expect(section("superset").querySelector("[data-tool-mark]")?.textContent).toBe("S");
-    expect(container.querySelectorAll("button").length).toBe(7);
+    for (const tool of tools) {
+      const source = section(tool!);
+      expect(source.querySelector("[data-tool-mark] img, [data-tool-mark] svg")).toBeTruthy();
+      expect(button(source, "Import").disabled).toBe(false);
+    }
+    await act(async () => { section("t3code").querySelector("button")!.click(); await flush(); });
+    expect(document.body.textContent).toContain("T3 Code's own copy when that is gone");
+  });
+
+  it("rescans, separates absent apps and hides empty workspace actions", async () => {
+    const data = await bridgeApi.detectImportSources();
+    await render();
+    data.sources.find(s => s.tool === "conductor")!.counts.workspaces = 0;
+    data.sources.find(s => s.tool === "orca")!.installed = false;
+    vi.spyOn(bridgeApi, "detectImportSources").mockResolvedValue(data);
+    await act(async () => { button(container, "Scan again").click(); await flush(); });
+    expect(container.textContent).toContain("Not found on this Mac");
+    expect(section("orca").querySelector("img")).toBeTruthy();
+    expect(section("orca").querySelector("[data-import-action]")).toBeNull();
+    expect(section("conductor").textContent).toContain("No workspaces to import");
+    expect(section("conductor").querySelector("[data-import-action]")).toBeNull();
   });
 
   it("each tool keeps its own last import", async () => {
@@ -98,8 +102,9 @@ describe("MoveToBridge", () => {
       job({ jobId: "a", tool: "claude_code", status: "done", total: 5, processed: 5, imported: 5, finishedAt: "2026-11-19T10:00:00Z" }),
     ] });
     await render();
-    expect(section("claude_code").querySelector("[data-import-result='imported']")?.textContent).toBe("5");
-    expect(section("codex").querySelector("[data-import-result='imported']")?.textContent).toBe("7");
+    expect((await openReport("claude_code")).querySelector("[data-import-result='imported']")?.textContent).toBe("5");
+    await close();
+    expect((await openReport("codex")).querySelector("[data-import-result='imported']")?.textContent).toBe("7");
     expect(button(section("claude_code"), "Import again").disabled).toBe(false);
     expect(button(section("codex"), "Import again").disabled).toBe(false);
   });
@@ -111,11 +116,10 @@ describe("MoveToBridge", () => {
     await act(async () => { button(container, "Import").click(); await flush(); });
 
     expect(start).toHaveBeenCalledWith("claude_code");
-    expect(section("claude_code").textContent).toContain("Finding your chats");
+    expect(container.textContent).toContain("Finding your chats");
     expect(button(section("claude_code"), "Import").disabled).toBe(true);
     expect(button(section("claude_code"), "Import").getAttribute("aria-busy")).toBe("true");
     expect(button(section("codex"), "Import").disabled).toBe(true);
-    expect(section("codex").textContent).toContain("Waits for the import that is running.");
     expect(section("codex").querySelector("[aria-label='Import progress']")).toBeNull();
 
     await send(job({ total: 400, processed: 100, imported: 90, alreadyInBridge: 10, currentProject: "/Users/you/work/invoice-app", updatedAt: "2026-11-19T10:00:05Z" }));
@@ -128,28 +132,22 @@ describe("MoveToBridge", () => {
     expect(container.textContent).toContain("You can leave this page or close the window");
   });
 
-  it("draws the transfer: chats arcing from Claude Code to Bridge, with the time left", async () => {
+  it("draws the Claude Code transfer, with the time left", async () => {
     vi.spyOn(bridgeApi, "startImport").mockResolvedValue(job({}));
     await render();
     await act(async () => { button(container, "Import").click(); await flush(); });
     await send(job({ total: 400, processed: 100, imported: 100, startedAt: new Date(Date.now() - 20_000).toISOString(), updatedAt: "2026-11-19T10:00:05Z" }));
 
     const stage = container.querySelector("[data-transfer]")!;
-    expect(stage.getAttribute("data-transfer")).toBe("running");
-    expect(stage.textContent).toContain("Claude Code");
-    expect(stage.textContent).toContain("Bridge");
-    expect(stage.querySelectorAll(".import-transfer-card").length).toBe(6);
-    expect(stage.querySelector(".import-transfer-check")).toBeNull();
+    expect(stage.querySelector("[data-harness=claude]")).toBeTruthy();
     expect(container.querySelector("[data-import-time-left]")?.textContent).toBe("Less than a minute left");
   });
 
-  it("draws a Codex import from Codex's tile, in Codex's section", async () => {
+  it("shows the Codex mark during a Codex import", async () => {
     vi.spyOn(bridgeApi, "importStatus").mockResolvedValue({ job: job({ tool: "codex", total: 40, processed: 10, imported: 10, updatedAt: "2026-11-19T10:00:03Z" }) });
     await render();
     expect(section("claude_code").querySelector("[data-transfer]")).toBeNull();
-    const stage = section("codex").querySelector("[data-transfer]")!;
-    expect(stage.textContent).toContain("Codex");
-    expect(stage.textContent).not.toContain("Claude Code");
+    const stage = container.querySelector("[data-transfer]")!;
     expect(stage.querySelector("[data-harness='codex']")).not.toBeNull();
   });
 
@@ -162,10 +160,8 @@ describe("MoveToBridge", () => {
     expect(start).toHaveBeenCalledWith("opencode");
     expect(button(section("opencode"), "Import").getAttribute("aria-busy")).toBe("true");
     expect(button(section("claude_code"), "Import").disabled).toBe(true);
-    expect(section("claude_code").textContent).toContain("Waits for the import that is running.");
     await send(job({ tool: "opencode", total: 30, processed: 10, imported: 10, updatedAt: "2026-11-19T10:00:05Z" }));
-    const stage = section("opencode").querySelector("[data-transfer]")!;
-    expect(stage.textContent).toContain("OpenCode");
+    const stage = container.querySelector("[data-transfer]")!;
     expect(stage.querySelector("[data-harness='opencode']")).not.toBeNull();
     expect(section("claude_code").querySelector("[data-transfer]")).toBeNull();
   });
@@ -175,13 +171,12 @@ describe("MoveToBridge", () => {
       job({ jobId: "w", tool: "conductor", status: "done", total: 6, processed: 6, imported: 4, alreadyInBridge: 0, leftOut: 1, notCarried: [{ text: "workspaces on a detached HEAD, which need a branch first", count: 1 }], finishedAt: "2026-11-20T10:00:00Z" }),
     ] });
     await render();
-    const conductor = section("conductor");
+    const conductor = await openReport("conductor");
     expect(conductor.querySelector("[data-import-result='imported']")?.textContent).toBe("4");
     expect(conductor.textContent).toContain("Archived in Conductor, left out");
     expect(conductor.textContent).not.toContain("Background runs left out");
     expect(conductor.textContent).toContain("so Conductor keeps working with them");
     expect(conductor.textContent).toContain("need a branch first");
-    expect(conductor.querySelector("[data-tool-initial='conductor']")?.textContent).toBe("C");
   });
 
   it("imports T3 Code's threads and worktrees and counts the workspaces", async () => {
@@ -189,12 +184,11 @@ describe("MoveToBridge", () => {
       job({ jobId: "t", tool: "t3code", status: "done", total: 6, processed: 6, imported: 5, alreadyInBridge: 1, workspaces: 2, notCarried: [{ text: "pins: Bridge has no pinned chats yet", count: 1 }], finishedAt: "2026-11-20T10:00:00Z" }),
     ] });
     await render();
-    const t3 = section("t3code");
+    const t3 = await openReport("t3code");
     expect(t3.querySelector("[data-import-result='imported']")?.textContent).toBe("5");
     expect(t3.querySelector("[data-import-result='workspaces']")?.textContent).toBe("2");
     expect(t3.textContent).toContain("so T3 Code keeps working with them");
     expect(t3.textContent).toContain("pins: Bridge has no pinned chats yet");
-    expect(t3.querySelector("[data-tool-initial='t3code']")?.textContent).toBe("T");
     expect(section("conductor").querySelector("[data-import-result='workspaces']")).toBeNull();
   });
 
@@ -203,13 +197,12 @@ describe("MoveToBridge", () => {
       job({ jobId: "o", tool: "orca", status: "done", total: 4, processed: 4, imported: 4, workspaces: 2, notCarried: [{ text: "chats with pi, which Bridge does not run", count: 1 }], finishedAt: "2026-11-23T10:00:00Z" }),
     ] });
     await render();
-    const orca = section("orca");
+    const orca = await openReport("orca");
     expect(orca.querySelector("[data-import-result='imported']")?.textContent).toBe("4");
     expect(orca.querySelector("[data-import-result='workspaces']")?.textContent).toBe("2");
     expect(orca.textContent).toContain("workers under the chat that led it");
     expect(orca.textContent).toContain("so Orca keeps working with them");
     expect(orca.textContent).toContain("chats with pi, which Bridge does not run");
-    expect(orca.querySelector("[data-tool-initial='orca']")?.textContent).toBe("O");
   });
 
   it("imports Superset's chats, workspaces and agent configurations and says what did not come over", async () => {
@@ -217,16 +210,15 @@ describe("MoveToBridge", () => {
       job({ jobId: "s", tool: "superset", status: "done", total: 5, processed: 5, imported: 5, workspaces: 1, notCarried: [{ text: "terminal sessions with amp, which Bridge does not run", count: 1 }], finishedAt: "2026-11-23T10:00:00Z" }),
     ] });
     await render();
-    const superset = section("superset");
+    const superset = await openReport("superset");
     expect(superset.querySelector("[data-import-result='imported']")?.textContent).toBe("5");
     expect(superset.querySelector("[data-import-result='workspaces']")?.textContent).toBe("1");
     expect(superset.textContent).toContain("so Superset keeps working with them");
     expect(superset.textContent).toContain("Your agent configurations came over switched off, without their secret values");
     expect(superset.textContent).toContain("terminal sessions with amp, which Bridge does not run");
-    expect(superset.querySelector("[data-tool-initial='superset']")?.textContent).toBe("S");
   });
 
-  it("lands the transfer with a check when the import ends", async () => {
+  it("offers a report when the import ends", async () => {
     vi.spyOn(bridgeApi, "startImport").mockResolvedValue(job({}));
     await render();
     await act(async () => { button(container, "Import").click(); await flush(); });
@@ -234,8 +226,6 @@ describe("MoveToBridge", () => {
 
     const stage = container.querySelector("[data-transfer]")!;
     expect(stage.getAttribute("data-transfer")).toBe("done");
-    expect(stage.querySelectorAll(".import-transfer-card").length).toBe(0);
-    expect(stage.querySelector(".import-transfer-check")).not.toBeNull();
   });
 
   it("shows what came over, what was left out and what did not come over when it ends", async () => {
@@ -249,10 +239,11 @@ describe("MoveToBridge", () => {
       updatedAt: "2026-11-19T10:09:00Z", finishedAt: "2026-11-19T10:09:00Z",
     }));
 
-    const text = container.textContent ?? "";
+    const report = await openReport("claude_code");
+    const text = report.textContent ?? "";
     expect(text).toContain("Import finished");
-    expect(container.querySelector("[data-import-result='imported']")?.textContent).toBe("380");
-    expect(container.querySelector("[data-import-result='skipped']")?.textContent).toBe("15");
+    expect(report.querySelector("[data-import-result='imported']")?.textContent).toBe("380");
+    expect(report.querySelector("[data-import-result='skipped']")?.textContent).toBe("15");
     expect(text).toContain("Background runs left out");
     expect(text).toContain("51,190");
     expect(text).toContain("4 × documents or PDFs inside messages");
@@ -279,6 +270,24 @@ describe("MoveToBridge", () => {
     await act(async () => { resolveStatus({ job: job({ total: 50, processed: 10, updatedAt: "2026-11-19T10:00:02Z" }) }); await flush(); });
 
     expect(container.textContent).toContain("40 of 50");
+  });
+
+  it("keeps a new job when a previous job arrives in the initial snapshot", async () => {
+    let resolveStatus!: (value: { job: ImportJob }) => void;
+    vi.spyOn(bridgeApi, "importStatus").mockReturnValue(new Promise(resolve => { resolveStatus = resolve; }));
+    await render();
+    await act(async () => { emit(job({ jobId: "new", total: 4, processed: 2 })); await flush(); });
+    await act(async () => { resolveStatus({ job: job({ jobId: "old", status: "done" }) }); await flush(); });
+    expect(container.querySelector("[role=progressbar]")?.getAttribute("aria-valuenow")).toBe("50");
+  });
+
+  it("opens a failed import directly from the summary", async () => {
+    vi.spyOn(bridgeApi, "importStatus").mockResolvedValue({ job: job({ tool: "orca", status: "failed", errors: ["No database found"] }) });
+    await render();
+    expect(container.textContent).toContain("Import stopped");
+    expect(container.querySelector("[data-transfer] [data-tool-mark=orca] img")).toBeTruthy();
+    await act(async () => { container.querySelector<HTMLButtonElement>('[aria-label="View report for Orca"]')!.click(); await flush(); });
+    expect(document.querySelector("[data-import-report=orca]")?.textContent).toContain("No database found");
   });
 
   it("shows one-time adoption warnings on a finished workspace import", async () => {
