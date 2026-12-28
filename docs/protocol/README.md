@@ -370,6 +370,11 @@ such a boundary because an older client cannot represent persisted Automatic
 memory behavior. Incompatible clients are rejected with the stable code **2000
 `incompatible_protocol`**, with both versions in `error.data`.
 
+**The `work/` methods were removed with Work briefing.** No version changed for
+it: nothing new can be called. An older client still pairs, and a `work/` call
+gets the usual method-not-found answer. Removing a feature this way is for a
+surface only its own screen called.
+
 **1.17 adds automatic memory extraction.** `memory/update_extraction_settings`
 accepts `auto_apply`; a 1.17 client rejects an older daemon that would refuse
 that setting rather than silently changing its memory behavior. A 1.17 daemon

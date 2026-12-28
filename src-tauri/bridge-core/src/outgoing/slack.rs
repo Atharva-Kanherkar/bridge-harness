@@ -13,7 +13,7 @@ use crate::{
     },
     connector_surface::ConnectorAvailability,
     runtime::BridgeCore,
-    work_connectors::ConnectorFamily,
+    connector_family::ConnectorFamily,
 };
 use serde_json::Value;
 use std::{collections::BTreeSet, sync::Arc, time::Duration as StdDuration};

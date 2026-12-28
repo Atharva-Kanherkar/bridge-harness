@@ -24,7 +24,7 @@ use serde_json::{json, Value};
 use crate::connector_runs::RunKind;
 use crate::connector_surface::{ConnectorAvailability, HarnessConnectors};
 use crate::runtime::BridgeCore;
-use crate::work_connectors::ConnectorFamily;
+use crate::connector_family::ConnectorFamily;
 use crate::workflow_events::{self, EventSource, EventTrigger};
 use crate::workflow_trigger;
 use crate::BridgeError;

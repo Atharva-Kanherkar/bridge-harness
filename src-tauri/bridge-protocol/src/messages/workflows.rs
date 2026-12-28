@@ -10,7 +10,30 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::{HarnessId, OrgInsightScope, WorkBriefLimits, WorkBriefingModel};
+use super::{HarnessId, OrgInsightScope};
+
+/// Hard bounds on one unattended run. Reaching one ends the run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RunLimits {
+    pub max_wall_seconds: i64,
+    pub max_turns: i64,
+    pub max_tool_calls: i64,
+    pub max_output_tokens: Option<i64>,
+    pub cost_ceiling_microusd: Option<i64>,
+}
+
+/// One model a workflow could run on.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkflowModelOption {
+    pub id: String,
+    pub label: String,
+    /// The capability tier, `fast` being the cheapest capable one.
+    pub tier: String,
+    /// Whether this is the harness's cheapest capable default.
+    pub default_for_briefing: bool,
+}
 
 /// What starts a workflow.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -201,7 +224,7 @@ pub struct WorkflowDefinition {
     #[serde(default)]
     pub always_allow: Vec<String>,
     pub files: WorkflowFiles,
-    pub budget: WorkBriefLimits,
+    pub budget: RunLimits,
     #[serde(default)]
     pub expected_result: String,
     #[serde(default)]
@@ -339,7 +362,7 @@ pub struct WorkflowHarnessOption {
     /// Project worktree jobs with no connector grants.
     pub worktree_allowed: bool,
     pub default_model: Option<String>,
-    pub models: Vec<WorkBriefingModel>,
+    pub models: Vec<WorkflowModelOption>,
 }
 
 /// A connector server the harness's own configuration holds.

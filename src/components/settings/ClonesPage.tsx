@@ -7,7 +7,7 @@ import { CLONE_BROWSERS, SAFARI_SIGN_IN_HINT, selectCloneBrowser } from "../../c
 import { Select, SettingsGroup, SettingsPage, SettingsRow, Switch, useSavedFlash, type SelectOption } from "./kit";
 
 // Clones: the defaults a new throwaway browser starts from. Every control
-// persists on the spot, so the page has no save bar, like Work briefing. The
+// persists on the spot, so the page has no save bar. The
 // values are read and written through the native API. A build without clone
 // support disables the controls.
 

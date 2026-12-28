@@ -31,7 +31,6 @@ mod host_start;
 use bridge_core::api;
 use bridge_core::managed_agents;
 use bridge_core::live_turn;
-use bridge_core::work_observation;
 use bridge_core::model::*;
 use bridge_core::{
     agent_config, automations, browser_bridge, marketplace, opencode_adapter,
@@ -851,105 +850,6 @@ async fn marketplace_catalog() -> Result<marketplace::MarketplaceCatalog, Bridge
 async fn marketplace_app_auth_states(
 ) -> Result<Vec<marketplace::MarketplaceAppAuthState>, BridgeError> {
     blocking("Marketplace auth", api::marketplace_app_auth_states).await
-}
-
-#[tauri::command]
-async fn get_work_board(
-    state: State<'_, Arc<BridgeCore>>,
-) -> Result<bridge_protocol::messages::WorkBoard, BridgeError> {
-    api::get_work_board(state.inner())
-}
-
-#[tauri::command]
-async fn task_action(
-    state: State<'_, Arc<BridgeCore>>,
-    task_id: String,
-    action: bridge_protocol::messages::WorkTaskActionKind,
-    snoozed_until: Option<String>,
-) -> Result<(), BridgeError> {
-    api::work_task_action(
-        state.inner(),
-        &bridge_protocol::messages::TaskActionParams { task_id, action, snoozed_until },
-    )
-}
-
-#[tauri::command]
-async fn task_pin(
-    state: State<'_, Arc<BridgeCore>>,
-    task_id: String,
-    pinned: bool,
-) -> Result<(), BridgeError> {
-    api::work_task_pin(
-        state.inner(),
-        &bridge_protocol::messages::TaskPinParams { task_id, pinned },
-    )
-}
-
-#[tauri::command]
-async fn task_prepare_session(
-    state: State<'_, Arc<BridgeCore>>,
-    task_id: String,
-    harness: bridge_protocol::messages::HarnessId,
-    model: Option<String>,
-) -> Result<bridge_protocol::messages::WorkTaskDraft, BridgeError> {
-    api::work_task_prepare_session(
-        state.inner(),
-        &bridge_protocol::messages::TaskPrepareSessionParams { task_id, harness, model },
-    )
-}
-
-#[tauri::command]
-async fn task_open_evidence(
-    state: State<'_, Arc<BridgeCore>>,
-    task_id: String,
-) -> Result<bridge_protocol::messages::WorkEvidenceTarget, BridgeError> {
-    api::work_task_open_evidence(
-        state.inner(),
-        &bridge_protocol::messages::TaskOpenEvidenceParams { task_id },
-    )
-}
-
-#[tauri::command]
-async fn read_settings(
-    state: State<'_, Arc<BridgeCore>>,
-) -> Result<bridge_protocol::messages::WorkSettingsSnapshot, BridgeError> {
-    api::read_work_settings(state.inner())
-}
-
-#[tauri::command]
-async fn write_settings(
-    state: State<'_, Arc<BridgeCore>>,
-    settings: bridge_protocol::messages::WorkSettings,
-) -> Result<bridge_protocol::messages::WorkSettingsSnapshot, BridgeError> {
-    api::write_work_settings(
-        state.inner(),
-        &bridge_protocol::messages::WriteSettingsParams { settings },
-    )
-}
-
-#[tauri::command]
-async fn briefing_options(
-    state: State<'_, Arc<BridgeCore>>,
-) -> Result<bridge_protocol::messages::WorkBriefingOptions, BridgeError> {
-    Ok(api::work_briefing_options(state.inner()))
-}
-
-#[tauri::command]
-async fn run_briefing(
-    state: State<'_, Arc<BridgeCore>>,
-    trigger: bridge_protocol::messages::WorkBriefTrigger,
-) -> Result<bridge_protocol::messages::WorkBriefReceipt, BridgeError> {
-    api::run_work_briefing(
-        state.inner(),
-        &bridge_protocol::messages::RunBriefingParams { trigger },
-    )
-}
-
-#[tauri::command]
-async fn cancel_briefing(
-    state: State<'_, Arc<BridgeCore>>,
-) -> Result<bridge_protocol::messages::WorkBriefReceipt, BridgeError> {
-    api::cancel_work_briefing(state.inner())
 }
 
 #[tauri::command]
@@ -5937,9 +5837,7 @@ fn start_embedded(
     app.manage(core.clone());
     live_turn::start_worker_maintenance(core.clone());
     live_turn::start_completion_check_maintenance(core.clone());
-    work_observation::start_work_fact_maintenance(core.clone());
     live_turn::start_learning_maintenance(core.clone());
-    bridge_core::work_briefing_live::start_briefing_maintenance(core.clone());
     bridge_core::github_poll::start_github_poll_maintenance(core.clone());
     bridge_core::agent_updates::start_agent_update_maintenance(core.clone());
     bridge_core::connector_runs_live::start_connector_poll_maintenance(core.clone());
@@ -6113,16 +6011,6 @@ pub fn run() -> i32 {
             uninstall_acp_agent,
             authenticate_acp_agent,
             marketplace_action,
-            get_work_board,
-            task_action,
-            task_pin,
-            task_prepare_session,
-            task_open_evidence,
-            read_settings,
-            write_settings,
-            briefing_options,
-            run_briefing,
-            cancel_briefing,
             skill_catalog,
             skill_suggestions,
             preview_skill_change,

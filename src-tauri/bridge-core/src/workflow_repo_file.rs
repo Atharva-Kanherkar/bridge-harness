@@ -274,7 +274,7 @@ pub fn parse(text: &str, project_id: &str) -> Result<wire::WorkflowDefinition, B
             .collect(),
         always_allow: file.always_allow,
         files: file.files,
-        budget: wire::WorkBriefLimits {
+        budget: wire::RunLimits {
             max_wall_seconds: file.budget.max_wall_seconds,
             max_turns: file.budget.max_turns,
             max_tool_calls: file.budget.max_tool_calls,
@@ -606,7 +606,7 @@ mod tests {
             }],
             always_allow: vec!["mcp__claude_ai_Slack__slack_send_message".into()],
             files: wire::WorkflowFiles::Worktree,
-            budget: wire::WorkBriefLimits {
+            budget: wire::RunLimits {
                 max_wall_seconds: 900,
                 max_turns: 20,
                 max_tool_calls: 50,
@@ -929,7 +929,7 @@ mod tests {
                 }],
                 always_allow: if write_ask { vec!["mcp__claude_ai_Slack__post".into()] } else { vec![] },
                 files,
-                budget: wire::WorkBriefLimits {
+                budget: wire::RunLimits {
                     max_wall_seconds: 600,
                     max_turns: 24,
                     max_tool_calls: 64,

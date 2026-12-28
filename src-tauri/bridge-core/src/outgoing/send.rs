@@ -688,7 +688,7 @@ pub(crate) fn authorize_slack_post(
     target: &Target,
 ) -> Result<crate::connector_runs::AuthorizedAction, String> {
     let action = crate::connector_runs::ConnectorAction::Post {
-        family: crate::work_connectors::ConnectorFamily::Slack,
+        family: crate::connector_family::ConnectorFamily::Slack,
         target: target.clone(),
         text: item.rendered.clone(),
     };

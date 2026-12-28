@@ -1,8 +1,8 @@
 use super::*;
 use crate::workflows::test_support::{definition, three_steps};
 
-fn budget(seconds: i64, turns: i64, tools: i64, tokens: Option<i64>, cost: Option<i64>) -> wire::WorkBriefLimits {
-    wire::WorkBriefLimits { max_wall_seconds: seconds, max_turns: turns, max_tool_calls: tools, max_output_tokens: tokens, cost_ceiling_microusd: cost }
+fn budget(seconds: i64, turns: i64, tools: i64, tokens: Option<i64>, cost: Option<i64>) -> wire::RunLimits {
+    wire::RunLimits { max_wall_seconds: seconds, max_turns: turns, max_tool_calls: tools, max_output_tokens: tokens, cost_ceiling_microusd: cost }
 }
 
 #[test]

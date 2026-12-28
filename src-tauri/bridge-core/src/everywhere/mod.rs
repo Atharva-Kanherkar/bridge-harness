@@ -224,8 +224,8 @@ fn time_window(question: &str, now: DateTime<Utc>) -> Option<(DateTime<Utc>, Dat
     about_today.iter().any(|phrase| lowered.contains(phrase)).then_some((day, now))
 }
 
-fn family_label(family: crate::work_connectors::ConnectorFamily) -> &'static str {
-    use crate::work_connectors::ConnectorFamily as F;
+fn family_label(family: crate::connector_family::ConnectorFamily) -> &'static str {
+    use crate::connector_family::ConnectorFamily as F;
     match family {
         F::Slack => "Slack",
         F::Gmail => "Gmail",

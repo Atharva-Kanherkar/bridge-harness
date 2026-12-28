@@ -24,8 +24,7 @@ use crate::{
     sessions, skill_marketplace, slash, store,
     suggestion_engine, switch_summary, usage_history, usage_import, usage_pricing, usage_summary,
     verification_pipeline,
-    verified_catalog, work, work_actions,
-    work_observation, work_reconcile, work_task_state, worker_adoption,
+    verified_catalog, worker_adoption,
     worker_lifecycle, workspace_files, worktree_registry, BridgeCore, BridgeError,
     RuntimeSession,
 };
@@ -568,8 +567,8 @@ fn github_error(error: crate::github_surface::GithubSurfaceError) -> BridgeError
 // harness turn, and every write passes an approval gate that names the literal
 // effect before anything runs.
 
-fn connector_family(family: &str) -> Result<crate::work_connectors::ConnectorFamily, BridgeError> {
-    crate::work_connectors::ConnectorFamily::parse(family)
+fn connector_family(family: &str) -> Result<crate::connector_family::ConnectorFamily, BridgeError> {
+    crate::connector_family::ConnectorFamily::parse(family)
         .ok_or_else(|| BridgeError::Invalid(format!("unknown connector family `{family}`")))
 }
 
@@ -635,7 +634,7 @@ pub fn connector_inbox(
         .map(connector_item_wire)
         .collect();
     let unread_count = crate::connector_inbox::unread_count(&db)?.clamp(0, i64::from(u32::MAX)) as u32;
-    let poll = crate::work_connectors::ConnectorFamily::ALL
+    let poll = crate::connector_family::ConnectorFamily::ALL
         .into_iter()
         .filter(|family| family.has_inbox_support())
         .map(|family| {
@@ -2237,10 +2236,6 @@ pub fn checkout_workspace_branch(
         transaction.execute(
             "UPDATE workspaces SET branch=?2,dirty_files=?3,additions=?4,deletions=?5 WHERE id=?1",
             params![workspace_id, current, dirty, additions, deletions],
-        )?;
-        transaction.execute(
-            "DELETE FROM work_fact_cache WHERE kind=?1 AND cache_key=?2",
-            params![work::FACT_CACHE_BASE_DIVERGENCE, workspace_id],
         )?;
         transaction.commit()?;
         drop(db);
@@ -7103,355 +7098,7 @@ pub fn verifier_candidates(
     )
 }
 
-// --- work ---------------------------------------------------------------------
-
-/// The Work board. Store-only: it takes the connection and nothing else, so no
-/// git command, provider start, connector call, or network request can happen on
-/// the way to a rendered board.
-pub fn get_work_board(core: &Arc<BridgeCore>) -> Result<wire::WorkBoard, BridgeError> {
-    work::board(&core.db.lock().unwrap())
-}
-
-/// Apply a human's decision to a suggested task.
-///
-/// Local only. Marking a task done does not close the thread it came from, and dismissing
-/// it does not archive anything — this writes one row in Bridge's own database and stops.
-/// The state machine decides whether the transition is legal; an illegal one is refused
-/// rather than quietly ignored, so a caller cannot believe something happened.
-pub fn work_task_action(
-    core: &Arc<BridgeCore>,
-    params: &wire::TaskActionParams,
-) -> Result<(), BridgeError> {
-    let action = match params.action {
-        wire::WorkTaskActionKind::Done => work_task_state::TaskAction::Complete,
-        wire::WorkTaskActionKind::Snooze => work_task_state::TaskAction::Snooze,
-        wire::WorkTaskActionKind::Dismiss => work_task_state::TaskAction::Dismiss,
-        wire::WorkTaskActionKind::Restore => work_task_state::TaskAction::Restore,
-    };
-    let now = chrono::Utc::now();
-    let now_text = now.to_rfc3339();
-    let db = core.db.lock().unwrap();
-    let current = work_reconcile::read_task(&db, &params.task_id)?
-        .ok_or_else(|| BridgeError::Invalid("that task is not on the board".into()))?;
-    let next = work_task_state::apply_action(&current, action, &now_text)
-        .map_err(|illegal| BridgeError::Invalid(illegal.reason()))?;
-    let snoozed_until = match params.action {
-        wire::WorkTaskActionKind::Snooze => {
-            let deadline = params.snoozed_until.as_deref()
-                .ok_or_else(|| BridgeError::Invalid("snoozing requires a deadline".into()))?;
-            let parsed = chrono::DateTime::parse_from_rfc3339(deadline)
-                .map_err(|_| BridgeError::Invalid("the snooze deadline is not a timestamp".into()))?;
-            if parsed <= now {
-                return Err(BridgeError::Invalid("the snooze deadline must be in the future".into()));
-            }
-            Some(deadline)
-        }
-        // Leaving a stale deadline on a task that is no longer snoozed would make a later
-        // expiry check answer about a snooze nobody set.
-        _ => None,
-    };
-    work_reconcile::write_task_state(&db, &params.task_id, &next, snoozed_until, &now_text)
-}
-
-/// Pin or unpin a task.
-///
-/// Its own call rather than an action variant, because pinning is orthogonal to the five
-/// states: folding it in would let a caller send `pin` where a state change is expected.
-pub fn work_task_pin(
-    core: &Arc<BridgeCore>,
-    params: &wire::TaskPinParams,
-) -> Result<(), BridgeError> {
-    let action = if params.pinned {
-        work_task_state::TaskAction::Pin
-    } else {
-        work_task_state::TaskAction::Unpin
-    };
-    let now = chrono::Utc::now().to_rfc3339();
-    let db = core.db.lock().unwrap();
-    let current = work_reconcile::read_task(&db, &params.task_id)?
-        .ok_or_else(|| BridgeError::Invalid("that task is not on the board".into()))?;
-    let next = work_task_state::apply_action(&current, action, &now)
-        .map_err(|illegal| BridgeError::Invalid(illegal.reason()))?;
-    work_reconcile::write_task_pin(&db, &params.task_id, next.pinned, &now)
-}
-
-/// Prepare a session for working on a task.
-///
-/// Creates the session and the draft, and sends nothing. The returned shape carries no turn
-/// id precisely because none was dispatched: the user edits the draft and presses Send, and
-/// until they do, no model has been told anything.
-pub fn work_task_prepare_session(
-    core: &Arc<BridgeCore>,
-    params: &wire::TaskPrepareSessionParams,
-) -> Result<wire::WorkTaskDraft, BridgeError> {
-    let (title, why, source_kind) = {
-        let db = core.db.lock().unwrap();
-        db.query_row(
-            "SELECT title,why,source_kind FROM work_tasks WHERE id=?1",
-            params![params.task_id],
-            |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, String>(2)?,
-                ))
-            },
-        )
-        .optional()?
-        .ok_or_else(|| BridgeError::Invalid("that task is not on the board".into()))?
-    };
-    let draft = work_actions::prepare_draft(&title, &why, &source_kind);
-    // create_chat_id inserts a session row and starts no adapter, which is the whole
-    // requirement: the session exists to be typed into, and no provider has been spoken to.
-    let harness = Harness::parse(params.harness.as_str())
-        .map_err(|error| BridgeError::Invalid(error.to_string()))?;
-    let session_id = core.create_chat_id(&harness, params.model.as_deref(), Some(&draft.title))?;
-    Ok(wire::WorkTaskDraft {
-        session_id,
-        title: draft.title,
-        draft: draft.draft,
-    })
-}
-
-/// Recheck and return one task's evidence destination at the point the user opens it.
-pub fn work_task_open_evidence(
-    core: &Arc<BridgeCore>,
-    params: &wire::TaskOpenEvidenceParams,
-) -> Result<wire::WorkEvidenceTarget, BridgeError> {
-    let (stored, source_kind): (Option<String>, String) = core.db.lock().unwrap()
-        .query_row(
-            "SELECT evidence_target,source_kind FROM work_tasks WHERE id=?1",
-            params![params.task_id],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )
-        .optional()?
-        .ok_or_else(|| BridgeError::Invalid("that task is not on the board".into()))?;
-    let family = crate::work_connectors::ConnectorFamily::parse(
-        source_kind.split('.').next().unwrap_or_default(),
-    )
-    .ok_or_else(|| BridgeError::Invalid("that task's source is not supported".into()))?;
-    match work_actions::open_target(stored.as_deref(), family)
-        .map_err(|refused| BridgeError::Invalid(refused.reason()))?
-    {
-        work_actions::OpenTarget::External { url, host } => {
-            Ok(wire::WorkEvidenceTarget::ExternalLink { url, host })
-        }
-        work_actions::OpenTarget::Session { session_id } => {
-            Ok(wire::WorkEvidenceTarget::Session { session_id })
-        }
-    }
-}
-
-/// Work's stored settings, with whether they were ever written.
-pub fn read_work_settings(core: &Arc<BridgeCore>) -> Result<wire::WorkSettingsSnapshot, BridgeError> {
-    work::read_settings(&core.db.lock().unwrap())
-}
-
-/// Persist Work's settings. Validation lives in Rust — `work::validate_settings`
-/// plus the model-catalog check below, which needs the adapter registry that the
-/// store-only module deliberately cannot reach.
-pub fn write_work_settings(
-    core: &Arc<BridgeCore>,
-    params: &wire::WriteSettingsParams,
-) -> Result<wire::WorkSettingsSnapshot, BridgeError> {
-    if let Some(briefing) = params.settings.briefing.as_ref() {
-        let descriptors = core.adapter_registry.descriptors();
-        if let Some(descriptor) = descriptors
-            .iter()
-            .find(|descriptor| descriptor.id == briefing.harness.as_str())
-        {
-            // An empty catalog is a runtime-discovered one; only a non-empty
-            // catalog can refuse a model by name.
-            if !descriptor.models.is_empty()
-                && !descriptor.models.iter().any(|model| model.id == briefing.model)
-            {
-                return Err(BridgeError::Invalid(format!(
-                    "{} is not a model {} offers",
-                    briefing.model, descriptor.label
-                )));
-            }
-        }
-    }
-    work::write_settings(&core.db.lock().unwrap(), &params.settings)
-}
-
-/// Every registered harness as the briefing Settings surface needs it: certified
-/// or refused with the gate's reason, plus the cheapest capable default model.
-pub fn work_briefing_options(core: &Arc<BridgeCore>) -> wire::WorkBriefingOptions {
-    let harnesses = core
-        .adapter_registry
-        .descriptors()
-        .into_iter()
-        .map(|descriptor| {
-            let certification = crate::briefing_policy::certify_briefing(
-                &descriptor.id,
-                descriptor.version.as_deref(),
-            );
-            let supported = certification.is_ok();
-            // The cheapest capable model is the Fast-tier default. Chosen here,
-            // at the settings layer, because `resolve_briefing` deliberately
-            // refuses to invent a model at run time.
-            let default_model = supported
-                .then(|| {
-                    core.adapter_registry
-                        .resolve_model(&descriptor.id, CapabilityTier::Fast, None)
-                        .ok()
-                        .map(|resolution| resolution.actual_model)
-                })
-                .flatten();
-            // The connectors this harness itself holds, so Settings offers
-            // narrowing to what actually exists. Only a certified harness gets
-            // the (subprocess-backed) discovery: an uncertified one runs
-            // nothing, so there is nothing to narrow.
-            let connectors = (supported && descriptor.id == "claude")
-                .then(|| {
-                    let configuration = crate::marketplace::claude_sdk_configuration();
-                    configuration
-                        .mcp_servers
-                        .keys()
-                        .map(|instance| wire::WorkBriefingConnector {
-                            id: instance.clone(),
-                            family: crate::work_briefing_live::family_for_server(instance)
-                                .map(|family| family.as_str().to_owned())
-                                .unwrap_or_else(|| "unknown".to_owned()),
-                            connected: configuration
-                                .connector_health
-                                .get(instance)
-                                .copied()
-                                .flatten(),
-                        })
-                        .collect()
-                })
-                .unwrap_or_default();
-            wire::WorkBriefingHarness {
-                supported,
-                reason: certification.err().map(|unsupported| unsupported.reason()),
-                default_model,
-                models: descriptor
-                    .models
-                    .iter()
-                    .map(|model| wire::WorkBriefingModel {
-                        id: model.id.clone(),
-                        label: model.label.clone(),
-                        tier: model.tier.as_str().to_owned(),
-                        default_for_briefing: model.tier == CapabilityTier::Fast
-                            && model.default_for_tier,
-                    })
-                    .collect(),
-                connectors,
-                id: descriptor.id,
-                label: descriptor.label,
-                available: descriptor.available,
-            }
-        })
-        .collect();
-    wire::WorkBriefingOptions { harnesses }
-}
-
-/// Trigger a briefing run. Every trigger — this one, app focus, and the cadence
-/// thread — funnels through `work_briefing_trigger::claim`, so racing calls
-/// start at most one run and the others observe it.
-///
-/// Returns immediately: a claimed run executes on its own thread and lands on
-/// the run row, never in this response. The board's `suggestions.state` is how
-/// a client follows it.
-pub fn run_work_briefing(
-    core: &Arc<BridgeCore>,
-    params: &wire::RunBriefingParams,
-) -> Result<wire::WorkBriefReceipt, BridgeError> {
-    let registry = core.adapter_registry.clone();
-    let versions = move |harness: &str| {
-        registry
-            .descriptors()
-            .into_iter()
-            .find(|descriptor| descriptor.id == harness)
-            .and_then(|descriptor| descriptor.version)
-    };
-    let outcome = {
-        let db = core.db.lock().unwrap();
-        crate::work_briefing_trigger::claim(&db, params.trigger, &versions, chrono::Utc::now())?
-    };
-    Ok(match outcome {
-        crate::work_briefing_trigger::ClaimOutcome::Claimed(run) => {
-            let run_id = run.run_id.clone();
-            let worker_core = core.clone();
-            thread::spawn(move || crate::work_briefing_live::execute(&worker_core, run));
-            wire::WorkBriefReceipt {
-                outcome: wire::WorkBriefReceiptOutcome::Started,
-                run_id: Some(run_id),
-                code: None,
-                detail: None,
-            }
-        }
-        crate::work_briefing_trigger::ClaimOutcome::Observed { run_id } => wire::WorkBriefReceipt {
-            outcome: wire::WorkBriefReceiptOutcome::Observed,
-            run_id: Some(run_id),
-            code: None,
-            detail: None,
-        },
-        crate::work_briefing_trigger::ClaimOutcome::Refused { code, detail } => {
-            wire::WorkBriefReceipt {
-                outcome: wire::WorkBriefReceiptOutcome::Refused,
-                run_id: None,
-                code: Some(code),
-                detail: Some(detail),
-            }
-        }
-    })
-}
-
-/// Ask the active briefing run to stop. The run loop notices the flag, stops
-/// the provider, records terminal status and measured usage, and leaves the
-/// last good board intact.
-pub fn cancel_work_briefing(core: &Arc<BridgeCore>) -> Result<wire::WorkBriefReceipt, BridgeError> {
-    let cancelled = crate::work_briefing_trigger::request_cancel(&core.db.lock().unwrap())?;
-    Ok(match cancelled {
-        Some(run_id) => wire::WorkBriefReceipt {
-            outcome: wire::WorkBriefReceiptOutcome::Observed,
-            run_id: Some(run_id),
-            code: None,
-            detail: Some("cancellation requested; the run settles on its own thread".into()),
-        },
-        None => wire::WorkBriefReceipt {
-            outcome: wire::WorkBriefReceiptOutcome::Refused,
-            run_id: None,
-            code: Some("not_running".into()),
-            detail: Some("no briefing run is active".into()),
-        },
-    })
-}
-
 // --- base-branch divergence ----------------------------------------------------
-
-/// Cache a divergence reading the user just paid for.
-///
-/// The Work board reads observations, never git, so a measurement taken on a
-/// user's behalf should update the board instead of being thrown away. Failure
-/// to cache is not failure to answer: the caller still gets its reading.
-fn cache_base_divergence(
-    core: &Arc<BridgeCore>,
-    session_id: &str,
-    divergence: &git::BaseBranchDivergence,
-) {
-    let db = core.db.lock().unwrap();
-    let workspace_id: Option<String> = db
-        .query_row(
-            "SELECT workspace_id FROM sessions WHERE id=?1",
-            params![session_id],
-            |row| row.get(0),
-        )
-        .optional()
-        .ok()
-        .flatten();
-    if let Some(workspace_id) = workspace_id {
-        let _ = work_observation::record_base_divergence(
-            &db,
-            &workspace_id,
-            Ok(divergence),
-            chrono::Utc::now(),
-        );
-    }
-}
 
 /// How far this session's workspace has drifted from the branch it builds on.
 /// Read-only; `fetch` controls whether the network is consulted.
@@ -7472,12 +7119,11 @@ pub fn workspace_base_divergence(
     })?
     .ok_or_else(|| BridgeError::Invalid("this session has no connected repository".into()))?;
     let divergence = git::base_branch_divergence(&path, fetch);
-    cache_base_divergence(core, session_id, &divergence);
     Ok(divergence)
 }
 
 /// Read local tracking evidence from the checkout used by chat Git actions.
-/// This never fetches or updates workspace board observations.
+/// This never fetches.
 pub fn session_checkout_divergence(core: &Arc<BridgeCore>, session_id: &str) -> Result<git::BaseBranchDivergence, BridgeError> {
     let (path, _) = session_checkout(core, session_id)
         .ok_or_else(|| BridgeError::Invalid("this session has no connected repository".into()))?;
@@ -7531,7 +7177,6 @@ pub fn refresh_workspace_base(
         }
         git::fast_forward_to_base_fetching(&path, active, false)
     })?;
-    cache_base_divergence(core, session_id, &divergence);
     {
         let db = core.db.lock().unwrap();
         let _ = store::event(
@@ -10211,7 +9856,7 @@ fn workflow_options_from(
             .connector_health
             .into_iter()
             .map(|(server, connected)| wire::WorkflowServerOption {
-                family: crate::work_briefing_live::family_for_server(&server)
+                family: crate::connector_family::family_for_server(&server)
                     .map(|family| family.as_str().to_owned())
                     .unwrap_or_else(|| "unknown".to_owned()),
                 id: server,
@@ -10243,8 +9888,7 @@ pub fn list_workflow_templates(core: &Arc<BridgeCore>) -> Result<wire::WorkflowT
     Ok(wire::WorkflowTemplateList { templates: crate::workflow_templates::templates(&context, &orgs, writer.as_ref()) })
 }
 
-/// The digest step's writer, on a model its harness lists. With no briefing
-/// profile the writer is Claude's `sonnet` alias, which a saved workflow step
+/// The digest step's writer, on a model its harness lists. The writer is Claude's `sonnet` alias, which a saved workflow step
 /// may not name, so an unlisted model becomes the catalog's briefing default.
 fn listed_writer(writer: crate::workflow_templates::InsightWriter, models: &[crate::model::ModelOption]) -> crate::workflow_templates::InsightWriter {
     let (harness, model, effort) = writer;
@@ -10294,7 +9938,7 @@ pub(crate) fn workflow_harness_options(core: &Arc<BridgeCore>) -> Vec<wire::Work
                 models: descriptor
                     .models
                     .iter()
-                    .map(|model| wire::WorkBriefingModel {
+                    .map(|model| wire::WorkflowModelOption {
                         id: model.id.clone(),
                         label: model.label.clone(),
                         tier: model.tier.as_str().to_owned(),
@@ -11781,12 +11425,6 @@ mod tests {
                 [repo.to_string_lossy().as_ref()],
             )
             .unwrap();
-            db.execute(
-                "INSERT INTO work_fact_cache(kind,cache_key,status,payload,observed_at)
-                 VALUES(?1,'w','ok','{}','now')",
-                [crate::work::FACT_CACHE_BASE_DIVERGENCE],
-            )
-            .unwrap();
         }
 
         let mut events = core.events.subscribe();
@@ -11799,19 +11437,6 @@ mod tests {
             events.try_recv().unwrap(),
             crate::events::CoreEvent::StateChanged
         ));
-        assert_eq!(
-            core.db
-                .lock()
-                .unwrap()
-                .query_row(
-                    "SELECT COUNT(*) FROM work_fact_cache WHERE kind=?1 AND cache_key='w'",
-                    [crate::work::FACT_CACHE_BASE_DIVERGENCE],
-                    |row| row.get::<_, i64>(0),
-                )
-                .unwrap(),
-            0
-        );
-
         core.db
             .lock()
             .unwrap()

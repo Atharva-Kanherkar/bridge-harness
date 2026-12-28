@@ -4,8 +4,7 @@ import type { SuggestCompletionResult } from "./protocol/generated/protocol";
 // it is a plain function testable with fake timers rather than something only
 // exercisable by mounting the whole app.
 //
-// "Latest wins" is enforced with a generation counter (the same discipline
-// `readWorkBoard` uses for its own stale-response guard): each call bumps a
+// "Latest wins" is enforced with a generation counter: each call bumps a
 // shared counter, and a response is applied only if the counter still reads
 // the value this call bumped it to. A request whose draft was superseded
 // before it resolved is silently dropped rather than racing a newer one onto

@@ -1950,35 +1950,6 @@ pub fn dispatch(
             ))
         }
 
-        MethodName::GetWorkBoard => reply(api::get_work_board(core)),
-        MethodName::WorkTaskAction => {
-            let params: wire::TaskActionParams = decode(method, params)?;
-            reply(api::work_task_action(core, &params).map(|()| ()))
-        }
-        MethodName::WorkTaskPin => {
-            let params: wire::TaskPinParams = decode(method, params)?;
-            reply(api::work_task_pin(core, &params).map(|()| ()))
-        }
-        MethodName::WorkTaskPrepareSession => {
-            let params: wire::TaskPrepareSessionParams = decode(method, params)?;
-            reply(api::work_task_prepare_session(core, &params))
-        }
-        MethodName::WorkTaskOpenEvidence => {
-            let params: wire::TaskOpenEvidenceParams = decode(method, params)?;
-            reply(api::work_task_open_evidence(core, &params))
-        }
-        MethodName::ReadWorkSettings => reply(api::read_work_settings(core)),
-        MethodName::WriteWorkSettings => {
-            let params: wire::WriteSettingsParams = decode(method, params)?;
-            reply(api::write_work_settings(core, &params))
-        }
-        MethodName::WorkBriefingOptions => encode(api::work_briefing_options(core)),
-        MethodName::RunWorkBriefing => {
-            let params: wire::RunBriefingParams = decode(method, params)?;
-            reply(api::run_work_briefing(core, &params))
-        }
-        MethodName::CancelWorkBriefing => reply(api::cancel_work_briefing(core)),
-
         MethodName::SkillCatalog => reply(api::skill_catalog(core)),
         MethodName::SkillSuggestions => {
             let p: wire::SkillSuggestionsParams = decode(method, params)?;
@@ -2880,24 +2851,6 @@ mod tests {
             assert_eq!(error.code, ErrorCode::InvalidParams.code());
         }
         assert!(core.adapters.lock().unwrap().is_empty());
-    }
-
-    #[test]
-    fn the_work_board_is_served_and_takes_no_parameters() {
-        let fixture = tempfile::tempdir().unwrap();
-        let core = core(fixture.path());
-
-        let board = dispatch(&core, MethodName::GetWorkBoard, None).expect("a board");
-        assert!(board["facts"].is_array(), "an empty install still gets a board");
-        assert_eq!(board["tasks"], json!([]));
-        assert_eq!(board["latestRun"], Value::Null);
-        assert_eq!(board["suggestions"]["state"], json!("not_configured"));
-
-        // The absence of params is contract, so a payload is a client error
-        // rather than something quietly ignored.
-        let error = dispatch(&core, MethodName::GetWorkBoard, Some(json!({})))
-            .expect_err("params must be refused");
-        assert_eq!(error.code, ErrorCode::InvalidParams.code());
     }
 
     #[test]

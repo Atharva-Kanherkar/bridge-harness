@@ -17,7 +17,7 @@ import { isTerminal, modelName, plural, seconds, successWords, type BenchRequest
 import { useResetOnChange } from "../useResetOnChange";
 import { AppScreen } from "./AppScreen";
 import { HarnessMark } from "./harnessMarks";
-import { relativeTime } from "./workDashboard";
+import { relativeTime } from "./relativeTime";
 import { BenchCompare } from "./bench/BenchCompare";
 import { BenchResultView } from "./bench/BenchResultView";
 import { BenchRunView } from "./bench/BenchRunView";

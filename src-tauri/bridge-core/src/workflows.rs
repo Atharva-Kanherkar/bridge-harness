@@ -726,9 +726,13 @@ pub fn validate(definition: &wire::WorkflowDefinition, context: &ValidationConte
     validate_step_authority(definition)
 }
 
-/// The same bounds Work briefings enforce, for the same reasons.
-pub(crate) fn validate_budget(budget: &wire::WorkBriefLimits) -> Result<(), String> {
-    use crate::work::{MAX_TOOL_CALLS_CEILING, MAX_TURNS_CEILING, MAX_WALL_SECONDS, MIN_WALL_SECONDS};
+const MIN_WALL_SECONDS: i64 = 60;
+const MAX_WALL_SECONDS: i64 = 3600;
+const MAX_TURNS_CEILING: i64 = 64;
+const MAX_TOOL_CALLS_CEILING: i64 = 256;
+
+/// Hard bounds on what one unattended run may be given.
+pub(crate) fn validate_budget(budget: &wire::RunLimits) -> Result<(), String> {
     if !(MIN_WALL_SECONDS..=MAX_WALL_SECONDS).contains(&budget.max_wall_seconds) {
         return Err(format!("A run's time limit is between {MIN_WALL_SECONDS} and {MAX_WALL_SECONDS} seconds"));
     }
@@ -921,7 +925,7 @@ fn now() -> String {
 /// Canonical SHA-256 digest of a workflow definition.
 pub fn definition_digest(definition: &wire::WorkflowDefinition) -> Result<String, BridgeError> {
     let value = serde_json::to_value(definition).map_err(|error| BridgeError::Invalid(error.to_string()))?;
-    Ok(crate::usage_import::sha256_hex(&crate::work_connectors::canonical_json(&value)))
+    Ok(crate::usage_import::sha256_hex(&crate::connector_family::canonical_json(&value)))
 }
 
 fn project_exists(db: &Connection, project_id: &str) -> Result<bool, BridgeError> {
@@ -1751,7 +1755,7 @@ pub(crate) mod test_support {
             grants: vec![wire::WorkflowGrant { server: "claude_ai_Slack".into(), read: true, write: wire::WorkflowWriteAccess::Never }],
             always_allow: vec![],
             files: wire::WorkflowFiles::None,
-            budget: wire::WorkBriefLimits {
+            budget: wire::RunLimits {
                 max_wall_seconds: 600,
                 max_turns: 24,
                 max_tool_calls: 64,
@@ -1843,8 +1847,8 @@ mod tests {
         (dir, connection)
     }
 
-    fn limits() -> wire::WorkBriefLimits {
-        wire::WorkBriefLimits {
+    fn limits() -> wire::RunLimits {
+        wire::RunLimits {
             max_wall_seconds: 600,
             max_turns: 24,
             max_tool_calls: 64,

@@ -155,8 +155,8 @@ pub fn asks_to_write(text: &str) -> bool {
         .any(|word| WRITE_INTENT_WORDS.contains(&word))
 }
 
-pub(crate) fn default_budget() -> wire::WorkBriefLimits {
-    wire::WorkBriefLimits { max_wall_seconds: 600, max_turns: 24, max_tool_calls: 64, max_output_tokens: None, cost_ceiling_microusd: None }
+pub(crate) fn default_budget() -> wire::RunLimits {
+    wire::RunLimits { max_wall_seconds: 600, max_turns: 24, max_tool_calls: 64, max_output_tokens: None, cost_ceiling_microusd: None }
 }
 
 pub(crate) fn trimmed_name(name: &str) -> String {
@@ -308,7 +308,7 @@ pub fn draft_from_session(
         return Err(BridgeError::Invalid(format!("chat {session_id} does not exist")));
     };
     let kind = kind.unwrap_or_default();
-    if kind == "worker" || crate::work_briefing_config::is_hidden_session_kind(Some(&kind)) {
+    if kind == "worker" || bridge_protocol::is_hidden_session_kind(Some(&kind)) {
         return Err(BridgeError::Invalid("Only a chat you started can become a workflow".into()));
     }
     let first_request: Option<String> = db
@@ -407,7 +407,7 @@ impl ClaudeDraftModel {
 
 impl DraftModel for ClaudeDraftModel {
     fn answer(&mut self, prompt: &str) -> Result<String, String> {
-        let limits = wire::WorkBriefLimits { max_wall_seconds: DRAFT_WALL_SECONDS as i64, max_turns: 1, max_tool_calls: 1, max_output_tokens: None, cost_ceiling_microusd: None };
+        let limits = wire::RunLimits { max_wall_seconds: DRAFT_WALL_SECONDS as i64, max_turns: 1, max_tool_calls: 1, max_output_tokens: None, cost_ceiling_microusd: None };
         let policy = BriefingRuntimePolicy::compile_toolless(limits).map_err(|refusal| refusal.reason())?;
         let session_id = Uuid::new_v4().to_string();
         let scratch = self.core.chat_scratch_dir(&session_id);

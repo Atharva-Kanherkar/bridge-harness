@@ -134,7 +134,7 @@ export function ProposeDialog({ rule, owners, onClose, onDone }: { rule: MemoryR
 
 type DraftOutcome = { tone: "done" | "nothing" | "failed"; message: string };
 
-/** Draft with an agent: pick a team, and the admin's briefing agent drafts one rule from its last 28 days. */
+/** Draft with an agent: pick a team, and an agent drafts one rule from its last 28 days. */
 export function AgentDraftDialog({ open, owners, onClose }: { open: boolean; owners: CloudOwner[]; onClose: () => void }) {
   const targets = draftTargets(owners);
   const [target, setTarget] = useState("");
@@ -175,7 +175,7 @@ export function AgentDraftDialog({ open, owners, onClose }: { open: boolean; own
       <DialogHeader>
         <DialogTitle>Draft with an agent</DialogTitle>
         <DialogDescription>
-          Your briefing agent reads the team's last 28 days of agent usage (figures only: no prompts, no code, no names) and drafts one rule, or says nothing stands out. It waits in the console for an admin.
+          An agent on your Claude reads the team's last 28 days of agent usage (figures only: no prompts, no code, no names) and drafts one rule, or says nothing stands out. It waits in the console for an admin.
         </DialogDescription>
       </DialogHeader>
       <div className="flex flex-col gap-3 px-6 pb-2">

@@ -2807,7 +2807,7 @@ mod briefing_boundary_tests {
         };
         BriefingRuntimePolicy::compile(
             vec![reviewed.clone()],
-            wire::WorkBriefLimits {
+            wire::RunLimits {
                 max_wall_seconds: 600,
                 max_turns: 12,
                 max_tool_calls: 24,
@@ -2899,7 +2899,7 @@ mod briefing_boundary_tests {
 
     #[test]
     fn a_direct_call_skips_discovery_but_the_same_send_as_a_turn_keeps_it() {
-        let limits = wire::WorkBriefLimits {
+        let limits = wire::RunLimits {
             max_wall_seconds: 60, max_turns: 2, max_tool_calls: 2,
             max_output_tokens: None, cost_ceiling_microusd: None,
         };
@@ -2930,7 +2930,7 @@ mod briefing_boundary_tests {
     #[test]
     fn a_toolless_or_worktree_launch_skips_discovery_but_other_launches_keep_it() {
         let ordinary = policy();
-        let toolless = BriefingRuntimePolicy::compile_toolless(wire::WorkBriefLimits {
+        let toolless = BriefingRuntimePolicy::compile_toolless(wire::RunLimits {
             max_wall_seconds: 60, max_turns: 4, max_tool_calls: 1,
             max_output_tokens: None, cost_ceiling_microusd: None,
         }).unwrap();

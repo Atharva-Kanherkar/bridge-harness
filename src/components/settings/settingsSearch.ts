@@ -118,8 +118,6 @@ export const SETTINGS_ROWS: RegistryRow[] = [
   { page: "workers", id: "task-limits", label: "Background task limits", description: "Tasks running at once, per message, and wait time" },
   { page: "workers", id: "orchestrator-notices", label: "Orchestrator notices", description: "Which worker notices cost an orchestrator a model turn" },
 
-  { page: "work", id: "briefing", label: "Integration briefing", description: "Slack, GitHub, and other integration activity from the past 24 hours, and what it reads" },
-  { page: "work", id: "briefing-schedule", label: "Refresh frequency", description: "How often the briefing runs, and refresh on focus" },
 
   { page: "updates", id: "beta-builds", label: "Beta nightly builds", description: "Opt in to signed nightly updates" },
   { page: "updates", id: "check-updates", label: "Check for updates", description: "Check the selected channel now" },

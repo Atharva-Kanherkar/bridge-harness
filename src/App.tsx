@@ -68,9 +68,7 @@ import { DaemonConnectionBanner } from "./components/DaemonConnectionBanner";
 import { ComposerContextStrip } from "./components/ComposerContextStrip";
 import { ProjectsScreen } from "./components/ProjectsScreen";
 import { NewProjectDialog } from "./components/NewProjectDialog";
-import type { GithubRepository, QuestionAction, ReviewJob, SuggestionSettingsSnapshot, WorkFactAction, WorkTask } from "./protocol/generated/protocol";
-import type { WorkActionOutcome } from "./components/WorkView";
-import { taskRoute, type TaskAction } from "./components/workTasks";
+import type { GithubRepository, QuestionAction, ReviewJob, SuggestionSettingsSnapshot } from "./protocol/generated/protocol";
 import { byRecency, chatName, importedSubagents, isHiddenSession, isWorkerSession, liveAgentSessions, readChatView } from "./components/sidebarChats";
 import { runningDigest } from "./sidebarRunning";
 import { AppLauncher } from "./components/AppLauncher";
@@ -220,7 +218,7 @@ import { startAppPreferenceSync } from "./appPreferences";
 import { themes } from "./themes/store";
 import { recordPlace, type AppPlace, type AppView } from "./navigationHistory";
 import { NoticeSlot } from "@/components/ui/app-page";
-import { AppScreenLoading, WorkScreenLoading } from "./components/AppScreen";
+import { AppScreenLoading } from "./components/AppScreen";
 import { NoticeTray, useNoticeHost } from "./components/NoticeTray";
 import { useOverviewPreference } from "./components/DockOverview";
 import { SettingsScreenSkeleton } from "./components/settings/SettingsScreenSkeleton";
@@ -284,8 +282,8 @@ import { plainFolderId, usePlainFolderWatch } from "./usePlainFolderWatch";
  *  reads used to run end to end for as long as the chats did. */
 const STATE_RELOAD_MAX_PAUSE_MS = 750;
 /** Views drawn by SettingsScreen, which replaces the sidebar while open. */
-const SETTINGS_VIEWS: ReadonlySet<AppView> = new Set<AppView>(["settings", "archives", "briefing-settings"]);
-/** Any full-screen view other than a chat: every app, the Work board, a
+const SETTINGS_VIEWS: ReadonlySet<AppView> = new Set<AppView>(["settings", "archives"]);
+/** Any full-screen view other than a chat: every app, a
  *  personal app, and the grid of chats. Settings pages are checked first. */
 function isAppView(view: AppView, paradigm: "single" | "grid"): boolean {
   return view !== "workspace" || paradigm === "grid";
@@ -293,7 +291,6 @@ function isAppView(view: AppView, paradigm: "single" | "grid"): boolean {
 /** Below this the sidebar is a drawer (`sm` in BridgeSidebar). */
 const isDrawerWidth = () => typeof window.matchMedia === "function" && window.matchMedia("(width < 40rem)").matches;
 const SettingsScreen = lazy(() => import("./components/SettingsScreen").then(module => ({ default: module.SettingsScreen })));
-const WorkView = lazy(() => import("./components/WorkView").then(module => ({ default: module.WorkView })));
 const PagePane = lazy(() => import("./components/notes/PagePane").then(module => ({ default: module.PagePane })));
 const TerminalPane = lazy(() => import("./components/TerminalPane").then(module => ({ default: module.TerminalPane })));
 const CodePanel = lazy(() => import("./components/CodePanel").then(module => ({ default: module.CodePanel })));
@@ -355,8 +352,7 @@ function AppContent() {
   const openModal = useUiStore(state => state.openModal);
   const closeModal = useUiStore(state => state.closeModal);
   const {
-    health, healthError, modelSetup, modelSetupError, workBoard,
-    workBoardQueryError, refetchWorkBoard, followWorkBriefing, acceptModelSetup, invalidateHealth,
+    health, healthError, modelSetup, modelSetupError, acceptModelSetup, invalidateHealth,
   } = useBridgeServerState();
   const [state, setState] = useState<BridgeState>(emptyState);
   const [stateLoaded, setStateLoaded] = useState(false);
@@ -385,7 +381,6 @@ function AppContent() {
   // dragged from the sidebar. Its own state, so a look at the list there never
   // changes whether chats show their sidebar.
   const [missionSidebarOpen, setMissionSidebarOpen] = useState(false);
-  const [workBriefingError, setWorkBriefingError] = useState<string>();
   const [navOpen, setNavOpen] = useState(false);
   // `/find` hands its query to the sidebar search; the nonce repeats a
   // request for the same words.
@@ -583,19 +578,6 @@ function AppContent() {
   useEffect(() => {
     if (stateLoaded && drafts.size) drafts.retain(new Set(state.sessions.map(item => item.id)));
   }, [drafts, state.sessions, stateLoaded]);
-  /** Give a chat its draft, wherever that draft lives right now. */
-  const seedDraft = (sessionId: string, text: string) => {
-    if (draftOwnerRef.current === sessionId) {
-      setComposer(text);
-      setAttachments([]);
-      setReplyTo(undefined);
-      refreshReferences(text);
-    } else {
-      drafts.put(sessionId, { text, attachments: [] });
-    }
-  };
-  /** For stable callbacks that seed a draft after an await. */
-  const seedDraftRef = useLatest(seedDraft);
   /** Take what a send used out of the chat's draft, keeping anything added since. */
   const consumeDraft = (sessionId: string | undefined, sent: ComposerDraft) => {
     if (draftOwnerRef.current === sessionId) {
@@ -864,9 +846,6 @@ function AppContent() {
     deliver: liveEvents.append,
   }));
   const browserSessionRef = useRef<string>();
-  const workQueryError = workBoardQueryError ? friendlyError(workBoardQueryError, "Try again.") : undefined;
-  const workError = workBoard === undefined ? workQueryError : undefined;
-  const workRefreshError = workBoard === undefined ? undefined : workBriefingError ?? workQueryError;
 
   const reloadCoalesced = useMemo(() => createCoalescedRefresh<boolean>(async (withConfig) => {
     const [, config] = await Promise.all([
@@ -3000,140 +2979,6 @@ function AppContent() {
     await archiveWorkspaces(project.name, [...own.filter(item => !isMainCheckout(project, item)), ...own.filter(item => isMainCheckout(project, item))]);
   }, [archiveWorkspaces, state.projects, state.workspaces]);
 
-  const openWorkBoard = useCallback(() => {
-    setView("work");
-    setParadigm("single");
-    setWorkBriefingError(undefined);
-    void refetchWorkBoard();
-  }, [refetchWorkBoard]);
-
-  // Local state on a suggested task. Nothing here reaches a connector — see
-  // bridge_core::work_actions — so a failure is Bridge's own and shows on the row.
-  const runWorkTaskAction = useCallback(async (task: WorkTask, action: TaskAction): Promise<WorkActionOutcome> => {
-    try {
-      if (action === "start") {
-        const preferred = adapters.find(adapter => adapter.available);
-        const prepared = await bridgeApi.workTaskPrepareSession(
-          task.id,
-          (preferred?.id as Harness) ?? "codex",
-          preferred?.defaultModel ?? null,
-        );
-        // Open the session with the draft in the composer. Nothing is sent: the user edits
-        // and presses Send, which is the whole point of preparing rather than starting.
-        setState(await bridgeApi.state());
-        seedDraftRef.current(prepared.sessionId, prepared.draft);
-        openSessionRef.current(prepared.sessionId);
-        return { ok: true };
-      }
-      const snoozedUntil = action === "snooze"
-        ? new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString()
-        : null;
-      await bridgeApi.workTaskAction(task.id, action, snoozedUntil);
-      setWorkBriefingError(undefined);
-      await refetchWorkBoard();
-      return { ok: true };
-    } catch (error) {
-      return { ok: false, reason: friendlyError(error, "Couldn't update the task.") };
-    }
-  }, [adapters, refetchWorkBoard, seedDraftRef]);
-
-  const toggleWorkTaskPin = useCallback(async (task: WorkTask): Promise<WorkActionOutcome> => {
-    try {
-      await bridgeApi.workTaskPin(task.id, !task.pinned);
-      setWorkBriefingError(undefined);
-      await refetchWorkBoard();
-      return { ok: true };
-    } catch (error) {
-      return { ok: false, reason: friendlyError(error, task.pinned ? "Couldn't unpin the task." : "Couldn't pin the task.") };
-    }
-  }, [refetchWorkBoard]);
-
-  const openWorkTaskEvidence = useCallback(async (task: WorkTask): Promise<void> => {
-    try {
-      const target = await bridgeApi.workTaskOpenEvidence(task.id);
-      if (target.kind === "session") {
-        openSessionRef.current(target.sessionId);
-        return;
-      }
-      await openExternalUrl(target.url);
-    } catch (error) {
-      setError(errorMessage(error));
-    }
-  }, []);
-
-  // A row routes by what the task is: a workspace-bound task opens Code on the
-  // most recent session in that workspace; everything else belongs to Work,
-  // which the reader is already on. The route comes from the task's own fields
-  // (taskRoute) — never from a model-authored URL.
-  const openWorkTask = useCallback((task: WorkTask): void => {
-    const route = taskRoute(task);
-    if (route.kind !== "code") return;
-    const inWorkspace = visibleSessions.find(item => item.workspaceId === route.workspaceId);
-    if (inWorkspace) {
-      openSessionRef.current(inWorkspace.id);
-      return;
-    }
-    setView("workspace");
-    setParadigm("single");
-  }, [visibleSessions]);
-
-  // Ask for a fresh briefing, then follow the board while the run lands. The
-  // receipt is not the result — the run settles on its own thread — so all this
-  // does is surface a refusal and re-read.
-  const runWorkBriefing = useCallback(async (trigger: "manual" | "focus"): Promise<void> => {
-    try {
-      const receipt = await bridgeApi.runWorkBriefing(trigger);
-      if (receipt.outcome !== "refused" && receipt.runId) followWorkBriefing(receipt.runId);
-      if (receipt.outcome === "refused" && trigger === "manual") {
-        setWorkBriefingError(friendlyError(receipt.detail ?? receipt.code, "The briefing was refused."));
-      } else if (trigger === "manual") {
-        setWorkBriefingError(undefined);
-      }
-    } catch (error) {
-      if (trigger === "manual") setWorkBriefingError(friendlyError(error, "The briefing didn't run."));
-    }
-    void refetchWorkBoard();
-  }, [refetchWorkBoard, followWorkBriefing]);
-
-  // The opt-in focus trigger. Gated on the stored settings the board carries, so
-  // a user who never opted in gets no background model run from switching apps.
-  useEffect(() => {
-    const onFocus = () => {
-      if (!workBoard?.settings.refreshOnFocus) return;
-      void runWorkBriefing("focus");
-    };
-    window.addEventListener("focus", onFocus);
-    return () => window.removeEventListener("focus", onFocus);
-  }, [runWorkBriefing, workBoard?.settings.refreshOnFocus]);
-
-  // Two of the four actions are navigation and two are calls. A board button must
-  // never answer an approval on the user's behalf — it takes them to where the
-  // decision is made — while a fast-forward and a re-measure are Bridge's own work
-  // and report their own failure.
-  const runWorkAction = useCallback(async (action: WorkFactAction): Promise<WorkActionOutcome> => {
-    try {
-      switch (action.kind) {
-        case "reviewCompletionCheck":
-        case "answerApproval":
-          openSessionRef.current(action.sessionId);
-          return { ok: true };
-        case "refreshWorkspaceBase":
-          await bridgeApi.refreshWorkspaceBase(action.sessionId);
-          setWorkBriefingError(undefined);
-          await refetchWorkBoard();
-          return { ok: true };
-        case "refreshBaseObservation":
-          // A user-triggered reading is written through to the cache the board reads,
-          // so re-measuring is the same call the warning offers.
-          await bridgeApi.workspaceBaseDivergence(action.sessionId, false);
-          setWorkBriefingError(undefined);
-          await refetchWorkBoard();
-          return { ok: true };
-      }
-    } catch (error) {
-      return { ok: false, reason: friendlyError(error, "Couldn't run that action.") };
-    }
-  }, [refetchWorkBoard]);
   // Preserve the current direct chat's harness/model so switching to OpenCode also
   // changes the next-chat default; otherwise the last confirmed choice, then the
   // configured standard profile. Snapshotted at draft-open time, while the session
@@ -5340,19 +5185,7 @@ function AppContent() {
         and Settings give them a row of their own (NoticeTray). */}
     {!settingsView && !appView && <div className={cn("pointer-events-none absolute inset-x-0 top-1.5 traffic:top-2.5 z-30 mx-auto flex w-full max-w-[min(36rem,calc(100%-18rem))] flex-col gap-1.5 *:pointer-events-auto", isSessionChrome && "top-13 traffic:top-15 max-w-[min(36rem,calc(100%-2rem))]")}>{windowBanners}</div>}
     <AppChromeContext.Provider value={appChrome}><main className="@container/main relative z-10 min-w-0 flex-1 overflow-hidden flex flex-col contain-layout animate-page-mount">
-      {view === "work" ? <Suspense fallback={<WorkScreenLoading />}><WorkView
-        board={workBoard}
-        error={workError}
-        refreshError={workRefreshError}
-        onRefresh={() => { setWorkBriefingError(undefined); void refetchWorkBoard(); }}
-        onAction={runWorkAction}
-        onTaskAction={runWorkTaskAction}
-        onTogglePin={toggleWorkTaskPin}
-        onOpenEvidence={task => void openWorkTaskEvidence(task)}
-        onOpenTask={openWorkTask}
-        onRunBriefing={() => void runWorkBriefing("manual")}
-        onOpenSettings={() => setView("briefing-settings")}
-      /></Suspense> : view === "projects" ? <ProjectsScreen
+      {view === "projects" ? <ProjectsScreen
         workspaces={state.workspaces}
         projects={state.projects}
         projectLayout={projectLayout}
@@ -5412,7 +5245,7 @@ function AppContent() {
         projects={state.projects}
         onJumpToFile={jumpFromPulls}
         onAddProject={() => setNewProjectOpen(true)}
-      /> : view === "saved-setups" ? <Suspense fallback={<AppScreenLoading app="agents" />}><AgentsScreen adapters={adapters} onOpenSettings={openAgentSettings} onError={setError} /></Suspense> : settingsView ? <Suspense fallback={<SettingsScreenSkeleton />}><SettingsScreen onOpenWorkBoard={openWorkBoard} projects={state.projects} onExit={leaveSettings} adapters={adapters} autoApprovals={autoApprovals} key={view} initialSection={view === "archives" ? "archives" : view === "briefing-settings" ? "work" : settingsSection} onModelSetupChange={acceptModelSetup} onSuggestionSettingsChange={setSuggestionSettings} onVoiceChanged={() => { refreshVoiceConfig(); voice.retry(); }} onHealthChange={invalidateHealth} availableUpdate={availableUpdate} onUpdate={setAvailableUpdate} onError={setError} storageCopilot={storageCopilot} onOpenTerminal={openTerminal} onMakeInChat={startAppChat} archiveRead={archiveRead} showRow={settingsRow} /></Suspense> : view === "agent-fleet" ? <Suspense fallback={<AppScreenLoading app="terminals" />}><AgentFleet
+      /> : view === "saved-setups" ? <Suspense fallback={<AppScreenLoading app="agents" />}><AgentsScreen adapters={adapters} onOpenSettings={openAgentSettings} onError={setError} /></Suspense> : settingsView ? <Suspense fallback={<SettingsScreenSkeleton />}><SettingsScreen projects={state.projects} onExit={leaveSettings} adapters={adapters} autoApprovals={autoApprovals} key={view} initialSection={view === "archives" ? "archives" : settingsSection} onModelSetupChange={acceptModelSetup} onSuggestionSettingsChange={setSuggestionSettings} onVoiceChanged={() => { refreshVoiceConfig(); voice.retry(); }} onHealthChange={invalidateHealth} availableUpdate={availableUpdate} onUpdate={setAvailableUpdate} onError={setError} storageCopilot={storageCopilot} onOpenTerminal={openTerminal} onMakeInChat={startAppChat} archiveRead={archiveRead} showRow={settingsRow} /></Suspense> : view === "agent-fleet" ? <Suspense fallback={<AppScreenLoading app="terminals" />}><AgentFleet
         workspaces={state.workspaces}
         initialWorkspaceId={workspace?.id ?? welcomeWorkspaceId}
         focus={fleetFocus}

@@ -25,8 +25,7 @@ var NAV_GROUPS = [
   { label: 'Git & worktrees', items: [
     { id: 'worktrees', label: 'Worktree isolation' },
   ]},
-  { label: 'Work, memory & learning', items: [
-    { id: 'work-board', label: 'The work board' },
+  { label: 'Memory & learning', items: [
     { id: 'memory-and-learning', label: 'Memory & adaptive learning' },
   ]},
   { label: 'Prompts', items: [

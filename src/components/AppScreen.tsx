@@ -1,5 +1,4 @@
 import type { ReactNode, Ref } from "react";
-import { CalendarRange } from "lucide-react";
 import { APP_GLYPHS, appById, type AppId } from "../apps/registry";
 import { AppPage } from "@/components/ui/app-page";
 import { AppToolbar, type AppCrumb } from "@/components/ui/app-toolbar";
@@ -30,9 +29,4 @@ export function AppScreen({ app, crumbs, actions, lead, fill, scrollRef, classNa
 export function AppScreenLoading({ app }: { app: AppId }) {
   const name = appById(app).name;
   return <AppScreen app={app}><SkeletonRows label={`Loading ${name}`} rows={5} lead="icon" trailing /></AppScreen>;
-}
-
-/** Work is a window destination rather than an app, so it names itself. */
-export function WorkScreenLoading() {
-  return <AppPage toolbar={<AppToolbar icon={CalendarRange} name="Work" />}><SkeletonRows label="Loading work" rows={5} lead="icon" trailing /></AppPage>;
 }
