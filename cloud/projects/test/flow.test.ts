@@ -339,6 +339,21 @@ describe("setting a project up", () => {
     expect(await world.shown(2)).toEqual([]);
   });
 
+  it("makes the computers it copies again when the provider no longer has them", async () => {
+    const id = await world.ready();
+    const first = world.machine(`bridge-${id}-b`).name;
+    world.machines.clear();
+    await world.say(2, "Fix the cart");
+    expect(await world.settle(2)).toMatchObject({ phase: "ready" });
+    expect((await world.shown(2)).at(-1)).toBe("= completed");
+    expect(await world.built(id)).toMatchObject({ setup: SETUP, build: { state: "ready" } });
+    const again = world.machine(`bridge-${id}-b`).name;
+    expect(again).not.toBe(first);
+    await world.say(3, "Another");
+    await world.settle(3);
+    expect(world.machine("bridge-chat-").from).toBe(again);
+  });
+
   it("rides out a computer provider that is briefly away, and says so when it stays away", async () => {
     await world.start();
     await world.signIn();

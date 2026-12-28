@@ -52,6 +52,11 @@ export class Operator extends DurableObject<Env> {
     return ready?.name ?? null;
   }
 
+  /** Forgets the plain computer when the provider no longer has it, so that the next chat gets a new one made. */
+  lost(name: string): void {
+    if (this.kv.get<Plain>("plain")?.name === name) this.kv.delete("plain");
+  }
+
   /** When the provider last refused to make the plain computer for want of payment. */
   unpaid(): number | null {
     return this.kv.get<number>("unpaid") ?? null;

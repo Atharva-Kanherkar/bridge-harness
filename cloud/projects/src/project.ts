@@ -12,7 +12,7 @@ import { redact } from "./redact";
 import { replyTo, type Reply } from "./reply";
 import { isKeyName, parseSetup } from "./setup";
 import { networkRules, parseSite } from "./sites";
-import { AWAKE_MS, ComputerError, Sprites } from "./sprites";
+import { AWAKE_MS, ComputerError, GONE, Sprites } from "./sprites";
 import type { BuildView, HomeView, ProjectView, Setup } from "../../../shared/cloud-projects/view";
 
 export const project = (env: Env, id: string) => env.PROJECT.getByName(id);
@@ -136,6 +136,14 @@ export class Project extends DurableObject<Env> {
     const identity = this.who;
     const { sites } = this;
     return { identity, keys: await this.values(), sites, setup: this.setup, build: this.active };
+  }
+
+  /** Forgets a build whose computer the provider no longer has, and makes it again. */
+  lost(name: string): void {
+    if (this.active !== name) return;
+    this.kv.delete("active");
+    this.log("build_lost");
+    if (this.setup && !this.build) this.startBuild(true);
   }
 
   brief(): HomeView["projects"][number] | null {
@@ -300,7 +308,12 @@ export class Project extends DurableObject<Env> {
       const computer = new Computer(this.sprites, `bridge-${this.who.id}-b${build.number}-${randomHex(3)}`);
       if (this.build?.number !== build.number) return;
       this.kv.put("build", { ...build, computer: computer.name } satisfies Build);
-      await this.sprites.fork(plain, top ? BUILT : CLEAN, computer.name);
+      try {
+        await this.sprites.fork(plain, top ? BUILT : CLEAN, computer.name);
+      } catch (error) {
+        if (error instanceof ComputerError && error.status === GONE) await (top ? this.lost(top) : operator(this.env).lost(plain));
+        throw error;
+      }
       await this.sprites.setNetwork(computer.name, networkRules(this.who.repo.name, this.sites));
       await this.sprites.keepAwake(computer.name);
       await computer.install();

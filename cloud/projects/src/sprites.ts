@@ -16,6 +16,8 @@ export class ComputerError extends Error {
 
 /** The status of an answer that says the provider wants to be paid first. */
 export const UNPAID = 402;
+/** The status of an answer about a computer the provider does not have. */
+export const GONE = 404;
 
 export interface Output {
   code: number;
@@ -109,7 +111,7 @@ export class Sprites {
   }
 
   async remove(name: string): Promise<void> {
-    await this.once(404, () => this.call("DELETE", `/sprites/${name}`));
+    await this.once(GONE, () => this.call("DELETE", `/sprites/${name}`));
   }
 
   /** Runs a shell command and waits for it. Anything secret goes in `env`, never in the command. */

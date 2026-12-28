@@ -16,7 +16,7 @@ import { keyIn, redact } from "./redact";
 import { replyTo, type Reply } from "./reply";
 import { isKeyName, parseSetup } from "./setup";
 import { networkRules, parseSite, type NetworkRule } from "./sites";
-import { AWAKE_MS, ComputerError, Sprites, UNPAID } from "./sprites";
+import { AWAKE_MS, ComputerError, GONE, Sprites, UNPAID } from "./sprites";
 import { CLOUD_AGENTS, type AgentId } from "../../../shared/cloud-projects/agents";
 import type { ChatView, Phase } from "../../../shared/cloud-projects/view";
 
@@ -281,7 +281,7 @@ export class Chat extends DurableObject<Env> {
       this.log("step_failed", { step, failures, error: error instanceof ComputerError || error instanceof GitHubError ? error.message : error instanceof Error ? error.name : "unknown" });
       if (error instanceof Problem) this.halt(error.message);
       else if (error instanceof ComputerError && error.status === UNPAID) this.halt(SWITCHED_OFF);
-      else if (this.kv.get("made") && error instanceof ComputerError && error.status === 404) this.halt("This chat's computer is gone. Start a new chat.");
+      else if (this.kv.get("made") && error instanceof ComputerError && error.status === GONE) this.halt("This chat's computer is gone. Start a new chat.");
       else if (failures >= MAX_FAILURES) this.halt("Bridge could not reach this chat's computer. Write again in a few minutes.");
       else this.go(step, 3_000 * failures);
     }
@@ -336,7 +336,12 @@ export class Chat extends DurableObject<Env> {
     if (left) await this.sprites.remove(left);
     const name = `bridge-chat-${randomHex(10)}`;
     this.kv.put("computer", name);
-    await this.sprites.fork(from, build ? BUILT : CLEAN, name);
+    try {
+      await this.sprites.fork(from, build ? BUILT : CLEAN, name);
+    } catch (error) {
+      if (error instanceof ComputerError && error.status === GONE) await (build ? project(this.env, this.who.project).lost(build) : operator(this.env).lost(from));
+      throw error;
+    }
     await this.sprites.setNetwork(name, await this.rules());
     if (!this.started()) return this.sprites.remove(name);
     this.kv.put("made", true);
