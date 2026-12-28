@@ -62,6 +62,7 @@ function RunGlyph({ run }: { run: WorkflowRun }) {
 
 /** What started a run, as the inbox says it. */
 function startedBy(run: WorkflowRun): string {
+  if (run.triggerKind === "chain") return "the workflow before it";
   if (run.triggerKind === "catch_up") return `catch-up for ${run.missedSlots} missed slot${run.missedSlots === 1 ? "" : "s"}`;
   if (run.triggerKind === "manual") return run.dryRun ? "dry run" : "Run now";
   if (run.triggerKind === "event") return (run.eventCount ?? 0) > 1 ? `${run.eventCount} events` : run.event?.title ?? "event";

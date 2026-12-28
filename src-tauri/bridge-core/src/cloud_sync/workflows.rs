@@ -274,6 +274,9 @@ fn portability_refusal_with(definition: &wire::WorkflowDefinition, local: Option
     {
         return Some(format!("Workflow \"{label}\" was not synced: it is tied to a local project."));
     }
+    if definition.chain.is_some() {
+        return Some(format!("Workflow \"{label}\" was not synced: it starts another workflow on this Mac."));
+    }
     let fields = definition_text_fields(definition);
     if fields.iter().any(|text| has_credential_reference(text)) {
         return Some(format!("Workflow \"{label}\" was not synced: it contains a credential or secret reference."));
@@ -694,6 +697,7 @@ pub(crate) fn parse_workflow(scope_key: &str, payload: &Value) -> Option<wire::W
     };
     workflows::validate_budget(&budget).ok()?;
     let definition = wire::WorkflowDefinition {
+        chain: None,
         name,
         project_id: None,
         steps,

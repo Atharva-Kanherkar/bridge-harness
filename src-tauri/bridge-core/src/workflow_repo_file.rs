@@ -187,6 +187,14 @@ pub fn render(definition: &wire::WorkflowDefinition) -> Result<String, BridgeErr
             "only project workflows can be exported to a repository file".into(),
         ));
     }
+    // A chain names a workflow by an id this Mac gave it, which means nothing
+    // in another checkout. Refusing keeps the file from losing the chain
+    // quietly and importing the loss back.
+    if definition.chain.is_some() {
+        return Err(BridgeError::Invalid(
+            "a workflow that starts another cannot be exported to a repository file".into(),
+        ));
+    }
     let file = RepoWorkflowFile {
         schema_version: REPO_FILE_SCHEMA_VERSION,
         name: definition.name.clone(),
@@ -247,6 +255,7 @@ pub fn parse(text: &str, project_id: &str) -> Result<wire::WorkflowDefinition, B
         )));
     }
     Ok(wire::WorkflowDefinition {
+        chain: None,
         name: file.name,
         project_id: Some(project_id.to_owned()),
         steps: file
@@ -567,6 +576,7 @@ mod tests {
 
     fn sample_project_definition() -> wire::WorkflowDefinition {
         wire::WorkflowDefinition {
+            chain: None,
             name: "Daily PR Triage".into(),
             project_id: Some("proj-1".into()),
             steps: vec![
@@ -910,6 +920,7 @@ mod tests {
             write_ask in any::<bool>(),
         ) {
             let definition = wire::WorkflowDefinition {
+                chain: None,
                 name,
                 project_id: Some("proj-prop".into()),
                 steps: vec![wire::WorkflowStep {

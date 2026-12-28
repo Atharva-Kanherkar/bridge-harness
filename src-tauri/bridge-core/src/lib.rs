@@ -312,6 +312,7 @@ pub mod limit_recovery;
 pub mod dependency_seed;
 pub mod worker_sandbox;
 pub mod workflow_schedule;
+pub mod workflow_chain;
 pub mod workflow_steps;
 pub mod workflow_templates;
 pub mod workflow_draft;

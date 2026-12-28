@@ -215,6 +215,7 @@ fn build(spec: &Spec, context: &DraftContext, harness: &wire::HarnessId) -> wire
         Starts::Event(event) => wire::WorkflowTrigger::Event { event: *event, repo: None, channel: None, from: None, batch: None },
     };
     let definition = wire::WorkflowDefinition {
+        chain: None,
         name: spec.name.to_owned(),
         project_id: None,
         steps: vec![wire::WorkflowStep {
@@ -280,6 +281,7 @@ fn org_digest(org: &DigestOrg, several: bool, context: &DraftContext, writer: &I
         .filter(|zone| crate::workflow_schedule::Schedule::parse("0 9 * * 1", zone).is_ok())
         .unwrap_or_else(|| context.timezone.clone());
     let definition = wire::WorkflowDefinition {
+        chain: None,
         name: "Weekly org digest".into(),
         project_id: None,
         steps: vec![wire::WorkflowStep {

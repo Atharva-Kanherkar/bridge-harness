@@ -219,6 +219,17 @@
     "WorkflowRun": {
       "description": "One firing of a workflow.",
       "properties": {
+        "chain": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/WorkflowRunChain"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "How this run took part in a chain, when it did."
+        },
         "costMicrousd": {
           "format": "int64",
           "type": [
@@ -340,6 +351,39 @@
         "unread",
         "workflowId"
       ],
+      "type": "object"
+    },
+    "WorkflowRunChain": {
+      "description": "A run's place in a chain: what started it, and what it started.",
+      "properties": {
+        "depth": {
+          "default": 0,
+          "description": "How many chained starts led here. 0 for a run nothing chained to.",
+          "format": "int64",
+          "type": "integer"
+        },
+        "fromRunId": {
+          "description": "The run that started this one.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "note": {
+          "description": "Why this run's successor did not start.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "startedRunId": {
+          "description": "The successor run this one started.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
       "type": "object"
     },
     "WorkflowRunStatus": {
@@ -693,6 +737,13 @@
           "description": "One event, or a batch of them.",
           "enum": [
             "event"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "A finished run of the workflow before it in a chain.",
+          "enum": [
+            "chain"
           ],
           "type": "string"
         }

@@ -18,7 +18,7 @@ import { ErrorNote, Note, RunStatus, errorText, membershipFailureText } from "./
 import { SkeletonDot, SkeletonRows } from "@/components/ui/skeleton";
 import { useNow } from "../../useNow";
 
-const TRIGGER_LABEL: Record<WorkflowRun["triggerKind"], string> = { manual: "Run now", schedule: "schedule", catch_up: "catch-up", event: "event" };
+const TRIGGER_LABEL: Record<WorkflowRun["triggerKind"], string> = { manual: "Run now", schedule: "schedule", catch_up: "catch-up", event: "event", chain: "chained" };
 
 /** Where a person signs a claude.ai connector back in. */
 export const CLAUDE_CONNECTORS_URL = "https://claude.ai/settings/connectors";

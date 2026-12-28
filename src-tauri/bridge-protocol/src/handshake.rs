@@ -707,10 +707,18 @@ pub const HANDSHAKE_METHOD: &str = "protocol/handshake";
 /// `redirected` and `afterCheckpoint` dispositions, and
 /// `sessions/discard_queued_input` removes it. Additive: a 1.149 client still
 /// pairs and never sends either; a 1.149 daemon refuses a 1.150 client.
+/// **1.151 adds workflow chains**: `chain` on `WorkflowDefinition`, the `chain`
+/// trigger kind, and `chain` on `WorkflowRun`. **A 1.151 daemon refuses older
+/// clients**: they cannot decode a chained run and would drop a definition's
+/// chain on save. A 1.150 daemon refuses a 1.151 client, as it refuses a
+/// definition carrying `chain`.
 pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {
     major: 1,
-    minor: QUEUED_FOLLOW_UP_MINOR,
+    minor: WORKFLOW_CHAIN_MINOR,
 };
+
+/// The minor that added one workflow triggering another in a chain.
+pub const WORKFLOW_CHAIN_MINOR: u32 = 151;
 
 /// The minor that added Send now and Remove for one queued follow-up.
 pub const QUEUED_FOLLOW_UP_MINOR: u32 = 150;
@@ -983,6 +991,12 @@ impl ProtocolVersion {
             && !(self.major == 1
                 && self.minor >= THEME_CSS_MINOR
                 && client.minor < THEME_CSS_MINOR)
+            // Workflow chains add `chain` to definitions and runs, and the
+            // `chain` trigger kind: an older client cannot decode a chained
+            // run and would drop a definition's chain on save.
+            && !(self.major == 1
+                && self.minor >= WORKFLOW_CHAIN_MINOR
+                && client.minor < WORKFLOW_CHAIN_MINOR)
     }
 }
 
@@ -2507,7 +2521,7 @@ mod tests {
         let before = ProtocolVersion { major: 1, minor: LEARN_FROM_CHAT_MINOR };
         let css = ProtocolVersion { major: 1, minor: THEME_CSS_MINOR };
         assert_eq!(THEME_CSS_MINOR, LEARN_FROM_CHAT_MINOR + 1);
-        assert!(PROTOCOL_VERSION.accepts(css));
+        assert!(css.accepts(css));
         assert!(!css.accepts(before) && !PROTOCOL_VERSION.accepts(before), "a 1.136 client would save a theme without its CSS");
         assert!(!before.accepts(css), "a 1.136 daemon refuses a theme with CSS");
         assert!(MethodName::parse("config/read_listed_picture").is_some());
@@ -2642,5 +2656,15 @@ mod tests {
         for method in ["sync/call_cloud_projects", "sync/sign_in_cloud_agent"] {
             assert!(MethodName::parse(method).is_some(), "{method}");
         }
+    }
+
+    #[test]
+    fn workflow_chains_pair_only_with_a_client_that_keeps_them() {
+        let before = ProtocolVersion { major: 1, minor: QUEUED_FOLLOW_UP_MINOR };
+        let chains = ProtocolVersion { major: 1, minor: WORKFLOW_CHAIN_MINOR };
+        assert_eq!(WORKFLOW_CHAIN_MINOR, QUEUED_FOLLOW_UP_MINOR + 1);
+        assert!(PROTOCOL_VERSION.accepts(chains));
+        assert!(!chains.accepts(before) && !PROTOCOL_VERSION.accepts(before), "a 1.150 client cannot decode chained runs and would drop chain on save");
+        assert!(!before.accepts(chains), "a 1.150 daemon refuses a definition with chain");
     }
 }
