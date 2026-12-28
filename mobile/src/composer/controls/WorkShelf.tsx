@@ -1,6 +1,7 @@
 // One line above the message box on how this chat's pull requests and
-// background work are doing. It opens the Work sheet; a failing pull request
-// offers "Fix it", which drafts a message rather than sending one.
+// background work are doing. It opens the Work sheet, where each pull request
+// opens its checks and actions; a failing pull request offers "Fix it", which
+// drafts a message rather than sending one.
 
 import {
   chatPrStatus,
@@ -11,34 +12,40 @@ import {
   shelfPhrase,
   taskSummary,
   type BackgroundTaskView,
-  type SessionPullRequest,
-  type ShelfTone
+  type SessionPullRequest
 } from '@bridge/shared'
 import { ChevronUp, CloudOff, Eye, GitPullRequest, Loader } from 'lucide-react-native'
-import { useState } from 'react'
-import { Linking, Pressable, StyleSheet, View } from 'react-native'
+import { useState, type ReactNode } from 'react'
+import { Pressable, StyleSheet, View } from 'react-native'
 import { AppText } from '../../components/AppText'
 import { Group } from '../../components/Group'
 import { Row } from '../../components/Row'
 import { TextButton } from '../../components/TextButton'
 import { t } from '../../i18n'
-import { radius, space, useTheme, type Palette } from '../../theme'
+import { radius, space, useTheme } from '../../theme'
+import type { MacApi } from '../../transport/rpc/methods'
+import { PullRequestList, shelfColor } from '../../work/PullRequests'
 import { Sheet } from './Sheet'
 
-function shelfColor(colors: Palette, tone: ShelfTone): string {
-  return tone === 'danger'
-    ? colors.destructive
-    : tone === 'success'
-      ? colors.success
-      : tone === 'merged'
-        ? colors.info
-        : colors.mutedForeground
+/** What a pull request row needs to read and act on GitHub through the Mac. */
+export type PullRequestPlace = {
+  api: MacApi
+  hostId: string
+  sessionId: string
+  workspaceId: string | undefined
+  online: boolean
+  refreshing: boolean
+  now: number
+  onRetry: () => void
+  onChanged: () => void
+  openPullRequest?: ReactNode | undefined
 }
 
 export function WorkShelf(props: {
   prs: readonly SessionPullRequest[]
   tasks: readonly BackgroundTaskView[]
   onFix: (pr: SessionPullRequest) => void
+  place: PullRequestPlace
 }) {
   const { colors } = useTheme()
   const [open, setOpen] = useState(false)
@@ -106,6 +113,8 @@ export function WorkShelf(props: {
         onClose={() => setOpen(false)}
         prs={ordered}
         tasks={props.tasks}
+        place={props.place}
+        focus={lone?.number}
         onFix={(pr) => {
           setOpen(false)
           props.onFix(pr)
@@ -121,28 +130,14 @@ function WorkSheet(props: {
   prs: readonly SessionPullRequest[]
   tasks: readonly BackgroundTaskView[]
   onFix: (pr: SessionPullRequest) => void
+  place: PullRequestPlace
+  focus: number | undefined
 }) {
   return (
     <Sheet title={t('work.title', 'Work')} visible={props.visible} onClose={props.onClose}>
       {props.prs.length > 0 ? (
-        <Group title={t('work.pullRequests', 'Pull requests')}>
-          {props.prs.flatMap((pr) => {
-            const status = chatPrStatus(pr)
-            const rows = [
-              <Row
-                key={pr.url}
-                title={`#${pr.number} ${pr.title}`}
-                subtitle={pr.stale ? `${status.summary} · ${t('work.lastKnown', 'last known state')}` : status.summary}
-                onPress={() => void Linking.openURL(pr.url)}
-              />
-            ]
-            if (pr.state === 'open' && status.phase === 'failing') {
-              rows.push(
-                <Row key={`${pr.url}:fix`} title={t('work.fixNamed', 'Fix #{{number}}', { number: pr.number })} onPress={() => props.onFix(pr)} />
-              )
-            }
-            return rows
-          })}
+        <Group plain title={t('work.pullRequests', 'Pull requests')}>
+          <PullRequestList {...props.place} prs={props.prs} onFix={props.onFix} focus={props.focus} />
         </Group>
       ) : null}
       {props.tasks.length > 0 ? (

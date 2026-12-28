@@ -57,7 +57,9 @@ use tungstenite::{Error as WsError, Message, WebSocket};
 /// provider, and hand over a file for the uploads folder. It may fork a chat
 /// at a message. It may manage a chat: pin, rename, archive, end, search,
 /// branch, open a side chat, put it on a trail, learn from it and review what
-/// was learned, and read and run the learning router. Never the Mac's
+/// was learned, and read and run the learning router. It may read a chat's
+/// changes and diffs, commit, push and open or attach a pull request for it,
+/// and act on that pull request as [`phone_may_send`] allows. Never the Mac's
 /// defaults, settings, accounts, keys, sync, pairing or workflow management,
 /// never the router's preferences, and never the voice setup or its keys.
 /// Widening this list is a security change.
@@ -82,6 +84,20 @@ pub(crate) const PHONE_METHODS: &[MethodName] = &[
     MethodName::GetContextWindows,
     MethodName::RefreshModelCatalogs,
     MethodName::GithubSessionPrs,
+    MethodName::GithubAttachPr,
+    MethodName::GithubPullRequest,
+    MethodName::GithubMergeConfig,
+    MethodName::GithubPrepareAct,
+    MethodName::GithubAct,
+    MethodName::GithubPrepareOpenPullRequest,
+    MethodName::GithubOpenPullRequest,
+    MethodName::WorkspaceSourceControl,
+    MethodName::WorkspaceFileDiff,
+    MethodName::SessionChanges,
+    MethodName::SessionCheckoutDivergence,
+    MethodName::CommitSessionChanges,
+    MethodName::PreparePushSessionBranch,
+    MethodName::PushSessionBranch,
     MethodName::ListWorkspaceBranches,
     MethodName::CheckoutWorkspaceBranch,
     MethodName::StopSession,
@@ -141,8 +157,8 @@ pub(crate) const PHONE_METHODS: &[MethodName] = &[
 ];
 
 /// What a phone hears: chat and terminal streams, refetch hints for state,
-/// attention, pinned chats, trails and learning runs, dictated words, and the
-/// lag marker.
+/// attention, pinned chats, trails, learning runs and a chat's pull requests,
+/// dictated words, and the lag marker.
 pub(crate) const PHONE_NOTIFICATIONS: &[NotificationName] = &[
     NotificationName::AgentEvent,
     NotificationName::StateChanged,
@@ -155,8 +171,27 @@ pub(crate) const PHONE_NOTIFICATIONS: &[NotificationName] = &[
     NotificationName::ChatLayoutChanged,
     NotificationName::TrailsChanged,
     NotificationName::LearningJobChanged,
+    NotificationName::GithubSessionPrsChanged,
     NotificationName::StreamLagged,
 ];
+
+/// The GitHub actions a phone may prepare: merge a pull request, mark it
+/// ready, re-run its failed checks, and close or reopen it. Never a comment,
+/// review, reply, label, branch restore or resolved thread, and never one on
+/// an issue. Every other method's parameters pass as they are.
+pub(crate) fn phone_may_send(method: MethodName, params: Option<&serde_json::Value>) -> bool {
+    if method != MethodName::GithubPrepareAct {
+        return true;
+    }
+    let Some(action) = params.and_then(|params| params.get("action")) else {
+        return false;
+    };
+    match action.get("kind").and_then(serde_json::Value::as_str) {
+        Some("merge" | "ready" | "rerun") => true,
+        Some("setState") => action.get("target").and_then(serde_json::Value::as_str) == Some("pullRequest"),
+        _ => false,
+    }
+}
 
 /// Phones connected but not yet signed in. Counted apart from the daemon's
 /// own connection cap; a phone takes one of those slots only once it has

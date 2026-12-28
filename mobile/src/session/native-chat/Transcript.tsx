@@ -2,7 +2,7 @@
 // there. Not an inverted list: iOS 26 draws its scroll edge effect and the
 // header's insets on the flipped side, which blurred the whole transcript.
 
-import type { DeliveryNote, Rendered } from '@bridge/shared'
+import type { DeliveryNote, Rendered, TurnEnd } from '@bridge/shared'
 import { ArrowDown } from 'lucide-react-native'
 import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState, type ForwardedRef, type ReactElement } from 'react'
 import {
@@ -20,6 +20,7 @@ import { TextButton } from '../../components/TextButton'
 import { t } from '../../i18n'
 import { space, useTheme } from '../../theme'
 import type { FeedSnapshot, SentMessage } from '../session-feed'
+import { TurnEndBlock } from '../../work/TurnChangesCard'
 import { RowActionsContext, SentRow, TranscriptRow, type RowActions } from './Rows'
 
 export type Line = { key: string; row: Rendered } | { key: string; sent: SentMessage }
@@ -64,6 +65,10 @@ type TranscriptProps = {
   actions?: RowActions
   /** Drawn above the first row once the start of the chat is loaded. */
   leading?: ReactElement
+  /** What closes each settled turn, by the key of the row it follows. */
+  turnEnds?: ReadonlyMap<string, TurnEnd> | undefined
+  /** Opens the chat's changes from a turn's card. */
+  onReview?: (() => void) | undefined
 }
 
 function TranscriptBody(props: TranscriptProps, ref: ForwardedRef<TranscriptHandle>) {
@@ -91,8 +96,8 @@ function TranscriptBody(props: TranscriptProps, ref: ForwardedRef<TranscriptHand
     [chat.rows, chat.sent]
   )
   const extra = useMemo(
-    () => ({ turnActive: props.turnActive, delivery: props.delivery, marked }),
-    [props.turnActive, props.delivery, marked]
+    () => ({ turnActive: props.turnActive, delivery: props.delivery, marked, turnEnds: props.turnEnds }),
+    [props.turnActive, props.delivery, marked, props.turnEnds]
   )
   useImperativeHandle(
     ref,
@@ -164,19 +169,25 @@ function TranscriptBody(props: TranscriptProps, ref: ForwardedRef<TranscriptHand
           data={lines}
           keyExtractor={(line) => line.key}
           extraData={extra}
-          renderItem={({ item }) => (
+          renderItem={({ item }) => {
+            const end = props.turnEnds?.get(item.key)
+            return (
             <View style={[styles.row, item.key === marked ? { backgroundColor: colors.selection } : null]}>
               {'row' in item ? (
-                <TranscriptRow
-                  row={item.row}
-                  turnActive={props.turnActive}
-                  delivery={item.row.kind === 'item' ? props.delivery?.get(item.row.item.key) : undefined}
-                />
+                <>
+                  <TranscriptRow
+                    row={item.row}
+                    turnActive={props.turnActive}
+                    delivery={item.row.kind === 'item' ? props.delivery?.get(item.row.item.key) : undefined}
+                  />
+                  {end ? <TurnEndBlock end={end} onReview={props.onReview} /> : null}
+                </>
               ) : (
                 <SentRow message={item.sent} onTakeBack={() => props.onTakeBack(item.sent)} />
               )}
             </View>
-          )}
+            )
+          }}
           initialNumToRender={firstWindow}
           windowSize={11}
           maintainVisibleContentPosition={ANCHOR}

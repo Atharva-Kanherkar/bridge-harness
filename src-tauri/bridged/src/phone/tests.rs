@@ -447,6 +447,14 @@ fn the_allowlists_leave_management_out() {
         MethodName::ReviewMemoryRecords,
         MethodName::GetLearningState,
         MethodName::RunLearning,
+        MethodName::SessionChanges,
+        MethodName::WorkspaceSourceControl,
+        MethodName::WorkspaceFileDiff,
+        MethodName::CommitSessionChanges,
+        MethodName::PushSessionBranch,
+        MethodName::GithubOpenPullRequest,
+        MethodName::GithubPrepareAct,
+        MethodName::GithubAct,
     ] {
         assert!(PHONE_METHODS.contains(&needed), "{}", needed.as_str());
     }
@@ -490,6 +498,7 @@ fn the_allowlists_leave_management_out() {
         "sessions/chat_layout_changed",
         "trails/changed",
         "stream-lagged",
+        "github/session_prs_changed",
     ] {
         assert!(names.contains(&name), "{name}");
     }
@@ -511,4 +520,29 @@ fn an_idle_supervisor_answers_a_change_and_the_daemon_stopping_at_once() {
     mac.core.phone_link.wake_supervisor();
     mac.supervisor.take().unwrap().join().unwrap();
     assert!(asked.elapsed() < RECHECK, "waited out a recheck: {:?}", asked.elapsed());
+}
+
+#[test]
+fn a_phone_prepares_only_the_pull_request_actions_it_shows() {
+    let act = |action: Value| Some(json!({ "workspaceId": "w", "action": action }));
+    for allowed in [
+        json!({"kind": "merge", "number": 1, "strategy": "squash"}),
+        json!({"kind": "ready", "number": 1}),
+        json!({"kind": "rerun", "number": 1}),
+        json!({"kind": "setState", "number": 1, "operation": "close", "target": "pullRequest"}),
+    ] {
+        assert!(phone_may_send(MethodName::GithubPrepareAct, act(allowed.clone()).as_ref()), "{allowed}");
+    }
+    for refused in [
+        json!({"kind": "comment", "number": 1, "body": "x", "target": "pullRequest"}),
+        json!({"kind": "review", "number": 1, "body": "x", "event": "approve"}),
+        json!({"kind": "label", "number": 1, "label": "x", "operation": "add", "target": "pullRequest"}),
+        json!({"kind": "setState", "number": 1, "operation": "close", "target": "issue"}),
+        json!({"kind": "restoreBranch", "number": 1, "branch": "x"}),
+        json!({"number": 1}),
+    ] {
+        assert!(!phone_may_send(MethodName::GithubPrepareAct, act(refused.clone()).as_ref()), "{refused}");
+    }
+    assert!(!phone_may_send(MethodName::GithubPrepareAct, None));
+    assert!(phone_may_send(MethodName::ListSessions, None));
 }
