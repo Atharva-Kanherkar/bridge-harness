@@ -27,7 +27,7 @@ export function ImagePreview({ src, alt, className }: { src: string; alt: string
             <DialogPrimitive.Close aria-label="Close" render={<Button size="icon" variant="secondary" />}>
               <XIcon />
             </DialogPrimitive.Close>
-            <img src={src} alt={alt} className="max-h-[calc(100vh-6rem)] min-w-0 max-w-full rounded-lg border border-border object-contain" />
+            <img src={src} alt={alt} className="max-h-[calc(100vh-6rem)] min-w-0 max-w-full rounded-panel border border-border object-contain" />
           </DialogPrimitive.Popup>
         </DialogViewport>
       </DialogPortal>

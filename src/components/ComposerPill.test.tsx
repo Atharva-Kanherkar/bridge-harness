@@ -679,7 +679,7 @@ describe("browser context attachments", () => {
     expect(row).not.toBeNull();
     expect(row!.contains(stop())).toBe(true);
     expect(row!.contains(container.querySelector('button[type="submit"]'))).toBe(true);
-    expect(textarea().className).toContain("text-sm");
+    expect(textarea().className).toContain("text-body");
   });
 
   it("keeps the dock layout's controls below the textarea", () => {

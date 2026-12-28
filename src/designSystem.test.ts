@@ -141,6 +141,14 @@ describe("design system", () => {
     expect(offenders(/\btext-\[(?:[0-9]|1[0-5])(?:\.\d+)?px\]/g)).toEqual([]);
   });
 
+  it("sizes and rounds the shared parts from Bridge's scale, not Tailwind's defaults", () => {
+    // Every screen inherits these parts, so a stock `text-sm` or `rounded-md`
+    // here puts an off-scale size or a second name for a corner on all of them.
+    const primitive = (name: string) => !name.startsWith("components/ui/");
+    expect(offenders(/(?<![\w-])(?:[\w-]+:)*text-(?:xs|sm|base|lg|[2-9]?xl)(?:\/[\w.]+)?(?![\w-])/g, primitive)).toEqual([]);
+    expect(offenders(/(?<![\w-])(?:[\w-]+:)*rounded(?:-[tblrse]{1,2})?-(?:xs|sm|md|lg)(?![\w-])|\brounded-\[\.\d+rem\]|--radius-(?:sm|md|lg)\b/g, primitive)).toEqual([]);
+  });
+
   it("never asks CSS whether an element holds a button", () => {
     // Buttons come and go with every message. For a rule like
     // `not-has-[button]:**:…`, WebKit then checks every element on the page
