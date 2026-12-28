@@ -20533,10 +20533,6 @@ mod submit_input_tests {
         (handles, lint, test)
     }
 
-    fn end_turn(core: &Arc<BridgeCore>) {
-        core.db.lock().unwrap().execute("UPDATE sessions SET status='ready',active_turn_id=NULL WHERE id='chat'", []).unwrap();
-    }
-
     #[test]
     fn send_now_stops_the_turn_and_runs_that_follow_up_before_the_others() {
         let (_fixture, core, _managed_root) = core_with_chat("working");
