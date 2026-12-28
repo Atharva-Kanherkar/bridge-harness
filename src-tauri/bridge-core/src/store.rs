@@ -10,7 +10,7 @@ use std::{
 };
 use uuid::Uuid;
 
-const LATEST_SCHEMA_VERSION: i64 = 156;
+const LATEST_SCHEMA_VERSION: i64 = 157;
 pub(crate) const MIGRATION_BACKUP_TIMESTAMP_FORMAT: &str = "%Y%m%dT%H%M%S%fZ";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1189,8 +1189,10 @@ fn run_migrations(connection: &mut Connection, path: &Path) -> Result<Option<Pat
             // later launch, and the launch then went out without its memories
             // and rules.
             155 => crate::memory_packet::install_bounded_audit_retention(&transaction)?,
+            // Images that wait in the queue with their message.
+            156 => crate::session_input::install_images(&transaction)?,
             // Everywhere promised that Ask answers are not kept.
-            156 => crate::everywhere::store::clear_kept_answers(&transaction)?,
+            157 => crate::everywhere::store::clear_kept_answers(&transaction)?,
             _ => {
                 return Err(BridgeError::Invalid(format!(
                     "unknown schema migration {version}"
@@ -7914,6 +7916,29 @@ mod tests {
     }
 
     #[test]
+    fn migration_156_keeps_text_only_queued_rows() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("bridge.db");
+        let db = open(&path).unwrap();
+        db.execute_batch(
+            "DROP TRIGGER queued_session_input_image_settled;
+             DROP TRIGGER queued_session_input_image_deleted;
+             DROP TABLE queued_session_input_image;
+             DELETE FROM schema_version WHERE version>=156;
+             INSERT INTO queued_session_input(id,session_id,provider_text,display_text,state,created_at)
+                 VALUES('old','s','older words','older words','queued','now');",
+        )
+        .unwrap();
+        drop(db);
+
+        let db = open(&path).unwrap();
+        let queued = crate::session_input::next_queued(&db, "s").unwrap().unwrap();
+
+        assert_eq!((queued.id.as_str(), queued.provider_text.as_str()), ("old", "older words"));
+        assert!(crate::session_input::queued_images(&db, "old").unwrap().is_empty());
+    }
+
+    #[test]
     fn the_migration_drops_integration_rows_and_keeps_parent_rows() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("bridge.db");
@@ -11044,7 +11069,7 @@ mod tests {
     }
 
     #[test]
-    fn migration_156_clears_kept_ask_answers_and_nothing_else() {
+    fn migration_157_clears_kept_ask_answers_and_nothing_else() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("bridge.db");
         let db = open(&path).unwrap();
@@ -11059,7 +11084,7 @@ mod tests {
         )
         .unwrap();
         db.execute_batch(
-            "DELETE FROM schema_version WHERE version>=156;
+            "DELETE FROM schema_version WHERE version>=157;
              PRAGMA wal_checkpoint(TRUNCATE);",
         )
         .unwrap();

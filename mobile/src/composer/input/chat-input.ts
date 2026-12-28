@@ -214,7 +214,7 @@ export async function sendFromChat(context: SendContext, text: string, photos: r
     }
   }
   const reply = slash ? null : context.reply
-  const body = reply ? formatReplyPrompt(withReplyEntry(reply, reply.entryId ? [] : context.items), text) : text
+  const body = reply ? formatReplyPrompt([withReplyEntry(reply, reply.entryId ? [] : context.items)], text) : text
   await context.feed.send(
     body,
     photos.map(({ base64Data, mediaType }) => ({ base64Data, mediaType })),

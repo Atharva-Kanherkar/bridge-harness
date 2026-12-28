@@ -13155,7 +13155,7 @@ pub fn persist_submitted_user_turn(
     adapter_id: &str,
     display_text: &str,
 ) -> Result<Option<AgentEvent>, BridgeError> {
-    persist_submitted_user_turn_with_delivery(db, session_id, adapter_id, display_text, "submitted", &[], &[], None)
+    persist_submitted_user_turn_with_delivery(db, session_id, adapter_id, display_text, "submitted", &[], &[], None, None)
 }
 
 /// The same durable user message, stamped with how it reached the provider.
@@ -13178,6 +13178,7 @@ fn persist_submitted_user_turn_with_delivery(
     images: &[wire::TurnImage],
     windows: &[serde_json::Value],
     repository_state: Option<&serde_json::Value>,
+    queue_id: Option<&str>,
 ) -> Result<Option<AgentEvent>, BridgeError> {
     let mut data = if images.is_empty() {
         serde_json::json!({"delivery": delivery})
@@ -13192,6 +13193,11 @@ fn persist_submitted_user_turn_with_delivery(
     };
     if !windows.is_empty() {
         data["windows"] = serde_json::json!(windows);
+    }
+    // Links a held message to its queue row, so Send now and Remove act on
+    // this message and not on whichever row happens to be oldest.
+    if let Some(queue_id) = queue_id {
+        data["queueId"] = serde_json::json!(queue_id);
     }
     let user_event = agent::NormalizedEvent {
         kind: "message.completed".into(),
@@ -13708,9 +13714,7 @@ fn send_prepared_input(
         // fact, not a provider failure, so it must not go down the
         // recoverable-failure path that would mark the session degraded.
         drop(adapters);
-        return Err(BridgeError::Invalid(
-            "This provider does not accept image attachments in this session. Choose a provider with image support, or send the text on its own.".into(),
-        ));
+        return Err(BridgeError::Invalid(IMAGES_UNSUPPORTED.into()));
     }
     // An image-only send still needs a non-empty text block: Anthropic
     // content blocks require text of at least one character. A steer carries
@@ -13869,6 +13873,7 @@ fn persist_delivered_turn(
             &prepared.images,
             &prepared.windows,
             repository_state.as_ref().map(crate::repo_stamp::Prepared::value),
+            None,
         )? {
             state.events.publish(CoreEvent::Agent(event));
         }
@@ -14578,6 +14583,7 @@ fn answer_pending_question(
         &[],
         &[],
         Some(repository_state.value()),
+        None,
     )? {
         core.events.publish(CoreEvent::Agent(user_event));
     }
@@ -14709,12 +14715,10 @@ fn submit_input_internal(
         .get(&session_id)
         .is_some_and(|runtime| runtime.supports_active_turn_steering());
     // Legacy callers without a preference stop the turn and run the message as the
-    // next one, on every provider: the text waits at the front of the queue and
-    // the interrupted turn's own boundary delivers it. Images cannot ride the
-    // queue, so a provider that can fold them into the live turn still does.
+    // next one, on every provider: the message waits at the front of the queue
+    // and the interrupted turn's own boundary delivers it.
     let stop_first = (preference.is_none() || (preference == Some(wire::ActiveTurnInput::Steer) && !steering_capable))
-        && session_input::interrupts_active_turn(worker.is_some(), turn_active, checkpointing)
-            && (attachments.is_empty() || !steering_capable);
+        && session_input::interrupts_active_turn(worker.is_some(), turn_active, checkpointing);
     // The legacy `send_turn` entry point forces a new turn, which is the one
     // thing a worker cannot absorb: its turn is the objective, and a second
     // `turn/start` underneath it races the typed result. Workers always route.
@@ -14836,8 +14840,8 @@ fn submit_input_internal(
                 // between routing and delivery, or never acknowledged. Hold the
                 // words at the front and redirect, as for a provider without
                 // native steering. A worker is never interrupted, so its
-                // guidance waits for the boundary. Images cannot be held.
-                Err(BridgeError::Invalid(_)) if prepared.images.is_empty() => {
+                // guidance waits for the boundary.
+                Err(BridgeError::Invalid(_)) => {
                     prepared.provider_text = original_provider_text;
                     let redirect = session_input::interrupts_active_turn(worker.is_some(), turn_active, checkpointing);
                     let queued = hold_input(core, &session_id, &prepared, true, redirect)?;
@@ -14853,15 +14857,6 @@ fn submit_input_internal(
             }
         }
         session_input::InputRoute::Queue => {
-            // The durable queue stores text; there is no byte budget or shape
-            // for images on the boundary row. Holding them would mean either
-            // dropping the image silently or inventing a second queue format —
-            // so an image-carrying input refuses with the reason instead.
-            if !prepared.images.is_empty() {
-                return Err(BridgeError::Invalid(
-                    "Images cannot be held in the queue — wait for the current step to finish, then send again.".into(),
-                ));
-            }
             let queued = hold_input(core, &session_id, &prepared, stop_first, stop_first)?;
             if stop_first {
                 interrupt_for_steer(core, &session_id, &queued.id, interrupted_target);
@@ -14897,6 +14892,8 @@ fn submit_input_internal(
     })
 }
 
+const IMAGES_UNSUPPORTED: &str = "This provider does not accept image attachments in this session. Choose a provider with image support, or send the text on its own.";
+
 /// Persist input that waits for a turn boundary: the queue row and the visible
 /// message. `front` puts guidance ahead of ordinary follow-ups; `steered`
 /// labels it as redirecting the current turn rather than waiting behind it.
@@ -14907,9 +14904,19 @@ fn hold_input(
     front: bool,
     steered: bool,
 ) -> Result<session_input::QueuedInput, BridgeError> {
+    // Refused now, while the person still has the message in hand, rather
+    // than at a boundary nobody is watching.
+    if !prepared.images.is_empty()
+        && core.adapters.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(session_id).is_some_and(|runtime| !runtime.supports_images())
+    {
+        return Err(BridgeError::Invalid(IMAGES_UNSUPPORTED.into()));
+    }
     let repository_state = crate::repo_stamp::Prepared::for_session(&core.db, session_id)?;
     let queued = {
         let (db, repository_state) = repository_state.lock_current(&core.db, session_id)?;
+        if let Some(reason) = session_input::queued_image_room(&db, session_id, &prepared.images)? {
+            return Err(BridgeError::Invalid(reason.into()));
+        }
         let enqueue = if front {
             session_input::enqueue_steer
         } else {
@@ -14921,6 +14928,7 @@ fn hold_input(
             &prepared.provider_text,
             &prepared.display_text,
         )?;
+        session_input::store_images(&db, &queued.id, &prepared.images)?;
         // Persist the message itself, not just the queue row: a
         // reconnect replays the conversation from durable history, and a
         // follow-up the user can no longer see is a follow-up they will
@@ -14939,6 +14947,8 @@ fn hold_input(
             &prepared.images,
             &prepared.windows,
             Some(repository_state.value()),
+            // Only a queued row offers Send now and Remove; a steer is already next.
+            (!steered).then_some(queued.id.as_str()),
         )? {
             core.events.publish(CoreEvent::Agent(event));
         }
@@ -15238,14 +15248,34 @@ fn drain_queued_input_claimed(core: &Arc<BridgeCore>, session_id: &str) -> bool 
     if !claimed {
         return false;
     }
+    let images = session_input::queued_images(&state.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner), &queued.id);
+    let images = match images {
+        Ok(images) => images,
+        Err(error) => {
+            let db = state.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Err(release_error) = session_input::release(&db, &queued.id) {
+                eprintln!("[queue] could not release {} in {session_id}: {release_error}", queued.id);
+            }
+            if let Err(event_error) = store::event(&db, "session", "session.input.delivery_failed", session_id, &error.to_string()) {
+                eprintln!("[queue] could not record a failed delivery in {session_id}: {event_error}");
+            }
+            return false;
+        }
+    };
+    // The chat's provider can change while the message waits. Holding the row
+    // would block every message behind it, so it is given up out loud.
+    if !images.is_empty()
+        && state.adapters.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(session_id).is_some_and(|runtime| !runtime.supports_images())
+    {
+        abandon_for_missing_image_support(core, session_id, &queued);
+        return drain_queued_input_claimed(core, session_id);
+    }
     let mut prepared = PreparedInput {
         display_text: queued.display_text.clone(),
         provider_text: queued.provider_text.clone(),
         // Policy already ran at submission time; the queued row is the result.
         outbound: queued.display_text.clone(),
-        // The queue refuses image-carrying inputs at submission, so a drained
-        // row is always plain text by construction.
-        images: Vec::new(),
+        images,
         windows: Vec::new(),
         interceptions: Vec::new(),
     };
@@ -15297,6 +15327,32 @@ fn drain_queued_input_claimed(core: &Arc<BridgeCore>, session_id: &str) -> bool 
             }
             false
         }
+    }
+}
+
+fn abandon_for_missing_image_support(core: &Arc<BridgeCore>, session_id: &str, queued: &session_input::QueuedInput) {
+    let harness = {
+        let db = core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Err(error) = session_input::abandon_claimed(&db, &queued.id) {
+            eprintln!("[queue] could not give up {} in {session_id}: {error}", queued.id);
+        }
+        if let Err(error) = store::event(&db, "session", "session.input.abandoned", session_id, &queued.id) {
+            eprintln!("[queue] could not record a given-up message in {session_id}: {error}");
+        }
+        db.query_row("SELECT harness FROM sessions WHERE id=?1", params![session_id], |row| row.get::<_, String>(0)).ok()
+    };
+    core.events.publish(CoreEvent::StateChanged);
+    let Some(harness) = harness else { return };
+    if let Err(error) = emit_local_assistant(
+        core,
+        session_id,
+        &harness,
+        &format!(
+            "This queued message was not sent, because the agent now in this chat does not accept images. Its images are still in the message above. Switch to an agent with image support and send it again: “{}”",
+            queued.display_text
+        ),
+    ) {
+        eprintln!("[queue] could not tell {session_id} why a message was given up: {error}");
     }
 }
 
@@ -15425,6 +15481,21 @@ pub enum QueuedDelivery {
     NothingQueued,
     /// The adapter is live and mid-turn; the ordinary boundary drain delivers.
     AfterCurrentTurn,
+    /// The chosen follow-up is at the front and the running turn is being
+    /// stopped; that turn's boundary delivers it.
+    Redirected,
+    /// The chosen follow-up is at the front, and a checkpoint that must not be
+    /// cut short is running; it is delivered when the checkpoint ends.
+    AfterCheckpoint,
+}
+
+/// What removing one follow-up did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QueuedDiscard {
+    /// It left the queue and will never reach the agent.
+    Removed,
+    /// A drain had already taken it, so it was sent or is being sent.
+    AlreadySent,
 }
 
 /// Deliver a chat's queued input now, at the person's request: resume its
@@ -15433,17 +15504,7 @@ pub enum QueuedDelivery {
 /// unattended.
 pub fn deliver_queued_now(core: &Arc<BridgeCore>, session_id: &str) -> Result<QueuedDelivery, BridgeError> {
     ensure_session_not_archived(core, session_id)?;
-    // A worker resumes only through its orchestrator, inside its pool
-    // reservation and with its sandbox and write scope. `resume_for_send` is
-    // the generic chat launcher and would drop all three.
-    let worker: bool = core.db.lock().unwrap().query_row(
-        "SELECT parent_session_id IS NOT NULL OR COALESCE(depth,0)>0 FROM sessions WHERE id=?1",
-        params![session_id],
-        |row| row.get(0),
-    )?;
-    if worker {
-        return Err(BridgeError::Invalid(WORKER_START_REFUSAL.into()));
-    }
+    refuse_worker_delivery(core, session_id)?;
     let queued = session_input::next_queued(&core.db.lock().unwrap(), session_id)?.is_some();
     if !queued {
         return Ok(QueuedDelivery::NothingQueued);
@@ -15471,6 +15532,101 @@ pub fn deliver_queued_now(core: &Arc<BridgeCore>, session_id: &str) -> Result<Qu
     Err(BridgeError::Invalid(
         "Bridge could not hand the waiting input to the agent; it is still queued. Try again.".into(),
     ))
+}
+
+/// A worker resumes only through its orchestrator, inside its pool
+/// reservation and with its sandbox and write scope. `resume_for_send` is the
+/// generic chat launcher and would drop all three, and a worker's turn is
+/// never interrupted from the queue.
+fn refuse_worker_delivery(core: &Arc<BridgeCore>, session_id: &str) -> Result<(), BridgeError> {
+    let worker: bool = core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner).query_row(
+        "SELECT parent_session_id IS NOT NULL OR COALESCE(depth,0)>0 FROM sessions WHERE id=?1",
+        params![session_id],
+        |row| row.get(0),
+    )?;
+    if worker {
+        return Err(BridgeError::Invalid(WORKER_START_REFUSAL.into()));
+    }
+    Ok(())
+}
+
+const NOT_IN_QUEUE: &str = "That follow-up is not waiting in this chat's queue.";
+
+/// Run one queued follow-up next, at the person's request: the Send now
+/// action on a queued message.
+///
+/// The row moves to the front of the queue instead of being queued again, so
+/// it is delivered once. Mid-turn, the running turn is stopped the way a
+/// Steer stops it, and that turn's boundary delivers the row. Between turns
+/// it is delivered as [`deliver_queued_now`] delivers. A checkpoint is never
+/// cut short: the row waits at the front for it to end.
+pub fn send_queued_now(core: &Arc<BridgeCore>, session_id: &str, queue_id: &str) -> Result<QueuedDelivery, BridgeError> {
+    ensure_session_not_archived(core, session_id)?;
+    refuse_worker_delivery(core, session_id)?;
+    let (turn_active, checkpointing) = turn_phase(core, session_id)?;
+    // Taken before the row moves: a turn that ends in between must not be
+    // mistaken for the one to stop.
+    let target = steer_target(&core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner), session_id);
+    let already_at_front = {
+        let db = core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        match session_input::state_of(&db, session_id, queue_id)? {
+            None => return Err(BridgeError::Invalid(NOT_IN_QUEUE.into())),
+            Some(state) if state != session_input::STATE_QUEUED => return Ok(QueuedDelivery::NothingQueued),
+            Some(_) => {}
+        }
+        let at_front = session_input::is_at_front(&db, queue_id)?;
+        if !at_front && !session_input::promote(&db, session_id, queue_id)? {
+            return Ok(QueuedDelivery::NothingQueued);
+        }
+        at_front
+    };
+    core.events.publish(CoreEvent::StateChanged);
+    if checkpointing {
+        return Ok(QueuedDelivery::AfterCheckpoint);
+    }
+    let live = core.adapters.lock().unwrap_or_else(std::sync::PoisonError::into_inner).contains_key(session_id);
+    if turn_active && live {
+        // A second click finds the row already at the front, and the turn
+        // already being stopped.
+        if !already_at_front {
+            interrupt_for_steer(core, session_id, queue_id, target);
+        }
+        return Ok(QueuedDelivery::Redirected);
+    }
+    deliver_queued_now(core, session_id)
+}
+
+/// Take one follow-up out of the queue: the cross on a queued message. The
+/// running turn is not touched.
+///
+/// The removal and a drain race on the same compare-and-swap, so exactly one
+/// wins. History is append-only: the held message stays, marked `hidden`, so
+/// no rebuilt context, compaction or fork hands it to the agent, and the
+/// `session.input.discarded` row tells the client it was never sent.
+pub fn discard_queued_input(core: &Arc<BridgeCore>, session_id: &str, queue_id: &str) -> Result<QueuedDiscard, BridgeError> {
+    let outcome = {
+        let db = core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let transaction = db.unchecked_transaction()?;
+        let outcome = match session_input::state_of(&transaction, session_id, queue_id)?.as_deref() {
+            None => return Err(BridgeError::Invalid(NOT_IN_QUEUE.into())),
+            Some(session_input::STATE_ABANDONED) => QueuedDiscard::Removed,
+            Some(session_input::STATE_QUEUED) if session_input::discard_one(&transaction, session_id, queue_id)? => {
+                transaction.execute(
+                    "UPDATE session_entries SET context_visibility='hidden'
+                     WHERE session_id=?1 AND kind='user.message'
+                       AND json_extract(payload,'$.data.queueId')=?2",
+                    params![session_id, queue_id],
+                )?;
+                store::event(&transaction, "session", "session.input.discarded", session_id, queue_id)?;
+                QueuedDiscard::Removed
+            }
+            Some(_) => QueuedDiscard::AlreadySent,
+        };
+        transaction.commit()?;
+        outcome
+    };
+    core.events.publish(CoreEvent::StateChanged);
+    Ok(outcome)
 }
 
 /// The guarantee behind `attention/changed`. The event bus derives the hint
@@ -18452,30 +18608,163 @@ mod submit_input_tests {
         assert!(latest_user_message_payload(&core).is_none(), "nothing persisted");
     }
 
+    fn jpeg_image() -> wire::TurnImage {
+        wire::TurnImage { media_type: "image/jpeg".into(), base64_data: "/9j/4AAQ".into() }
+    }
+
+    fn end_turn(core: &Arc<BridgeCore>) {
+        core.db.lock().unwrap().execute("UPDATE sessions SET status='ready',active_turn_id=NULL WHERE id='chat'", []).unwrap();
+    }
+
+    fn stored_queued_images(core: &Arc<BridgeCore>) -> i64 {
+        core.db.lock().unwrap().query_row("SELECT COUNT(*) FROM queued_session_input_image", [], |row| row.get(0)).unwrap()
+    }
+
+    fn images_json(images: &[wire::TurnImage]) -> serde_json::Value {
+        serde_json::json!(images.iter().map(|image| serde_json::json!({"mediaType": image.media_type, "base64Data": image.base64_data})).collect::<Vec<_>>())
+    }
+
     #[test]
-    fn images_are_refused_when_the_turn_would_be_queued() {
+    fn queued_images_reach_the_provider_once_in_order_after_the_turn() {
+        let (_fixture, core, _managed_root) = core_with_chat("working");
+        let handles = attach_images(&core, false);
+
+        let outcome = submit_input_with_preference(
+            &core,
+            "chat".into(),
+            "while it works, look at these".into(),
+            vec![png_image(), jpeg_image()],
+            Some(wire::ActiveTurnInput::Queue),
+        )
+        .unwrap();
+
+        assert_eq!(outcome.disposition, wire::InputDisposition::QueuedForPhaseBoundary);
+        assert!(handles.sent_images.lock().unwrap().is_empty(), "nothing reaches the provider mid-turn");
+        assert_eq!(stored_queued_images(&core), 2);
+        end_turn(&core);
+        assert!(drain_queued_input(&core, "chat"));
+        assert!(!drain_queued_input(&core, "chat"), "delivered exactly once");
+
+        assert_eq!(handles.sent_images.lock().unwrap().as_slice(), [images_json(&[png_image(), jpeg_image()])]);
+        assert_eq!(handles.sent.lock().unwrap().as_slice(), ["while it works, look at these".to_owned()]);
+        assert_eq!(stored_queued_images(&core), 0, "the bytes go once delivered");
+    }
+
+    #[test]
+    fn an_image_queued_without_text_is_delivered() {
+        let (_fixture, core, _managed_root) = core_with_chat("working");
+        let handles = attach_images(&core, false);
+
+        submit_input_with_preference(&core, "chat".into(), String::new(), vec![png_image()], Some(wire::ActiveTurnInput::Queue)).unwrap();
+        end_turn(&core);
+        assert!(drain_queued_input(&core, "chat"));
+
+        assert_eq!(handles.sent_images.lock().unwrap().as_slice(), [images_json(&[png_image()])]);
+    }
+
+    #[test]
+    fn a_steer_with_an_image_on_a_provider_without_native_steering_runs_next() {
+        let (_fixture, core, _managed_root) = core_with_chat("working");
+        let handles = attach_images(&core, false);
+
+        let outcome = submit_input_with_preference(&core, "chat".into(), "use this layout".into(), vec![png_image()], Some(wire::ActiveTurnInput::Steer)).unwrap();
+
+        assert!(outcome.queued_input_id.is_some(), "held at the front, not refused");
+        assert_eq!(handles.interrupts.load(Ordering::SeqCst), 1);
+        end_turn(&core);
+        assert!(drain_queued_input(&core, "chat"));
+        assert_eq!(handles.sent_images.lock().unwrap().as_slice(), [images_json(&[png_image()])]);
+    }
+
+    #[test]
+    fn a_refused_native_steer_holds_its_image_for_the_next_turn() {
+        let (_fixture, core, _managed_root) = core_with_chat("working");
+        let handles = attach_images(&core, true);
+        handles.refuse_steer.store(true, Ordering::SeqCst);
+
+        let outcome = submit_input_with_preference(&core, "chat".into(), "use this layout".into(), vec![png_image()], Some(wire::ActiveTurnInput::Steer)).unwrap();
+
+        assert!(outcome.queued_input_id.is_some());
+        assert!(handles.sent_images.lock().unwrap().is_empty());
+        end_turn(&core);
+        assert!(drain_queued_input(&core, "chat"));
+        assert_eq!(handles.sent_images.lock().unwrap().as_slice(), [images_json(&[png_image()])]);
+    }
+
+    #[test]
+    fn images_are_refused_at_queue_time_for_a_provider_without_image_support() {
         let (_fixture, core, _managed_root) = core_with_chat("working");
         attach_handles(&core, false);
 
-        let error = submit_input_with_attachments(
-            &core,
-            "chat".into(),
-            "while it works, look at this".into(),
-            vec![png_image()],
-        )
-        .unwrap_err();
+        let error = submit_input_with_preference(&core, "chat".into(), "look at this".into(), vec![png_image()], Some(wire::ActiveTurnInput::Queue))
+            .unwrap_err();
 
-        assert!(error.to_string().contains("held in the queue"), "{error}");
-        let db = core.db.lock().unwrap();
-        let queued: i64 = db
-            .query_row(
-                "SELECT COUNT(*) FROM queued_session_input WHERE session_id='chat'",
-                [],
-                |row| row.get(0),
-            )
-            .unwrap_or(0);
-        drop(db);
-        assert_eq!(queued, 0, "the refusal happens before anything is enqueued");
+        assert!(error.to_string().contains("does not accept image attachments"), "{error}");
+        assert_eq!(session_input::pending_count(&core.db.lock().unwrap(), "chat").unwrap(), 0, "nothing is held");
+        assert_eq!(stored_queued_images(&core), 0);
+    }
+
+    #[test]
+    fn images_over_the_queue_budget_are_refused_with_the_reason() {
+        let (_fixture, core, _managed_root) = core_with_chat("working");
+        attach_images(&core, false);
+        let large = wire::TurnImage { media_type: "image/png".into(), base64_data: "A".repeat(session_input::MAX_QUEUED_IMAGE_BYTES + 1) };
+
+        let error = submit_input_with_preference(&core, "chat".into(), "huge".into(), vec![large], Some(wire::ActiveTurnInput::Queue)).unwrap_err();
+
+        assert!(error.to_string().contains("too large"), "{error}");
+        assert_eq!(session_input::pending_count(&core.db.lock().unwrap(), "chat").unwrap(), 0);
+    }
+
+    #[test]
+    fn a_queued_image_survives_a_restart_and_is_delivered_after_resume() {
+        let (_fixture, core, _managed_root) = core_with_chat("working");
+        attach_images(&core, false);
+        submit_input_with_preference(&core, "chat".into(), "after restart".into(), vec![png_image()], Some(wire::ActiveTurnInput::Queue)).unwrap();
+        core.adapters.lock().unwrap().remove("chat");
+        end_turn(&core);
+        assert!(!drain_queued_input(&core, "chat"), "parked until the adapter is back");
+
+        let handles = attach_images(&core, false);
+        assert!(drain_queued_input(&core, "chat"));
+
+        assert_eq!(handles.sent_images.lock().unwrap().as_slice(), [images_json(&[png_image()])]);
+    }
+
+    #[test]
+    fn a_provider_switch_that_loses_image_support_gives_the_message_up_out_loud() {
+        let (_fixture, core, _managed_root) = core_with_chat("working");
+        attach_images(&core, false);
+        let first = submit_input_with_preference(&core, "chat".into(), "see the picture".into(), vec![png_image()], Some(wire::ActiveTurnInput::Queue))
+            .unwrap()
+            .queued_input_id
+            .unwrap();
+        submit_input_with_preference(&core, "chat".into(), "and then this".into(), Vec::new(), Some(wire::ActiveTurnInput::Queue)).unwrap();
+        let handles = attach_handles(&core, false);
+        end_turn(&core);
+
+        assert!(drain_queued_input(&core, "chat"), "the text behind it still goes");
+
+        assert_eq!(queued_state(&core, &first), session_input::STATE_ABANDONED);
+        assert_eq!(handles.sent.lock().unwrap().as_slice(), ["and then this".to_owned()]);
+        assert_eq!(stored_queued_images(&core), 0);
+        let told: i64 = core.db.lock().unwrap().query_row(
+            "SELECT COUNT(*) FROM session_entries WHERE session_id='chat' AND payload LIKE '%does not accept images%'",
+            [],
+            |row| row.get(0),
+        ).unwrap();
+        assert_eq!(told, 1, "the person is told the message was not sent");
+    }
+
+    #[test]
+    fn clearing_the_queue_deletes_its_images() {
+        let (_fixture, core, _managed_root) = core_with_chat("working");
+        attach_images(&core, false);
+        submit_input_with_preference(&core, "chat".into(), "later".into(), vec![png_image()], Some(wire::ActiveTurnInput::Queue)).unwrap();
+
+        session_input::discard_for_session(&core.db.lock().unwrap(), "chat").unwrap();
+
+        assert_eq!(stored_queued_images(&core), 0);
     }
 
     #[test]
@@ -20225,6 +20514,121 @@ mod submit_input_tests {
         assert!(message.contains("could not resume it"), "{message}");
         assert_eq!(session_input::pending_count(&core.db.lock().unwrap(), "ghost").unwrap(), 1);
         assert_eq!(deliver_queued_now(&core, "chat").unwrap(), QueuedDelivery::NothingQueued, "a chat with nothing queued is not resumed");
+    }
+
+    /// Two follow-ups queued behind a running turn on a provider that cannot
+    /// steer, oldest first.
+    fn queue_two_behind_turn_one(core: &Arc<BridgeCore>) -> (FakeHandles, String, String) {
+        core.db.lock().unwrap().execute(
+            "UPDATE sessions SET active_turn_id='turn-1',started_at='launch-1',provider_session_id='p1' WHERE id='chat'", [],
+        ).unwrap();
+        let handles = attach_handles(core, false);
+        let queue = |text: &str| submit_input_with_preference(core, "chat".into(), text.into(), Vec::new(), Some(wire::ActiveTurnInput::Queue))
+            .unwrap()
+            .queued_input_id
+            .expect("a mid-turn Queue is held");
+        let lint = queue("then run lint");
+        let test = queue("then run the tests");
+        assert_eq!(handles.interrupts.load(Ordering::SeqCst), 0);
+        (handles, lint, test)
+    }
+
+    fn end_turn(core: &Arc<BridgeCore>) {
+        core.db.lock().unwrap().execute("UPDATE sessions SET status='ready',active_turn_id=NULL WHERE id='chat'", []).unwrap();
+    }
+
+    #[test]
+    fn send_now_stops_the_turn_and_runs_that_follow_up_before_the_others() {
+        let (_fixture, core, _managed_root) = core_with_chat("working");
+        let (handles, lint, test) = queue_two_behind_turn_one(&core);
+
+        assert_eq!(send_queued_now(&core, "chat", &test).unwrap(), QueuedDelivery::Redirected);
+        assert_eq!(handles.interrupts.load(Ordering::SeqCst), 1, "the running turn is stopped once");
+        // A second click finds it already at the front and the turn already stopping.
+        assert_eq!(send_queued_now(&core, "chat", &test).unwrap(), QueuedDelivery::Redirected);
+        assert_eq!(handles.interrupts.load(Ordering::SeqCst), 1, "a double click does not stop the next turn too");
+
+        end_turn(&core);
+        assert!(drain_queued_input(&core, "chat"));
+        assert_eq!(handles.sent.lock().unwrap().as_slice(), ["then run the tests".to_owned()]);
+        assert_eq!(queued_state(&core, &test), session_input::STATE_DELIVERED);
+        assert_eq!(queued_state(&core, &lint), session_input::STATE_QUEUED, "the other follow-up keeps its place");
+    }
+
+    #[test]
+    fn send_now_on_an_idle_chat_delivers_that_follow_up_at_once() {
+        let (_fixture, core, _managed_root) = core_with_chat("working");
+        let (handles, lint, test) = queue_two_behind_turn_one(&core);
+        end_turn(&core);
+
+        assert_eq!(send_queued_now(&core, "chat", &test).unwrap(), QueuedDelivery::Delivered);
+        assert_eq!(handles.interrupts.load(Ordering::SeqCst), 0, "nothing was running to stop");
+        assert_eq!(handles.sent.lock().unwrap().as_slice(), ["then run the tests".to_owned()]);
+        assert_eq!(queued_state(&core, &lint), session_input::STATE_QUEUED);
+    }
+
+    #[test]
+    fn send_now_never_cuts_a_checkpoint_short() {
+        let (_fixture, core, _managed_root) = core_with_chat("working");
+        let (handles, lint, test) = queue_two_behind_turn_one(&core);
+        core.db.lock().unwrap().execute("UPDATE sessions SET status='checkpointing' WHERE id='chat'", []).unwrap();
+
+        assert_eq!(send_queued_now(&core, "chat", &test).unwrap(), QueuedDelivery::AfterCheckpoint);
+        assert_eq!(handles.interrupts.load(Ordering::SeqCst), 0);
+
+        end_turn(&core);
+        assert!(drain_queued_input(&core, "chat"));
+        assert_eq!(handles.sent.lock().unwrap().as_slice(), ["then run the tests".to_owned()], "it still runs first");
+        assert_eq!(queued_state(&core, &lint), session_input::STATE_QUEUED);
+    }
+
+    #[test]
+    fn send_now_after_the_boundary_took_the_row_changes_nothing() {
+        let (_fixture, core, _managed_root) = core_with_chat("working");
+        let (handles, lint, _test) = queue_two_behind_turn_one(&core);
+        end_turn(&core);
+        assert!(drain_queued_input(&core, "chat"));
+
+        assert_eq!(send_queued_now(&core, "chat", &lint).unwrap(), QueuedDelivery::NothingQueued);
+        assert_eq!(handles.sent.lock().unwrap().as_slice(), ["then run lint".to_owned()], "delivered once, not twice");
+        let missing = send_queued_now(&core, "chat", "no-such-row").unwrap_err();
+        assert!(matches!(missing, BridgeError::Invalid(_)), "{missing}");
+    }
+
+    #[test]
+    fn removing_a_follow_up_keeps_the_turn_and_hides_the_message_from_context() {
+        let (_fixture, core, _managed_root) = core_with_chat("working");
+        let (handles, lint, test) = queue_two_behind_turn_one(&core);
+
+        assert_eq!(discard_queued_input(&core, "chat", &lint).unwrap(), QueuedDiscard::Removed);
+        assert_eq!(discard_queued_input(&core, "chat", &lint).unwrap(), QueuedDiscard::Removed, "a second click is the same answer");
+        assert_eq!(handles.interrupts.load(Ordering::SeqCst), 0, "the running turn is left alone");
+        {
+            let db = core.db.lock().unwrap();
+            let visibility = |id: &str| -> String {
+                db.query_row(
+                    "SELECT context_visibility FROM session_entries
+                     WHERE session_id='chat' AND kind='user.message' AND json_extract(payload,'$.data.queueId')=?1",
+                    [id],
+                    |row| row.get(0),
+                ).unwrap()
+            };
+            assert_eq!(visibility(&lint), "hidden");
+            assert_eq!(visibility(&test), "eligible");
+            let discarded: i64 = db.query_row(
+                "SELECT COUNT(*) FROM events WHERE kind='session.input.discarded' AND entity_id='chat' AND body=?1",
+                [&lint],
+                |row| row.get(0),
+            ).unwrap();
+            assert_eq!(discarded, 1, "one row, so the client retires exactly this follow-up");
+        }
+
+        end_turn(&core);
+        assert!(drain_queued_input(&core, "chat"));
+        assert_eq!(handles.sent.lock().unwrap().as_slice(), ["then run the tests".to_owned()]);
+        assert_eq!(discard_queued_input(&core, "chat", &test).unwrap(), QueuedDiscard::AlreadySent);
+        let missing = discard_queued_input(&core, "chat", "no-such-row").unwrap_err();
+        assert!(matches!(missing, BridgeError::Invalid(_)), "{missing}");
     }
 
     #[test]

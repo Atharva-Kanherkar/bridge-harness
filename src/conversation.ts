@@ -13,6 +13,7 @@ import { reduceTranscript } from "./transcript/reducer";
 import type { TranscriptEvent } from "./transcript/events";
 import { readToolCall, type ToolCallDisplay, type ToolCallSource } from "./transcript/toolCall";
 import { itemIdentity, subagentSource, type ConversationItem } from "./transcript/item";
+import type { FollowUpQueue } from "./sessionInput";
 import type { AgentEvent, SessionEntry } from "./types";
 
 export { itemIdentity, itemSignature, sameItem, sameItems, subagentLabel, subagentSource, type ConversationItem, type ConversationItemType, type SubagentSource } from "./transcript/item";
@@ -183,23 +184,43 @@ export function answeredPending(pending: readonly PendingSend[], rows: readonly 
 }
 
 /** How a message sent while a turn was running was taken, while that still matters. */
-export type DeliveryNote = "steered" | "queued";
+export type DeliveryNote = "steered" | "queued" | "removed";
+
+/** The queue id the backend stamped on a queued follow-up's row, when it has one. */
+export function followUpQueueId(item: ConversationItem): string | undefined {
+  const id = item.data.queueId;
+  return typeof id === "string" && id ? id : undefined;
+}
 
 /**
  * Which acknowledged user turns still say how they were delivered, by row key.
  *
  * The backend persists a mid-turn message with `data.delivery` before it even
  * answers the send, so the optimistic bubble hands over to the real row almost
- * at once and the note has to live on the real row. A queued follow-up is
- * still waiting while the session's queue holds it; the queue drains oldest
- * first, so the newest `waitingFollowUps` queued rows are the waiting ones. A
- * steer joins the running step at once, so it says so only while that step is
- * still running and nothing has answered after it.
+ * at once and the note has to live on the real row. A queued row carries its
+ * queue id, so it is waiting exactly while the queue holds that id, and it says
+ * it was not sent once the person removed it. A row from before the id was
+ * stamped falls back to the count: the queue drains oldest first, so the
+ * newest of those rows are the waiting ones. A steer joins the running step at
+ * once, so it says so only while that step is still running and nothing has
+ * answered after it.
  */
-export function deliveryNotes(items: readonly ConversationItem[], waitingFollowUps: number, turnActive: boolean): Map<string, DeliveryNote> {
+export function deliveryNotes(items: readonly ConversationItem[], queue: FollowUpQueue, turnActive: boolean): Map<string, DeliveryNote> {
   const notes = new Map<string, DeliveryNote>();
-  const queued = items.filter(item => isUserTurn(item) && item.data.delivery === "queued");
-  for (const item of queued.slice(Math.max(0, queued.length - waitingFollowUps))) notes.set(item.key, "queued");
+  const waiting = new Set(queue.waiting);
+  const unstamped: ConversationItem[] = [];
+  let stampedWaiting = 0;
+  for (const item of items) {
+    if (!isUserTurn(item) || item.data.delivery !== "queued") continue;
+    const id = followUpQueueId(item);
+    if (!id) unstamped.push(item);
+    else if (waiting.has(id)) {
+      notes.set(item.key, "queued");
+      stampedWaiting++;
+    } else if (queue.removed.has(id)) notes.set(item.key, "removed");
+  }
+  const unstampedWaiting = Math.max(0, waiting.size - stampedWaiting);
+  for (const item of unstamped.slice(Math.max(0, unstamped.length - unstampedWaiting))) notes.set(item.key, "queued");
   if (!turnActive) return notes;
   let answeredAfter = false;
   for (let index = items.length - 1; index >= 0; index--) {

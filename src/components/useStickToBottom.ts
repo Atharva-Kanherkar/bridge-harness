@@ -19,7 +19,8 @@ export interface UseStickToBottomResult {
   contentRef: (node: HTMLDivElement | null) => void;
 }
 
-function syncTopFadeAttribute(el: HTMLDivElement) {
+/** Marks `el` with `data-scrolled-from-top` while anything is scrolled out above it, for a fade under its top edge. */
+export function syncTopFadeAttribute(el: HTMLElement) {
   if (el.scrollTop > TOP_FADE_THRESHOLD_PX) {
     el.setAttribute("data-scrolled-from-top", "");
   } else {

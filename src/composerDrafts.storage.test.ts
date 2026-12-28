@@ -54,7 +54,7 @@ describe("saving words", () => {
 
   it("writes at once when asked", () => {
     const drafts = new ComposerDrafts({});
-    drafts.put("a", { ...words("hello"), replyTo: { entryId: "e", excerpt: "Earlier" } });
+    drafts.put("a", { ...words("hello"), replyTo: [{ entryId: "e", excerpt: "Earlier" }] });
     drafts.put(NEW_CHAT_DRAFT, { ...words("new"), newChat: { workspaceId: "w", autoMode: true, cloud: true } });
     drafts.flush();
     const restarted = new ComposerDrafts({});

@@ -16,9 +16,9 @@ export const badgeVariants = cva(
     variants: {
       size: {
         default:
-          "h-5.5 min-w-5.5 px-[calc(--spacing(1)-1px)] text-sm sm:h-4.5 sm:min-w-4.5 sm:text-xs",
-        lg: "h-6.5 min-w-6.5 px-[calc(--spacing(1.5)-1px)] text-base sm:h-5.5 sm:min-w-5.5 sm:text-sm",
-        sm: "h-5 min-w-5 rounded-badge px-[calc(--spacing(1)-1px)] text-xs sm:h-4 sm:min-w-4 sm:text-caption",
+          "h-5.5 min-w-5.5 px-[calc(--spacing(1)-1px)] text-ui sm:h-4.5 sm:min-w-4.5 sm:text-meta",
+        lg: "h-6.5 min-w-6.5 px-[calc(--spacing(1.5)-1px)] text-body sm:h-5.5 sm:min-w-5.5 sm:text-ui",
+        sm: "h-5 min-w-5 rounded-badge px-[calc(--spacing(1)-1px)] text-meta sm:h-4 sm:min-w-4 sm:text-caption",
       },
       variant: {
         default:
