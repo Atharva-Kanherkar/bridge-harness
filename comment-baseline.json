@@ -293,7 +293,7 @@
     "src-tauri/bridge-core/src/memory_consolidation_live.rs": 2,
     "src-tauri/bridge-core/src/memory_evals.rs": 1,
     "src-tauri/bridge-core/src/memory_ledger.rs": 1,
-    "src-tauri/bridge-core/src/memory_packet.rs": 2,
+    "src-tauri/bridge-core/src/memory_packet.rs": 1,
     "src-tauri/bridge-core/src/memory_taste_fields_tests.rs": 1,
     "src-tauri/bridge-core/src/notes/database.rs": 2,
     "src-tauri/bridge-core/src/notes/doc.rs": 1,

@@ -37,7 +37,7 @@ describe("the design system gallery", () => {
     for (const variant of VARIANTS) for (const size of ["default", "compact"] as const) expect(drawn, `${variant} ${size}`).toContain(cn(buttonVariants({ variant, size })));
     for (const size of ["icon", "icon-compact"] as const) expect(drawn, size).toContain(cn(buttonVariants({ variant: "ghost", size })));
     expect(host.querySelectorAll("[data-loading][disabled]")).toHaveLength(VARIANTS.length);
-    expect(host.querySelectorAll("[data-slot=badge]")).toHaveLength(30);
+    expect(host.querySelectorAll("[data-slot=badge]")).toHaveLength(31);
     expect(host.querySelectorAll("[data-slot=alert]")).toHaveLength(6);
   });
 
