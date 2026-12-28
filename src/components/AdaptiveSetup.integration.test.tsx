@@ -7,6 +7,9 @@ import type { AdapterDescriptor } from "../types";
 import { RouterSettingsDialog } from "./RouterSettingsDialog";
 import { chooseOption, selectValue } from "@/testing/select";
 
+// Routing learning is paused in the app; its settings are kept, and so are their tests.
+vi.mock("../paused", () => ({ ROUTING_LEARNING_PAUSED: false }));
+
 const adapters: AdapterDescriptor[] = [{
   id: "catalog", label: "Catalog", available: true, authState: "signed_in", version: "1", capabilities: [], unavailableReason: null, defaultModel: "balanced",
   models: [
