@@ -1149,7 +1149,9 @@ fn a_daemon_nobody_signed_in_to_answers_signed_out_and_never_a_token() {
     let running = RunningDaemon::start(fixture.path());
     let mut client = Client::connect(&running.socket_path);
     assert!(client.handshake(&running.token).get("result").is_some());
-    for (id, method) in ["account/account_status", "account/cancel_account_sign_in", "account/sign_out_account"].into_iter().enumerate() {
+    // The sign-out response is checked in bridge-core, where the test Keychain is active.
+    // This daemon uses a temporary database but shares the macOS login Keychain.
+    for (id, method) in ["account/account_status", "account/cancel_account_sign_in"].into_iter().enumerate() {
         let (answer, _) = client.call(id as i64 + 1, method, None);
         let status = &answer["result"];
         assert_eq!(status["state"], json!("signed_out"), "{method}");

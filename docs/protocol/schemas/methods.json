@@ -891,6 +891,13 @@
       "resultSchema": "run-shell-command-result.json"
     },
     {
+      "command": "save_chat_upload",
+      "domain": "sessions",
+      "method": "sessions/save_chat_upload",
+      "paramsSchema": "save-chat-upload-params.json",
+      "resultSchema": "save-chat-upload-result.json"
+    },
+    {
       "command": "stop_shell_command",
       "domain": "sessions",
       "method": "sessions/stop_shell_command",
@@ -1101,6 +1108,13 @@
       "resultSchema": "chat-session-settings.json"
     },
     {
+      "command": "list_chat_agents",
+      "domain": "sessions",
+      "method": "sessions/list_chat_agents",
+      "paramsSchema": null,
+      "resultSchema": "chat-agents-result.json"
+    },
+    {
       "command": "update_chat_options",
       "domain": "sessions",
       "method": "sessions/update_chat_options",
@@ -1259,6 +1273,13 @@
       "domain": "sessions",
       "method": "sessions/unarchive_chat",
       "paramsSchema": "unarchive-chat-params.json",
+      "resultSchema": "unit-result.json"
+    },
+    {
+      "command": "rename_chat",
+      "domain": "sessions",
+      "method": "sessions/rename_chat",
+      "paramsSchema": "rename-chat-params.json",
       "resultSchema": "unit-result.json"
     },
     {
@@ -3745,76 +3766,6 @@
       "method": "marketplace/marketplace_action",
       "paramsSchema": "marketplace-action-params.json",
       "resultDeferred": "bridge_core::marketplace::MarketplaceActionResult"
-    },
-    {
-      "command": "get_work_board",
-      "domain": "work",
-      "method": "work/get_work_board",
-      "paramsSchema": null,
-      "resultSchema": "work-board.json"
-    },
-    {
-      "command": "task_action",
-      "domain": "work",
-      "method": "work/task_action",
-      "paramsSchema": "task-action-params.json",
-      "resultSchema": "unit-result.json"
-    },
-    {
-      "command": "task_pin",
-      "domain": "work",
-      "method": "work/task_pin",
-      "paramsSchema": "task-pin-params.json",
-      "resultSchema": "unit-result.json"
-    },
-    {
-      "command": "task_prepare_session",
-      "domain": "work",
-      "method": "work/task_prepare_session",
-      "paramsSchema": "task-prepare-session-params.json",
-      "resultSchema": "work-task-draft.json"
-    },
-    {
-      "command": "task_open_evidence",
-      "domain": "work",
-      "method": "work/task_open_evidence",
-      "paramsSchema": "task-open-evidence-params.json",
-      "resultSchema": "work-evidence-target.json"
-    },
-    {
-      "command": "read_settings",
-      "domain": "work",
-      "method": "work/read_settings",
-      "paramsSchema": null,
-      "resultSchema": "work-settings-snapshot.json"
-    },
-    {
-      "command": "write_settings",
-      "domain": "work",
-      "method": "work/write_settings",
-      "paramsSchema": "write-settings-params.json",
-      "resultSchema": "work-settings-snapshot.json"
-    },
-    {
-      "command": "briefing_options",
-      "domain": "work",
-      "method": "work/briefing_options",
-      "paramsSchema": null,
-      "resultSchema": "work-briefing-options.json"
-    },
-    {
-      "command": "run_briefing",
-      "domain": "work",
-      "method": "work/run_briefing",
-      "paramsSchema": "run-briefing-params.json",
-      "resultSchema": "work-brief-receipt.json"
-    },
-    {
-      "command": "cancel_briefing",
-      "domain": "work",
-      "method": "work/cancel_briefing",
-      "paramsSchema": null,
-      "resultSchema": "work-brief-receipt.json"
     },
     {
       "command": "skill_catalog",

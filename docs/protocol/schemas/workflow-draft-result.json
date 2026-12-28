@@ -67,9 +67,9 @@
         }
       ]
     },
-    "WorkBriefLimits": {
+    "RunLimits": {
       "additionalProperties": false,
-      "description": "Hard bounds on a briefing run. Reaching one terminates the run; a preflight estimate over one refuses it.",
+      "description": "Hard bounds on one unattended run. Reaching one ends the run.",
       "properties": {
         "costCeilingMicrousd": {
           "format": "int64",
@@ -135,7 +135,7 @@
           "type": "array"
         },
         "budget": {
-          "$ref": "#/definitions/WorkBriefLimits"
+          "$ref": "#/definitions/RunLimits"
         },
         "expectedResult": {
           "default": "",

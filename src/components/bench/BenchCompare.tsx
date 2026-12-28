@@ -16,7 +16,7 @@ import { formatUsd } from "../../usageReport";
 import type { AdapterDescriptor, Harness } from "../../types";
 import type { BenchRun, BenchRunDetail } from "../../protocol/generated/protocol";
 import { compareRuns, incomparable, modelName, plural, seconds, successWords, type Comparison } from "../../bench";
-import { relativeTime } from "../workDashboard";
+import { relativeTime } from "../relativeTime";
 import { useNow, VerdictMark } from "./parts";
 
 const MAX_COMPARED = 4;

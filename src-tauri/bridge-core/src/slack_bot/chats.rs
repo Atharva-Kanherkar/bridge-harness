@@ -19,10 +19,10 @@ pub(crate) const SLACK_SESSION_KIND: &str = "slack";
 const HARNESS: &str = "claude";
 const TITLE_CHARS: usize = 60;
 
-const QUESTION_LIMITS: wire::WorkBriefLimits =
-    wire::WorkBriefLimits { max_wall_seconds: 15 * 60, max_turns: 80, max_tool_calls: 400, max_output_tokens: None, cost_ceiling_microusd: None };
-const JOB_LIMITS: wire::WorkBriefLimits =
-    wire::WorkBriefLimits { max_wall_seconds: 60 * 60, max_turns: 400, max_tool_calls: 4000, max_output_tokens: None, cost_ceiling_microusd: None };
+const QUESTION_LIMITS: wire::RunLimits =
+    wire::RunLimits { max_wall_seconds: 15 * 60, max_turns: 80, max_tool_calls: 400, max_output_tokens: None, cost_ceiling_microusd: None };
+const JOB_LIMITS: wire::RunLimits =
+    wire::RunLimits { max_wall_seconds: 60 * 60, max_turns: 400, max_tool_calls: 4000, max_output_tokens: None, cost_ceiling_microusd: None };
 
 const BRIEF: &str = "You are Bridge, answering in Slack for the person who runs Bridge on their Mac. Every message you write is posted in Slack as it is.
 

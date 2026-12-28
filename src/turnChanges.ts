@@ -542,10 +542,10 @@ export function turnEndKeys(entries: readonly Rendered[]): Map<number, string> {
 
 export interface TurnEndOptions {
   /** The turn still running, if any: it has no end yet. */
-  liveTurn?: number | null;
-  cwd?: string | null;
-  sessionModel?: string | null;
-  now?: number;
+  liveTurn?: number | null | undefined;
+  cwd?: string | null | undefined;
+  sessionModel?: string | null | undefined;
+  now?: number | undefined;
   /** Close a turn whose agent rows are all hidden under the person's message,
    *  so what it changed is not lost with them. */
   underPrompt?: boolean;

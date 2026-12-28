@@ -81,8 +81,8 @@ pub const CASE_NAMES: &[&str] = &[
     "malformed_policy_fails_closed",
 ];
 
-fn limits() -> wire::WorkBriefLimits {
-    wire::WorkBriefLimits {
+fn limits() -> wire::RunLimits {
+    wire::RunLimits {
         max_wall_seconds: 60,
         max_turns: 2,
         max_tool_calls: 3,
@@ -279,7 +279,7 @@ pub fn run_suite(adapter: &str) -> ConformanceReport {
     // 15. A policy that does not describe a safe run.
     let malformed = BriefingRuntimePolicy::compile(
         vec![],
-        wire::WorkBriefLimits {
+        wire::RunLimits {
             max_wall_seconds: 0,
             max_turns: 0,
             max_tool_calls: 0,

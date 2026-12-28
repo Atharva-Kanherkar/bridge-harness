@@ -128,8 +128,8 @@ fn workflow_changes(db: &Connection) -> Vec<(String, i64)> {
         .collect()
 }
 
-fn default_budget() -> wire::WorkBriefLimits {
-    wire::WorkBriefLimits {
+fn default_budget() -> wire::RunLimits {
+    wire::RunLimits {
         max_wall_seconds: 900,
         max_turns: 20,
         max_tool_calls: 60,

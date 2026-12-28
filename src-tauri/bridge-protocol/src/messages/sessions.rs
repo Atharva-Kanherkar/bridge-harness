@@ -1003,6 +1003,11 @@ pub struct SubmitInputResult {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub queued_input_id: Option<String>,
     pub interceptions: Vec<SecretInterception>,
+    /// Bridge answered this input itself, as for `/usage` or a terminal-only
+    /// command: no user turn is stored and no turn runs, so a client drops
+    /// the message it showed as sending.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub handled: bool,
 }
 
 /// `sessions/dispatch_agent_shortcut` accepts only identity and user intent.
@@ -1071,6 +1076,25 @@ pub struct RunShellCommandParams {
 pub struct RunShellCommandResult {
     /// The item id the run's command events carry.
     pub item_id: String,
+}
+
+/// A file a person picked on another device, for one chat. The Mac keeps it
+/// in its own uploads folder, so the next message can mention it by path.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SaveChatUploadParams {
+    pub session_id: String,
+    /// The file's own name, without any folder.
+    pub name: String,
+    /// The file's bytes, base64.
+    pub data: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SaveChatUploadResult {
+    /// Where the Mac saved it: an absolute path to mention.
+    pub path: String,
 }
 
 /// `sessions/stop_shell_command` — stop a running `!` command and everything
@@ -1675,6 +1699,7 @@ mod tests {
                 reference: "bridge-secret://1".into(),
                 detector: "openai_api_key".into(),
             }],
+            handled: false,
         };
         assert_eq!(
             serde_json::to_value(&queued).unwrap()["disposition"],
@@ -1686,6 +1711,7 @@ mod tests {
             disposition: InputDisposition::SteeredActiveTurn,
             queued_input_id: None,
             interceptions: Vec::new(),
+            handled: false,
         };
         let wire = serde_json::to_value(&steered).unwrap();
         assert_eq!(
@@ -1694,6 +1720,15 @@ mod tests {
             "an absent queue id stays off the wire"
         );
         assert_eq!(round_trip(&steered), steered);
+
+        let handled = SubmitInputResult {
+            disposition: InputDisposition::StartedNewTurn,
+            queued_input_id: None,
+            interceptions: Vec::new(),
+            handled: true,
+        };
+        assert_eq!(serde_json::to_value(&handled).unwrap()["handled"], json!(true));
+        assert_eq!(round_trip(&handled), handled);
     }
 
     #[test]

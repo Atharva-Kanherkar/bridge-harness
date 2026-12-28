@@ -417,7 +417,8 @@
       "input": "/compact",
       "result": {
         "disposition": "startedNewTurn",
-        "interceptions": []
+        "interceptions": [],
+        "handled": true
       },
       "adapterCalls": [
         {
@@ -1172,7 +1173,8 @@
       "input": "/compact keep the parser notes",
       "result": {
         "disposition": "startedNewTurn",
-        "interceptions": []
+        "interceptions": [],
+        "handled": true
       },
       "adapterCalls": [
         {
@@ -1804,7 +1806,8 @@
       "input": "/compact",
       "result": {
         "disposition": "startedNewTurn",
-        "interceptions": []
+        "interceptions": [],
+        "handled": true
       },
       "adapterCalls": [
         {
@@ -2318,7 +2321,8 @@
       "input": "/compact keep the parser notes",
       "result": {
         "disposition": "startedNewTurn",
-        "interceptions": []
+        "interceptions": [],
+        "handled": true
       },
       "adapterCalls": [
         {

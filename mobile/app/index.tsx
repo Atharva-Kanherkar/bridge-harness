@@ -84,7 +84,7 @@ function EmptyHome() {
         <AppText tone="muted" style={styles.center}>
           {t(
             'home.empty.body',
-            'On your Mac, open Bridge, go to Settings > iPhone, turn on Control from your iPhone, then choose Pair iPhone.'
+            'On your Mac, open Bridge, go to Settings > iPhone, turn on Control from your phone, then choose Pair phone.'
           )}
         </AppText>
       </View>

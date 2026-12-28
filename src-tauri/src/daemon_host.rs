@@ -36,7 +36,7 @@ use std::time::{Duration, Instant};
 /// The pool is partitioned: `github` domain methods shell out to `gh` and can
 /// take ten-plus seconds against large repositories, so they get their own
 /// lanes. Blind sharing let one slow GitHub read queue sessions, health, and
-/// work-board invokes behind it — the whole app appeared to hang.
+/// invokes behind it — the whole app appeared to hang.
 ///
 /// Controls get lanes of their own for the same reason: a click on Stop or a
 /// steer must not wait behind a state snapshot or a Git scan. Stop has its own

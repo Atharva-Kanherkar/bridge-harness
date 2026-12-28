@@ -131,9 +131,9 @@ describe('pairing', () => {
 
   it('sends a name the Mac accepts', () => {
     expect(deviceNameFor('iPhone 17 Pro')).toBe('iPhone 17 Pro')
-    expect(deviceNameFor('   ')).toBe('iPhone')
-    expect(deviceNameFor(null)).toBe('iPhone')
-    expect(deviceNameFor('bad\u0007name')).toBe('iPhone')
+    expect(deviceNameFor('   ')).toBe('Phone')
+    expect(deviceNameFor(null)).toBe('Phone')
+    expect(deviceNameFor('bad\u0007name')).toBe('Phone')
     expect(Array.from(deviceNameFor('x'.repeat(300)))).toHaveLength(100)
   })
 })

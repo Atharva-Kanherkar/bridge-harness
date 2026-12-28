@@ -88,7 +88,7 @@ export const CARD_APPS: readonly { id: string; name: string; description: string
  *  reached from inside other screens, and the pane each of the person's own
  *  apps opens in (reached from its own launcher entry). Anything else must be an app, or the
  *  launcher would leave it unreachable. */
-export const NON_APP_VIEWS: readonly AppView[] = ["workspace", "work", "settings", "archives", "briefing-settings", "personal-app"];
+export const NON_APP_VIEWS: readonly AppView[] = ["workspace", "settings", "archives", "personal-app"];
 
 export const SLOT_LABELS: Record<AppSlot, string> = { screen: "Full screen", dock: "Dock" };
 

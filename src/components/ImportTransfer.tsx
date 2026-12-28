@@ -1,63 +1,32 @@
-import type { ReactNode } from "react";
-import { Check } from "lucide-react";
+import { AppWindow } from "lucide-react";
+import conductor from "@/assets/import/conductor.png";
+import orca from "@/assets/import/orca.png";
+import superset from "@/assets/import/superset.png";
+import t3code from "@/assets/import/t3.png";
 import { BridgeGlyph } from "./BridgeGlyph";
 import { HarnessMark } from "./harnessMarks";
 
-// The transfer stage on the Import page, after a file copy on macOS or
-// Windows: the tool on the left, Bridge on the right, and chats arcing across
-// between them while the import runs. Bridge's tile pulses as each one lands.
-// When the import ends the cards stop and Bridge shows a check. Under reduced
-// motion the cards are not drawn at all; the stage stays as a still picture.
+const icons = new Map(Object.entries({ conductor, orca, superset, t3code }));
+const harnesses = new Map(Object.entries({ claude_code: "claude", codex: "codex", opencode: "opencode", cursor: "cursor" }));
 
-const FLIGHTS = 6;
-
-/** Tools Bridge draws a mark for; others show their initial. */
-const TOOLS: Record<string, { label: string; harness?: string }> = {
-  claude_code: { label: "Claude Code", harness: "claude" },
-  codex: { label: "Codex", harness: "codex" },
-  opencode: { label: "OpenCode", harness: "opencode" },
-  conductor: { label: "Conductor" },
-  t3code: { label: "T3 Code" },
-  orca: { label: "Orca" },
-  superset: { label: "Superset" },
-};
-
-export function ImportTransfer({ tool, done = false }: { tool: string; done?: boolean }) {
-  const source = TOOLS[tool] ?? { label: tool };
-  return <div className="import-transfer flex items-center gap-3" data-transfer={done ? "done" : "running"}>
-    <Tile label={source.label}>
-      {source.harness
-        ? <HarnessMark harness={source.harness} size={26} />
-        : <span className="text-title font-semibold text-muted-foreground" data-tool-initial={tool}>{source.label.slice(0, 1)}</span>}
-    </Tile>
-    <div data-import-lane="" className="relative h-16 min-w-0 flex-1" aria-hidden="true">
-      <svg className="absolute inset-0 h-full w-full overflow-visible" viewBox="0 0 100 64" preserveAspectRatio="none">
-        <path className="import-transfer-path" d="M 2 46 Q 50 2 98 46" fill="none" vectorEffect="non-scaling-stroke" />
-      </svg>
-      {!done && Array.from({ length: FLIGHTS }, (_, index) => <span
-        key={index}
-        className="import-transfer-flight"
-        style={{ animationDelay: `${(index * 2.4) / FLIGHTS}s` }}
-      >
-        <span className="import-transfer-arc" style={{ animationDelay: `${(index * 2.4) / FLIGHTS}s` }}>
-          <span className="import-transfer-card" style={{ animationDelay: `${(index * 2.4) / FLIGHTS}s` }}>
-            <i /><i /><i />
-          </span>
-        </span>
-      </span>)}
-    </div>
-    <Tile label="Bridge" target done={done}>
-      <BridgeGlyph size={26} />
-    </Tile>
-  </div>;
+export function ImportMark({ tool }: { tool: string }) {
+  const harness = harnesses.get(tool);
+  const icon = icons.get(tool);
+  return <span className="grid size-10 shrink-0 place-items-center" aria-hidden="true" data-tool-mark={tool}>
+    {harness ? <HarnessMark harness={harness} size={26} /> : icon
+      ? <img src={icon} alt="" width={40} height={40} />
+      : <AppWindow size={22} />}
+  </span>;
 }
 
-function Tile({ label, target = false, done = false, children }: { label: string; target?: boolean; done?: boolean; children: ReactNode }) {
-  return <div className="flex w-20 shrink-0 flex-col items-center gap-1.5">
-    <div className={target ? "import-transfer-tile import-transfer-target" : "import-transfer-tile"}>
-      {children}
-      {done && <span className="import-transfer-check" aria-hidden="true"><Check size={11} strokeWidth={3} /></span>}
-    </div>
-    <span className="max-w-full truncate text-meta text-muted-foreground">{label}</span>
-  </div>;
+export function ImportTransfer({ tool, running = false }: { tool: string; running?: boolean }) {
+  const tile = "grid size-11 place-items-center rounded-tile border border-foreground/10 bg-background text-foreground";
+  return <span aria-hidden="true" data-transfer={running ? "running" : "done"} className="hidden items-center gap-1.5 @min-[480px]/settings:flex">
+    <span className={tile}><ImportMark tool={tool} /></span>
+    <svg width="36" height="12" viewBox="0 0 36 12" fill="none" stroke="currentColor" strokeLinecap="round" className="text-foreground/50">
+      <path d="M2 6H30" strokeWidth="1.6" strokeDasharray="0.4 4" className={running ? "motion-safe:animate-import-transfer" : undefined} />
+      <path d="M29 2l4 4-4 4" strokeWidth="1.3" strokeLinejoin="round" />
+    </svg>
+    <span className={tile}><BridgeGlyph size={30} /></span>
+  </span>;
 }

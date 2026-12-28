@@ -251,7 +251,7 @@ fn one_bounded_turn(
     instructions: &str,
     digest: &str,
 ) -> Result<ExtractionOutput, String> {
-    let limits = wire::WorkBriefLimits {
+    let limits = wire::RunLimits {
         max_wall_seconds: MAX_WALL_SECONDS,
         max_turns: 1,
         max_tool_calls: 1,

@@ -14585,6 +14585,7 @@ fn answer_pending_question(
         disposition: wire::InputDisposition::SteeredActiveTurn,
         queued_input_id: None,
         interceptions: mirror_interceptions(&interceptions),
+        handled: false,
     }))
 }
 
@@ -14638,6 +14639,7 @@ fn submit_input_internal(
             disposition: wire::InputDisposition::StartedNewTurn,
             queued_input_id: None,
             interceptions: Vec::new(),
+            handled: false,
         });
     }
     // A user who can watch a worker go down the wrong path has to be able to say
@@ -14748,6 +14750,7 @@ fn submit_input_internal(
                 disposition: route.disposition(),
                 queued_input_id: None,
                 interceptions: mirror_interceptions(&interceptions),
+                handled: true,
             })
         }
         InputPreparation::Ready(prepared) => PreparedInput {
@@ -14889,6 +14892,7 @@ fn submit_input_internal(
         disposition,
         queued_input_id,
         interceptions,
+        handled: false,
     })
 }
 

@@ -173,11 +173,11 @@ pub enum EventSource {
     /// `gh`, with no model turn.
     Github,
     /// A trigger-only ingress turn on this app's connector (`workflow_ingress`).
-    Ingress(crate::work_connectors::ConnectorFamily),
+    Ingress(crate::connector_family::ConnectorFamily),
 }
 
 pub fn source(kind: wire::WorkflowEventKind) -> EventSource {
-    use crate::work_connectors::ConnectorFamily as F;
+    use crate::connector_family::ConnectorFamily as F;
     use wire::WorkflowEventKind as K;
     match kind {
         K::SlackMention | K::SlackDirectMessage | K::SlackThreadReply => EventSource::Slack,
@@ -572,16 +572,16 @@ pub fn observe(db: &Connection, samples: &[wire::WorkflowEventSample], now: Date
 }
 
 /// The connector family an event comes from.
-pub fn event_family(kind: wire::WorkflowEventKind) -> crate::work_connectors::ConnectorFamily {
+pub fn event_family(kind: wire::WorkflowEventKind) -> crate::connector_family::ConnectorFamily {
     match source(kind) {
-        EventSource::Slack => crate::work_connectors::ConnectorFamily::Slack,
-        EventSource::Github => crate::work_connectors::ConnectorFamily::GitHub,
+        EventSource::Slack => crate::connector_family::ConnectorFamily::Slack,
+        EventSource::Github => crate::connector_family::ConnectorFamily::GitHub,
         EventSource::Ingress(family) => family,
     }
 }
 
 /// Does any workflow listen for this family's events? Its ingress runs for it.
-pub fn listens_for(db: &Connection, family: crate::work_connectors::ConnectorFamily) -> Result<bool, BridgeError> {
+pub fn listens_for(db: &Connection, family: crate::connector_family::ConnectorFamily) -> Result<bool, BridgeError> {
     Ok(listening(db)?
         .iter()
         .any(|workflow| EventTrigger::of(&workflow.definition.trigger).is_some_and(|event| event_family(event.event) == family)))
@@ -592,7 +592,7 @@ pub fn observe_inbox(db: &Connection, fresh: &[InboxItem], now: DateTime<Utc>) -
     // Only Slack's inbox has event triggers; the poller passes every family's.
     let samples: Vec<_> = fresh
         .iter()
-        .filter(|item| item.family == crate::work_connectors::ConnectorFamily::Slack)
+        .filter(|item| item.family == crate::connector_family::ConnectorFamily::Slack)
         .map(sample_from_inbox)
         .collect();
     if samples.is_empty() {
@@ -879,7 +879,7 @@ fn inbox_history(db: &Connection, since: DateTime<Utc>) -> Result<Vec<InboxItem>
         .query_map(params![workflow_trigger::stamp(since)], |row| {
             let kind: String = row.get(4)?;
             Ok(InboxItem {
-                family: crate::work_connectors::ConnectorFamily::Slack,
+                family: crate::connector_family::ConnectorFamily::Slack,
                 channel_id: row.get(0)?,
                 channel_label: row.get(1)?,
                 message_ts: row.get(2)?,

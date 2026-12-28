@@ -397,6 +397,16 @@ fn signing_out_removes_the_keychain_item_and_the_row_and_asks_workos_to_end_the_
 }
 
 #[test]
+fn signing_out_an_empty_account_returns_only_public_status_fields() {
+    let _keychain = keychain_guard();
+    let (_scratch, core) = core();
+    let status = serde_json::to_value(crate::api::sign_out_account(&core).unwrap()).unwrap();
+    assert_eq!(status["state"], "signed_out");
+    assert!(status.get("user").is_none());
+    assert!(status.as_object().unwrap().keys().all(|key| ["state", "error", "available", "pagesOrigin"].contains(&key.as_str())));
+}
+
+#[test]
 fn signing_out_works_with_workos_unreachable_and_when_already_signed_out() {
     let _keychain = keychain_guard();
     let (_scratch, core) = core();

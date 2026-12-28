@@ -134,6 +134,7 @@ export type BridgeMethod =
   | "sessions/get_chat_layout"
   | "sessions/arrange_chats"
   | "sessions/run_shell_command"
+  | "sessions/save_chat_upload"
   | "sessions/stop_shell_command"
   | "sessions/stop_background_task"
   | "config/get_worker_settings"
@@ -164,6 +165,7 @@ export type BridgeMethod =
   | "sessions/create_configured_chat"
   | "sessions/create_configured_chat_session"
   | "sessions/get_chat_settings"
+  | "sessions/list_chat_agents"
   | "sessions/update_chat_options"
   | "sessions/get_chat_tools"
   | "sessions/prewarm_chat"
@@ -187,6 +189,7 @@ export type BridgeMethod =
   | "sessions/resume_limit_recovery"
   | "sessions/list_archived_chats"
   | "sessions/unarchive_chat"
+  | "sessions/rename_chat"
   | "memory/save_memory_record"
   | "memory/list_memory_records"
   | "memory/delete_memory_record"
@@ -542,16 +545,6 @@ export type BridgeMethod =
   | "marketplace/marketplace_catalog"
   | "marketplace/marketplace_app_auth_states"
   | "marketplace/marketplace_action"
-  | "work/get_work_board"
-  | "work/task_action"
-  | "work/task_pin"
-  | "work/task_prepare_session"
-  | "work/task_open_evidence"
-  | "work/read_settings"
-  | "work/write_settings"
-  | "work/briefing_options"
-  | "work/run_briefing"
-  | "work/cancel_briefing"
   | "skills/skill_catalog"
   | "skills/skill_suggestions"
   | "skills/preview_skill_change"
@@ -736,6 +729,7 @@ export const BRIDGE_METHODS = [
   { method: "sessions/get_chat_layout", domain: "sessions", command: "get_chat_layout" },
   { method: "sessions/arrange_chats", domain: "sessions", command: "arrange_chats" },
   { method: "sessions/run_shell_command", domain: "sessions", command: "run_shell_command" },
+  { method: "sessions/save_chat_upload", domain: "sessions", command: "save_chat_upload" },
   { method: "sessions/stop_shell_command", domain: "sessions", command: "stop_shell_command" },
   { method: "sessions/stop_background_task", domain: "sessions", command: "stop_background_task" },
   { method: "config/get_worker_settings", domain: "config", command: "get_worker_settings" },
@@ -766,6 +760,7 @@ export const BRIDGE_METHODS = [
   { method: "sessions/create_configured_chat", domain: "sessions", command: "create_configured_chat" },
   { method: "sessions/create_configured_chat_session", domain: "sessions", command: "create_configured_chat_session" },
   { method: "sessions/get_chat_settings", domain: "sessions", command: "get_chat_settings" },
+  { method: "sessions/list_chat_agents", domain: "sessions", command: "list_chat_agents" },
   { method: "sessions/update_chat_options", domain: "sessions", command: "update_chat_options" },
   { method: "sessions/get_chat_tools", domain: "sessions", command: "get_chat_tools" },
   { method: "sessions/prewarm_chat", domain: "sessions", command: "prewarm_chat" },
@@ -789,6 +784,7 @@ export const BRIDGE_METHODS = [
   { method: "sessions/resume_limit_recovery", domain: "sessions", command: "resume_limit_recovery" },
   { method: "sessions/list_archived_chats", domain: "sessions", command: "list_archived_chats" },
   { method: "sessions/unarchive_chat", domain: "sessions", command: "unarchive_chat" },
+  { method: "sessions/rename_chat", domain: "sessions", command: "rename_chat" },
   { method: "memory/save_memory_record", domain: "memory", command: "save_memory_record" },
   { method: "memory/list_memory_records", domain: "memory", command: "list_memory_records" },
   { method: "memory/delete_memory_record", domain: "memory", command: "delete_memory_record" },
@@ -1144,16 +1140,6 @@ export const BRIDGE_METHODS = [
   { method: "marketplace/marketplace_catalog", domain: "marketplace", command: "marketplace_catalog" },
   { method: "marketplace/marketplace_app_auth_states", domain: "marketplace", command: "marketplace_app_auth_states" },
   { method: "marketplace/marketplace_action", domain: "marketplace", command: "marketplace_action" },
-  { method: "work/get_work_board", domain: "work", command: "get_work_board" },
-  { method: "work/task_action", domain: "work", command: "task_action" },
-  { method: "work/task_pin", domain: "work", command: "task_pin" },
-  { method: "work/task_prepare_session", domain: "work", command: "task_prepare_session" },
-  { method: "work/task_open_evidence", domain: "work", command: "task_open_evidence" },
-  { method: "work/read_settings", domain: "work", command: "read_settings" },
-  { method: "work/write_settings", domain: "work", command: "write_settings" },
-  { method: "work/briefing_options", domain: "work", command: "briefing_options" },
-  { method: "work/run_briefing", domain: "work", command: "run_briefing" },
-  { method: "work/cancel_briefing", domain: "work", command: "cancel_briefing" },
   { method: "skills/skill_catalog", domain: "skills", command: "skill_catalog" },
   { method: "skills/skill_suggestions", domain: "skills", command: "skill_suggestions" },
   { method: "skills/preview_skill_change", domain: "skills", command: "preview_skill_change" },
@@ -1679,6 +1665,7 @@ export interface BridgeMethodParams {
   "sessions/get_chat_layout": undefined;
   "sessions/arrange_chats": ArrangeChatsParams;
   "sessions/run_shell_command": RunShellCommandParams;
+  "sessions/save_chat_upload": SaveChatUploadParams;
   "sessions/stop_shell_command": StopShellCommandParams;
   "sessions/stop_background_task": StopBackgroundTaskParams;
   "config/get_worker_settings": GetWorkerSettingsParams;
@@ -1752,6 +1739,7 @@ export interface BridgeMethodParams {
   "sessions/create_configured_chat": CreateConfiguredChatParams;
   "sessions/create_configured_chat_session": CreateConfiguredChatSessionParams;
   "sessions/get_chat_settings": GetChatSettingsParams;
+  "sessions/list_chat_agents": undefined;
   "sessions/update_chat_options": UpdateChatOptionsParams;
   "sessions/get_chat_tools": GetChatToolsParams;
   "sessions/prewarm_chat": PrewarmChatParams;
@@ -1775,6 +1763,7 @@ export interface BridgeMethodParams {
   "config/save_chat_search_settings": SaveChatSearchSettingsParams;
   "sessions/list_archived_chats": ListArchivedChatsParams;
   "sessions/unarchive_chat": UnarchiveChatParams;
+  "sessions/rename_chat": RenameChatParams;
   "usage/summary": SummaryParams;
   "usage/list_price_overrides": undefined;
   "usage/set_price_override": SetPriceOverrideParams;
@@ -1887,16 +1876,6 @@ export interface BridgeMethodParams {
   "marketplace/marketplace_catalog": undefined;
   "marketplace/marketplace_app_auth_states": undefined;
   "marketplace/marketplace_action": MarketplaceActionParams;
-  "work/get_work_board": undefined;
-  "work/task_action": TaskActionParams;
-  "work/task_pin": TaskPinParams;
-  "work/task_prepare_session": TaskPrepareSessionParams;
-  "work/task_open_evidence": TaskOpenEvidenceParams;
-  "work/read_settings": undefined;
-  "work/write_settings": WriteSettingsParams;
-  "work/briefing_options": undefined;
-  "work/run_briefing": RunBriefingParams;
-  "work/cancel_briefing": undefined;
   "skills/skill_catalog": undefined;
   "skills/skill_suggestions": SkillSuggestionsParams;
   "skills/preview_skill_change": PreviewSkillChangeParams;
@@ -2083,6 +2062,7 @@ export interface BridgeMethodResults {
   "sessions/get_chat_layout": ChatLayout;
   "sessions/arrange_chats": ChatLayout;
   "sessions/run_shell_command": RunShellCommandResult;
+  "sessions/save_chat_upload": SaveChatUploadResult;
   "sessions/stop_shell_command": StopShellCommandResult;
   "sessions/stop_background_task": StopBackgroundTaskResult;
   "config/get_worker_settings": WorkerSettings;
@@ -2113,6 +2093,7 @@ export interface BridgeMethodResults {
   "sessions/create_configured_chat": ConfiguredChatResult;
   "sessions/create_configured_chat_session": ConfiguredChatSessionResult;
   "sessions/get_chat_settings": ChatSessionSettings;
+  "sessions/list_chat_agents": ChatAgentsResult;
   "sessions/update_chat_options": ChatSessionSettings;
   "sessions/get_chat_tools": GetChatToolsResult;
   "sessions/prewarm_chat": PrewarmChatResult;
@@ -2136,6 +2117,7 @@ export interface BridgeMethodResults {
   "sessions/resume_limit_recovery": LimitRecoveryStatus;
   "sessions/list_archived_chats": ArchivedChatsResult;
   "sessions/unarchive_chat": UnitResult;
+  "sessions/rename_chat": UnitResult;
   "memory/save_memory_record": MemoryRecord;
   "memory/list_memory_records": ListMemoryRecordsResult;
   "memory/delete_memory_record": MemoryRecord;
@@ -2491,16 +2473,6 @@ export interface BridgeMethodResults {
   "marketplace/marketplace_catalog": unknown;
   "marketplace/marketplace_app_auth_states": unknown;
   "marketplace/marketplace_action": unknown;
-  "work/get_work_board": WorkBoard;
-  "work/task_action": UnitResult;
-  "work/task_pin": UnitResult;
-  "work/task_prepare_session": WorkTaskDraft;
-  "work/task_open_evidence": WorkEvidenceTarget;
-  "work/read_settings": WorkSettingsSnapshot;
-  "work/write_settings": WorkSettingsSnapshot;
-  "work/briefing_options": WorkBriefingOptions;
-  "work/run_briefing": WorkBriefReceipt;
-  "work/cancel_briefing": WorkBriefReceipt;
   "skills/skill_catalog": unknown;
   "skills/skill_suggestions": unknown;
   "skills/preview_skill_change": unknown;
@@ -3165,6 +3137,13 @@ export type CaretStyle = "line" | "thinLine" | "block" | "blockOutline" | "under
 export type CaretWidth = number;
 
 export type ChatAccess = "ask" | "full";
+
+export interface ChatAgent {
+  description?: string | null;
+  harness: string;
+  id: string;
+  name: string;
+}
 
 export interface ChatApiKey {
   hosts: string[];
@@ -5703,6 +5682,14 @@ export interface RpcSuccess {
   result: unknown;
 }
 
+export interface RunLimits {
+  costCeilingMicrousd?: number | null;
+  maxOutputTokens?: number | null;
+  maxToolCalls: number;
+  maxTurns: number;
+  maxWallSeconds: number;
+}
+
 export interface SandboxCapabilities {
   gpu?: GpuKind | null;
   maxCpus: number;
@@ -6750,151 +6737,6 @@ export interface WaitingTheme {
   theme: ThemeFile;
 }
 
-export interface WorkBriefLimits {
-  costCeilingMicrousd?: number | null;
-  maxOutputTokens?: number | null;
-  maxToolCalls: number;
-  maxTurns: number;
-  maxWallSeconds: number;
-}
-
-export type WorkBriefReceiptOutcome = "started" | "refused" | "observed";
-
-export interface WorkBriefRun {
-  completedAt?: string | null;
-  failureCode?: string | null;
-  failureDetail?: string | null;
-  id: string;
-  outputDigest?: string | null;
-  profileReference?: string | null;
-  sessionId?: string | null;
-  startedAt: string;
-  status: WorkBriefRunStatus;
-  trigger: WorkBriefTrigger;
-  usage?: WorkRunUsage | null;
-}
-
-export type WorkBriefRunStatus = "running" | "succeeded" | "failed" | "cancelled" | "skipped";
-
-export type WorkBriefTrigger = "manual" | "focus" | "schedule";
-
-export interface WorkBriefingConnector {
-  connected?: boolean | null;
-  family: string;
-  id: string;
-}
-
-export interface WorkBriefingHarness {
-  available: boolean;
-  connectors: WorkBriefingConnector[];
-  defaultModel?: string | null;
-  id: string;
-  label: string;
-  models: WorkBriefingModel[];
-  reason?: string | null;
-  supported: boolean;
-}
-
-export interface WorkBriefingModel {
-  defaultForBriefing: boolean;
-  id: string;
-  label: string;
-  tier: string;
-}
-
-export interface WorkBriefingProfile {
-  effort?: Effort | null;
-  harness: HarnessId;
-  model: string;
-}
-
-export type WorkEvidenceTarget = { host: string; kind: "externalLink"; url: string } | { kind: "session"; sessionId: string };
-
-export interface WorkFact {
-  action: WorkFactAction;
-  actionableAt: string;
-  dedupeKey: string;
-  detail?: string | null;
-  freshness: WorkFactFreshness;
-  kind: WorkFactKind;
-  observedAt: string;
-  severity: WorkFactSeverity;
-  target: WorkFactTarget;
-  title: string;
-}
-
-export type WorkFactAction = { attemptId: string; checkId: string; kind: "reviewCompletionCheck"; sessionId: string } | { approvalSequence?: number | null; kind: "answerApproval"; sessionId: string } | { kind: "refreshWorkspaceBase"; sessionId: string; workspaceId: string } | { kind: "refreshBaseObservation"; sessionId: string; workspaceId: string };
-
-export type WorkFactFreshness = "live" | "stale" | "unknown";
-
-export type WorkFactKind = "failed_completion_check" | "blocked_worker_queue_item" | "actionable_approval" | "workspace_behind_base";
-
-export type WorkFactSeverity = "blocking" | "attention" | "info";
-
-export type WorkFactTarget = { kind: "session"; sessionId: string } | { kind: "workspace"; sessionId?: string | null; workspaceId: string } | { attemptId: string; kind: "completionAttempt"; sessionId: string } | { kind: "workerQueueItem"; queueId: string; workspaceId: string };
-
-export interface WorkRunUsage {
-  cachedInputTokens: JsSafeU64;
-  costMicrousd?: number | null;
-  inputTokens: JsSafeU64;
-  outputTokens: JsSafeU64;
-  toolCalls: number;
-  turns: number;
-}
-
-export interface WorkSettings {
-  briefing?: WorkBriefingProfile | null;
-  cooldownMinutes: number;
-  enabledConnectorInstances: string[];
-  limits: WorkBriefLimits;
-  refreshIntervalMinutes?: number | null;
-  refreshOnFocus: boolean;
-}
-
-export interface WorkSourceCoverage {
-  connectorFamily: string;
-  connectorInstanceId: string;
-  detail?: string | null;
-  observedAt?: string | null;
-  status: WorkSourceStatus;
-}
-
-export type WorkSourceStatus = "failed" | "auth_required" | "ineligible" | "eligible" | "consulted" | "succeeded";
-
-export interface WorkSuggestions {
-  detail?: string | null;
-  state: WorkSuggestionsState;
-}
-
-export type WorkSuggestionsState = "running" | "ready" | "not_configured" | "provider_unsupported" | "degraded";
-
-export interface WorkTask {
-  canonicalResourceId?: string | null;
-  confidenceBps: number;
-  connectorInstanceId: string;
-  createdAt: string;
-  evidenceDigest?: string | null;
-  evidenceObservedAt?: string | null;
-  evidenceTarget?: WorkEvidenceTarget | null;
-  fingerprint?: string | null;
-  id: string;
-  missCount: number;
-  pinned: boolean;
-  rank: number;
-  snoozedUntil?: string | null;
-  sourceActivityAt?: string | null;
-  sourceKind: string;
-  state: WorkTaskState;
-  title: string;
-  updatedAt: string;
-  why: string;
-  workspaceId?: string | null;
-}
-
-export type WorkTaskActionKind = "done" | "snooze" | "dismiss" | "restore";
-
-export type WorkTaskState = "active" | "snoozed" | "done" | "dismissed" | "stale";
-
 export interface WorkerLease {
   capabilityTier: string;
   createdAt: string;
@@ -6992,7 +6834,7 @@ export interface WorkflowConnectorStatus {
 
 export interface WorkflowDefinition {
   alwaysAllow?: string[];
-  budget: WorkBriefLimits;
+  budget: RunLimits;
   expectedResult?: string;
   files: WorkflowFiles;
   grants?: WorkflowGrant[];
@@ -7034,11 +6876,18 @@ export interface WorkflowHarnessOption {
   defaultModel?: string | null;
   id: string;
   label: string;
-  models: WorkBriefingModel[];
+  models: WorkflowModelOption[];
   worktreeAllowed: boolean;
 }
 
 export type WorkflowImportFormat = "n8n" | "zapier";
+
+export interface WorkflowModelOption {
+  defaultForBriefing: boolean;
+  id: string;
+  label: string;
+  tier: string;
+}
 
 export interface WorkflowNotify {
   onSuccess?: boolean;
@@ -8098,6 +7947,7 @@ export interface SubmitInputParams {
 
 export interface SubmitInputResult {
   disposition: InputDisposition;
+  handled?: boolean;
   interceptions: SecretInterception[];
   queuedInputId?: string | null;
 }
@@ -10018,6 +9868,16 @@ export interface RunShellCommandResult {
   itemId: string;
 }
 
+export interface SaveChatUploadParams {
+  data: string;
+  name: string;
+  sessionId: string;
+}
+
+export interface SaveChatUploadResult {
+  path: string;
+}
+
 export interface StopShellCommandParams {
   itemId: string;
   sessionId: string;
@@ -10503,6 +10363,10 @@ export interface GetChatSettingsParams {
   sessionId: string;
 }
 
+export interface ChatAgentsResult {
+  agents: ChatAgent[];
+}
+
 export interface UpdateChatOptionsParams {
   access: ChatAccess;
   activeTurnInput: ActiveTurnInput;
@@ -10643,6 +10507,11 @@ export interface ArchivedChatsResult {
 
 export interface UnarchiveChatParams {
   sessionId: string;
+}
+
+export interface RenameChatParams {
+  sessionId: string;
+  title: string;
 }
 
 export interface SummaryParams {
@@ -11301,68 +11170,6 @@ export interface MarketplaceActionParams {
   marketplace?: string | null;
   pluginId: string;
   provider: MarketplaceProvider;
-}
-
-export interface WorkBoard {
-  facts: WorkFact[];
-  generatedAt: string;
-  latestRun?: WorkBriefRun | null;
-  settings: WorkSettings;
-  sources: WorkSourceCoverage[];
-  suggestions: WorkSuggestions;
-  tasks: WorkTask[];
-  usage?: WorkRunUsage | null;
-}
-
-export interface TaskActionParams {
-  action: WorkTaskActionKind;
-  snoozedUntil?: string | null;
-  taskId: string;
-}
-
-export interface TaskPinParams {
-  pinned: boolean;
-  taskId: string;
-}
-
-export interface TaskPrepareSessionParams {
-  harness: HarnessId;
-  model?: string | null;
-  taskId: string;
-}
-
-export interface WorkTaskDraft {
-  draft: string;
-  sessionId: string;
-  title: string;
-}
-
-export interface TaskOpenEvidenceParams {
-  taskId: string;
-}
-
-export interface WorkSettingsSnapshot {
-  configured: boolean;
-  settings: WorkSettings;
-}
-
-export interface WriteSettingsParams {
-  settings: WorkSettings;
-}
-
-export interface WorkBriefingOptions {
-  harnesses: WorkBriefingHarness[];
-}
-
-export interface RunBriefingParams {
-  trigger: WorkBriefTrigger;
-}
-
-export interface WorkBriefReceipt {
-  code?: string | null;
-  detail?: string | null;
-  outcome: WorkBriefReceiptOutcome;
-  runId?: string | null;
 }
 
 export interface SkillSuggestionsParams {

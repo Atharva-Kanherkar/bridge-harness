@@ -172,6 +172,7 @@ methods![
     (GetChatLayout, "sessions", "get_chat_layout"),
     (ArrangeChats, "sessions", "arrange_chats"),
     (RunShellCommand, "sessions", "run_shell_command"),
+    (SaveChatUpload, "sessions", "save_chat_upload"),
     (StopShellCommand, "sessions", "stop_shell_command"),
     (StopBackgroundTask, "sessions", "stop_background_task"),
     (GetWorkerSettings, "config", "get_worker_settings"),
@@ -202,6 +203,7 @@ methods![
     (CreateConfiguredChat, "sessions", "create_configured_chat"),
     (CreateConfiguredChatSession, "sessions", "create_configured_chat_session"),
     (GetChatSettings, "sessions", "get_chat_settings"),
+    (ListChatAgents, "sessions", "list_chat_agents"),
     (UpdateChatOptions, "sessions", "update_chat_options"),
     (GetChatTools, "sessions", "get_chat_tools"),
     (PrewarmChat, "sessions", "prewarm_chat"),
@@ -225,6 +227,7 @@ methods![
     (ResumeLimitRecovery, "sessions", "resume_limit_recovery"),
     (ListArchivedChats, "sessions", "list_archived_chats"),
     (UnarchiveChat, "sessions", "unarchive_chat"),
+    (RenameChat, "sessions", "rename_chat"),
     // memory — explicit named-scope pins; not recall, not the router
     (SaveMemoryRecord, "memory", "save_memory_record"),
     (ListMemoryRecords, "memory", "list_memory_records"),
@@ -638,25 +641,6 @@ methods![
     (MarketplaceCatalog, "marketplace", "marketplace_catalog"),
     (MarketplaceAppAuthStates, "marketplace", "marketplace_app_auth_states"),
     (MarketplaceAction, "marketplace", "marketplace_action"),
-    // work — the ranked board of what needs doing. Facts are store-only, so
-    // this method reads SQLite and starts nothing.
-    (GetWorkBoard, "work", "get_work_board"),
-    (WorkTaskAction, "work", "task_action"),
-    (WorkTaskPin, "work", "task_pin"),
-    (WorkTaskPrepareSession, "work", "task_prepare_session"),
-    (WorkTaskOpenEvidence, "work", "task_open_evidence"),
-    // work settings and the briefing surface. Reading and writing settings is
-    // what makes a briefing reachable from a fresh install at all; the options
-    // method reports which harnesses passed the conformance gate and why the
-    // others were refused.
-    (ReadWorkSettings, "work", "read_settings"),
-    (WriteWorkSettings, "work", "write_settings"),
-    (WorkBriefingOptions, "work", "briefing_options"),
-    // triggers. Both funnel through the one claim path in bridge-core; the
-    // receipt says whether this call started the run, observed somebody
-    // else's, or was refused with a stable code.
-    (RunWorkBriefing, "work", "run_briefing"),
-    (CancelWorkBriefing, "work", "cancel_briefing"),
     // skills
     (SkillCatalog, "skills", "skill_catalog"),
     (SkillSuggestions, "skills", "skill_suggestions"),

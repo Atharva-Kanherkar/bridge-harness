@@ -13,8 +13,6 @@
 //!   expires. A worker that lost its lease cannot write a result.
 //! * **One catch-up, never a burst.** After a sleep, only the latest missed slot
 //!   runs, labelled with how many it stands for.
-//!
-//! The lease shape is `work_briefing_trigger.rs`'s, deliberately.
 
 use std::sync::Arc;
 use std::time::Duration as StdDuration;

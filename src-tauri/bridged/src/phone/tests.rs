@@ -411,15 +411,149 @@ fn only_the_dialed_address_passes_as_an_origin() {
 #[test]
 fn the_allowlists_leave_management_out() {
     for method in PHONE_METHODS {
-        for refused in ["phone", "companion", "slack", "account", "keys", "sync", "workflows", "settings", "auth"] {
+        for refused in ["phone", "companion", "slack", "account", "keys", "sync", "settings", "config"] {
             assert_ne!(method.domain(), refused, "{}", method.as_str());
         }
     }
+    for needed in [
+        MethodName::GetAppStateDelta,
+        MethodName::GetSessionForest,
+        MethodName::ResolveChatSettings,
+        MethodName::CreateConfiguredChatSession,
+        MethodName::UpdateChatModel,
+        MethodName::UpdateChatOptions,
+        MethodName::UpdateChatTools,
+        MethodName::GetContextWindows,
+        MethodName::ListChatAgents,
+        MethodName::ListSlashCommands,
+        MethodName::ListWorkspaceFiles,
+        MethodName::RunShellCommand,
+        MethodName::SaveChatUpload,
+        MethodName::SuggestCompletion,
+        MethodName::VoiceStart,
+        MethodName::VoiceAppend,
+        MethodName::DeliverQueuedInput,
+        MethodName::ForkSession,
+        MethodName::ArrangeChats,
+        MethodName::RenameChat,
+        MethodName::ArchiveChat,
+        MethodName::UnarchiveChat,
+        MethodName::SearchSessionEntries,
+        MethodName::SearchChats,
+        MethodName::ActivateSessionEntry,
+        MethodName::CreateAsideChat,
+        MethodName::AddTrailMember,
+        MethodName::LearnFromChat,
+        MethodName::ReviewMemoryRecords,
+        MethodName::GetLearningState,
+        MethodName::RunLearning,
+        MethodName::SessionChanges,
+        MethodName::WorkspaceSourceControl,
+        MethodName::WorkspaceFileDiff,
+        MethodName::CommitSessionChanges,
+        MethodName::PushSessionBranch,
+        MethodName::GithubOpenPullRequest,
+        MethodName::GithubPrepareAct,
+        MethodName::GithubAct,
+    ] {
+        assert!(PHONE_METHODS.contains(&needed), "{}", needed.as_str());
+    }
+    // The router and the learning schedule are the Mac's settings; a phone reads and runs learning only.
+    for refused in [
+        MethodName::UpdateRouterPreferences,
+        MethodName::RollbackRoutingPolicy,
+        MethodName::UpdateLearningSchedule,
+        MethodName::RegisterLearningTrigger,
+        MethodName::EnableLearningTrigger,
+        MethodName::DissolveTrail,
+    ] {
+        assert!(!PHONE_METHODS.contains(&refused), "{}", refused.as_str());
+    }
+    // Dictation uses the Mac's voice setup; a phone never changes it or its keys.
+    for refused in [
+        MethodName::VoiceConfigSet,
+        MethodName::VoiceCloudKeySet,
+        MethodName::VoiceLocalSetup,
+        MethodName::VoiceLocalRemove,
+        MethodName::SaveSuggestionSettings,
+    ] {
+        assert!(!PHONE_METHODS.contains(&refused), "{}", refused.as_str());
+    }
+    // A phone changes one chat's own settings; it never writes the Mac's defaults.
+    for refused in [
+        MethodName::SaveAppPreferences,
+        MethodName::SaveChatDefaults,
+        MethodName::GetConfigState,
+        MethodName::SaveAgentConfig,
+    ] {
+        assert!(!PHONE_METHODS.contains(&refused), "{}", refused.as_str());
+    }
     let names: Vec<&str> = PHONE_NOTIFICATIONS.iter().map(|name| name.as_str()).collect();
-    for name in ["agent-event", "state-changed", "terminal-frame", "attention/changed", "stream-lagged"] {
+    for name in [
+        "agent-event",
+        "state-changed",
+        "terminal-frame",
+        "attention/changed",
+        "voice-transcript",
+        "sessions/chat_layout_changed",
+        "trails/changed",
+        "stream-lagged",
+        "github/session_prs_changed",
+    ] {
         assert!(names.contains(&name), "{name}");
     }
     assert!(!names.contains(&"notes/page_changed"));
+}
+
+#[test]
+fn a_phone_reads_the_app_screens_and_runs_workflows_but_never_writes_them() {
+    // Workflows: list, run and turn on or off. Auth: only a provider's sign-in terminal.
+    let allowed_workflows = [
+        MethodName::ListWorkflows,
+        MethodName::ListWorkflowRuns,
+        MethodName::RunWorkflow,
+        MethodName::SetWorkflowEnabled,
+        MethodName::CancelWorkflowRun,
+    ];
+    let allowed_auth = [MethodName::StartProviderLogin, MethodName::CancelProviderLogin];
+    for method in PHONE_METHODS {
+        match method.domain() {
+            "workflows" => assert!(allowed_workflows.contains(method), "{}", method.as_str()),
+            "auth" => assert!(allowed_auth.contains(method), "{}", method.as_str()),
+            "marketplace" => assert_eq!(*method, MethodName::MarketplaceCatalog, "{}", method.as_str()),
+            _ => {}
+        }
+    }
+    for refused in [
+        MethodName::SaveWorkflow,
+        MethodName::ApproveWorkflow,
+        MethodName::DeleteWorkflow,
+        MethodName::ShareWorkflow,
+        MethodName::AlwaysAllowTool,
+        MethodName::WriteWorkflowSettings,
+        MethodName::MarketplaceAction,
+        MethodName::DeleteNote,
+        MethodName::SetMemoryInjection,
+        MethodName::AddTasteRule,
+    ] {
+        assert!(!PHONE_METHODS.contains(&refused), "{}", refused.as_str());
+    }
+    for needed in [
+        MethodName::ListNotes,
+        MethodName::EditPage,
+        MethodName::UsageSummary,
+        MethodName::LimitRecoveryStatus,
+        MethodName::CloneWorkspaceRepo,
+        MethodName::GithubSidebarPrs,
+        MethodName::ReadTrail,
+        MethodName::MarketplaceCatalog,
+        MethodName::ListMemoryRecords,
+        MethodName::SetTasteRuleState,
+        MethodName::RunWorkflow,
+        MethodName::StartProviderLogin,
+    ] {
+        assert!(PHONE_METHODS.contains(&needed), "{}", needed.as_str());
+    }
 }
 
 #[test]
@@ -437,4 +571,37 @@ fn an_idle_supervisor_answers_a_change_and_the_daemon_stopping_at_once() {
     mac.core.phone_link.wake_supervisor();
     mac.supervisor.take().unwrap().join().unwrap();
     assert!(asked.elapsed() < RECHECK, "waited out a recheck: {:?}", asked.elapsed());
+}
+
+#[test]
+fn a_phone_sends_only_the_parameters_it_may() {
+    let act = |action: Value| Some(json!({ "workspaceId": "w", "action": action }));
+    for allowed in [
+        json!({"kind": "merge", "number": 1, "strategy": "squash"}),
+        json!({"kind": "ready", "number": 1}),
+        json!({"kind": "rerun", "number": 1}),
+        json!({"kind": "setState", "number": 1, "operation": "close", "target": "pullRequest"}),
+    ] {
+        assert!(phone_may_send(MethodName::GithubPrepareAct, act(allowed.clone()).as_ref()), "{allowed}");
+    }
+    for refused in [
+        json!({"kind": "comment", "number": 1, "body": "x", "target": "pullRequest"}),
+        json!({"kind": "review", "number": 1, "body": "x", "event": "approve"}),
+        json!({"kind": "label", "number": 1, "label": "x", "operation": "add", "target": "pullRequest"}),
+        json!({"kind": "setState", "number": 1, "operation": "close", "target": "issue"}),
+        json!({"kind": "restoreBranch", "number": 1, "branch": "x"}),
+        json!({"number": 1}),
+    ] {
+        assert!(!phone_may_send(MethodName::GithubPrepareAct, act(refused.clone()).as_ref()), "{refused}");
+    }
+    assert!(!phone_may_send(MethodName::GithubPrepareAct, None));
+    let clone = |params: Value| phone_may_send(MethodName::CloneWorkspaceRepo, Some(&params));
+    assert!(clone(json!({"url": "https://github.com/o/r"})));
+    assert!(clone(json!({"url": "https://github.com/o/r", "destination": null})));
+    assert!(!clone(json!({"url": "https://github.com/o/r", "destination": "/etc"})));
+    let edit = |params: Value| phone_may_send(MethodName::EditPage, Some(&params));
+    assert!(edit(json!({"id": "n", "text": "x"})));
+    assert!(edit(json!({"id": "n", "text": "x", "allowDeletingChildren": false})));
+    assert!(!edit(json!({"id": "n", "text": "x", "allowDeletingChildren": true})));
+    assert!(phone_may_send(MethodName::ListSessions, None));
 }

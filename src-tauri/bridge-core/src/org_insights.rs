@@ -4,7 +4,7 @@
 //!
 //! The cloud renders a digest of a scope's usage in which people appear only
 //! as `Person N`, and keeps which label is whom. Here one tool-less hidden
-//! turn on the briefing harness reads that digest and writes prose: a
+//! turn on Claude reads that digest and writes prose: a
 //! headline, a summary, highlights, risks and recommendations. Before it is
 //! posted the report is checked with the same rules the cloud applies again
 //! on arrival (`cloud/src/insights.ts`; both read
@@ -495,7 +495,7 @@ fn posted(answer: Answer) -> Result<wire::OrgInsight, String> {
     value.get("insight").and_then(cloud::wire_insight).ok_or_else(|| "Bridge Cloud kept the report but answered with something this version of Bridge cannot read.".into())
 }
 
-/// The real backend: Bridge Cloud, the briefing selection and a hidden turn.
+/// The real backend: Bridge Cloud, the Insights model and a hidden turn.
 struct CoreBackend<'a> {
     core: &'a Arc<BridgeCore>,
 }
@@ -541,7 +541,7 @@ pub fn run(core: &Arc<BridgeCore>, params: &wire::RunOrgInsightParams) -> Result
 }
 
 /// A workflow step's org insight (W1): the step's own harness and model,
-/// which must be one Bridge certifies for briefings, with each hidden turn's
+/// which must be one Bridge certifies for runs without tools, with each hidden turn's
 /// usage recorded on the step's session. `held` says whether the run is still
 /// the runner's: once it is stopped, no context is fetched, no turn starts
 /// and nothing is posted.

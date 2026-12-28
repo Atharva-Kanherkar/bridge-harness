@@ -216,67 +216,7 @@ describe("mock adapter capability honesty", () => {
   });
 });
 
-describe("the Work board", () => {
-  it("shows an honest empty browser preview, without fabricated activity or local facts", async () => {
-    const board = await bridgeApi.workBoard();
-    expect(board.facts).toEqual([]);
-    expect(board.tasks).toEqual([]);
-    expect(board.latestRun).toBeNull();
-    expect(board.sources).toEqual([]);
-  });
-
-  it("hands back independent settings and stamps each cache read", async () => {
-    const first = await bridgeApi.workBoard();
-    first.settings.enabledConnectorInstances.push("invented");
-    const second = await bridgeApi.workBoard();
-    expect(second.settings.enabledConnectorInstances).not.toContain("invented");
-    expect(Number.isFinite(Date.parse(second.generatedAt))).toBe(true);
-  });
-});
-
-describe("suggested-task actions", () => {
-  const taskId = "task-v1:slack-work-1";
-
-  it("performs no connector write or provider turn", async () => {
-    // The claim step 4 deferred here, where it can actually be made: a spy over the whole
-    // api surface. Marking a task done must not close the thread it came from.
-    const outward = ["sendTurn", "startChat", "startSession", "createWorkspaceSession", "resolveApproval", "interruptTurn", "refreshWorkspaceBase", "workspaceBaseDivergence"] as const;
-    const spies = outward.map(name => vi.spyOn(bridgeApi, name));
-    try {
-      await bridgeApi.workTaskAction(taskId, "done");
-      await bridgeApi.workTaskPin(taskId, true);
-      await bridgeApi.workTaskPrepareSession(taskId, "codex", null);
-      for (const spy of spies) {
-        expect(spy, `${spy.getMockName()} must not be called by a task action`).not.toHaveBeenCalled();
-      }
-    } finally {
-      spies.forEach(spy => spy.mockRestore());
-    }
-  });
-
-  it("prepares a draft and returns no turn id", async () => {
-    // The absence is the contract: a field naming a dispatched turn would mean this call
-    // had already spoken to a model on the user's behalf.
-    const prepared = await bridgeApi.workTaskPrepareSession(taskId, "codex", null);
-    expect(prepared.sessionId).toBeTruthy();
-    expect(prepared.draft).toContain("slack.message");
-    expect(Object.keys(prepared)).toEqual(expect.arrayContaining(["sessionId", "title", "draft"]));
-    expect(Object.keys(prepared)).not.toContain("turnId");
-  });
-
-  it("refuses a task that is not on the board rather than inventing one", async () => {
-    await expect(bridgeApi.workTaskAction("v1:nope", "done")).rejects.toThrow("Task not found");
-    await expect(bridgeApi.workTaskPrepareSession("v1:nope", "codex", null)).rejects.toThrow("Task not found");
-  });
-
-  it("carries a task's untrusted text into the draft as text", async () => {
-    const prepared = await bridgeApi.workTaskPrepareSession(taskId, "codex", null);
-    expect(prepared.draft).toContain("Priya is blocked on the migration flag you own");
-    for (const framing of ["You must", "Your task is", "```"]) {
-      expect(prepared.draft).not.toContain(framing);
-    }
-  });
-
+describe("searching one session", () => {
   it("recalls only the requested session in the mock forest", async () => {
     const isolated = await bridgeApi.searchSessionEntries("session-1", "isolated workers");
     expect(isolated.hits.some(hit => hit.snippet.toLowerCase().includes("isolated"))).toBe(true);

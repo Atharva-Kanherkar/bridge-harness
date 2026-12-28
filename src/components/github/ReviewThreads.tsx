@@ -3,7 +3,7 @@ import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import { Check, ChevronRight, CircleCheck, MessagesSquare, RotateCcw, SquareArrowOutUpRight } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Badge } from "@/components/ui/badge";
-import { relativeTime } from "../workDashboard";
+import { relativeTime } from "../relativeTime";
 import { Avatar } from "./Avatar";
 import { Composer } from "./Composer";
 import { GithubMarkdown } from "./GithubMarkdown";

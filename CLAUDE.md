@@ -23,7 +23,7 @@ UI work: compose the primitives in `src/components/ui/` and pass them layout cla
 Narrower runs:
 
 ```bash
-bunx vitest run src/components/WorkView.test.tsx        # one frontend file
+bunx vitest run src/components/WorkPane.test.tsx        # one frontend file
 bunx vitest run -t "name of the case"                   # one frontend case
 cargo test --manifest-path src-tauri/Cargo.toml -p bridge-core policy::   # one Rust module
 cargo test --manifest-path src-tauri/Cargo.toml -p bridge-core --lib some_test -- --exact
@@ -51,7 +51,7 @@ Bridge is a macOS Tauri 2 desktop app: a React 18 + TypeScript + Vite frontend o
 
 By default the desktop app runs as a *daemon client* and proxies every invoke to `bridged`; `BRIDGE_DESKTOP_HOST` selects `auto`, `daemon`, or the in-process `embedded` host. Exactly one owner per data directory, enforced by a file lease (`bridge_core::ownership`). See [`docs/protocol/README.md`](docs/protocol/README.md).
 
-**Frontend (`src/`).** `App.tsx` owns app state and composes `BridgeSidebar`, `ComposerPill`, `AgentConversation`, `WorkView`, and dialogs. `src/api.ts` is the only Tauri round-trip: `call()`/`subscribe()` key off the generated method registry, so renaming a wire field breaks `bun run check` rather than a user session. Outside Tauri, `api.ts` talks to `bridged` over WebSocket when the tab was opened with a daemon link (`bun run web:link`, see [`docs/web-client.md`](docs/web-client.md)), and serves mock data otherwise; mock mode is what `bun run dev` and most component tests exercise. Inside `api.ts`, `hasBackend()` means "a real backend answers" and `isTauri()` guards only the desktop shell's own channels. `src/types.ts` renames and refines generated types; it never restates them.
+**Frontend (`src/`).** `App.tsx` owns app state and composes `BridgeSidebar`, `ComposerPill`, `AgentConversation`, and dialogs. `src/api.ts` is the only Tauri round-trip: `call()`/`subscribe()` key off the generated method registry, so renaming a wire field breaks `bun run check` rather than a user session. Outside Tauri, `api.ts` talks to `bridged` over WebSocket when the tab was opened with a daemon link (`bun run web:link`, see [`docs/web-client.md`](docs/web-client.md)), and serves mock data otherwise; mock mode is what `bun run dev` and most component tests exercise. Inside `api.ts`, `hasBackend()` means "a real backend answers" and `isTauri()` guards only the desktop shell's own channels. `src/types.ts` renames and refines generated types; it never restates them.
 
 **Sidecar (`sidecar/claude-agent/`).** Claude runs through the Claude Agent SDK in a Node process, not `claude -p`. Keep Node 18+ on PATH. The Rust adapter resolves it via `BRIDGE_CLAUDE_SIDECAR`, then next to the executable, then the in-repo path.
 
@@ -68,7 +68,7 @@ Design references worth reading before touching those areas: [`docs/session-fore
 - **Pre-PR testing:** Every PR needs tests for the change plus green `bun run build`, `bun run lint` and `bun run test`; E2E alone is not enough. Mutation testing and fuzzing are not required on every PR. Fuzz new or changed parsers of untrusted or model-written input, wire or file decoders, and policy or security gates. Mutation-test core decision logic (state machines, policy merges, permission gates, schedulers), scoped to the changed files. Skip both for UI, copy, docs, config and plain wiring, and say why in `## Tests I ran` when you skip them on code in those areas. See [`AGENTS.md`](AGENTS.md) for the full rule.
 - Frontend: colocated `*.test.ts(x)` under Vitest. The default environment is node; component tests opt in per file with a `// @vitest-environment jsdom` docblock and mount through `react-dom/client` + `act` rather than Testing Library. Vitest excludes `.worktrees/**` — Bridge creates task worktrees inside the repo and their tests belong to other branches.
 - Rust: inline `#[cfg(test)] mod tests` next to the code; integration tests in `bridge-client/tests/`, `bridged/tests/`, `src-tauri/tests/`. Replay fixtures live in `testing/fixtures/`.
-- `testing/*.md` are per-feature test contracts, locked before implementation and named after the branch (`feat-work-facts-ui.md`). When starting a sizeable feature, write or read the matching contract first.
+- `testing/*.md` are per-feature test contracts, locked before implementation and named after the branch (`feat-settings-redesign.md`). When starting a sizeable feature, write or read the matching contract first.
 - Commits follow Conventional Commits and describe the change without citing issue or PR numbers.
 
 ## Pull requests

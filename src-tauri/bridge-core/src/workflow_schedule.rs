@@ -19,7 +19,7 @@ use chrono::{DateTime, Datelike, Duration, LocalResult, NaiveDate, NaiveDateTime
 use chrono_tz::Tz;
 
 /// The shortest allowed gap between two consecutive fire times. The same floor
-/// Work briefings and the learning schedule use: a background model run every
+/// the learning schedule uses: a background model run every
 /// minute is a subscription drain, not a cadence.
 pub const MIN_GAP_MINUTES: u32 = 15;
 

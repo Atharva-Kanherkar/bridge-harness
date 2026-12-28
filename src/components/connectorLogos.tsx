@@ -1,7 +1,6 @@
-// Real connector marks for suggested-work rows: inline SVG, no external asset
-// fetches, every path bundled here. The glyph is never load-bearing — the source
-// is always also named in text beside it (workTasks.ts `sourceLabel`), so a row
-// with no recognisable mark reads exactly the same.
+// Real connector marks: inline SVG, no external asset fetches, every path
+// bundled here. The glyph is never load-bearing: the source is always also named
+// in text beside it, so a row with no recognisable mark reads exactly the same.
 
 export type ConnectorLogo = (props: { size?: number }) => React.ReactNode;
 
@@ -59,11 +58,6 @@ export const CONNECTOR_LOGOS: Record<string, ConnectorLogo> = {
   linear: LinearLogo,
   notion: NotionLogo,
 };
-
-/** The mark for a task's `sourceKind` ("slack.message" → Slack), or none. */
-export function logoForSourceKind(sourceKind: string): ConnectorLogo | undefined {
-  return CONNECTOR_LOGOS[sourceKind.split(".")[0] ?? ""];
-}
 
 /** The mark for an MCP server name, or none. Servers arrive as `notion`,
  *  `Notion`, or a hosted connector's `claude_ai_Notion`; all three are Notion. */

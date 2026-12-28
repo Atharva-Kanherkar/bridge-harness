@@ -426,6 +426,13 @@ impl Principal {
         }
     }
 
+    fn may_send(&self, method: MethodName, params: Option<&serde_json::Value>) -> bool {
+        match self {
+            Principal::Token => true,
+            Principal::Phone => crate::phone::phone_may_send(method, params),
+        }
+    }
+
     fn receives(&self, notification: &str) -> bool {
         match self {
             Principal::Token => true,
@@ -881,6 +888,12 @@ fn handle_frame(
         ));
     };
     let params = request.params.map(Params::into_value);
+    if !principal.may_send(method, params.as_ref()) {
+        return Some(RpcResponse::error(
+            id,
+            RpcError::new(ErrorCode::Unauthorized, format!("a phone may not send these parameters to {}", request.method)),
+        ));
+    }
     match dispatch(core, method, params) {
         Ok(result) => Some(RpcResponse::result(id, result)),
         Err(error) => Some(RpcResponse::error(id, error)),
@@ -979,6 +992,11 @@ mod tests {
         assert!(Principal::Token.receives("notes/page_changed"));
         assert!(!Principal::Phone.receives("notes/page_changed"));
         assert!(Principal::Phone.receives("terminal-frame"));
+        let merge = serde_json::json!({"workspaceId": "w", "action": {"kind": "merge", "number": 1, "strategy": "squash"}});
+        let comment = serde_json::json!({"workspaceId": "w", "action": {"kind": "comment", "number": 1, "body": "hi", "target": "pullRequest"}});
+        assert!(Principal::Phone.may_send(MethodName::GithubPrepareAct, Some(&merge)));
+        assert!(!Principal::Phone.may_send(MethodName::GithubPrepareAct, Some(&comment)));
+        assert!(Principal::Token.may_send(MethodName::GithubPrepareAct, Some(&comment)));
     }
 
     #[test]

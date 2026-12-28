@@ -11,8 +11,8 @@ describe("recordPlace", () => {
 
   it("appends a new place and drops anything after the cursor", () => {
     const stack = [workspace("a"), workspace("b"), { view: "projects" as const, sessionId: "b", paradigm: "single" as const }];
-    expect(recordPlace(stack, 0, { view: "work", sessionId: "a", paradigm: "single" })).toEqual({
-      stack: [workspace("a"), { view: "work", sessionId: "a", paradigm: "single" }],
+    expect(recordPlace(stack, 0, { view: "projects", sessionId: "a", paradigm: "single" })).toEqual({
+      stack: [workspace("a"), { view: "projects", sessionId: "a", paradigm: "single" }],
       index: 1,
     });
   });
@@ -33,7 +33,7 @@ describe("placesEqual", () => {
   });
 
   it("treats a different view as a different place", () => {
-    expect(placesEqual(workspace("a"), { view: "work", sessionId: "a", paradigm: "single" })).toBe(false);
+    expect(placesEqual(workspace("a"), { view: "projects", sessionId: "a", paradigm: "single" })).toBe(false);
   });
 
   it("keeps workflows and contextual tools separate from the marketplace", () => {

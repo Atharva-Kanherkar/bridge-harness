@@ -8,7 +8,7 @@ describe("settings pages", () => {
       ["account", "general", "themes", "notifications", "voice", "composer", "everywhere", "menuBar", "iphone", "slack"],
       ["chatDefaults", "codingAgents", "models", "agents", "permissions", "keys", "cloud"],
       ["import", "archives", "data"],
-      ["workers", "prompts", "work"],
+      ["workers", "prompts"],
     ]);
     expect(ALL_PAGES).toEqual([...RAIL_GROUPS.flatMap(group => group.pages), "updates"]);
     expect(new Set(ALL_PAGES).size).toBe(Object.keys(PAGES).length);

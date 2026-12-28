@@ -143,13 +143,6 @@ import type {
   SourceControlArea,
   SourceControlEntry,
   SessionChangesResult,
-  WorkBoard,
-  WorkBriefReceipt,
-  WorkBriefingOptions,
-  WorkSettings,
-  WorkSettingsSnapshot,
-  WorkTask,
-  WorkTaskDraft,
   WriteWorkspaceFileResult,
   GithubAction,
   GithubActResult,
@@ -2128,116 +2121,12 @@ function saveMockProfiles(profiles: ModelProfileDraft[]): ModelSetupState {
   return structuredClone(mockModelSetup);
 }
 
-// Legacy task-action fixtures are separate from the empty browser activity feed.
-const workBoardObserved = (secondsAgo: number): string =>
-  new Date(Date.now() - secondsAgo * 1000).toISOString();
-
-/// Suggested-work rows the browser fallback can act on, so the task half of the board is
-/// developable without the desktop app. Mutable on purpose: an action has to visibly do
-/// something or the affordance cannot be exercised.
-const mockWorkTasks: WorkTask[] = [
-  {
-    id: "task-v1:slack-work-1",
-    fingerprint: "v1:slack-work-1",
-    connectorInstanceId: "slack-work",
-    canonicalResourceId: "slack:slack-work:1723459200.123",
-    sourceKind: "slack.message",
-    title: "Priya is blocked on the migration flag you own",
-    why: "Asked twice in two hours in #eng-releases and nobody has replied.",
-    rank: 1,
-    confidenceBps: 8_600,
-    state: "active",
-    pinned: false,
-    snoozedUntil: null,
-    evidenceDigest: "a".repeat(64),
-    evidenceTarget: { kind: "externalLink", url: "https://app.slack.com/archives/C1/p1723459200123", host: "app.slack.com" },
-    evidenceObservedAt: workBoardObserved(240),
-    missCount: 0,
-    workspaceId: null,
-    createdAt: workBoardObserved(7_200),
-    updatedAt: workBoardObserved(240),
-  },
-  {
-    id: "task-v1:github-1",
-    fingerprint: "v1:github-1",
-    connectorInstanceId: "github-1",
-    canonicalResourceId: "github:github-1:PR_418",
-    sourceKind: "github.item",
-    title: "3 review requests older than two days",
-    why: "One is on the release branch, so it is probably holding a deploy.",
-    rank: 2,
-    confidenceBps: 5_200,
-    state: "active",
-    pinned: false,
-    snoozedUntil: null,
-    evidenceDigest: "b".repeat(64),
-    evidenceTarget: { kind: "externalLink", url: "https://github.com/o/r/pulls", host: "github.com" },
-    evidenceObservedAt: workBoardObserved(240),
-    missCount: 0,
-    workspaceId: null,
-    createdAt: workBoardObserved(10_800),
-    updatedAt: workBoardObserved(240),
-  },
-];
-
-// Work settings for the browser fallback. Starts unconfigured, the fresh-install
-// state, and flips to configured when the mock write runs — so the Settings
-// surface's whole round-trip is exercisable without the desktop app.
-let mockWorkSettings: WorkSettingsSnapshot = {
-  configured: false,
-  settings: {
-    briefing: null,
-    enabledConnectorInstances: [],
-    refreshOnFocus: false,
-    refreshIntervalMinutes: null,
-    cooldownMinutes: 15,
-    limits: { maxWallSeconds: 600, maxTurns: 12, maxToolCalls: 24, maxOutputTokens: null, costCeilingMicrousd: null },
-  },
-};
-
 // Suggestion (inline typeahead) settings for the browser fallback. Off by
 // default, same as a fresh install's stored default.
 let mockSuggestionSettings: SuggestionSettingsSnapshot = {
   configured: false,
   settings: { enabled: false, provider: "claude", model: "haiku" },
 };
-
-const mockBriefingOptions: WorkBriefingOptions = {
-  harnesses: [
-    {
-      id: "claude", label: "Claude Code", available: true, supported: true, reason: null,
-      defaultModel: "haiku",
-      models: [
-        { id: "haiku", label: "Claude Haiku", tier: "fast", defaultForBriefing: true },
-        { id: "sonnet", label: "Claude Sonnet", tier: "standard", defaultForBriefing: false },
-      ],
-      connectors: [
-        { id: "claude.ai Slack", family: "slack", connected: true },
-        { id: "claude.ai GitHub", family: "github", connected: true },
-        { id: "claude.ai Gmail", family: "gmail", connected: false },
-      ],
-    },
-    {
-      id: "codex", label: "Codex", available: true, supported: false,
-      reason: "the app-server protocol has no per-tool authority, so an exact connector read cannot be isolated from a mutation",
-      defaultModel: null, models: [], connectors: [],
-    },
-  ],
-};
-
-function browserWorkBoard(): WorkBoard {
-  return {
-    facts: [],
-    tasks: [],
-    latestRun: null,
-    generatedAt: new Date().toISOString(),
-    sources: [],
-    settings: structuredClone(mockWorkSettings.settings),
-    suggestions: mockWorkSettings.settings.briefing
-      ? { state: "ready", detail: null }
-      : { state: "not_configured", detail: null },
-  };
-}
 
 // ── Connector surface mocks ─────────────────────────────────────────────────
 // What `bun run dev` and the component tests see. Synthetic on purpose: the
@@ -4297,82 +4186,6 @@ export const bridgeApi = {
     if (hasBackend()) return call("completion/waive_completion", { attemptId, checkIds, reason });
     const forest = Object.values(mockForests).find(item => item.completion?.attemptId === attemptId); if (!forest?.completion) throw new Error("Completion attempt not found"); const unresolved = forest.completion.checks.filter(check => check.required && check.status !== "passed").map(check => check.checkId); if (!unresolved.every(checkId => checkIds.includes(checkId))) throw new Error("Waiver must cover every unresolved required check"); forest.completion.verdict = "waived"; forest.completion.waiverReason = reason; return structuredClone(forest.completion);
   },
-  // Local state on a suggested task. None of these reaches a connector: marking a task
-  // done does not close the thread it came from, and dismissing it does not archive
-  // anything. They are notes Bridge makes to itself about something it read.
-  workTaskAction: async (taskId: string, action: "done" | "snooze" | "dismiss" | "restore", snoozedUntil: string | null = null): Promise<void> => {
-    if (hasBackend()) return unit(call("work/task_action", { taskId, action, snoozedUntil }));
-    const task = mockWorkTasks.find(item => item.id === taskId);
-    if (!task) throw new Error("Task not found");
-    task.state = action === "done" ? "done" : action === "snooze" ? "snoozed" : action === "dismiss" ? "dismissed" : "active";
-    return undefined;
-  },
-  workTaskPin: async (taskId: string, pinned: boolean): Promise<void> => {
-    if (hasBackend()) return unit(call("work/task_pin", { taskId, pinned }));
-    const task = mockWorkTasks.find(item => item.id === taskId);
-    if (task) task.pinned = pinned;
-    return undefined;
-  },
-  // Prepares a draft and returns. Sending is the user's move, which is why nothing here
-  // returns a turn id or a run.
-  workTaskPrepareSession: async (taskId: string, harness: Harness, model: string | null): Promise<WorkTaskDraft> => {
-    if (hasBackend()) return call("work/task_prepare_session", { taskId, harness, model });
-    const task = mockWorkTasks.find(item => item.id === taskId);
-    if (!task) throw new Error("Task not found");
-    return {
-      sessionId: "session-prepared",
-      title: task.title,
-      draft: `From ${task.sourceKind}: ${task.title}\n\n${task.why}`,
-    };
-  },
-  workTaskOpenEvidence: async (taskId: string) => {
-    if (hasBackend()) return call("work/task_open_evidence", { taskId });
-    const task = mockWorkTasks.find(item => item.id === taskId);
-    if (!task?.evidenceTarget) throw new Error("This task has no evidence to open");
-    return structuredClone(task.evidenceTarget);
-  },
-  // The Work board. Read-only and store-only by construction on the Rust side, so
-  // this is the whole of what opening the Work screen does — no session is selected,
-  // no model starts, and nothing touches the network. The browser fallback below is
-  // what vitest and a `bun run dev` preview render, so the screen can be developed
-  // and tested without the desktop app.
-  workBoard: async (): Promise<WorkBoard> => {
-    if (hasBackend()) return call("work/get_work_board");
-    return browserWorkBoard();
-  },
-  // Work's configuration. `configured: false` is a fresh install reading defaults;
-  // `configured: true` with `briefing: null` is briefing explicitly switched off —
-  // the write path keeps those two states distinguishable.
-  readWorkSettings: async (): Promise<WorkSettingsSnapshot> => {
-    if (hasBackend()) return call("work/read_settings");
-    return structuredClone(mockWorkSettings);
-  },
-  // Validation is Rust's. The Settings surface may pre-empt an obvious mistake,
-  // but a payload that bypasses it is refused by the same rules server-side.
-  writeWorkSettings: async (settings: WorkSettings): Promise<WorkSettingsSnapshot> => {
-    if (hasBackend()) return call("work/write_settings", { settings });
-    mockWorkSettings = { configured: true, settings: structuredClone(settings) };
-    return structuredClone(mockWorkSettings);
-  },
-  // Which harnesses passed the briefing conformance gate, why the others were
-  // refused, and the cheapest capable default model for each.
-  workBriefingOptions: async (): Promise<WorkBriefingOptions> => {
-    if (hasBackend()) return call("work/briefing_options");
-    return structuredClone(mockBriefingOptions);
-  },
-  // Trigger a briefing run. Returns a receipt immediately — a claimed run lands
-  // on the run row, and the board's suggestions.state is how the screen follows it.
-  runWorkBriefing: async (trigger: "manual" | "focus" | "schedule"): Promise<WorkBriefReceipt> => {
-    if (hasBackend()) return call("work/run_briefing", { trigger });
-    if (!mockWorkSettings.configured || !mockWorkSettings.settings.briefing) {
-      return { outcome: "refused", runId: null, code: "not_configured", detail: "Work has never been configured" };
-    }
-    return { outcome: "refused", runId: null, code: "desktop_required", detail: "Reading connected integrations requires the desktop app." };
-  },
-  cancelWorkBriefing: async (): Promise<WorkBriefReceipt> => {
-    if (hasBackend()) return call("work/cancel_briefing");
-    return { outcome: "refused", runId: null, code: "not_running", detail: "no briefing run is active" };
-  },
   // A workspace far behind its base branch produces changes and completion
   // stamps against stale code; `refresh` is the explicit choice the warning offers.
   workspaceBaseDivergence: async (sessionId: string, fetch: boolean): Promise<BaseBranchDivergence> => {
@@ -4382,7 +4195,7 @@ export const bridgeApi = {
     if (workspace?.branch && pushed?.branch === workspace.branch) return { baseRef: `origin/${pushed.branch}`, baseCommit: pushed.head, head: mockChatHead, branch: pushed.branch, ahead: 0, behind: 0, refAgeSeconds: null, fetchAttempted: false, fetched: false, dirty: workspace.dirtyFiles > 0, unavailableReason: null };
     return { baseRef: null, baseCommit: null, head: null, branch: null, ahead: 0, behind: 0, refAgeSeconds: null, fetchAttempted: false, fetched: false, dirty: false, unavailableReason: "Base-branch comparison needs the desktop app" };
   },
-  /** Local tracking evidence for the chat checkout; never fetches or updates the work board. */
+  /** Local tracking evidence for the chat checkout; never fetches. */
   sessionCheckoutDivergence: async (sessionId: string): Promise<BaseBranchDivergence> => {
     if (hasBackend()) return call("worktrees/session_checkout_divergence", { sessionId });
     const pushed = mockPushedHeads.get(sessionId);

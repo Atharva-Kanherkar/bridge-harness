@@ -7,20 +7,12 @@ import type { MemoryRecord, TasteEvidence } from "../../protocol/generated/proto
 import type { MemoryStory } from "../../types";
 import { useResetOnChange } from "../../useResetOnChange";
 import type { Undo } from "../../useUndo";
+import { placeLabel, RULE_KIND, ruleKindLabel, type RuleKind } from "../../memoryText";
 import { count, day, reasonOf, rowKey } from "./model";
 import { ChatName, LaterChats, Step, StorySkeleton, Timeline } from "./story";
 import type { Answers, Stories } from "./useMemoryData";
 
-export type RuleKind = "code_prefer" | "review_prefer" | "review_avoid";
-/** Who follows a rule, and how. */
-export const RULE_KIND: Record<RuleKind, string> = {
-  code_prefer: "Agents: do it this way",
-  review_prefer: "Reviews: raise this",
-  review_avoid: "Reviews: don't raise this",
-};
-
-/** `project:owner/repo` as `owner/repo`; the account scope as every project. */
-export const placeLabel = (scopeKey: string) => scopeKey.startsWith("project:") ? scopeKey.slice("project:".length) : scopeKey === "account:local" ? "Every project" : scopeKey;
+export { placeLabel, RULE_KIND, type RuleKind };
 
 const VERDICT: Record<string, string> = {
   kept: "Kept", edited: "Edited", dropped: "Dropped", fixed: "Fixed", resolved: "Resolved", ignored: "Ignored", allowed: "Allowed", declined: "Declined", corrected: "You said",
@@ -140,7 +132,7 @@ export function RuleRow({ rule, place, neverUsed = false, busy, open, onOpen, un
   const story = stories.get(rule.id);
   const found = rests ? evidence.get(rule.id) : null;
   const meta: ReactNode[] = [
-    RULE_KIND[rule.kind as RuleKind] ?? rule.kind,
+    ruleKindLabel(rule.kind),
     place && placeLabel(rule.scopeKey),
     rule.pathGlobs?.length ? <span key="paths" className="font-mono text-caption">{rule.pathGlobs.join(", ")}</span> : null,
     isShared(rule) && `set by ${ownerOf(rule)}`,
