@@ -3,7 +3,7 @@ import { SkeletonRows } from "@/components/ui/skeleton";
 import { bridgeApi } from "../../api";
 import { friendlyError } from "../../errors";
 import type { AdapterDescriptor } from "../../types";
-import type { ReviewerHarnessSettings, ReviewerSettings, ReviewJobSettings } from "../../protocol/generated/protocol";
+import type { GithubRepository, ReviewerHarnessSettings, ReviewerSettings, ReviewJobSettings } from "../../protocol/generated/protocol";
 import { NumberField, SavedFlash, SaveBar, Segmented, Select, SettingsBlockRow, SettingsGroup, SettingsRow, Switch, TextArea, TextButton, useSavedFlash } from "../settings/kit";
 import { reviewHarnesses, type ReviewHarness } from "./reviewHarnesses";
 
@@ -16,7 +16,7 @@ type FormSettings = ReviewerSettings & { harnesses: NonNullable<ReviewerSettings
 const normalize = (settings: ReviewerSettings): FormSettings => ({ ...settings, harnesses: settings.harnesses ?? {}, systemPrompt: settings.systemPrompt ?? "" });
 
 /** The job settings with every field the form edits filled in. */
-type JobForm = Required<Pick<ReviewJobSettings, "defaultHarnesses" | "fallbackHarnesses" | "maxConcurrentReviews" | "maxReviewWorktrees" | "postMode" | "secondOpinion" | "autoReview" | "skipDraftPrs" | "incremental" | "handoff" | "hideRepeatDrops" | "followTasteRules">> & ReviewJobSettings;
+type JobForm = Required<Pick<ReviewJobSettings, "defaultHarnesses" | "fallbackHarnesses" | "maxConcurrentReviews" | "maxReviewWorktrees" | "postMode" | "secondOpinion" | "autoReview" | "autoReviewSelectedOnly" | "autoReviewRepositories" | "skipDraftPrs" | "incremental" | "handoff" | "hideRepeatDrops" | "followTasteRules">> & ReviewJobSettings;
 const normalizeJobs = (settings: ReviewJobSettings): JobForm => ({
   ...settings,
   defaultHarnesses: settings.defaultHarnesses ?? [],
@@ -26,6 +26,8 @@ const normalizeJobs = (settings: ReviewJobSettings): JobForm => ({
   postMode: settings.postMode ?? "draft",
   secondOpinion: settings.secondOpinion ?? false,
   autoReview: settings.autoReview ?? "off",
+  autoReviewSelectedOnly: settings.autoReviewSelectedOnly ?? false,
+  autoReviewRepositories: settings.autoReviewRepositories ?? [],
   skipDraftPrs: settings.skipDraftPrs ?? true,
   incremental: settings.incremental ?? true,
   handoff: settings.handoff ?? "off",
@@ -41,9 +43,57 @@ const HANDOFF_TEXT: Record<JobForm["handoff"], string> = {
 
 const AUTO_REVIEW_TEXT: Record<JobForm["autoReview"], string> = {
   off: "Reviews start only when you ask from the GitHub pane.",
-  mine: "Pull requests you opened are reviewed when they open or get new commits, two quiet minutes after the last push. Bridge watches the repositories you have opened in the GitHub pane or reviewed before.",
-  all: "Every open pull request is reviewed when it opens or gets new commits, two quiet minutes after the last push. Bridge watches the repositories you have opened in the GitHub pane or reviewed before.",
+  mine: "Pull requests you opened are reviewed when they open or get new commits, two quiet minutes after the last push.",
+  all: "Every open pull request is reviewed when it opens or gets new commits, two quiet minutes after the last push.",
 };
+
+/** `owner/name`, with the host in front when it is not github.com. */
+const repositoryName = ({ host, owner, name }: GithubRepository) => `${host.toLowerCase() === "github.com" ? "" : `${host}/`}${owner}/${name}`;
+/** GitHub names ignore case. */
+const repositoryKey = (repository: GithubRepository) => repositoryName(repository).toLowerCase();
+
+/** Which repositories auto-review watches: every one the person opened, or
+ * only the ones listed here. */
+function AutoReviewRepositories({ selectedOnly, picked, busy, saved, onSelectedOnly, onPicked }: {
+  selectedOnly: boolean;
+  picked: GithubRepository[];
+  busy: boolean;
+  saved: boolean;
+  onSelectedOnly: (selectedOnly: boolean) => void;
+  onPicked: (picked: GithubRepository[]) => void;
+}) {
+  const [known, setKnown] = useState<GithubRepository[]>();
+  const [error, setError] = useState<string>();
+  useEffect(() => {
+    if (!selectedOnly) return;
+    let active = true;
+    void bridgeApi.listReviewRepositories()
+      .then(result => { if (active) { setKnown(result.repositories); setError(undefined); } })
+      .catch(cause => { if (active) setError(friendlyError(cause, "Couldn't load your repositories.")); });
+    return () => { active = false; };
+  }, [selectedOnly]);
+  const pickedKeys = new Set(picked.map(repositoryKey));
+  const choices = (known ?? []).filter(repository => !pickedKeys.has(repositoryKey(repository)));
+  const add = (key: string) => {
+    const repository = choices.find(choice => repositoryKey(choice) === key);
+    if (repository) onPicked([...picked, repository]);
+  };
+  return <>
+    <SettingsRow label="Auto-review repositories" saved={saved}
+      description={selectedOnly ? "Only the repositories below are reviewed on their own." : "Every repository you have opened in the GitHub pane or reviewed before."}
+      control={<Segmented label="Auto-review repositories" disabled={busy} value={selectedOnly ? "selected" : "all"} onChange={value => onSelectedOnly(value === "selected")} options={[{ value: "all", label: "All I open" }, { value: "selected", label: "Only selected" }]} />} />
+    {selectedOnly && <>
+      {picked.map(repository => <SettingsRow key={repositoryKey(repository)} indent label={repositoryName(repository)}
+        control={<TextButton tone="destructive" disabled={busy} ariaLabel={`Remove ${repositoryName(repository)}`} onClick={() => onPicked(picked.filter(other => other !== repository))}>Remove</TextButton>} />)}
+      <SettingsRow indent label="Add a repository"
+        description={error ? <span role="alert" className="text-destructive">{error}</span>
+          : picked.length === 0 ? "None selected yet, so no pull request is reviewed on its own."
+          : known && choices.length === 0 ? "Every GitHub repository in your projects is selected."
+          : "From the projects you have in Bridge."}
+        control={<Select label="Add a repository" disabled={busy || choices.length === 0} value="" placeholder={known || error ? "Choose a repository" : "Loading"} onChange={add} options={choices.map(repository => ({ value: repositoryKey(repository), label: repositoryName(repository) }))} />} />
+    </>}
+  </>;
+}
 
 /** Every harness that can review now (any connected one, ACP agents too),
  *  plus a stored pick that cannot, marked so it does not vanish. */
@@ -89,6 +139,9 @@ function ReviewJobSettingsGroup({ adapters }: { adapters: AdapterDescriptor[] })
     <SettingsRow label="Auto-review" saved={isFlashed("autoReview")}
       description={AUTO_REVIEW_TEXT[stored.autoReview]}
       control={<Segmented label="Auto-review" disabled={busy} value={stored.autoReview} onChange={autoReview => void save({ autoReview }, "autoReview")} options={[{ value: "off", label: "Off" }, { value: "mine", label: "My PRs" }, { value: "all", label: "All PRs" }]} />} />
+    <AutoReviewRepositories selectedOnly={stored.autoReviewSelectedOnly} picked={stored.autoReviewRepositories} busy={busy} saved={isFlashed("autoReviewRepositories")}
+      onSelectedOnly={autoReviewSelectedOnly => void save({ autoReviewSelectedOnly }, "autoReviewRepositories")}
+      onPicked={autoReviewRepositories => void save({ autoReviewRepositories }, "autoReviewRepositories")} />
     <SettingsRow label="Skip draft PRs" saved={isFlashed("skipDraftPrs")}
       description={stored.autoReview === "off" ? "Applies once auto-review is on." : stored.skipDraftPrs ? "A draft is reviewed once it is marked ready for review." : "Drafts are reviewed like any other pull request."}
       control={<Switch label="Skip draft PRs" disabled={busy || stored.autoReview === "off"} checked={stored.skipDraftPrs} onChange={skipDraftPrs => void save({ skipDraftPrs }, "skipDraftPrs")} />} />

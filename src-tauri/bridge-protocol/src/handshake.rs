@@ -701,10 +701,19 @@ pub const HANDSHAKE_METHOD: &str = "protocol/handshake";
 /// `sync/sign_in_cloud_agent`, and `cloud` on a new chat and on `Session`.
 /// Additive: a 1.148 client still pairs and never calls them; a 1.148 daemon refuses a
 /// 1.149 client.
+///
+/// **1.150 adds picking auto-review's repositories**:
+/// `reviews/list_review_repositories`, and `autoReviewSelectedOnly` and
+/// `autoReviewRepositories` in the review job settings. Additive: a 1.149
+/// client still pairs and sends both fields back as it read them; a 1.149
+/// daemon refuses a 1.150 client, whose choice it would drop.
 pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {
     major: 1,
-    minor: CLOUD_PROJECTS_MINOR,
+    minor: REVIEW_REPOSITORIES_MINOR,
 };
+
+/// The minor that added picking which repositories auto-review watches.
+pub const REVIEW_REPOSITORIES_MINOR: u32 = 150;
 
 /// The minor that added projects an agent sets up on a computer Bridge runs.
 pub const CLOUD_PROJECTS_MINOR: u32 = 149;
@@ -2623,5 +2632,15 @@ mod tests {
         for method in ["sync/call_cloud_projects", "sync/sign_in_cloud_agent"] {
             assert!(MethodName::parse(method).is_some(), "{method}");
         }
+    }
+
+    #[test]
+    fn review_repositories_are_additive_over_1_149() {
+        let before = ProtocolVersion { major: 1, minor: CLOUD_PROJECTS_MINOR };
+        let picking = ProtocolVersion { major: 1, minor: REVIEW_REPOSITORIES_MINOR };
+        assert_eq!(REVIEW_REPOSITORIES_MINOR, CLOUD_PROJECTS_MINOR + 1);
+        assert!(picking.accepts(before), "a 1.149 client never lists them");
+        assert!(!before.accepts(picking), "a 1.149 daemon would review repositories left out");
+        assert!(MethodName::parse("reviews/list_review_repositories").is_some());
     }
 }

@@ -1424,6 +1424,14 @@ async fn save_review_job_settings(
 }
 
 #[tauri::command]
+async fn list_review_repositories(
+    state: State<'_, Arc<BridgeCore>>,
+) -> Result<bridge_protocol::messages::ReviewRepositoryList, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Reviews", move || api::list_review_repositories(&core)).await
+}
+
+#[tauri::command]
 async fn always_allow_tool(
     workflow_id: String,
     session_id: String,
@@ -6074,6 +6082,7 @@ pub fn run() -> i32 {
             post_review,
             get_review_job_settings,
             save_review_job_settings,
+            list_review_repositories,
             bench_candidates,
             bench_estimate,
             start_bench,

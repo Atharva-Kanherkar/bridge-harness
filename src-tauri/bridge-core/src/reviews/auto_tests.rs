@@ -202,6 +202,14 @@ impl Fixture {
         super::super::save_job_settings(&self.core, &ReviewJobSettings { auto_review: mode, default_harnesses, ..settings }).unwrap();
     }
 
+    /// Auto-review only these repositories of `github.com/fixture`.
+    fn only(&self, names: &[&str]) {
+        let settings = super::super::job_settings(&self.core).unwrap();
+        let auto_review_repositories =
+            names.iter().map(|name| wire::GithubRepository { host: "github.com".into(), owner: "Fixture".into(), name: (*name).into() }).collect();
+        super::super::save_job_settings(&self.core, &ReviewJobSettings { auto_review_selected_only: true, auto_review_repositories, ..settings }).unwrap();
+    }
+
     fn jobs(&self) -> Vec<super::super::store::JobRow> {
         super::super::store::list(&self.core.db.lock().unwrap(), "w", Some(103)).unwrap()
     }
@@ -458,4 +466,85 @@ fn archiving_a_workspace_hands_the_watch_to_a_live_one() {
         statement.query_map([], |row| row.get(0)).unwrap().collect::<Result<_, _>>().unwrap()
     };
     assert_eq!(started_in, ["w2"], "the live workspace reviews it");
+}
+
+#[test]
+fn a_repository_that_is_not_picked_is_never_listed_or_reviewed() {
+    let fixture = Fixture::new();
+    fixture.mode(ReviewAutoMode::All);
+    let start = Instant::now();
+    for picked in [&[][..], &["other"][..]] {
+        fixture.only(picked);
+        fixture.pending_change(start);
+        tick(&fixture.core, start + LIST_EVERY + DEBOUNCE);
+        assert_eq!(fixture.calls("pr list"), 0, "{picked:?}");
+        assert_eq!(fixture.all_jobs(), 0, "{picked:?}");
+    }
+}
+
+#[test]
+fn a_picked_repository_is_reviewed_and_picking_another_keeps_its_pending_change() {
+    let fixture = Fixture::new();
+    fixture.mode(ReviewAutoMode::All);
+    fixture.only(&["PROJECT"]);
+    let start = Instant::now();
+    fixture.pending_change(start);
+    fixture.only(&["project", "other"]);
+    tick(&fixture.core, start + LIST_EVERY + DEBOUNCE);
+    assert_eq!(fixture.all_jobs(), 1, "names ignore case, and the push seen before the save still counts");
+}
+
+#[test]
+fn a_picked_repository_is_watched_without_opening_its_pane() {
+    let fixture = Fixture::new();
+    fixture.core.reviews.auto.exposed.lock().unwrap().clear();
+    fixture.mode(ReviewAutoMode::All);
+    let start = Instant::now();
+    fixture.pending_change(start);
+    assert_eq!(fixture.calls("pr list"), 0, "not picked: only opened repositories are watched");
+    fixture.only(&["project"]);
+    let later = start + LIST_EVERY * 5;
+    fixture.pending_change(later);
+    tick(&fixture.core, later + LIST_EVERY + DEBOUNCE);
+    assert_eq!(fixture.all_jobs(), 1);
+}
+
+#[test]
+fn removing_a_repository_while_the_head_is_read_starts_nothing() {
+    let fixture = Fixture::new();
+    fixture.mode(ReviewAutoMode::All);
+    fixture.only(&["project"]);
+    let start = Instant::now();
+    fixture.pending_change(start);
+    std::fs::write(fixture.gh.join("pr-view-delay"), "2").unwrap();
+    let core = fixture.core.clone();
+    let ticking = std::thread::spawn(move || tick(&core, start + LIST_EVERY + DEBOUNCE));
+    while fixture.calls("pr view") == 0 {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    fixture.only(&["other"]);
+    ticking.join().unwrap();
+    assert_eq!(fixture.all_jobs(), 0, "the save returned before the insert, so no job");
+}
+
+#[test]
+fn the_picker_lists_each_github_repository_of_a_live_project_once() {
+    let fixture = Fixture::new();
+    fixture.second_workspace();
+    // A project with no GitHub remote is not offered.
+    let plain = fixture.scratch.path().join("plain");
+    std::fs::create_dir(&plain).unwrap();
+    {
+        let db = fixture.core.db.lock().unwrap();
+        db.execute("INSERT INTO projects(id,name,path,created_at) VALUES('q','Q',?1,'now')", params![plain.to_string_lossy()]).unwrap();
+        db.execute(
+            "INSERT INTO workspaces(id,project_id,city,title,branch,path,status,created_at) VALUES('w3','q','c','t3','main',?1,'ready','now')",
+            params![plain.to_string_lossy()],
+        )
+        .unwrap();
+    }
+    let names = || repositories(&fixture.core).unwrap().iter().map(wire_key).collect::<Vec<_>>();
+    assert_eq!(names(), ["github.com/fixture/project"]);
+    fixture.core.db.lock().unwrap().execute("UPDATE workspaces SET archived_at='now' WHERE project_id='p'", []).unwrap();
+    assert!(names().is_empty(), "a project put away is not offered");
 }

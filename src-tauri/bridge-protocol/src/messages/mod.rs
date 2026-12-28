@@ -867,6 +867,7 @@ typed_methods![
     (PostReview, PostReviewParams, ReviewJobResult),
     (GetReviewJobSettings, _, ReviewJobSettings),
     (SaveReviewJobSettings, SaveReviewJobSettingsParams, ReviewJobSettings),
+    (ListReviewRepositories, _, ReviewRepositoryList),
     // bench
     (BenchCandidates, BenchCandidatesParams, BenchCandidates),
     (BenchEstimate, BenchEstimateParams, BenchEstimate),
