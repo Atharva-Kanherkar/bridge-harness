@@ -62,7 +62,7 @@ const MAX_LINES = 20_000;
 const MAX_ANSWER = 1_500_000;
 const PLAIN_WAIT_MS = 30 * 60_000;
 /** What agents say when they are not, or no longer, signed in. */
-const SIGNED_OUT = /\b401\b|unauthorized|authentication_error|not (logged|signed) in|run \/login|(log|sign) in again|(invalid|incorrect) (x-)?(bearer|auth|api.key)|(token|api key|session) (has |was |is )?(been |already )?(expired|revoked|invalid|used)/i;
+const SIGNED_OUT = /\b401\b|unauthorized|authentication_error|not (logged|signed) in|run \/login|(log|sign) in again|(invalid|incorrect) (x-)?(bearer|auth|api.key|credential)|(token|api key|session) (has |was |is )?(been |already )?(expired|revoked|invalid|used)/i;
 
 /** One chat: its conversation with the agent, and a computer of its own. */
 export class Chat extends DurableObject<Env> {
@@ -375,8 +375,9 @@ export class Chat extends DurableObject<Env> {
     const news = [this.kv.get("interrupted") && !fresh && carryOnPrompt, ...this.untold()].filter(Boolean).join("\n\n");
     const mark = this.sql.exec<{ id: number | null }>("SELECT MAX(id) AS id FROM news").one().id ?? 0;
     const prompt = fresh ? firstPrompt(setup, built, news) : news || carryOnPrompt;
-    const picked = (name: "model" | "effort") => (ownModel.has(harness) ? null : (this.kv.get<string>(name) ?? null));
-    await this.computer.startTurn(prompt, { server: serverFor(this.env.SERVER_ARCHIVE), harness, model: picked("model"), effort: picked("effort"), fresh }, TURN_SECONDS);
+    const model = ownModel.has(harness) ? null : (this.kv.get<string>("model") ?? null);
+    const effort = model && (this.kv.get<string>("effort") ?? null);
+    await this.computer.startTurn(prompt, { server: serverFor(this.env.SERVER_ARCHIVE), harness, model, effort, fresh }, TURN_SECONDS);
     if (this.step !== "start") return this.computer.stopTurn();
     this.sql.exec("UPDATE news SET turn = ? WHERE turn IS NULL AND id <= ?", turn, mark);
     this.kv.put("turns", turn);

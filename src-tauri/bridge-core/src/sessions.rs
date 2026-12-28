@@ -941,8 +941,9 @@ impl BridgeCore {
                         descriptor.label
                     ))
                 })?
-        } else if descriptor.models.is_empty() {
-            // The first user-owned session may be what publishes the catalog.
+        } else if descriptor.models.is_empty() || crate::cloud_pack::is_carried(&self.db.lock().unwrap()) {
+            // The first user-owned session may be what publishes the catalog,
+            // and a cloud chat without a model runs on the one its sign-in names.
             None
         } else {
             descriptor
@@ -6268,6 +6269,24 @@ mod tests {
         ).unwrap();
         assert_eq!(model, "stub-opus");
         assert_eq!(provider.as_deref(), Some("thread-1"), "the thread survives the switch");
+    }
+
+    #[test]
+    fn a_cloud_chat_switched_without_a_model_runs_on_the_one_its_sign_in_names() {
+        let (_scratch, core) = resume_fixture();
+        seed_workspace(&core, false);
+        let core = std::sync::Arc::new(core);
+        let switched = |id: &str| {
+            core.db.lock().unwrap().execute(
+                "INSERT INTO sessions(id,workspace_id,harness,label,status,metric_source,kind,model,effort) VALUES(?1,'w','claude','Chat','idle','estimated','direct','stub-sonnet','high')", [id],
+            ).unwrap();
+            crate::api::update_chat_model(&core, id, &Harness::Codex, None, None).unwrap();
+            core.db.lock().unwrap().query_row("SELECT model,effort FROM sessions WHERE id=?1", [id], |row| Ok((row.get(0)?, row.get(1)?))).unwrap()
+        };
+        let here: (Option<String>, Option<String>) = switched("here");
+        assert!(here.0.is_some(), "on the person's computer the agent's default is picked");
+        crate::cloud_pack::apply(&core.db.lock().unwrap(), &Default::default()).unwrap();
+        assert_eq!(switched("cloud"), (None, None));
     }
 
     #[test]

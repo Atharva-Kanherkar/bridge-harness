@@ -3795,8 +3795,9 @@ pub fn update_chat_selection(
     let descriptor = core.adapter_registry.descriptors().into_iter()
         .find(|adapter| adapter.id == store::harness_name(harness))
         .ok_or_else(|| BridgeError::Invalid("Model adapter is unavailable".into()))?;
-    let (next_effort, next_speed) = if target_model.is_none() && descriptor.models.is_empty() && effort.is_none() && speed.is_none() {
-        // Provider defaults have no advertised effort controls yet. Drop the
+    let own_model = descriptor.models.is_empty() || crate::cloud_pack::is_carried(&core.db.lock().unwrap());
+    let (next_effort, next_speed) = if target_model.is_none() && own_model && effort.is_none() && speed.is_none() {
+        // Provider defaults have no advertised effort controls. Drop the
         // outgoing provider's effort rather than carrying it into this launch.
         (None, None)
     } else {
