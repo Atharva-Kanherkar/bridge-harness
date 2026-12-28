@@ -1066,6 +1066,32 @@ mod tests {
     }
 
     #[test]
+    fn within_a_kind_what_this_project_taught_goes_first() {
+        let (_dir, db) = packet_db();
+        db.execute_batch(
+            "INSERT INTO projects(id,name,path,created_at) VALUES('here','app','/tmp/app','t'),('there','videos','/tmp/videos','t');
+             INSERT INTO workspaces(id,project_id,city,title,branch,path,status,created_at) VALUES
+                 ('w-here','here','c','w','b','/tmp/app/w','ready','t'),('w-there','there','c','w','b','/tmp/videos/w','ready','t');
+             INSERT INTO sessions(id,workspace_id,harness,label,status,metric_source,kind) VALUES
+                 ('chat','w-here','claude','c','idle','reported','direct'),('taught-here','w-here','claude','c','idle','reported','direct'),
+                 ('taught-there','w-there','claude','c','idle','reported','direct'),('no-project',NULL,'claude','c','idle','reported','direct');",
+        )
+        .unwrap();
+        insert_kind(&db, "video-pref", "preference", "Prefers quick cuts in videos", "model_proposal", Some(9000));
+        insert_kind(&db, "app-pref", "preference", "Wants features easy to discover", "model_proposal", Some(6000));
+        insert_kind(&db, "video-rule", "constraint", "Never publishes wrong information", "model_proposal", Some(5000));
+        for (record, source) in [("video-pref", "taught-there"), ("app-pref", "taught-here"), ("video-rule", "taught-there")] {
+            db.execute("UPDATE memory_records SET source_session_id=?2 WHERE id=?1", params![record, source]).unwrap();
+        }
+        let order = |chat: &str| -> Vec<String> {
+            let packet = for_session(&db, "account:local", chat, Retrieval::MemorySearch).unwrap().unwrap();
+            packet.selected.into_iter().map(|item| item.record_id).collect()
+        };
+        assert_eq!(order("chat"), ["video-rule", "app-pref", "video-pref"], "a constraint still outranks a preference");
+        assert_eq!(order("no-project"), ["video-rule", "video-pref", "app-pref"], "in no project, confidence decides");
+    }
+
+    #[test]
     fn whole_claims_outrank_lines_that_need_clipping() {
         let (_dir, db) = packet_db();
         insert(&db, "long-pin", &format!("Here is what I did {}", "and then more detail ".repeat(30)), "user_explicit", "active", None);
@@ -1721,32 +1747,6 @@ mod tests {
         assert_eq!(audit.selected[0].reason, "explicit pin");
         assert!(audit.token_estimate > 0);
         assert!(latest_audit(&db, "session-none").unwrap().is_none());
-    }
-
-    #[test]
-    fn within_a_kind_what_this_project_taught_goes_first() {
-        let (_dir, db) = packet_db();
-        db.execute_batch(
-            "INSERT INTO projects(id,name,path,created_at) VALUES('here','app','/tmp/app','t'),('there','videos','/tmp/videos','t');
-             INSERT INTO workspaces(id,project_id,city,title,branch,path,status,created_at) VALUES
-                 ('w-here','here','c','w','b','/tmp/app/w','ready','t'),('w-there','there','c','w','b','/tmp/videos/w','ready','t');
-             INSERT INTO sessions(id,workspace_id,harness,label,status,metric_source,kind) VALUES
-                 ('chat','w-here','claude','c','idle','reported','direct'),('taught-here','w-here','claude','c','idle','reported','direct'),
-                 ('taught-there','w-there','claude','c','idle','reported','direct'),('no-project',NULL,'claude','c','idle','reported','direct');",
-        )
-        .unwrap();
-        insert_kind(&db, "video-pref", "preference", "Prefers quick cuts in videos", "model_proposal", Some(9000));
-        insert_kind(&db, "app-pref", "preference", "Wants features easy to discover", "model_proposal", Some(6000));
-        insert_kind(&db, "video-rule", "constraint", "Never publishes wrong information", "model_proposal", Some(5000));
-        for (record, source) in [("video-pref", "taught-there"), ("app-pref", "taught-here"), ("video-rule", "taught-there")] {
-            db.execute("UPDATE memory_records SET source_session_id=?2 WHERE id=?1", params![record, source]).unwrap();
-        }
-        let order = |chat: &str| -> Vec<String> {
-            let packet = for_session(&db, "account:local", chat, Retrieval::MemorySearch).unwrap().unwrap();
-            packet.selected.into_iter().map(|item| item.record_id).collect()
-        };
-        assert_eq!(order("chat"), ["video-rule", "app-pref", "video-pref"], "a constraint still outranks a preference");
-        assert_eq!(order("no-project"), ["video-rule", "video-pref", "app-pref"], "in no project, confidence decides");
     }
 
     #[test]
