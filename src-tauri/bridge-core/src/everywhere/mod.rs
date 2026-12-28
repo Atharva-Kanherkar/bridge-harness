@@ -1329,8 +1329,8 @@ pub(crate) mod tests {
         let overview = get_overview(&core, &deps).unwrap();
         assert_eq!((overview.today.suggested, overview.today.partial, overview.today.chars_accepted), (1, 1, 7));
         assert_eq!(overview.today.acceptance_rate_bps, Some(10_000));
-        assert_eq!(overview.recent.len(), 2);
-        assert_eq!(overview.recent.iter().filter(|recent| recent.sources == vec!["Mail"]).count(), 1);
+        assert_eq!(overview.recent.len(), 1, "an empty suggestion was never shown");
+        assert_eq!(overview.recent[0].sources, vec!["Mail"]);
         assert!(overview.today.median_latency_ms.is_some());
         let connectors = list_connectors(&core, &deps, &ListEverywhereConnectorsParams { refresh: false }).unwrap();
         assert_eq!(connectors.lookups, EverywhereConnectorLookups::Ask);
