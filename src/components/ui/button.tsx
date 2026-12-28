@@ -5,6 +5,8 @@ import { useRender } from "@base-ui/react/use-render";
 import { cva, type VariantProps } from "class-variance-authority";
 import * as React from "react";
 import { cn } from "@/lib/utils";
+import { nextButtonVariants } from "@/components/ui/button-next";
+import { useKit } from "@/components/ui/kit";
 import { pendingClass } from "@/components/ui/skeleton";
 import { Tip } from "@/components/ui/tooltip";
 
@@ -85,6 +87,7 @@ export const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(
       disabled: disabledProp,
       ...props
     } = allProps;
+    const standard = useKit() === "next" ? nextButtonVariants : buttonVariants;
     const isDisabled: boolean = Boolean(loading || disabledProp);
     const typeValue: React.ButtonHTMLAttributes<HTMLButtonElement>["type"] =
       render ? undefined : "button";
@@ -93,7 +96,7 @@ export const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(
       children,
       // A busy button keeps its label and wears the skeleton's sweep.
       className: cn(
-        buttonVariants({ variant, size }),
+        standard({ variant, size }),
         className,
         pendingClass(loading),
       ),
