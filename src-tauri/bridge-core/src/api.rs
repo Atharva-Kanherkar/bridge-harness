@@ -5278,9 +5278,9 @@ fn resolve_legacy_approval(
         &normalized,
         &serde_json::json!({"adapter":adapter_id}),
     )?;
-    if !is_worker {
+    if !is_worker && !crate::pending_requests::waits_on_person(&db, session_id) {
         db.execute(
-            "UPDATE sessions SET status='working' WHERE id=?1 AND (kind!='harness_subagent' OR status NOT IN ('completed','failed','interrupted','stopped'))",
+            "UPDATE sessions SET status='working' WHERE id=?1 AND status='waiting'",
             params![session_id],
         )?;
     }
@@ -5567,8 +5567,15 @@ fn finish_interaction_with_answers(
          WHERE session_id=?1 AND request_sequence=?2",
         params![session_id, event_id, status, event.sequence, chrono::Utc::now().to_rfc3339()],
     )?;
-    if failure.is_none() {
-        if is_worker {
+    // Parallel requests: only the last answer ends the wait. And only a wait
+    // is ended, since the turn may have finished while the answer was on its
+    // way, and that must not read as working again.
+    let mut worker_resumed = false;
+    if failure.is_none() && !crate::pending_requests::waits_on_person(&transaction, session_id) {
+        if is_worker && !crate::pending_requests::worker_is_waiting(&transaction, session_id)? {
+            // Already back at work.
+        } else if is_worker {
+            worker_resumed = true;
             session_supervisor::SessionSupervisor::transition_in_transaction(
                 &transaction,
                 session_id,
@@ -5577,7 +5584,7 @@ fn finish_interaction_with_answers(
             )?;
         } else {
             transaction.execute(
-                "UPDATE sessions SET status='working' WHERE id=?1 AND (kind!='harness_subagent' OR status NOT IN ('completed','failed','interrupted','stopped'))",
+                "UPDATE sessions SET status='working' WHERE id=?1 AND status='waiting'",
                 params![session_id],
             )?;
         }
@@ -5593,7 +5600,7 @@ fn finish_interaction_with_answers(
     transaction.commit()?;
     drop(db);
     core.events.publish(CoreEvent::Agent(event));
-    if is_worker && failure.is_none() {
+    if worker_resumed {
         live_turn::notify_parent_child_left_waiting(core, session_id, status);
     }
     core.events.publish(CoreEvent::StateChanged);
