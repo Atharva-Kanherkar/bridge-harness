@@ -463,15 +463,41 @@ async function main() {
       check(seen.length === 0, `CSP ${label}: no violation${seen.length ? ` (${seen.join(', ')})` : ''}`);
     }
 
+    // Where each screen sits: its place in the sidebar, then its tab there. A place left with one screen reads as that screen.
+    const PLACES = {
+      Overview: { overview: 'Overview' },
+      Usage: { people: 'People', 'teams-usage': 'Teams', repositories: 'Repositories', sessions: 'Sessions', outcomes: 'Outcomes' },
+      Spend: { budgets: 'Budgets', seats: 'Seats', decisions: 'Plan decisions' },
+      Insights: { insights: 'Insights' },
+      Guidance: { playbooks: 'Playbooks', rules: 'Rules', skills: 'Skills', artifacts: 'Artifacts' },
+      Organization: { members: 'Members', teams: 'Teams', 'sign-in': 'Sign-in and directory' },
+      Settings: { settings: 'General', policy: 'Policy', 'ingest-keys': 'Ingest keys', audit: 'Audit log' },
+      'My usage': { me: 'My usage' },
+    };
+
+    async function openScreen(page, slug) {
+      const [place, screens] = Object.entries(PLACES).find(([, listed]) => slug in listed);
+      const tab = page.getByRole('navigation', { name: place, exact: true }).getByRole('link', { name: screens[slug], exact: true });
+      if ((await tab.count()) === 0) {
+        const link = page.getByRole('navigation', { name: 'Console' }).getByRole('link', { name: new RegExp(`^(${place}|${screens[slug]})$`) });
+        const lands = (await link.getAttribute('href')).endsWith(`/${slug}`);
+        await link.click();
+        if (lands) return;
+      }
+      await tab.click();
+    }
+
+    const switcher = (page) => page.getByRole('button', { name: /^Organization: / });
+
     async function visit(page, slug, title) {
-      await page.getByRole('navigation', { name: 'Console' }).getByRole('link', { name: title, exact: true }).click();
+      await openScreen(page, slug);
       await page.waitForURL(`${CONSOLE}/${orgId}/${slug}`);
       await page.getByRole('heading', { level: 1, name: title }).waitFor();
       await settled(page);
     }
 
-    // A member who runs no organization is offered to create one, and the page asks for nothing else.
-    // In the second theme she creates it and lands on it.
+    // A member who runs no organization is told she is in one, and the page asks for nothing else.
+    // In the second theme she creates her own and lands on it.
     for (const scheme of ['light', 'dark']) {
       const { context, page } = await open(scheme);
       const calls = [];
@@ -479,13 +505,14 @@ async function main() {
         if (new URL(request.url()).origin === API && request.method() !== 'OPTIONS') calls.push(`${request.method()} ${new URL(request.url()).pathname}`);
       });
       await signIn(page, 'Dee');
-      check((await page.locator('h1').textContent()) === 'Create an organization', `a member is offered to create an organization (${scheme})`);
-      check((await page.locator('main').textContent()).includes('You already belong to Acme.'), `the create page names the organization she is in (${scheme})`);
-      check(JSON.stringify(calls) === JSON.stringify(['POST /v1/devices', 'GET /v1/me']), `the create page asks for nothing else (${calls.join(', ')})`);
-      await axe(page, `create organization (${scheme})`);
-      await csp(page, `create organization (${scheme})`);
-      await page.screenshot({ path: join(OUT, `create-org-${scheme}.png`), fullPage: true });
+      check((await page.locator('h1').textContent()) === "You're in Acme", `a member is told which organization she is in (${scheme})`);
+      check((await page.locator('#org-name').count()) === 0, `the member page does not open on the create form (${scheme})`);
+      check(JSON.stringify(calls) === JSON.stringify(['POST /v1/devices', 'GET /v1/me']), `the member page asks for nothing else (${calls.join(', ')})`);
+      await axe(page, `member page (${scheme})`);
+      await csp(page, `member page (${scheme})`);
+      await page.screenshot({ path: join(OUT, `member-page-${scheme}.png`), fullPage: true });
       if (scheme === 'dark') {
+        await page.getByRole('button', { name: 'New organization' }).click();
         await page.getByLabel('Organization name').fill('  Dee Labs  ');
         const created = page.waitForResponse((r) => r.request().method() === 'POST' && r.url().endsWith('/v1/organizations'));
         await page.getByRole('button', { name: 'Create organization' }).click();
@@ -496,8 +523,8 @@ async function main() {
         await page.waitForURL(`${CONSOLE}/${newOrg}/teams`);
         await page.getByRole('heading', { level: 1, name: 'Teams' }).waitFor();
         await settled(page);
-        check((await page.locator('header').textContent()).includes('Dee Labs'), 'the new organization opens with its name in the header');
-        await page.getByRole('navigation', { name: 'Console' }).getByRole('link', { name: 'Members', exact: true }).click();
+        check((await switcher(page).textContent()).includes('Dee Labs'), 'the new organization opens with its name in the switcher');
+        await openScreen(page, 'members');
         await page.getByRole('heading', { level: 1, name: 'Members' }).waitFor();
         await settled(page);
         check((await page.locator('main').textContent()).includes('dee@acme.test'), 'Members lists the creator');
@@ -594,14 +621,14 @@ async function main() {
       await page.getByRole('list', { name: 'Pending invitations' }).waitFor({ state: 'detached' });
       check(true, 'the cancelled invitation leaves the list');
 
-      // Settings: rename the organization; the header follows.
+      // Settings: rename the organization; the switcher follows.
       await visit(page, 'settings', 'Settings');
       await page.getByLabel('Name', { exact: true }).fill('Acme Corp');
       const renamed = page.waitForResponse((r) => r.request().method() === 'PATCH' && /\/v1\/organizations\/[^/]+$/.test(new URL(r.url()).pathname));
       await page.getByRole('button', { name: 'Save' }).click();
       check((await renamed).status() === 200, 'renaming the organization answered 200');
       await page.getByText('Renamed to Acme Corp.').waitFor();
-      check((await page.locator('header').textContent()).includes('Acme Corp'), 'the header shows the new name');
+      check((await switcher(page).textContent()).includes('Acme Corp'), 'the switcher shows the new name');
       await page.screenshot({ path: join(OUT, 'settings-light.png'), fullPage: true });
 
       await visit(page, 'policy', 'Policy');
@@ -770,8 +797,9 @@ async function main() {
       await page.getByRole('dialog').getByRole('button', { name: 'Cancel' }).click();
       await page.getByRole('dialog').waitFor({ state: 'detached' });
 
-      // An owner starts a second organization from the header and the picker offers both.
-      await page.getByRole('button', { name: 'New organization' }).click();
+      // An owner starts a second organization from the switcher, which then shows it.
+      await switcher(page).click();
+      await page.getByRole('menuitem', { name: 'New organization' }).click();
       const newDialog = page.getByRole('dialog');
       await newDialog.waitFor();
       await page.waitForTimeout(400);
@@ -783,7 +811,7 @@ async function main() {
       const secondOrg = (await (await second).json()).organization.id;
       await page.waitForURL(`${CONSOLE}/${secondOrg}/teams`);
       await settled(page);
-      const pickerText = await page.getByRole('combobox', { name: 'Organization' }).textContent();
+      const pickerText = await switcher(page).textContent();
       await page.screenshot({ path: join(OUT, 'new-org-created-dark.png'), fullPage: true });
       check(pickerText.includes('Globex'), `the picker switches to the new organization (${pickerText})`);
 
@@ -865,6 +893,9 @@ async function main() {
         `Region East counts its child team's people (${teamRead.kpis.sessions} sessions of ${seeded.region.sessions})`,
       );
 
+      /** As the console writes tokens: exact under a million, then three digits and a unit. */
+      const shortTokens = (value) =>
+        value < 1_000_000 ? value.toLocaleString('en-US') : new Intl.NumberFormat('en-US', { notation: 'compact', minimumSignificantDigits: 3, maximumSignificantDigits: 3 }).format(value);
       const money = (microusd) => `$${(microusd / 1_000_000).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
       for (const scheme of ['light', 'dark']) {
         const { context, page } = await open(scheme);
@@ -883,7 +914,7 @@ async function main() {
         check(
           shown['Active people'] === String(seeded.all.people) &&
             shown.Sessions === seeded.all.sessions.toLocaleString('en-US') &&
-            shown.Tokens === seeded.all.tokens.toLocaleString('en-US') &&
+            shown.Tokens === shortTokens(seeded.all.tokens) &&
             shown['Billed spend'].startsWith(money(seeded.all.billed)) &&
             shown['API-equivalent value'].startsWith(money(seeded.all.apiEquivalent)),
           `the screen shows the seeded sums (${scheme}: ${JSON.stringify(shown)})`,
@@ -1046,6 +1077,8 @@ async function main() {
       const pick = async (page, field, option) => {
         await page.getByRole('dialog').getByRole('combobox', { name: field }).click();
         await page.getByRole('option', { name: option, exact: true }).click();
+        // A list that is still closing may hold the next option too.
+        await page.getByRole('listbox').waitFor({ state: 'hidden' });
       };
       const write = (page, pattern) => page.waitForResponse((r) => r.request().method() === 'POST' && pattern.test(new URL(r.url()).pathname + new URL(r.url()).search));
       const seatRow = (page, table, text) => page.getByRole('table', { name: table }).locator('tbody tr', { hasText: text });
@@ -1259,7 +1292,7 @@ async function main() {
         });
         await signIn(page, 'Lee');
         const nav = await page.getByRole('navigation', { name: 'Console' }).textContent();
-        check(!nav.includes('Seats'), `a team admin has no Seats in the nav (${nav})`);
+        check(nav.includes('Budgets') && !nav.includes('Spend') && !nav.includes('Seats'), `a team admin has Budgets and no Seats in the nav (${nav})`);
         // In-app navigation: a full load would sign in again.
         await page.evaluate((path) => {
           window.history.pushState(null, '', path);
@@ -1284,6 +1317,8 @@ async function main() {
       const pick = async (page, field, option) => {
         await page.getByRole('dialog').getByRole('combobox', { name: field }).click();
         await page.getByRole('option', { name: option, exact: true }).click();
+        // A list that is still closing may hold the next option too.
+        await page.getByRole('listbox').waitFor({ state: 'hidden' });
       };
       const budgetRow = (page, text) => page.getByRole('table', { name: 'Budgets' }).locator('tbody tr', { hasText: text });
       {
@@ -1455,6 +1490,8 @@ async function main() {
       const pick = async (page, field, option) => {
         await page.getByRole('dialog').getByRole('combobox', { name: field }).click();
         await page.getByRole('option', { name: option, exact: true }).click();
+        // A list that is still closing may hold the next option too.
+        await page.getByRole('listbox').waitFor({ state: 'hidden' });
       };
       const write = (page, pattern) => page.waitForResponse((r) => r.request().method() !== 'GET' && pattern.test(new URL(r.url()).pathname));
       const requests = (page) => page.locator('section[aria-labelledby="seat-requests"]');
@@ -1762,8 +1799,7 @@ async function main() {
       {
         const { context, page } = await open('light');
         await signIn(page, 'Lee');
-        const nav = await page.getByRole('navigation', { name: 'Console' }).textContent();
-        check(nav.includes('Sessions'), 'a team admin has Sessions in the nav');
+        await visit(page, 'sessions', 'Sessions');
         await openSession(page, 'e2e_cy_billing', PEOPLE.cy.id);
         check((await page.getByRole('button', { name: 'Show text' }).count()) === 0, 'a team admin without content rights gets no text controls');
         const timelineText = await page.locator('ol[aria-label="Timeline"]').textContent();
@@ -1883,8 +1919,6 @@ async function main() {
       {
         const { context, page } = await open('light');
         await signIn(page, 'Lee');
-        const nav = await page.getByRole('navigation', { name: 'Console' }).textContent();
-        check(nav.includes('Team usage') && nav.includes('Repositories'), 'a team admin has Team usage and Repositories');
         await visit(page, 'teams-usage', 'Team usage');
         const order = await page.locator('table[aria-label="Team usage"] tbody tr').evaluateAll((rows) => rows.map((row) => row.getAttribute('data-team')));
         check(JSON.stringify(order) === JSON.stringify([teams.store]), `a team admin sees their team only (${order})`);
@@ -2125,6 +2159,7 @@ async function main() {
         await visit(page, 'ingest-keys', 'Ingest keys');
         await row(page, 'Laptops').getByRole('button', { name: 'Revoke' }).click();
         await dialog(page).waitFor();
+        await page.waitForTimeout(400);
         await axe(page, 'revoke ingest key (light)');
         await shot(page, 'ingest-revoke-light.png', false);
         await dialog(page).getByRole('button', { name: 'Revoke key' }).click();

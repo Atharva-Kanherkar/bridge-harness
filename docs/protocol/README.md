@@ -185,6 +185,14 @@ methods call Bridge Cloud directly and answer when it does; while sync is
 unavailable they answer an invalid-request error carrying the same `reason`
 and make no request. **No method carries a token or a record payload.**
 
+## Slack bot
+
+`slack/*` connects the person's own Slack app and says what it may reach
+([`docs/slack-bot.md`](../slack-bot.md)). A change arrives with the
+usual state refresh. The connect and team-key methods take a secret and put
+it in the macOS Keychain. **No answer carries a token or a key**: the status
+says only whether a team key is there.
+
 ## Paired iPhones
 
 `companion/*` pairs the person's iPhone through Bridge Cloud
@@ -361,6 +369,11 @@ except for an explicitly documented minimum-client boundary. Version 1.17 is
 such a boundary because an older client cannot represent persisted Automatic
 memory behavior. Incompatible clients are rejected with the stable code **2000
 `incompatible_protocol`**, with both versions in `error.data`.
+
+**The `work/` methods were removed with Work briefing.** No version changed for
+it: nothing new can be called. An older client still pairs, and a `work/` call
+gets the usual method-not-found answer. Removing a feature this way is for a
+surface only its own screen called.
 
 **1.17 adds automatic memory extraction.** `memory/update_extraction_settings`
 accepts `auto_apply`; a 1.17 client rejects an older daemon that would refuse

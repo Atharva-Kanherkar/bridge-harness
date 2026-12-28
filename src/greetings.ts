@@ -1,7 +1,8 @@
 // The headline on the empty "new chat" screen and an empty chat. One plain
-// question, naming the project when there is one. With a project, the screen
-// streams that question in like a model reply and then rotates through the
-// other project lines below, in a fixed order rather than a random pick.
+// question, naming the project when there is one, and it stays put. With
+// "Rotating headline" on (greetingSettings.ts), a project's screen streams that
+// question in like a model reply and then rotates through the other project
+// lines below, in a fixed order rather than a random pick.
 
 export type GreetingPart = { text: string; kind: "text" | "project" };
 

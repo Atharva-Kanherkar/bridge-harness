@@ -77,15 +77,46 @@ function listNames(names: string[]): string {
   return `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
 }
 
-/** What someone who administers no organization sees: start one. */
+/** What a member who runs nothing here sees: that they are in, and where to go. */
+export function MemberPage({
+  email,
+  memberOf,
+  onNewOrganization,
+}: {
+  email: string;
+  /** Organizations this person belongs to without being an admin; at least one. */
+  memberOf: string[];
+  onNewOrganization: () => void;
+}) {
+  const one = memberOf.length === 1;
+  return (
+    <section className="flex flex-col gap-4" aria-labelledby="member-title">
+      <div className="flex flex-col gap-2">
+        <h1 id="member-title" className="text-title font-semibold">
+          You're in {listNames(memberOf)}
+        </h1>
+        <p className="text-ui text-muted-foreground">
+          Open the Bridge app and sign in as {email} to get {one ? "its" : "their"} teams and rules.
+        </p>
+        <p className="text-ui text-muted-foreground">
+          This console is for admins. To manage {one ? "it" : "them"} here, ask an admin there to make you one.
+        </p>
+      </div>
+      <div>
+        <Button variant="outline" onClick={onNewOrganization}>
+          New organization
+        </Button>
+      </div>
+    </section>
+  );
+}
+
+/** What someone in no organization sees: start one. */
 export function CreateOrganizationPage({
   api,
-  memberOf,
   onCreated,
 }: {
   api: Api;
-  /** Organizations this person belongs to without being an admin. */
-  memberOf: string[];
   onCreated: (orgId: string) => Promise<void> | void;
 }) {
   const form = useCreateOrganization(api, onCreated);
@@ -106,12 +137,6 @@ export function CreateOrganizationPage({
           An organization holds your company's teams, people and rules in Bridge Cloud. You become its owner and can
           invite people as soon as it exists.
         </p>
-        {memberOf.length > 0 ? (
-          <p className="text-ui text-muted-foreground">
-            You already belong to {listNames(memberOf)}. To manage {memberOf.length === 1 ? "it" : "them"}, ask an admin
-            there to make you an admin instead of creating a new organization.
-          </p>
-        ) : null}
       </div>
       <NameField value={form.name} onChange={form.setName} autoFocus />
       <Notice error={form.error} />
@@ -125,7 +150,7 @@ export function CreateOrganizationPage({
   );
 }
 
-/** The same, from the header of an organization this person already runs. */
+/** The same, for someone who is already in an organization. */
 export function NewOrganizationDialog({
   api,
   onClose,

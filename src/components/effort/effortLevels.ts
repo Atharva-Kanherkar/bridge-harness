@@ -17,6 +17,13 @@ const LABELS: Record<string, string> = {
   ultracode: "Ultracode",
 };
 
+/** Whole names, where one level is named on its own rather than in a row. */
+const NAMES: Record<string, string> = {
+  ...LABELS,
+  medium: "Medium",
+  xhigh: "Extra",
+};
+
 /** One line of meaning per level, shown beside the control. */
 const MEANINGS: Record<string, string> = {
   low: "Fastest. Minimal reasoning.",
@@ -30,6 +37,10 @@ const MEANINGS: Record<string, string> = {
 
 export function effortLabel(value: string): string {
   return LABELS[value] ?? value.charAt(0).toUpperCase() + value.slice(1);
+}
+
+export function effortName(value: string): string {
+  return NAMES[value] ?? effortLabel(value);
 }
 
 export function effortMeaning(value: string): string {
@@ -68,4 +79,19 @@ export function supportedEffortLevelsOf(adapters: readonly Pick<AdapterDescripto
  */
 export function carryEffort(levels: readonly string[], effort: string | null | undefined): string | undefined {
   return effort != null && levels.includes(effort) ? effort : undefined;
+}
+
+/** Claude Code's workflow mode: a different way of working rather than more
+ *  thinking, so the slider keeps it behind a hold. */
+const GATED_LEVEL = "ultracode";
+
+/** Whether the ladder ends in a level the slider keeps behind a hold. */
+export function hasGatedLevel(levels: readonly EffortLevel[]): boolean {
+  return levels.length > 1 && levels[levels.length - 1].value === GATED_LEVEL;
+}
+
+/** Whether a level is as far as thinking goes, or past it. */
+export function isTopEffort(levels: readonly EffortLevel[], value: string | null | undefined): boolean {
+  const plain = hasGatedLevel(levels) ? levels.length - 1 : levels.length;
+  return plain > 1 && levels.findIndex(level => level.value === value) >= plain - 1;
 }

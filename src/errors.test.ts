@@ -254,6 +254,13 @@ describe("describeError", () => {
   });
 });
 
+describe("friendlyError on a failed clone", () => {
+  it("gives Git's reason, not its progress line", () => {
+    const raw = "Git error: Cloning into 'Application Support/dev.bridge.deck/projects/norepo'...\nremote: Repository not found.\nfatal: repository 'https://github.com/acme/norepo/' not found";
+    expect(friendlyError(raw, "Couldn't clone that repository.")).toBe("Repository not found.");
+  });
+});
+
 describe("describeError on older rows", () => {
   it("draws a worded safety block as the provider's, with its link and no retry", () => {
     const described = describeError("This content was flagged for possible cybersecurity risk. If this seems wrong, try rephrasing your request. To get authorized for security work, join the Trusted Access for Cyber program: https://chatgpt.com/cyber", { provider: "Codex" });

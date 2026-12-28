@@ -2,6 +2,8 @@
   "extends": "expo/tsconfig.base",
   "compilerOptions": {
     "strict": true,
+    // Hermes has no ES2023 library (toSorted, toReversed, findLast): tsc refuses them.
+    "lib": ["ES2022", "DOM", "DOM.Iterable", "ESNext.Disposable"],
     "noUncheckedIndexedAccess": true,
     "noImplicitOverride": true,
     "exactOptionalPropertyTypes": true,
@@ -9,7 +11,8 @@
     "allowJs": false,
     "types": ["node"],
     "paths": {
-      "@/*": ["./src/*"]
+      "@/*": ["./src/*"],
+      "@bridge/shared": ["./.shared-types/phoneShared.d.ts"]
     }
   },
   "include": ["app", "src", "scripts", ".expo/types/**/*.ts"]

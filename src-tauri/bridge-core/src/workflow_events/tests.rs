@@ -30,7 +30,7 @@ fn listening_workflow(db: &Connection, dir: &std::path::Path, trigger: wire::Wor
 
 fn slack(kind: ItemKind, channel: &str, author: &str, ts: &str, received_at: &str) -> InboxItem {
     InboxItem {
-        family: crate::work_connectors::ConnectorFamily::Slack,
+        family: crate::connector_family::ConnectorFamily::Slack,
         channel_id: format!("C-{channel}"),
         channel_label: channel.into(),
         message_ts: ts.into(),
@@ -400,13 +400,13 @@ fn a_slack_preview_counts_the_weeks_matches_from_the_ledger() {
     assert!(all.note.as_deref().is_some_and(|note| note.contains("has not read Slack yet")), "with no poll state the note says Slack has not been read");
     {
         let db = core.db.lock().unwrap();
-        crate::connector_inbox::record_poll_failure(&db, crate::work_connectors::ConnectorFamily::Slack, &workflow_trigger::stamp(now), "the inbox run exceeded its 90s budget").unwrap();
+        crate::connector_inbox::record_poll_failure(&db, crate::connector_family::ConnectorFamily::Slack, &workflow_trigger::stamp(now), "the inbox run exceeded its 90s budget").unwrap();
     }
     let degraded = preview(&core, &trigger, &gh, now);
     assert_eq!(degraded.note.as_deref(), Some("Bridge's last Slack read failed: the inbox run exceeded its 90s budget"), "the real poll state is read");
     {
         let db = core.db.lock().unwrap();
-        crate::connector_inbox::record_poll_success(&db, crate::work_connectors::ConnectorFamily::Slack, &workflow_trigger::stamp(now)).unwrap();
+        crate::connector_inbox::record_poll_success(&db, crate::connector_family::ConnectorFamily::Slack, &workflow_trigger::stamp(now)).unwrap();
     }
     assert_eq!(preview(&core, &trigger, &gh, now).note, None, "a healthy poll with history needs no caveat");
     {
@@ -714,14 +714,14 @@ fn an_unapproved_event_workflow_records_nothing_and_starts_no_ingress() {
     let fresh = [slack(ItemKind::Mention, "#eng", "Priya", "1.0", "2026-11-24T00:00:00Z")];
     assert_eq!(observe_inbox(&db, &fresh, at("2026-11-24T00:00:01Z")).unwrap(), 0);
     assert!(pending(&db, &draft.id).is_empty());
-    assert!(!listens_for(&db, crate::work_connectors::ConnectorFamily::Slack).unwrap());
+    assert!(!listens_for(&db, crate::connector_family::ConnectorFamily::Slack).unwrap());
 }
 
 #[test]
 fn a_workflow_listens_only_for_its_own_events_family() {
     let (dir, core) = test_support::core();
     let db = core.db.lock().unwrap();
-    use crate::work_connectors::ConnectorFamily;
+    use crate::connector_family::ConnectorFamily;
     assert!(!listens_for(&db, ConnectorFamily::Slack).unwrap(), "nothing listens yet");
     listening_workflow(&db, dir.path(), event_trigger(wire::WorkflowEventKind::SlackThreadReply), "2026-11-20T00:00:00Z");
     assert!(listens_for(&db, ConnectorFamily::Slack).unwrap());
@@ -754,7 +754,7 @@ fn a_batch_finds_its_latest_slot_past_a_thousand_of_them() {
 fn a_slack_preview_with_a_healthy_read_but_no_history_says_so() {
     let (_dir, core) = test_support::core();
     let now = at("2026-11-24T12:00:00Z");
-    crate::connector_inbox::record_poll_success(&core.db.lock().unwrap(), crate::work_connectors::ConnectorFamily::Slack, &workflow_trigger::stamp(now)).unwrap();
+    crate::connector_inbox::record_poll_success(&core.db.lock().unwrap(), crate::connector_family::ConnectorFamily::Slack, &workflow_trigger::stamp(now)).unwrap();
     let empty = preview(&core, &event_trigger(wire::WorkflowEventKind::SlackMention), &FakeGh::default(), now);
     assert_eq!(empty.matches, 0);
     assert!(empty.note.as_deref().is_some_and(|note| note.starts_with("Bridge has no Slack messages from this week yet")), "{:?}", empty.note);
@@ -766,7 +766,7 @@ fn only_slack_arrivals_reach_slack_triggers() {
     let db = core.db.lock().unwrap();
     let workflow = listening_workflow(&db, dir.path(), event_trigger(wire::WorkflowEventKind::SlackMention), "2026-11-20T00:00:00Z");
     let mut other = slack(ItemKind::Mention, "#eng", "Priya", "1.0", "2026-11-24T00:00:00Z");
-    other.family = crate::work_connectors::ConnectorFamily::GitHub;
+    other.family = crate::connector_family::ConnectorFamily::GitHub;
     assert_eq!(observe_inbox(&db, &[other], at("2026-11-24T00:00:01Z")).unwrap(), 0);
     assert!(pending(&db, &workflow.id).is_empty());
 }

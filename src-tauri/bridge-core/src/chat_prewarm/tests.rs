@@ -538,6 +538,7 @@ pub(crate) mod fake {
             tool_selection: draft.tools.clone().map(|tools| serde_json::from_value(tools).unwrap()),
             auto_mode: None,
             incognito: None,
+            cloud: None,
             reserved_id: reserved.map(str::to_owned),
         };
         let id = crate::api::create_configured_chat_session_reserved(&world.core, params).unwrap().session.id;
@@ -742,6 +743,25 @@ fn shutdown_waits_for_a_replaced_process() {
     std::thread::sleep(Duration::from_millis(300));
     assert!(!retired.is_finished());
     world.stops.open();
+    retired.join().unwrap();
+    let log = world.log.lock().unwrap();
+    assert_eq!(log.count("warm-1 stop"), 1, "{:?}", log.events);
+    assert!(log.feeds.is_empty(), "every warm process is gone");
+}
+
+/// The shutdown waits for a spawn still in flight, which lands superseded and
+/// is stopped before the shutdown returns.
+#[test]
+fn shutdown_waits_for_a_spawn_in_flight() {
+    let world = world();
+    world.gate.close();
+    prewarm(&world, &direct(), None);
+    world.gate.wait_entered(1);
+    let core = world.core.clone();
+    let retired = std::thread::spawn(move || core.retire());
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(!retired.is_finished());
+    world.gate.open();
     retired.join().unwrap();
     let log = world.log.lock().unwrap();
     assert_eq!(log.count("warm-1 stop"), 1, "{:?}", log.events);
@@ -1095,6 +1115,7 @@ fn reserved_ids_are_honoured_only_when_issued() {
             tool_selection: None,
             auto_mode: None,
             incognito: None,
+            cloud: None,
             reserved_id: Some(id.clone()),
         },
     );
@@ -1245,6 +1266,7 @@ fn a_create_failing_after_its_claim_gives_the_id_back() {
             tool_selection: None,
             auto_mode: None,
             incognito: None,
+            cloud: None,
             reserved_id: Some(id.clone()),
         },
     );

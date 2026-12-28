@@ -91,9 +91,9 @@ function RepositoriesList({ api, org }: ScreenProps) {
   };
 
   const filters = (
-    <div className="flex flex-wrap items-end gap-2">
-      <SelectField label="Range" size="sm" className="w-36" value={String(days)} options={RANGES.map((value) => ({ value: String(value), label: `Last ${value} days` }))} onChange={(value) => setDays(Number(value) as Range)} />
-      <SelectField label="Sort" size="sm" className="w-52" value={sort} options={SORTS} onChange={(value) => setSort(value as RepositorySort)} />
+    <div className="flex flex-wrap items-center gap-2">
+      <SelectField label="Range" className="w-36" value={String(days)} options={RANGES.map((value) => ({ value: String(value), label: `Last ${value} days` }))} onChange={(value) => setDays(Number(value) as Range)} />
+      <SelectField label="Sort" className="w-52" value={sort} options={SORTS} onChange={(value) => setSort(value as RepositorySort)} />
     </div>
   );
 

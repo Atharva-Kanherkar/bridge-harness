@@ -43,6 +43,7 @@ import { errorMessage, friendlyError } from "../errors";
 import { rememberSurface, surfaceSnapshot } from "../githubSurfaceCache";
 import { cn } from "@/lib/utils";
 import { ActionSheet, ActionSheetHost } from "./github/ActionSheet";
+import { pullRequestAction, rerunnable as canRerun, type PullRequestActionId } from "./github/pullRequestActions";
 import { MergeBox, initialMergeState, mayBypassRules, mergeReducer, refusedByBranchRules, type OverflowItem } from "./github/MergeBox";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -69,7 +70,7 @@ import { reviewerLabel, reviewHarnesses, type ReviewHarness } from "./reviews/re
 import type { AdapterDescriptor } from "../types";
 import { commentAnchor, parsePatch } from "./github/patch";
 import { ProviderLoginPane } from "./ProviderLoginPane";
-import { relativeTime } from "./workDashboard";
+import { relativeTime } from "./relativeTime";
 import {
   checksNeedPolling,
   filterIssues,
@@ -1642,9 +1643,27 @@ function PullRequestDetail({ workspaceId, workspaceBranch, sessionId, repository
   const { pullRequest, reviewThreads } = detail.result;
   const summary = pullRequest.summary;
   const review = REVIEW[summary.reviewDecision];
-  const rerunnable = detail.checks.checks.some(check =>
-    check.conclusion === "failure" || check.conclusion === "timedOut" || check.conclusion === "startupFailure"
-  );
+  const rerunnable = canRerun(detail.checks.checks);
+  const pendingFor = (id: PullRequestActionId, icon: LucideIcon): PendingAction => {
+    const shared = pullRequestAction(id, number, repoLabel);
+    return {
+      title: shared.title,
+      consequence: shared.consequence,
+      command: shared.command,
+      tone: shared.destructive ? "destructive" : "neutral",
+      icon,
+      requiresBody: false,
+      confirmLabel: shared.confirmLabel,
+      ...(shared.destructive ? { destructive: true } : {}),
+      build: () => shared.action,
+    };
+  };
+  const overflowItem = (id: PullRequestActionId, icon: LucideIcon): OverflowItem => ({
+    label: pullRequestAction(id, number, repoLabel).label,
+    icon,
+    ...(id === "close" ? { destructive: true } : {}),
+    onSelect: () => setPending(pendingFor(id, icon)),
+  });
   const checkedOutHere = workspaceBranch === summary.headBranch;
   const mergedNow = summary.state === "merged" || merge.phase === "merged";
   const StateIcon = pullRequestStateIcon(summary);
@@ -1669,38 +1688,10 @@ function PullRequestDetail({ workspaceId, workspaceBranch, sessionId, repository
       confirmLabel: "Request changes",
       build: body => ({ kind: "review", number, event: "requestChanges", body }),
     }) });
-    if (summary.isDraft) overflow.push({ label: "Ready for review", icon: Eye, onSelect: () => setPending({
-      title: `Mark #${number} ready for review`,
-      consequence: "Reviewers are notified that the pull request is ready.",
-      command: `gh pr ready ${number} -R ${repoLabel}`,
-      tone: "neutral",
-      icon: Eye,
-      requiresBody: false,
-      confirmLabel: "Ready for review",
-      build: () => ({ kind: "ready", number }),
-    }) });
-    if (rerunnable) overflow.push({ label: "Re-run failed", icon: RotateCcw, onSelect: () => setPending({
-      title: `Re-run failed checks on #${number}`,
-      consequence: "The failed runs are queued again.",
-      command: `gh run rerun <failed runs of #${number}> -R ${repoLabel}`,
-      tone: "neutral",
-      icon: RotateCcw,
-      requiresBody: false,
-      confirmLabel: "Re-run failed",
-      build: () => ({ kind: "rerun", number }),
-    }) });
+    if (summary.isDraft) overflow.push(overflowItem("ready", Eye));
+    if (rerunnable) overflow.push(overflowItem("rerun", RotateCcw));
     if (!checkedOutHere) overflow.push({ label: "Check out", icon: FolderGit2, onSelect: () => { setActionError(undefined); setCheckoutOpen(true); } });
-    overflow.push({ label: "Close", icon: Ban, destructive: true, onSelect: () => setPending({
-      title: `Close #${number} without merging`,
-      consequence: "The branch stays on GitHub. You can reopen it from this pane.",
-      command: `gh pr close ${number} -R ${repoLabel}`,
-      tone: "destructive",
-      icon: Ban,
-      requiresBody: false,
-      confirmLabel: "Close pull request",
-      destructive: true,
-      build: () => ({ kind: "setState", target: "pullRequest", number, operation: "close" }),
-    }) });
+    overflow.push(overflowItem("close", Ban));
   }
 
   return <AvatarScope.Provider value={avatars}><div className="relative flex min-h-0 flex-1 flex-col">
@@ -1848,16 +1839,7 @@ function PullRequestDetail({ workspaceId, workspaceBranch, sessionId, repository
           <ReviewStatusLine reviews={reviews} onShow={() => { selectTab("conversation"); setRevealReviews(value => value + 1); }} />
         </>}
         {summary.state === "closed" && <div className="mt-3 flex flex-wrap items-center gap-1.5">
-          <Button variant="outline" disabled={busy} onClick={() => setPending({
-            title: `Reopen #${number}`,
-            consequence: "The pull request is open again for review and comments.",
-            command: `gh pr reopen ${number} -R ${repoLabel}`,
-            tone: "neutral",
-            icon: RotateCcw,
-            requiresBody: false,
-            confirmLabel: "Reopen",
-            build: () => ({ kind: "setState", target: "pullRequest", number, operation: "reopen" }),
-          })}><RotateCcw size={11.5} aria-hidden="true" /> Reopen</Button>
+          <Button variant="outline" disabled={busy} onClick={() => setPending(pendingFor("reopen", RotateCcw))}><RotateCcw size={11.5} aria-hidden="true" /> Reopen</Button>
         </div>}
       </div>
 

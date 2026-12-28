@@ -13,8 +13,9 @@ import { friendlyError } from "./errors";
 import type { ChatSearchHit, SearchChatsResult } from "./protocol/generated/protocol";
 import { useResetOnChange } from "./useResetOnChange";
 
-export const CHAT_SEARCH_MIN_CHARS = 2;
-export const CHAT_SEARCH_DEBOUNCE_MS = 180;
+import { CHAT_SEARCH_DEBOUNCE_MS, CHAT_SEARCH_MIN_CHARS, canSearchDeeper } from "./chatSearchRules";
+
+export { CHAT_SEARCH_DEBOUNCE_MS, CHAT_SEARCH_MIN_CHARS, canSearchDeeper };
 
 const FIND_COMMAND = /^\/find\b\s*([\s\S]*)$/i;
 
@@ -23,13 +24,6 @@ const FIND_COMMAND = /^\/find\b\s*([\s\S]*)$/i;
 export function parseFindCommand(text: string): string | null {
   const match = FIND_COMMAND.exec(text.trim());
   return match ? match[1].trim() : null;
-}
-
-/** Whether the explicit Search deeper action applies to this answer: the
- *  index answered, was unsure, and the deep stage may run. Enter never asks
- *  for it; Enter opens the selected card. */
-export function canSearchDeeper(result: SearchChatsResult | undefined): boolean {
-  return !!result && result.stage === "index" && result.deepAvailable && !result.confident;
 }
 
 /** Everything Back needs to put the sidebar search where it was: the same

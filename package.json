@@ -10,6 +10,7 @@
   "scripts": {
     "dev": "vite",
     "dev:app": "sh scripts/dev-latest.sh",
+    "dev:staging": "sh scripts/dev-staging.sh",
     "web:link": "node scripts/web-link.mjs",
     "docs": "bunx serve docs-site",
     "build": "tsc -b && vite build",

@@ -161,12 +161,13 @@ fn trigger_installed(connection: &Connection) -> Result<bool, BridgeError> {
 /// End every chat found `working` or `waiting` when the store opens: one
 /// `session.status` history entry with the reason `interrupted` and the
 /// warning, then the status `stopped` with the reason kept on the row. Chats in
-/// any other state are untouched, so a chat a person stopped, or one already
+/// any other state are untouched, as are chats whose agent works in the cloud
+/// and never noticed, so a chat a person stopped, or one already
 /// stopped by an earlier open, never gains the mark.
 pub(crate) fn mark_interrupted_at_open(connection: &Connection, now: &str) -> Result<(), BridgeError> {
     let chats = {
         let mut statement = connection.prepare(
-            "SELECT id FROM sessions WHERE status IN ('working','waiting') ORDER BY started_at,id",
+            "SELECT id FROM sessions WHERE status IN ('working','waiting') AND cloud_seen IS NULL ORDER BY started_at,id",
         )?;
         let rows = statement
             .query_map([], |row| row.get::<_, String>(0))?

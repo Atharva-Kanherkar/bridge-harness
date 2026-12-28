@@ -48,7 +48,7 @@ const PEOPLE: PeopleRow[] = [
     active_days: 4,
     sessions: 5,
     top_model: "gpt-5.5",
-    by_harness: [cell("codex", { api_key_turns: 6, billed_microusd: 1_250_000 })],
+    by_harness: [cell("codex", { tokens: 1_325_713_818, api_key_turns: 6, billed_microusd: 1_250_000 })],
   }),
   row("p_cy", "Cy", { status: "quiet", by_harness: [cell("claude", { turns: 0, sessions: 0, tokens: null })] }),
   row("p_di", "Di", { status: "not_reporting", signed_in: false }),
@@ -125,7 +125,7 @@ describe("people list", () => {
       "Not used",
       "Not used",
       "Not used",
-      "1,200",
+      "1.33B",
       "$1.25",
       "Not measured",
       "Not measured",
@@ -162,7 +162,7 @@ describe("people list", () => {
     expect(document.querySelector('th[aria-sort="descending"]')?.textContent).toContain("Tokens");
   });
 
-  it("loads more, and exports every row with exactly the columns on screen", async () => {
+  it("loads more, and exports every row with the columns on screen and whole token counts", async () => {
     const fake = cloud([PEOPLE.slice(0, 2), PEOPLE.slice(2)]);
     const host = await render(<PeopleUsageScreen api={apiFor(fake)} org={ORG} selfId="p_self" reload={noReload} />);
     expect(host.querySelectorAll("tbody tr")).toHaveLength(2);
@@ -194,6 +194,9 @@ describe("people list", () => {
     );
     expect(lines).toHaveLength(6);
     expect(lines[1]).toBe('Ada,ada@acme.test,Platform,Active,9,14,opus,"1,200",$2.40,93%,3,Not used,Not used,Not used,Not used');
+    // A big count is short on screen and whole in the file.
+    expect(cells(host, "p_bo")).toContain("1.33B");
+    expect(lines[2]).toContain('"1,325,713,818"');
     // One column more than on screen: the email under each name gets its own.
     expect(lines[0]!.split(",")).toHaveLength(headers(host).length + 1);
   });

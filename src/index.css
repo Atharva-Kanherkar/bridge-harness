@@ -50,6 +50,7 @@
     --color-cursor-facet-lighter: var(--cursor-facet-lighter);
     --color-cursor-facet-lightest: var(--cursor-facet-lightest);
     /* Reveal motion for charts and meters: marks grow from their baseline once. */
+    --animate-import-transfer: import-transfer-flow 0.8s linear infinite;
     --animate-meter-fill: meter-fill 600ms ease-out both;
     --animate-chart-rise: chart-rise 600ms ease-out both;
     --animate-insight-rise: insight-rise 420ms ease-out both;
@@ -190,6 +191,11 @@
     --color-harness-claude: var(--harness-claude);
     --color-harness-codex: var(--harness-codex);
     --color-harness-opencode: var(--harness-opencode);
+    /* The level slider's one colour, set by `data-level-tone` on it and on the
+       text that names its level. */
+    --color-level: var(--level);
+    --color-level-hot: var(--level-hot);
+    --color-level-knob: var(--level-knob);
     /* Chart series, one per harness. Validated as a categorical palette in
        both appearances (lightness band, chroma floor, CVD and normal-vision
        separation, contrast) — worn only by marks, never by text. */
@@ -432,6 +438,11 @@
     --sidebar-primary: #18181a;
     --sidebar-primary-foreground: #fafaf9;
     --sidebar-ring: #5b63d3;
+
+    /* The level slider in a neutral tone; a provider's is a data-level-tone. */
+    --level: #75706b;
+    --level-hot: #4d4844;
+    --level-knob: #fffdfb;
 }
 
 /* ── Dark · graphite ──────────────────────────────────────────────────────── */
@@ -565,6 +576,10 @@
     --sidebar-primary: #ffffff;
     --sidebar-primary-foreground: #0b0b0c;
     --sidebar-ring: #5f95c4;
+
+    --level: #8f8983;
+    --level-hot: #d8d2cc;
+    --level-knob: #f8efe8;
 }
 
 /* Omarchy paints the palette and `--radius`; the standard's steps keep their
@@ -743,6 +758,15 @@ html[data-native-fullscreen] .u-traffic-inset {
     box-shadow:
       0 16px 40px -18px color-mix(in srgb, #000 45%, transparent),
       0 2px 8px -4px color-mix(in srgb, #000 22%, transparent);
+  }
+
+  /* The held level's name fills from the left while the thumb is held. */
+  .u-level-hold {
+    color: transparent;
+    background: linear-gradient(var(--level-hot), var(--level-hot)) left / 0% 100% no-repeat var(--color-muted-foreground);
+    -webkit-background-clip: text;
+    background-clip: text;
+    animation: level-hold 1100ms linear forwards;
   }
 
   .u-overlay-strong,
@@ -938,10 +962,13 @@ html[data-native-fullscreen] .u-traffic-inset {
     pointer-events: none;
     background: var(--picture-behind);
   }
-  /* The stops count from the middle, so a narrow window is covered in full. */
+  /* The stops count from the middle, so a narrow window is covered in full.
+     The column comes in as the bar's shade above it fades out, by the same
+     stops: the two shades would add up into a step under the bar. */
   html[data-picture] .u-picture-column::before {
     --picture-half: calc(var(--container-conversation-frame) / 2);
-    mask-image: linear-gradient(90deg, transparent calc(50% - var(--picture-half) - 5rem), #000 calc(50% - var(--picture-half) + 1rem), #000 calc(50% + var(--picture-half) - 1rem), transparent calc(50% + var(--picture-half) + 5rem));
+    mask-image: linear-gradient(90deg, transparent calc(50% - var(--picture-half) - 5rem), #000 calc(50% - var(--picture-half) + 1rem), #000 calc(50% + var(--picture-half) - 1rem), transparent calc(50% + var(--picture-half) + 5rem)), linear-gradient(transparent, rgb(0 0 0 / 0.2) 1.25rem, rgb(0 0 0 / 0.8) 3.75rem, #000 5rem);
+    mask-composite: intersect;
   }
   html[data-picture] .u-picture-panel::before {
     inset: -9rem;
@@ -952,6 +979,15 @@ html[data-native-fullscreen] .u-traffic-inset {
   html[data-picture] .u-picture-strip::before {
     bottom: -5rem;
     mask-image: linear-gradient(#000 calc(100% - 5rem), rgb(0 0 0 / 0.8) calc(100% - 3.75rem), rgb(0 0 0 / 0.2) calc(100% - 1.25rem), transparent);
+  }
+  /* A gradient over the picture would paint a flat band, so the main chat's
+     text itself fades into the top bar and the composer. The top edge fades
+     only once something is scrolled above. */
+  html[data-picture] .u-picture-edge-fade {
+    mask-image: linear-gradient(#000 calc(100% - 2rem), transparent);
+  }
+  html[data-picture] .u-picture-edge-fade[data-scrolled-from-top] {
+    mask-image: linear-gradient(transparent, #000 2rem, #000 calc(100% - 2rem), transparent);
   }
   /* A bar with only a title leaves the rest of the top edge to the picture. */
   html[data-picture] .u-picture-strip[data-title-only]::before {
@@ -991,6 +1027,43 @@ html[data-native-fullscreen] .u-traffic-inset {
 
 /* ── Motion ─────────────────────────────────────────────────────────────────
    Entrances are short and directional; nothing loops except live-state hints. */
+
+/* Level slider tones over the neutral one in :root. The one place a provider's
+   colour fills a control: the slider's dots and the name of its last
+   level. */
+[data-level-tone="claude"] {
+  --level: #d97745;
+  --level-hot: #b04e22;
+}
+
+[data-level-tone="codex"] {
+  --level: #3f74f0;
+  --level-hot: #6a3fd0;
+}
+
+[data-level-tone="antigravity"] {
+  --level: #b04fd8;
+  --level-hot: #9a35a0;
+}
+
+.dark [data-level-tone="claude"] {
+  --level: #d97745;
+  --level-hot: #f0a070;
+}
+
+.dark [data-level-tone="codex"] {
+  --level: #3f74f0;
+  --level-hot: #b79bff;
+}
+
+.dark [data-level-tone="antigravity"] {
+  --level: #b04fd8;
+  --level-hot: #ee8fe0;
+}
+
+@keyframes level-hold {
+  to { background-size: 100% 100%; }
+}
 
 @keyframes home-rise {
   from { opacity: 0; transform: translateY(8px); }
@@ -1242,128 +1315,8 @@ html[data-native-fullscreen] .u-traffic-inset {
   .import-progress-sweep { animation: none; }
 }
 
-/* The import's transfer stage (ImportTransfer.tsx): chats arc from the tool's
-   tile to Bridge's, like a file copy. Each card rides three nested animations
-   on one 2.4s clock: across (linear, so the arc stays on the dashed path), up
-   and down (ease out, then ease in: a parabola), and its own fade, scale and
-   tilt. Reduced motion removes the cards and stills the rest. */
-.import-transfer-tile {
-  position: relative;
-  display: grid;
-  place-items: center;
-  width: 3rem;
-  height: 3rem;
-  border-radius: 0.875rem;
-  border: 1px solid var(--color-border-card);
-  background: var(--color-card);
-  color: var(--color-muted-foreground);
-  box-shadow: 0 1px 2px color-mix(in srgb, black 12%, transparent);
-}
-.import-transfer-target { color: var(--color-foreground); }
-.import-transfer[data-transfer="running"] .import-transfer-target::after {
-  content: "";
-  position: absolute;
-  inset: -1px;
-  border-radius: inherit;
-  animation: import-transfer-land 0.8s ease-out infinite;
-}
-@keyframes import-transfer-land {
-  from { box-shadow: 0 0 0 0 color-mix(in srgb, var(--color-foreground) 22%, transparent); }
-  to { box-shadow: 0 0 0 7px color-mix(in srgb, var(--color-foreground) 0%, transparent); }
-}
-.import-transfer-path {
-  stroke: color-mix(in srgb, var(--color-muted-foreground) 45%, transparent);
-  stroke-width: 1.25;
-  stroke-linecap: round;
-  stroke-dasharray: 2 5;
-  animation: import-transfer-flow 0.8s linear infinite;
-}
-.import-transfer[data-transfer="done"] .import-transfer-path {
-  stroke-dasharray: none;
-  stroke: color-mix(in srgb, var(--color-success) 55%, transparent);
-  animation: none;
-}
 @keyframes import-transfer-flow {
-  to { stroke-dashoffset: -14; }
-}
-.import-transfer-flight {
-  position: absolute;
-  left: 2%;
-  top: 46px;
-  width: 96%;
-  height: 0;
-  animation: import-transfer-across 2.4s linear infinite both;
-}
-@keyframes import-transfer-across {
-  from { transform: translateX(0); }
-  to { transform: translateX(100%); }
-}
-.import-transfer-arc {
-  position: absolute;
-  left: 0;
-  top: 0;
-  animation: import-transfer-arc 2.4s infinite both;
-}
-@keyframes import-transfer-arc {
-  0% { transform: translateY(0); animation-timing-function: cubic-bezier(0.33, 0.66, 0.66, 1); }
-  50% { transform: translateY(-22px); animation-timing-function: cubic-bezier(0.33, 0, 0.66, 0.34); }
-  100% { transform: translateY(0); }
-}
-.import-transfer-card {
-  position: absolute;
-  left: -9px;
-  top: -12px;
-  display: flex;
-  flex-direction: column;
-  gap: 2.5px;
-  width: 18px;
-  height: 23px;
-  padding: 5px 4px;
-  border-radius: 4px;
-  border: 1px solid color-mix(in srgb, var(--color-foreground) 22%, transparent);
-  background: color-mix(in srgb, var(--color-foreground) 9%, var(--color-popover));
-  box-shadow: 0 4px 10px -2px color-mix(in srgb, black 30%, transparent);
-  animation: import-transfer-card 2.4s ease-in-out infinite both;
-}
-.import-transfer-card i {
-  display: block;
-  height: 2px;
-  border-radius: 1px;
-  background: color-mix(in srgb, var(--color-foreground) 55%, transparent);
-}
-.import-transfer-card i:nth-child(1) { width: 75%; }
-.import-transfer-card i:nth-child(2) { width: 100%; }
-.import-transfer-card i:nth-child(3) { width: 55%; }
-@keyframes import-transfer-card {
-  0% { opacity: 0; transform: scale(0.6) rotate(-14deg); }
-  14% { opacity: 1; transform: scale(1) rotate(-6deg); }
-  50% { transform: scale(1.06) rotate(0deg); }
-  84% { opacity: 1; transform: scale(0.95) rotate(6deg); }
-  100% { opacity: 0; transform: scale(0.55) rotate(10deg); }
-}
-.import-transfer-check {
-  position: absolute;
-  right: -6px;
-  top: -6px;
-  display: grid;
-  place-items: center;
-  width: 18px;
-  height: 18px;
-  border-radius: 999px;
-  background: var(--color-success);
-  color: var(--color-background);
-  box-shadow: 0 0 0 2px var(--color-card);
-  animation: import-transfer-check 0.42s cubic-bezier(0.34, 1.56, 0.64, 1) both;
-}
-@keyframes import-transfer-check {
-  from { opacity: 0; transform: scale(0.3); }
-  to { opacity: 1; transform: scale(1); }
-}
-@media (prefers-reduced-motion: reduce) {
-  .import-transfer-flight { display: none; }
-  .import-transfer-path,
-  .import-transfer[data-transfer="running"] .import-transfer-target::after,
-  .import-transfer-check { animation: none; }
+  to { stroke-dashoffset: -8.8; }
 }
 
 @keyframes skeleton-sweep {

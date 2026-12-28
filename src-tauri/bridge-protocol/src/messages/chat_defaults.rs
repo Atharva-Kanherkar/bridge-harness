@@ -134,6 +134,11 @@ pub struct CreateConfiguredChatParams {
     /// project only. Absent is an ordinary chat.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub incognito: Option<bool>,
+    /// The agent works on a cloud computer Bridge runs for the project's
+    /// GitHub repository, not on this one. Direct Claude chats in a project
+    /// only. Absent is a chat that runs here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cloud: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -177,6 +182,11 @@ pub struct CreateConfiguredChatSessionParams {
     /// project only. Absent is an ordinary chat.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub incognito: Option<bool>,
+    /// The agent works on a cloud computer Bridge runs for the project's
+    /// GitHub repository, not on this one. Direct Claude chats in a project
+    /// only. Absent is a chat that runs here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cloud: Option<bool>,
 }
 
 impl From<CreateConfiguredChatSessionParams> for CreateConfiguredChatParams {
@@ -189,6 +199,7 @@ impl From<CreateConfiguredChatSessionParams> for CreateConfiguredChatParams {
             tool_selection: params.tool_selection,
             auto_mode: params.auto_mode,
             incognito: params.incognito,
+            cloud: params.cloud,
         }
     }
 }
@@ -293,6 +304,24 @@ pub struct WarmChatParams {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct GetChatSettingsParams {
     pub session_id: String,
+}
+
+/// An agent a new chat can run as: only what a picker shows, never its
+/// prompt. Enabled, not the orchestrator, and on an enabled harness.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatAgent {
+    pub id: String,
+    pub name: String,
+    pub harness: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatAgentsResult {
+    pub agents: Vec<ChatAgent>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]

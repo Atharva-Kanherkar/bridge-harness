@@ -332,7 +332,7 @@ export function TeamScreen({ api, org, teamId }: ScreenProps & { teamId: string 
     <section aria-labelledby="team-title">
       <div className="mb-4">{back}</div>
       <div className="mb-5 flex flex-wrap items-start justify-between gap-3">
-        <div className="min-w-0 basis-80">
+        <div className="min-w-0 max-w-2xl flex-1 basis-80">
           <div className="flex flex-wrap items-center gap-2">
             <h1 id="team-title" className="text-title font-semibold">
               {team.name}
@@ -446,7 +446,6 @@ export function TeamScreen({ api, org, teamId }: ScreenProps & { teamId: string 
                         value={membership?.role ?? "member"}
                         onChange={(next) => void changeRole(person, next as Role)}
                         options={TEAM_ROLES}
-                        size="sm"
                       />
                       <Button variant="destructive-ghost" onClick={() => setDialog({ kind: "remove", person })}>
                         Remove

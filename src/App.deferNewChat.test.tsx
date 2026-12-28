@@ -2,6 +2,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { chooseModel, searchModels } from "./components/modelPickerTestKit";
 import { App } from "./App";
 import { bridgeApi } from "./api";
 
@@ -224,17 +225,14 @@ describe("deferred new-chat creation (#350)", () => {
     const configured = vi.spyOn(bridgeApi, "createConfiguredChatSession");
     const updateModel = vi.spyOn(bridgeApi, "updateChatModel");
     await act(async () => modelButton!.click());
-    const opus = [...container.querySelectorAll<HTMLButtonElement>("button")]
-      .find(button => (button.textContent ?? "").includes("Claude Opus"));
-    expect(opus, "the picker lists more than one model").toBeTruthy();
-    await act(async () => opus!.click());
+    await chooseModel(container, "Claude Opus");
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)); });
 
     // The picker stays open across the pick so model and thinking are set in
-    // one go; the footer already shows Opus's ladder.
-    const max = container.querySelector<HTMLButtonElement>('[data-effort="max"]')!;
-    expect(max, "thinking can be selected before the first message").toBeTruthy();
-    await act(async () => max.click());
+    // one go; the slider already shows Opus's ladder.
+    const thinking = container.querySelector<HTMLElement>('[role="slider"][aria-label="Thinking"]');
+    expect(thinking, "thinking can be selected before the first message").toBeTruthy();
+    await act(async () => { thinking!.dispatchEvent(new KeyboardEvent("keydown", { key: "End", bubbles: true })); });
 
     const composer = composerField();
     await type(composer!, "with opus please");
@@ -336,6 +334,7 @@ describe("deferred new-chat creation (#350)", () => {
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)); });
     const picker = [...container.querySelectorAll<HTMLButtonElement>("button")].find(button => button.getAttribute("aria-label")?.startsWith("Chat model:"))!;
     await act(async () => picker.click());
+    await searchModels(container, "Personal");
     const group = [...document.querySelectorAll<HTMLElement>('[role="group"]')].find(item => item.getAttribute("aria-label")?.endsWith("· Personal"));
     expect(group, "the account has its own picker group").toBeTruthy();
     await act(async () => group!.querySelector<HTMLButtonElement>('button[role="option"]')!.click());
@@ -360,6 +359,7 @@ describe("deferred new-chat creation (#350)", () => {
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)); });
     const picker = () => [...container.querySelectorAll<HTMLButtonElement>("button")].find(button => button.getAttribute("aria-label")?.startsWith("Chat model:"))!;
     await act(async () => picker().click());
+    await searchModels(container, "Personal");
     const group = [...document.querySelectorAll<HTMLElement>('[role="group"]')].find(item => item.getAttribute("aria-label")?.endsWith("· Personal"))!;
     await act(async () => group.querySelector<HTMLButtonElement>('button[role="option"]')!.click());
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)); });
@@ -386,10 +386,7 @@ describe("deferred new-chat creation (#350)", () => {
     await act(async()=>byLabel("New Chat")!.click());
     expect(modeRadio("Direct")?.getAttribute("aria-checked")).toBe("true");
     const saveGlobal=vi.spyOn(bridgeApi,"savePermissionPolicy");
-    // Access lives in the model picker's footer, not in the composer row.
-    expect(container.querySelector('[data-composer-frame] [aria-label="Access: User approval"]:not([role="dialog"] *)')).toBeNull();
-    await act(async()=>container.querySelector<HTMLButtonElement>('[data-composer-frame] button[aria-label^="Chat model"]')!.click());
-    const access=container.querySelector<HTMLButtonElement>('[role="dialog"][aria-label="Choose a model"] [aria-label="Access: User approval"]')!;
+    const access=container.querySelector<HTMLButtonElement>('[data-composer-frame] [aria-label="Access: User approval"]')!;
     await act(async()=>access.click());
     const full=[...document.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]')].find(b=>b.textContent==="Full access")!;
     await act(async()=>full.click());expect(saveGlobal).not.toHaveBeenCalled();

@@ -39,9 +39,18 @@ pub fn validate_github_url(value: &str) -> Result<&str, BridgeError> {
     Ok(url)
 }
 
+/// One repository as the REST `/user/repos` endpoint names its fields.
 #[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct GhRepo { name_with_owner: String, url: String, ssh_url: String, private: bool, pushed_at: Option<String>, description: Option<String> }
+struct GhRepo {
+    #[serde(rename = "full_name")]
+    name_with_owner: String,
+    #[serde(rename = "html_url")]
+    url: String,
+    ssh_url: String,
+    private: bool,
+    pushed_at: Option<String>,
+    description: Option<String>,
+}
 
 pub fn search_github_repos(query: &str) -> Result<Vec<GithubRepoCandidate>, BridgeError> {
     let query = query.trim();
@@ -100,7 +109,7 @@ mod tests {
     #[test]
     fn every_paginated_page_is_parsed() {
         let page = |name: &str| format!(
-            r#"[{{"nameWithOwner":"owner/{name}","url":"https://github.com/owner/{name}","sshUrl":"git@github.com:owner/{name}.git","private":false,"pushedAt":null,"description":null}}]"#
+            r#"[{{"full_name":"owner/{name}","html_url":"https://github.com/owner/{name}","ssh_url":"git@github.com:owner/{name}.git","private":false,"pushed_at":null,"description":null}}]"#
         );
         let single = parse_repo_pages(page("one").as_bytes()).unwrap();
         assert_eq!(single.len(), 1);

@@ -35,7 +35,7 @@ mod tests {
     use super::*;
     use crate::connector_runs::{card_or_fallback, parse_card};
     use crate::connector_surface::{CardBlock, InboxItem, ItemKind};
-    use crate::work_connectors::ConnectorFamily;
+    use crate::connector_family::ConnectorFamily;
 
     /// The item every fixture was recorded against.
     fn item() -> InboxItem {

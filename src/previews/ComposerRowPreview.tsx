@@ -48,7 +48,7 @@ const CASES: { id: string; title: string; modelControl: ReactNode; accessControl
     id: "picker",
     title: "New chat with an agent chosen",
     modelControl: <ChatModelControl adapters={ADAPTERS} harness="claude" model="opus" account={null} compact roleLabel="Chat" effort="high" onEffortChange={noop} onChange={noop} />,
-    accessControl: chatControls({ agent: REVIEWER }),
+    accessControl: chatControls({ access: <AccessControl policy={{ autoApproveProviderPermissions: true }} onChange={noop} collapseLabel />, agent: REVIEWER }),
     footer: strip(false),
   },
   {

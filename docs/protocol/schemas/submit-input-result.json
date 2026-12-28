@@ -51,6 +51,10 @@
     "disposition": {
       "$ref": "#/definitions/InputDisposition"
     },
+    "handled": {
+      "description": "Bridge answered this input itself, as for `/usage` or a terminal-only command: no user turn is stored and no turn runs, so a client drops the message it showed as sending.",
+      "type": "boolean"
+    },
     "interceptions": {
       "items": {
         "$ref": "#/definitions/SecretInterception"

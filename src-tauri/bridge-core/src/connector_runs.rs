@@ -25,7 +25,7 @@ use crate::connector_surface::{
     MAX_SUGGESTED_REPLIES,
 };
 use crate::connector_inbox::INGRESS_LOOKBACK_MINUTES;
-use crate::work_connectors::ConnectorFamily;
+use crate::connector_family::ConnectorFamily;
 
 /// The fence an ingress run answers in.
 pub const INGRESS_FENCE: &str = "bridge-connector-inbox";
@@ -43,26 +43,26 @@ pub const UNTRUSTED_FENCE: &str = "untrusted-message-content";
 /// can leave switched on. These are the per-run ceilings that keep an idle day
 /// of polling in fractions of a cent; a run that would exceed one is stopped,
 /// and the item falls back to the card Bridge writes for free.
-pub fn run_limits(kind: RunKind) -> bridge_protocol::messages::WorkBriefLimits {
-    use bridge_protocol::messages::WorkBriefLimits;
+pub fn run_limits(kind: RunKind) -> bridge_protocol::messages::RunLimits {
+    use bridge_protocol::messages::RunLimits;
     match kind {
         // Enforced by the SDK since ingress started reaching Slack: one real
         // read took 27 tool calls and $0.04 before its turns were capped.
-        RunKind::Ingress => WorkBriefLimits {
+        RunKind::Ingress => RunLimits {
             max_wall_seconds: 90,
             max_turns: 6,
             max_tool_calls: 8,
             max_output_tokens: Some(4_000),
             cost_ceiling_microusd: Some(20_000),
         },
-        RunKind::Render => WorkBriefLimits {
+        RunKind::Render => RunLimits {
             max_wall_seconds: 60,
             max_turns: 4,
             max_tool_calls: 4,
             max_output_tokens: Some(1_500),
             cost_ceiling_microusd: Some(10_000),
         },
-        RunKind::Action => WorkBriefLimits {
+        RunKind::Action => RunLimits {
             max_wall_seconds: 60,
             max_turns: 2,
             max_tool_calls: 2,
@@ -485,7 +485,7 @@ impl AuthorizedAction {
 mod tests {
     #[test]
     fn the_slack_ingress_prompt_says_how_to_find_messages_cheaply() {
-        let prompt = super::ingress_prompt(crate::work_connectors::ConnectorFamily::Slack, false);
+        let prompt = super::ingress_prompt(crate::connector_family::ConnectorFamily::Slack, false);
         assert!(prompt.contains("do not read channels one by one"), "{prompt}");
         assert!(prompt.contains("`to:me`"));
         // Small answers, and a retry rather than an empty inbox when one is too large.

@@ -712,12 +712,23 @@ pub fn create_reserved(
     {
         return Err(invalid(crate::incognito::UNSUPPORTED));
     }
+    let cloud = params.cloud.unwrap_or(false);
+    if cloud
+        && (params.workspace_id.is_none()
+            || resolved.target != ChatLaunchTarget::Direct
+            || !crate::cloud_chat::runs(&resolved.model.harness)
+            || params.auto_mode.unwrap_or(false)
+            || resolved.create_worktree)
+    {
+        return Err(invalid(crate::cloud_chat::UNSUPPORTED));
+    }
     // A reserved id is the chat's id only when this core issued it to a
     // prewarm and no create used it. Anything else (unknown, expired, used,
     // malformed) gets a fresh id; it never fails the create. The claim is
     // given back unless the create commits. An incognito chat never takes a
-    // warm process: it was started to keep its transcript.
-    let reservation = ReservationClaim::take(core, reserved_id.filter(|_| !incognito));
+    // warm process: it was started to keep its transcript. A cloud chat runs
+    // no process here at all.
+    let reservation = ReservationClaim::take(core, reserved_id.filter(|_| !incognito && !cloud));
     let id = reservation.id().map(str::to_owned).unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
     let auto_mode_requested = params.auto_mode.unwrap_or(false);
     let auto_isolate = auto_mode_requested
@@ -811,8 +822,8 @@ pub fn create_reserved(
             crate::auto_run::AutoRunState::Planning,
         ));
         tx.execute(
-            "INSERT INTO sessions(id,workspace_id,harness,label,status,metric_source,model,effort,kind,title,cwd,depth,account,auto_mode,auto_run_state,auto_non_interactive,incognito) VALUES(?1,?2,?3,?4,'idle','estimated',?5,?6,?7,?8,?9,0,?10,?11,?12,0,?13)",
-            params![id,params.workspace_id,settings.model.harness,if kind=="direct" {"Chat"} else {"Orchestrator"},settings.model.model,settings.effort,kind,params.title,cwd,settings.model.account,if auto_mode { 1 } else { 0 },auto_run_state,i64::from(incognito)],
+            "INSERT INTO sessions(id,workspace_id,harness,label,status,metric_source,model,effort,kind,title,cwd,depth,account,auto_mode,auto_run_state,auto_non_interactive,incognito,cloud_seen) VALUES(?1,?2,?3,?4,'idle','estimated',?5,?6,?7,?8,?9,0,?10,?11,?12,0,?13,?14)",
+            params![id,params.workspace_id,settings.model.harness,if kind=="direct" {"Chat"} else {"Orchestrator"},settings.model.model,settings.effort,kind,params.title,cwd,settings.model.account,if auto_mode { 1 } else { 0 },auto_run_state,i64::from(incognito),cloud.then_some(0i64)],
         )?;
         let configuration = ChatSessionSettings {
             revision: 1,
@@ -1190,6 +1201,7 @@ mod tests {
                 tool_selection: None,
                 auto_mode: None,
                 incognito: None,
+                cloud: None,
             },
             None,
         )
@@ -1651,6 +1663,7 @@ mod tests {
                 tool_selection: None,
                 auto_mode: None,
                 incognito: None,
+                cloud: None,
             },
             Some(&choice),
         )
@@ -1723,6 +1736,7 @@ mod tests {
                 tool_selection: None,
                 auto_mode: None,
                 incognito: None,
+                cloud: None,
             },
             None
         )
@@ -1869,6 +1883,7 @@ mod tests {
                 tool_selection: None,
                 auto_mode: None,
                 incognito: None,
+                cloud: None,
             },
             None
         )
@@ -2017,6 +2032,10 @@ mod tests {
             None
         )
         .is_err());
+        // The same choice stands when the agent runs on another computer.
+        db.execute("UPDATE sessions SET cloud_seen=0 WHERE id=?1", [&chat.session_id]).unwrap();
+        assert!(validate_launch(&db, &[], &chat.session_id, "codex", Some("removed"), None).unwrap());
+        db.execute("UPDATE sessions SET cloud_seen=NULL WHERE id=?1", [&chat.session_id]).unwrap();
         assert!(validate_model_switch(
             &db,
             &core.adapter_registry,
@@ -2244,6 +2263,7 @@ mod tests {
                             tool_selection: None,
                             auto_mode: None,
                             incognito: None,
+                            cloud: None,
                         },
                         None
                     )
@@ -2428,6 +2448,7 @@ mod tests {
                 tool_selection: None,
                 auto_mode: None,
                 incognito: None,
+                cloud: None,
             },
             Some(&choice),
         )
@@ -2472,6 +2493,7 @@ mod tests {
                     tool_selection: None,
                     auto_mode: None,
                     incognito: None,
+                    cloud: None,
                 },
                 None,
             )
@@ -2572,6 +2594,11 @@ pub fn validate_launch(
     let Some(settings) = snapshot(db, session_id)? else {
         return Ok(false);
     };
+    // The agent runs on another computer: what is installed or known here,
+    // such as a model list that is still loading at start, says nothing about it.
+    if crate::cloud_chat::is_cloud(db, session_id)? {
+        return Ok(true);
+    }
     validate_scoped_launch(db, descriptors, harness, model, effort, settings.settings.access)
 }
 

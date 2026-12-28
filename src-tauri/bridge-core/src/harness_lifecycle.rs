@@ -786,7 +786,7 @@ mod tests {
     fn briefing() -> BriefingRuntimePolicy {
         BriefingRuntimePolicy::compile_scoped(
             Vec::new(),
-            bridge_protocol::messages::WorkBriefLimits {
+            bridge_protocol::messages::RunLimits {
                 max_wall_seconds: 60,
                 max_turns: 1,
                 max_tool_calls: 1,

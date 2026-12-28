@@ -185,15 +185,16 @@ fn compile_workflow_session_prompt(
 }
 
 /// The packet at its delivery boundary: best-effort, because memory must never
-/// keep a session from starting. Skipped-on-error is consistent — no packet
-/// injected, no audit claiming one.
+/// keep a session from starting. A chat that goes out without its memories and
+/// rules says so in the log.
 ///
 /// Called only past a hot return, so no retrieval audit is ever written for a
 /// process Bridge does not launch.
 fn compiled_memory_packet(state: &Arc<BridgeCore>, session_id: &str) -> Option<String> {
-    crate::memory_packet::for_compile(&state.db.lock().unwrap(), session_id)
-        .ok()
-        .flatten()
+    crate::memory_packet::for_compile(&state.db.lock().unwrap(), session_id).unwrap_or_else(|error| {
+        crate::diagnostics::record(&format!("[memory] {session_id} starts without its memories and rules: {error}"));
+        None
+    })
 }
 
 /// The frame a launch owes its provider thread, built where the packet is
@@ -216,6 +217,9 @@ fn launch_context_parts(
     session_id: &str,
     capability_summary: Option<&str>,
 ) -> (String, Option<String>) {
+    if crate::slack_bot::chats::is_slack_session(&state.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner), session_id) {
+        return (String::new(), None);
+    }
     let mut capabilities = state.credential_broker.instructions(session_id);
     if let Some(summary) = capability_summary.map(str::trim).filter(|value| !value.is_empty()) {
         capabilities.push_str("\n\n");
@@ -231,11 +235,12 @@ fn launch_context_parts(
     }
     let guidance = {
         let db = state.db.lock().unwrap();
-        [
-            crate::memory_tools::session_guidance(&db, session_id),
-            crate::history_tools::why_guidance(&db, session_id),
-            crate::themes::draft::session_guidance(&db, session_id),
-        ]
+        let memory = crate::memory_tools::session_guidance(&db, session_id);
+        if crate::cloud_pack::is_carried(&db) {
+            [memory, Some(crate::cloud_pack::GUIDANCE), None]
+        } else {
+            [memory, crate::history_tools::why_guidance(&db, session_id), crate::themes::draft::session_guidance(&db, session_id)]
+        }
     };
     for guidance in guidance.into_iter().flatten() {
         capabilities.push_str("\n\n");
@@ -1251,6 +1256,9 @@ fn launch_account(
     adapter_id: &str,
 ) -> Result<Option<crate::provider_accounts::AccountLaunch>, BridgeError> {
     use rusqlite::OptionalExtension;
+    if let Some(team) = crate::slack_bot::chats::launch_account(core, session_id)? {
+        return Ok(Some(team));
+    }
     let id: Option<String> = core
         .db
         .lock()
@@ -2144,9 +2152,10 @@ fn derive_chat_launch(
     // A workflow run carries its own authority, compiled from the revision it
     // runs, never the chat defaults: a run with no built-in tools starts under
     // a briefing-mode policy, a worktree run under the Isolated write mode.
-    let is_workflow = row.kind == crate::workflow_run::WORKFLOW_SESSION_KIND;
+    let is_slack = row.kind == crate::slack_bot::chats::SLACK_SESSION_KIND;
+    let is_workflow = is_slack || row.kind == crate::workflow_run::WORKFLOW_SESSION_KIND;
     let workflow_policy = if is_workflow {
-        crate::workflow_run::policy_for_session(&state.db.lock().unwrap(), session_id)?
+        crate::slack_bot::chats::policy_for_session(&state.db.lock().unwrap(), &row.kind, session_id)?
     } else {
         None
     };
@@ -2166,7 +2175,7 @@ fn derive_chat_launch(
         ),
         None => {
             let root_write_mode = if is_workflow {
-                crate::workflow_run::write_mode_for_session(&state.db.lock().unwrap(), session_id)?
+                crate::slack_bot::chats::write_mode_for_session(&state.db.lock().unwrap(), &row.kind, session_id)?
             } else {
                 let mode =
                     crate::chat_defaults::root_write_mode(&state.db.lock().unwrap(), session_id)?;
@@ -2191,6 +2200,8 @@ fn derive_chat_launch(
     };
     timing.mark("resolve");
     let (configured_prompt, prompt_stack) = chat_prompt_stack(state, adapter_id, is_orchestrator)?;
+    // The person's own prompt can hold personal facts, and others read these answers.
+    let configured_prompt = if is_slack { Default::default() } else { configured_prompt };
     let has_prior_history = has_stored_history(state, session_id)?;
     let auto_section = crate::auto_run::session_prompt_section(&state.db.lock().unwrap(), session_id);
     // Compiled without restoration context first, on purpose: the hot check and
@@ -2597,6 +2608,12 @@ fn start_chat_claimed(core: &Arc<BridgeCore>, session_id: String) -> Result<(), 
     start_chat_claimed_when(core, session_id, StartWhen::Always).map(|_| ())
 }
 
+/// Follow a cloud chat whose agent worked on while Bridge was closed.
+pub(crate) fn follow_cloud_chat(core: &Arc<BridgeCore>, session_id: &str) -> Result<(), BridgeError> {
+    let _lifecycle = core.claim_session_lifecycle(session_id, "follow a cloud chat")?;
+    start_chat_claimed(core, session_id.to_owned())
+}
+
 /// [`start_chat_claimed`], and whether the start went ahead.
 fn start_chat_claimed_when(core: &Arc<BridgeCore>, session_id: String, when: StartWhen) -> Result<bool, BridgeError> {
     let state = core;
@@ -2694,6 +2711,14 @@ fn start_chat_claimed_when(core: &Arc<BridgeCore>, session_id: String, when: Sta
     }
     let LaunchRow { harness, provider_id, head_mode, purpose, draft, .. } = row;
     let adapter_id: &str = harness.as_str();
+    let (in_cloud, cloud_is_working) = {
+        let db = state.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let status: String = db.query_row("SELECT status FROM sessions WHERE id=?1", params![session_id], |row| row.get(0))?;
+        (crate::cloud_chat::is_cloud(&db, &session_id)?, crate::session_interruption::turn_was_open(&status))
+    };
+    if in_cloud && !crate::cloud_chat::runs(adapter_id) {
+        return Err(BridgeError::Invalid(crate::cloud_chat::OTHER_AGENT.into()));
+    }
     let process_is_hot = state.adapters.lock().unwrap().contains_key(&session_id);
     if process_is_hot {
         let hot_prompt_compatible = store::latest_prompt_compilation(
@@ -2900,6 +2925,19 @@ fn start_chat_claimed_when(core: &Arc<BridgeCore>, session_id: String, when: Sta
     // boot recovery or the other.
     let mut warm_ledger: Option<crate::process_ledger::LaunchGuard> = None;
     let (mut started, mode, eligibility) = match plan {
+        // The agent of a cloud chat keeps its own conversation, and nothing
+        // starts here.
+        _ if in_cloud => {
+            let launch = crate::cloud_chat::Launch {
+                session_id: &session_id,
+                harness: adapter_id,
+                cwd: &cwd,
+                model: chosen_model.as_deref(),
+                effort: chosen_effort.as_deref(),
+                working: cloud_is_working,
+            };
+            (crate::cloud_chat::start(core, launch)?, RestorationMode::Native, ResumeEligibility::Native)
+        }
         restoration::RestorationPlan::NativeFork => {
             let provider = provider_id
                 .as_deref()
@@ -3235,11 +3273,12 @@ fn start_chat_claimed_when(core: &Arc<BridgeCore>, session_id: String, when: Sta
         if adopted {
             adoption_points::at("before_claim", &db, &session_id);
         }
-        if let Err(error) = session_supervisor::SessionSupervisor::track_adapter_process(
-            &db,
-            &session_id,
-            process_id,
-        ) {
+        let tracked = if in_cloud {
+            Ok(())
+        } else {
+            session_supervisor::SessionSupervisor::track_adapter_process(&db, &session_id, process_id).map(drop)
+        };
+        if let Err(error) = tracked {
             drop(db);
             started.runtime.stop(adapters::ShutdownReason::Failed);
             return Err(error);
@@ -4138,9 +4177,8 @@ fn handle_agent_value_timed(
         if adapter_id == "claude" && session_kind == crate::workflow_run::WORKFLOW_SESSION_KIND {
             frame.to_mut()["_bridgeWorkflow"] = serde_json::json!(true);
         }
-        let normalized = state
-            .adapter_registry
-            .normalize(&adapter_id, &frame)
+        let normalized = crate::cloud_chat::events(&db, session_id, &frame)
+            .unwrap_or_else(|| state.adapter_registry.normalize(&adapter_id, &frame))
             .into_iter()
             .filter(|event| {
                 event.role.as_deref() != Some("user") || !event.kind.starts_with("message.")
@@ -5148,6 +5186,12 @@ fn handle_agent_value_timed(
                 crate::latency::record(&db, "latency.turn", session_id, &body);
             }
         }
+        // A cloud computer is turned off after the turn, with whatever still ran on it.
+        if turn_completed && crate::cloud_chat::is_cloud(&db, session_id).unwrap_or(false) {
+            for event in crate::background_activity::interrupt(&db, Some(session_id)).unwrap_or_default() {
+                state.events.publish(CoreEvent::Agent(event));
+            }
+        }
         if turn_completed && checkpoint_prompt_after_turn.is_none() {
             if let Some(pending) = compaction_controller::CompactionController::pending(&db, session_id)
                 .ok()
@@ -5867,6 +5911,7 @@ pub fn send_internal_checkpoint_turn(
     prompt: &str,
 ) -> Result<(), BridgeError> {
     let state = core.clone();
+    crate::cloud_chat::refuse_checkpoint(&state.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner), session_id)?;
     // The status is the maintenance-turn tombstone. Unlike the pending forest
     // entry, it survives timeout/cancellation until the provider emits
     // `turn.completed`, so a late streamed reply cannot become normal chat.
@@ -8482,7 +8527,7 @@ fn should_auto_approve_permission(db: &Connection, session_id: &str, event: &age
     // Chat Full access never reaches a workflow run: its writes are outward
     // effects, decided by `workflow_run::permission_decision` or a person.
     let base_allowed = event.kind == "permission.requested"
-        && !crate::workflow_run::is_workflow_session(db, session_id)
+        && !crate::slack_bot::chats::is_unattended(db, session_id)
         && !matches!(event.data.get("approvalType")
             .or_else(|| event.data.pointer("/data/approvalType"))
             .and_then(serde_json::Value::as_str),
@@ -8522,7 +8567,7 @@ fn has_full_access(db: &Connection, session_id: &str) -> bool {
 fn should_auto_answer_question(db: &Connection, session_id: &str, event: &agent::NormalizedEvent) -> bool {
     event.kind == "question.requested"
         && crate::api::websearch_consent_allow_label(&event.data).is_some()
-        && !crate::workflow_run::is_workflow_session(db, session_id)
+        && !crate::slack_bot::chats::is_unattended(db, session_id)
         && has_full_access(db, session_id)
 }
 
@@ -12505,11 +12550,13 @@ fn maintain_chat_liveness(core: &Arc<BridgeCore>) {
 }
 
 /// The silence a working chat session may accumulate before it is stalled,
-/// or `None` when the session is not a candidate at all.
+/// or `None` when the session is not a candidate at all. A cloud chat never is:
+/// its server watches the agent, and is silent through a long build or a
+/// person's sign-in.
 fn chat_stall_deadline(db: &Connection, session_id: &str) -> Option<u64> {
     let working: bool = db
         .query_row(
-            "SELECT status='working' AND COALESCE(depth,0)=0 FROM sessions WHERE id=?1",
+            "SELECT status='working' AND COALESCE(depth,0)=0 AND cloud_seen IS NULL FROM sessions WHERE id=?1",
             params![session_id],
             |row| row.get(0),
         )
@@ -13667,9 +13714,7 @@ fn send_prepared_input(
         // fact, not a provider failure, so it must not go down the
         // recoverable-failure path that would mark the session degraded.
         drop(adapters);
-        return Err(BridgeError::Invalid(
-            "This provider does not accept image attachments in this session. Choose a provider with image support, or send the text on its own.".into(),
-        ));
+        return Err(BridgeError::Invalid(IMAGES_UNSUPPORTED.into()));
     }
     // An image-only send still needs a non-empty text block: Anthropic
     // content blocks require text of at least one character. A steer carries
@@ -13937,12 +13982,13 @@ pub(crate) fn submit_recovery_turn(
 /// A person may read a workflow run, not steer it: a follow-up turn would run
 /// with the workflow's grants and no review. "Continue in chat" forks it.
 fn refuse_user_turn_to_workflow(core: &Arc<BridgeCore>, session_id: &str) -> Result<(), BridgeError> {
-    if crate::workflow_run::is_workflow_session(&core.db.lock().unwrap(), session_id) {
+    let db = core.db.lock().unwrap();
+    if crate::workflow_run::is_workflow_session(&db, session_id) {
         return Err(BridgeError::Invalid(
             "A workflow run is read-only. Use Continue in chat to keep going in a normal chat.".into(),
         ));
     }
-    Ok(())
+    crate::slack_bot::chats::refuse_turn_to_job(&db, session_id)
 }
 
 /// The workflow runner's own turn into the session it created.
@@ -14546,6 +14592,7 @@ fn answer_pending_question(
         disposition: wire::InputDisposition::SteeredActiveTurn,
         queued_input_id: None,
         interceptions: mirror_interceptions(&interceptions),
+        handled: false,
     }))
 }
 
@@ -14599,6 +14646,7 @@ fn submit_input_internal(
             disposition: wire::InputDisposition::StartedNewTurn,
             queued_input_id: None,
             interceptions: Vec::new(),
+            handled: false,
         });
     }
     // A user who can watch a worker go down the wrong path has to be able to say
@@ -14667,12 +14715,10 @@ fn submit_input_internal(
         .get(&session_id)
         .is_some_and(|runtime| runtime.supports_active_turn_steering());
     // Legacy callers without a preference stop the turn and run the message as the
-    // next one, on every provider: the text waits at the front of the queue and
-    // the interrupted turn's own boundary delivers it. Images cannot ride the
-    // queue, so a provider that can fold them into the live turn still does.
+    // next one, on every provider: the message waits at the front of the queue
+    // and the interrupted turn's own boundary delivers it.
     let stop_first = (preference.is_none() || (preference == Some(wire::ActiveTurnInput::Steer) && !steering_capable))
-        && session_input::interrupts_active_turn(worker.is_some(), turn_active, checkpointing)
-            && (attachments.is_empty() || !steering_capable);
+        && session_input::interrupts_active_turn(worker.is_some(), turn_active, checkpointing);
     // The legacy `send_turn` entry point forces a new turn, which is the one
     // thing a worker cannot absorb: its turn is the objective, and a second
     // `turn/start` underneath it races the typed result. Workers always route.
@@ -14709,6 +14755,7 @@ fn submit_input_internal(
                 disposition: route.disposition(),
                 queued_input_id: None,
                 interceptions: mirror_interceptions(&interceptions),
+                handled: true,
             })
         }
         InputPreparation::Ready(prepared) => PreparedInput {
@@ -14793,8 +14840,8 @@ fn submit_input_internal(
                 // between routing and delivery, or never acknowledged. Hold the
                 // words at the front and redirect, as for a provider without
                 // native steering. A worker is never interrupted, so its
-                // guidance waits for the boundary. Images cannot be held.
-                Err(BridgeError::Invalid(_)) if prepared.images.is_empty() => {
+                // guidance waits for the boundary.
+                Err(BridgeError::Invalid(_)) => {
                     prepared.provider_text = original_provider_text;
                     let redirect = session_input::interrupts_active_turn(worker.is_some(), turn_active, checkpointing);
                     let queued = hold_input(core, &session_id, &prepared, true, redirect)?;
@@ -14810,15 +14857,6 @@ fn submit_input_internal(
             }
         }
         session_input::InputRoute::Queue => {
-            // The durable queue stores text; there is no byte budget or shape
-            // for images on the boundary row. Holding them would mean either
-            // dropping the image silently or inventing a second queue format —
-            // so an image-carrying input refuses with the reason instead.
-            if !prepared.images.is_empty() {
-                return Err(BridgeError::Invalid(
-                    "Images cannot be held in the queue — wait for the current step to finish, then send again.".into(),
-                ));
-            }
             let queued = hold_input(core, &session_id, &prepared, stop_first, stop_first)?;
             if stop_first {
                 interrupt_for_steer(core, &session_id, &queued.id, interrupted_target);
@@ -14850,8 +14888,11 @@ fn submit_input_internal(
         disposition,
         queued_input_id,
         interceptions,
+        handled: false,
     })
 }
+
+const IMAGES_UNSUPPORTED: &str = "This provider does not accept image attachments in this session. Choose a provider with image support, or send the text on its own.";
 
 /// Persist input that waits for a turn boundary: the queue row and the visible
 /// message. `front` puts guidance ahead of ordinary follow-ups; `steered`
@@ -14863,9 +14904,19 @@ fn hold_input(
     front: bool,
     steered: bool,
 ) -> Result<session_input::QueuedInput, BridgeError> {
+    // Refused now, while the person still has the message in hand, rather
+    // than at a boundary nobody is watching.
+    if !prepared.images.is_empty()
+        && core.adapters.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(session_id).is_some_and(|runtime| !runtime.supports_images())
+    {
+        return Err(BridgeError::Invalid(IMAGES_UNSUPPORTED.into()));
+    }
     let repository_state = crate::repo_stamp::Prepared::for_session(&core.db, session_id)?;
     let queued = {
         let (db, repository_state) = repository_state.lock_current(&core.db, session_id)?;
+        if let Some(reason) = session_input::queued_image_room(&db, session_id, &prepared.images)? {
+            return Err(BridgeError::Invalid(reason.into()));
+        }
         let enqueue = if front {
             session_input::enqueue_steer
         } else {
@@ -14877,6 +14928,7 @@ fn hold_input(
             &prepared.provider_text,
             &prepared.display_text,
         )?;
+        session_input::store_images(&db, &queued.id, &prepared.images)?;
         // Persist the message itself, not just the queue row: a
         // reconnect replays the conversation from durable history, and a
         // follow-up the user can no longer see is a follow-up they will
@@ -15196,14 +15248,34 @@ fn drain_queued_input_claimed(core: &Arc<BridgeCore>, session_id: &str) -> bool 
     if !claimed {
         return false;
     }
+    let images = session_input::queued_images(&state.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner), &queued.id);
+    let images = match images {
+        Ok(images) => images,
+        Err(error) => {
+            let db = state.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Err(release_error) = session_input::release(&db, &queued.id) {
+                eprintln!("[queue] could not release {} in {session_id}: {release_error}", queued.id);
+            }
+            if let Err(event_error) = store::event(&db, "session", "session.input.delivery_failed", session_id, &error.to_string()) {
+                eprintln!("[queue] could not record a failed delivery in {session_id}: {event_error}");
+            }
+            return false;
+        }
+    };
+    // The chat's provider can change while the message waits. Holding the row
+    // would block every message behind it, so it is given up out loud.
+    if !images.is_empty()
+        && state.adapters.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(session_id).is_some_and(|runtime| !runtime.supports_images())
+    {
+        abandon_for_missing_image_support(core, session_id, &queued);
+        return drain_queued_input_claimed(core, session_id);
+    }
     let mut prepared = PreparedInput {
         display_text: queued.display_text.clone(),
         provider_text: queued.provider_text.clone(),
         // Policy already ran at submission time; the queued row is the result.
         outbound: queued.display_text.clone(),
-        // The queue refuses image-carrying inputs at submission, so a drained
-        // row is always plain text by construction.
-        images: Vec::new(),
+        images,
         windows: Vec::new(),
         interceptions: Vec::new(),
     };
@@ -15255,6 +15327,32 @@ fn drain_queued_input_claimed(core: &Arc<BridgeCore>, session_id: &str) -> bool 
             }
             false
         }
+    }
+}
+
+fn abandon_for_missing_image_support(core: &Arc<BridgeCore>, session_id: &str, queued: &session_input::QueuedInput) {
+    let harness = {
+        let db = core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Err(error) = session_input::abandon_claimed(&db, &queued.id) {
+            eprintln!("[queue] could not give up {} in {session_id}: {error}", queued.id);
+        }
+        if let Err(error) = store::event(&db, "session", "session.input.abandoned", session_id, &queued.id) {
+            eprintln!("[queue] could not record a given-up message in {session_id}: {error}");
+        }
+        db.query_row("SELECT harness FROM sessions WHERE id=?1", params![session_id], |row| row.get::<_, String>(0)).ok()
+    };
+    core.events.publish(CoreEvent::StateChanged);
+    let Some(harness) = harness else { return };
+    if let Err(error) = emit_local_assistant(
+        core,
+        session_id,
+        &harness,
+        &format!(
+            "This queued message was not sent, because the agent now in this chat does not accept images. Its images are still in the message above. Switch to an agent with image support and send it again: “{}”",
+            queued.display_text
+        ),
+    ) {
+        eprintln!("[queue] could not tell {session_id} why a message was given up: {error}");
     }
 }
 
@@ -16341,7 +16439,7 @@ pub fn stop_session(
         if has_process
             && meaningful
             && !matches!(status.as_str(), "working" | "waiting" | "checkpointing")
-            && !crate::workflow_run::is_workflow_session(&db, &session_id)
+            && !crate::slack_bot::chats::is_unattended(&db, &session_id)
         {
             let tokens = compaction_controller::active_token_estimate(&db, &session_id)?;
             compaction_controller::CompactionController::begin(
@@ -18510,30 +18608,163 @@ mod submit_input_tests {
         assert!(latest_user_message_payload(&core).is_none(), "nothing persisted");
     }
 
+    fn jpeg_image() -> wire::TurnImage {
+        wire::TurnImage { media_type: "image/jpeg".into(), base64_data: "/9j/4AAQ".into() }
+    }
+
+    fn end_turn(core: &Arc<BridgeCore>) {
+        core.db.lock().unwrap().execute("UPDATE sessions SET status='ready',active_turn_id=NULL WHERE id='chat'", []).unwrap();
+    }
+
+    fn stored_queued_images(core: &Arc<BridgeCore>) -> i64 {
+        core.db.lock().unwrap().query_row("SELECT COUNT(*) FROM queued_session_input_image", [], |row| row.get(0)).unwrap()
+    }
+
+    fn images_json(images: &[wire::TurnImage]) -> serde_json::Value {
+        serde_json::json!(images.iter().map(|image| serde_json::json!({"mediaType": image.media_type, "base64Data": image.base64_data})).collect::<Vec<_>>())
+    }
+
     #[test]
-    fn images_are_refused_when_the_turn_would_be_queued() {
+    fn queued_images_reach_the_provider_once_in_order_after_the_turn() {
+        let (_fixture, core, _managed_root) = core_with_chat("working");
+        let handles = attach_images(&core, false);
+
+        let outcome = submit_input_with_preference(
+            &core,
+            "chat".into(),
+            "while it works, look at these".into(),
+            vec![png_image(), jpeg_image()],
+            Some(wire::ActiveTurnInput::Queue),
+        )
+        .unwrap();
+
+        assert_eq!(outcome.disposition, wire::InputDisposition::QueuedForPhaseBoundary);
+        assert!(handles.sent_images.lock().unwrap().is_empty(), "nothing reaches the provider mid-turn");
+        assert_eq!(stored_queued_images(&core), 2);
+        end_turn(&core);
+        assert!(drain_queued_input(&core, "chat"));
+        assert!(!drain_queued_input(&core, "chat"), "delivered exactly once");
+
+        assert_eq!(handles.sent_images.lock().unwrap().as_slice(), [images_json(&[png_image(), jpeg_image()])]);
+        assert_eq!(handles.sent.lock().unwrap().as_slice(), ["while it works, look at these".to_owned()]);
+        assert_eq!(stored_queued_images(&core), 0, "the bytes go once delivered");
+    }
+
+    #[test]
+    fn an_image_queued_without_text_is_delivered() {
+        let (_fixture, core, _managed_root) = core_with_chat("working");
+        let handles = attach_images(&core, false);
+
+        submit_input_with_preference(&core, "chat".into(), String::new(), vec![png_image()], Some(wire::ActiveTurnInput::Queue)).unwrap();
+        end_turn(&core);
+        assert!(drain_queued_input(&core, "chat"));
+
+        assert_eq!(handles.sent_images.lock().unwrap().as_slice(), [images_json(&[png_image()])]);
+    }
+
+    #[test]
+    fn a_steer_with_an_image_on_a_provider_without_native_steering_runs_next() {
+        let (_fixture, core, _managed_root) = core_with_chat("working");
+        let handles = attach_images(&core, false);
+
+        let outcome = submit_input_with_preference(&core, "chat".into(), "use this layout".into(), vec![png_image()], Some(wire::ActiveTurnInput::Steer)).unwrap();
+
+        assert!(outcome.queued_input_id.is_some(), "held at the front, not refused");
+        assert_eq!(handles.interrupts.load(Ordering::SeqCst), 1);
+        end_turn(&core);
+        assert!(drain_queued_input(&core, "chat"));
+        assert_eq!(handles.sent_images.lock().unwrap().as_slice(), [images_json(&[png_image()])]);
+    }
+
+    #[test]
+    fn a_refused_native_steer_holds_its_image_for_the_next_turn() {
+        let (_fixture, core, _managed_root) = core_with_chat("working");
+        let handles = attach_images(&core, true);
+        handles.refuse_steer.store(true, Ordering::SeqCst);
+
+        let outcome = submit_input_with_preference(&core, "chat".into(), "use this layout".into(), vec![png_image()], Some(wire::ActiveTurnInput::Steer)).unwrap();
+
+        assert!(outcome.queued_input_id.is_some());
+        assert!(handles.sent_images.lock().unwrap().is_empty());
+        end_turn(&core);
+        assert!(drain_queued_input(&core, "chat"));
+        assert_eq!(handles.sent_images.lock().unwrap().as_slice(), [images_json(&[png_image()])]);
+    }
+
+    #[test]
+    fn images_are_refused_at_queue_time_for_a_provider_without_image_support() {
         let (_fixture, core, _managed_root) = core_with_chat("working");
         attach_handles(&core, false);
 
-        let error = submit_input_with_attachments(
-            &core,
-            "chat".into(),
-            "while it works, look at this".into(),
-            vec![png_image()],
-        )
-        .unwrap_err();
+        let error = submit_input_with_preference(&core, "chat".into(), "look at this".into(), vec![png_image()], Some(wire::ActiveTurnInput::Queue))
+            .unwrap_err();
 
-        assert!(error.to_string().contains("held in the queue"), "{error}");
-        let db = core.db.lock().unwrap();
-        let queued: i64 = db
-            .query_row(
-                "SELECT COUNT(*) FROM queued_session_input WHERE session_id='chat'",
-                [],
-                |row| row.get(0),
-            )
-            .unwrap_or(0);
-        drop(db);
-        assert_eq!(queued, 0, "the refusal happens before anything is enqueued");
+        assert!(error.to_string().contains("does not accept image attachments"), "{error}");
+        assert_eq!(session_input::pending_count(&core.db.lock().unwrap(), "chat").unwrap(), 0, "nothing is held");
+        assert_eq!(stored_queued_images(&core), 0);
+    }
+
+    #[test]
+    fn images_over_the_queue_budget_are_refused_with_the_reason() {
+        let (_fixture, core, _managed_root) = core_with_chat("working");
+        attach_images(&core, false);
+        let large = wire::TurnImage { media_type: "image/png".into(), base64_data: "A".repeat(session_input::MAX_QUEUED_IMAGE_BYTES + 1) };
+
+        let error = submit_input_with_preference(&core, "chat".into(), "huge".into(), vec![large], Some(wire::ActiveTurnInput::Queue)).unwrap_err();
+
+        assert!(error.to_string().contains("too large"), "{error}");
+        assert_eq!(session_input::pending_count(&core.db.lock().unwrap(), "chat").unwrap(), 0);
+    }
+
+    #[test]
+    fn a_queued_image_survives_a_restart_and_is_delivered_after_resume() {
+        let (_fixture, core, _managed_root) = core_with_chat("working");
+        attach_images(&core, false);
+        submit_input_with_preference(&core, "chat".into(), "after restart".into(), vec![png_image()], Some(wire::ActiveTurnInput::Queue)).unwrap();
+        core.adapters.lock().unwrap().remove("chat");
+        end_turn(&core);
+        assert!(!drain_queued_input(&core, "chat"), "parked until the adapter is back");
+
+        let handles = attach_images(&core, false);
+        assert!(drain_queued_input(&core, "chat"));
+
+        assert_eq!(handles.sent_images.lock().unwrap().as_slice(), [images_json(&[png_image()])]);
+    }
+
+    #[test]
+    fn a_provider_switch_that_loses_image_support_gives_the_message_up_out_loud() {
+        let (_fixture, core, _managed_root) = core_with_chat("working");
+        attach_images(&core, false);
+        let first = submit_input_with_preference(&core, "chat".into(), "see the picture".into(), vec![png_image()], Some(wire::ActiveTurnInput::Queue))
+            .unwrap()
+            .queued_input_id
+            .unwrap();
+        submit_input_with_preference(&core, "chat".into(), "and then this".into(), Vec::new(), Some(wire::ActiveTurnInput::Queue)).unwrap();
+        let handles = attach_handles(&core, false);
+        end_turn(&core);
+
+        assert!(drain_queued_input(&core, "chat"), "the text behind it still goes");
+
+        assert_eq!(queued_state(&core, &first), session_input::STATE_ABANDONED);
+        assert_eq!(handles.sent.lock().unwrap().as_slice(), ["and then this".to_owned()]);
+        assert_eq!(stored_queued_images(&core), 0);
+        let told: i64 = core.db.lock().unwrap().query_row(
+            "SELECT COUNT(*) FROM session_entries WHERE session_id='chat' AND payload LIKE '%does not accept images%'",
+            [],
+            |row| row.get(0),
+        ).unwrap();
+        assert_eq!(told, 1, "the person is told the message was not sent");
+    }
+
+    #[test]
+    fn clearing_the_queue_deletes_its_images() {
+        let (_fixture, core, _managed_root) = core_with_chat("working");
+        attach_images(&core, false);
+        submit_input_with_preference(&core, "chat".into(), "later".into(), vec![png_image()], Some(wire::ActiveTurnInput::Queue)).unwrap();
+
+        session_input::discard_for_session(&core.db.lock().unwrap(), "chat").unwrap();
+
+        assert_eq!(stored_queued_images(&core), 0);
     }
 
     #[test]
@@ -23621,6 +23852,17 @@ mod retry_settlement_tests {
         assert_eq!(*interrupts.lock().unwrap(), 0);
         assert_eq!(chat_status(&core).0, "working");
         assert!(core.adapters.lock().unwrap().contains_key("chat"));
+    }
+
+    #[test]
+    fn a_silent_cloud_chat_is_left_to_its_server() {
+        let (_fixture, core, interrupts, _guard) = core_with_working_chat();
+        core.db.lock().unwrap().execute("UPDATE sessions SET cloud_seen=2 WHERE id='chat'", []).unwrap();
+        silent_for(&core, "chat", CHAT_TOOL_STALL_TIMEOUT_SECONDS + 1);
+        maintain_chat_liveness(&core);
+        assert_eq!(*interrupts.lock().unwrap(), 0);
+        assert_eq!(chat_status(&core).0, "working");
+        assert!(chat_entry_kinds(&core).is_empty());
     }
 
     #[test]

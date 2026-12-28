@@ -17,7 +17,7 @@ import { APP_GLYPHS } from "../../apps/registry";
 import { AppScreen } from "../AppScreen";
 import { bridgeApi } from "../../api";
 import { friendlyError } from "../../errors";
-import { relativeTime } from "../workDashboard";
+import { relativeTime } from "../relativeTime";
 import { formatTokens, formatUsd } from "../../usageReport";
 import { HarnessMark } from "../harnessMarks";
 import { GithubMarkdown } from "../github/GithubMarkdown";

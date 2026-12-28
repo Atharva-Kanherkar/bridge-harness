@@ -55,7 +55,7 @@ export default function Pair() {
   return (
     <Screen>
       <AppText tone="muted">
-        {t('paste.body', 'On your Mac, choose Pair iPhone, then Copy link, and paste it here.')}
+        {t('paste.body', 'On your Mac, choose Pair phone, then Copy link, and paste it here.')}
       </AppText>
       <View style={styles.field}>
         <TextInput

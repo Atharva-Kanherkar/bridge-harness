@@ -3,6 +3,8 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { describe, expect, it, vi } from "vitest";
 import type { AdapterDescriptor, ModelProfileDraft, ProfilePurpose } from "../../types";
+import { resetAppsStore } from "../../apps/store";
+import { mockSetAppEnabled, resetMockApps } from "../../appsMock";
 import { ModelsPage } from "./ModelsPage";
 
 function adapter(overrides: Partial<AdapterDescriptor> = {}): AdapterDescriptor {
@@ -201,5 +203,17 @@ describe("ModelsPage", () => {
     expect(view.container.querySelectorAll("select")).toHaveLength(0);
     expect(view.container.querySelectorAll('input[type="checkbox"]')).toHaveLength(0);
     await view.unmount();
+  });
+
+  it("offers the benchmark search only while the Bench beta is on", async () => {
+    resetMockApps(); resetAppsStore();
+    const off = await mount();
+    expect(off.text()).not.toContain("Search for counterexamples");
+    await off.unmount();
+    mockSetAppEnabled("bench", true); resetAppsStore();
+    const on = await mount();
+    await vi.waitFor(() => act(async () => { expect(on.text()).toContain("Search for counterexamples"); }));
+    await on.unmount();
+    resetMockApps(); resetAppsStore();
   });
 });

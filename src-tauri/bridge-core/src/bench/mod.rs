@@ -21,4 +21,6 @@ pub mod store;
 pub use runner::BenchRuntime;
 
 #[cfg(test)]
+mod evals;
+#[cfg(test)]
 pub(crate) mod fixtures;

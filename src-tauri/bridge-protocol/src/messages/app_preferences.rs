@@ -154,6 +154,11 @@ pub struct AppPreferenceValues {
     /// `settings_change`: an agent must not give itself a phone.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub allow_device_tools: Option<bool>,
+    /// Let Bridge Bench end its grading with a search for a counterexample.
+    /// Experimental and off unless the person turns it on: each graded chat
+    /// costs one more model conversation.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bench_proof: Option<bool>,
     /// The agents the person chose to start while a new chat's first message
     /// is typed, by harness id: true to start, false not to. An id that is
     /// missing has not been asked. Only for agents whose start leaves a trace

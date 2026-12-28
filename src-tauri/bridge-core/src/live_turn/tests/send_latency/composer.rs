@@ -35,6 +35,7 @@ pub(super) fn create_params(
         tool_selection: None,
         auto_mode: None,
         incognito: None,
+        cloud: None,
     })
 }
 

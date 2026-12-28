@@ -1,5 +1,6 @@
 import type { CostLedgers } from "./api";
 import { formatCost, formatCount } from "./usage";
+import { Figure, Figures } from "./ui";
 
 /** Said wherever usage from agents not run in Bridge shows (#1540). */
 export const OUTSIDE_LABEL = "Not run in Bridge";
@@ -23,17 +24,9 @@ export function CostLedgerCards({ ledgers }: { ledgers: CostLedgers }) {
         ? `Includes ${turns}, none of them priced`
         : `Includes ${formatCost(ledgers.outside_microusd)} from ${turns}, at list price`;
   return (
-    <dl aria-label="Cost ledgers" className="grid gap-3 sm:grid-cols-2">
-      <div className="rounded-card border border-border px-4 py-3">
-        <dt className="text-meta text-muted-foreground">Bridge ledger</dt>
-        <dd className="mt-1 text-ui font-semibold tabular-nums">{formatCost(ledgers.bridge_microusd)}</dd>
-        <dd className="text-meta text-muted-foreground">Agents run in Bridge</dd>
-      </div>
-      <div className="rounded-card border border-border px-4 py-3">
-        <dt className="text-meta text-muted-foreground">All agents ledger</dt>
-        <dd className="mt-1 text-ui font-semibold tabular-nums">{formatCost(ledgers.all_microusd)}</dd>
-        <dd className="text-meta text-muted-foreground">{outside}</dd>
-      </div>
-    </dl>
+    <Figures label="Cost ledgers">
+      <Figure label="Bridge ledger" value={formatCost(ledgers.bridge_microusd)} note="Agents run in Bridge" />
+      <Figure label="All agents ledger" value={formatCost(ledgers.all_microusd)} note={outside} />
+    </Figures>
   );
 }

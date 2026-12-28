@@ -131,6 +131,7 @@ notify-rust = "4"
 # titlebar controls remain under AppKit's control.
 [target.'cfg(target_os = "macos")'.dependencies]
 bridge-menu-bar = { path = "bridge-menu-bar" }
+block2 = "0.6"
 dispatch2 = "0.3"
 tempfile = { workspace = true }
 objc2 = { version = "0.6", features = ["exception"] }
