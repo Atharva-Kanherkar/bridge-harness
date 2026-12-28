@@ -5383,7 +5383,10 @@ fn interaction_payload(
     Ok((payload, adapter_id, is_worker))
 }
 
-fn claim_interaction(
+/// Take the one answer a request may get. `None` means another answer has it.
+/// A request that ended without an answer refuses the claim.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn claim_interaction(
     db: &Connection,
     session_id: &str,
     event_id: i64,
@@ -5406,6 +5409,10 @@ fn claim_interaction(
     if inserted == 0 {
         transaction.rollback()?;
         return Ok(None);
+    }
+    if crate::pending_requests::is_resolved(&transaction, session_id, event_id)? {
+        transaction.rollback()?;
+        return Err(BridgeError::Invalid("The agent no longer waits for this answer".into()));
     }
     let resolving = agent::NormalizedEvent {
         kind: format!("{interaction_kind}.resolving"),
@@ -5555,18 +5562,20 @@ fn finish_interaction_with_answers(
             "submittedAnswers": submitted_answers.filter(|_| failure.is_none()),
         }),
     };
-    let event = store::session_event_in_transaction(
-        &transaction,
-        session_id,
-        &resolved,
-        &serde_json::json!({"adapter":adapter_id,"actor":actor}),
-    )?;
-    transaction.execute(
-        "UPDATE interaction_resolutions
-         SET status=?3,result_event_sequence=?4,updated_at=?5
-         WHERE session_id=?1 AND request_sequence=?2",
-        params![session_id, event_id, status, event.sequence, chrono::Utc::now().to_rfc3339()],
-    )?;
+    // A Stop or a process exit may have closed the request while the answer
+    // was on its way. History keeps that one outcome.
+    let event = if crate::pending_requests::is_resolved(&transaction, session_id, event_id)? {
+        None
+    } else {
+        let event = store::session_event_in_transaction(
+            &transaction,
+            session_id,
+            &resolved,
+            &serde_json::json!({"adapter":adapter_id,"actor":actor}),
+        )?;
+        crate::pending_requests::settle_claim(&transaction, session_id, event_id, status, event.sequence)?;
+        Some(event)
+    };
     // Parallel requests: only the last answer ends the wait. And only a wait
     // is ended, since the turn may have finished while the answer was on its
     // way, and that must not read as working again.
@@ -5598,12 +5607,22 @@ fn finish_interaction_with_answers(
         )?;
     }
     transaction.commit()?;
+    let closed_meanwhile = if event.is_none() {
+        Some(stored_interaction_result(&db, session_id, event_id)?)
+    } else {
+        None
+    };
     drop(db);
-    core.events.publish(CoreEvent::Agent(event));
+    if let Some(event) = event {
+        core.events.publish(CoreEvent::Agent(event));
+    }
     if worker_resumed {
         live_turn::notify_parent_child_left_waiting(core, session_id, status);
     }
     core.events.publish(CoreEvent::StateChanged);
+    if let Some(result) = closed_meanwhile {
+        return Ok(result);
+    }
     Ok(interaction_result(
         wire::InteractionResolutionDisposition::Resolved,
         interaction_kind,

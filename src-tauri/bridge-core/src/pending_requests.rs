@@ -57,6 +57,47 @@ pub(crate) fn waits_on_person(db: &Connection, session_id: &str) -> bool {
     open(db, session_id).is_ok_and(|requests| !requests.is_empty())
 }
 
+/// Whether history already holds an outcome for `request`. A second answer must
+/// not be sent then: a later process may use the same provider id for another
+/// request. Nor may a second outcome be written.
+pub(crate) fn is_resolved(db: &Connection, session_id: &str, request: i64) -> Result<bool, BridgeError> {
+    Ok(db
+        .prepare_cached(
+            "SELECT EXISTS(SELECT 1 FROM session_entries
+             WHERE session_id=?1 AND sequence>?2
+               AND kind IN ('permission.resolved','question.resolved','approval.resolved')
+               AND COALESCE(json_extract(payload,'$.data.requestEventId'),json_extract(payload,'$.requestEventId'))=?2)",
+        )?
+        .query_row(params![session_id, request], |row| row.get(0))?)
+}
+
+/// Whether an answer to `request` is claimed and on its way to the provider.
+pub(crate) fn answer_in_flight(db: &Connection, session_id: &str, request: i64) -> bool {
+    db.query_row(
+        "SELECT status='settling' FROM interaction_resolutions WHERE session_id=?1 AND request_sequence=?2",
+        params![session_id, request],
+        |row| row.get(0),
+    )
+    .unwrap_or(false)
+}
+
+/// Settle the claim on `request`, if one is still open, with the outcome that
+/// history entry `result` records.
+pub(crate) fn settle_claim(
+    db: &Connection,
+    session_id: &str,
+    request: i64,
+    status: &str,
+    result: i64,
+) -> Result<(), BridgeError> {
+    db.execute(
+        "UPDATE interaction_resolutions SET status=?3,result_event_sequence=?4,updated_at=?5
+         WHERE session_id=?1 AND request_sequence=?2 AND status='settling'",
+        params![session_id, request, status, result, chrono::Utc::now().to_rfc3339()],
+    )?;
+    Ok(())
+}
+
 /// Whether a worker's lifecycle is parked on a request. Only then may it be
 /// moved back to working: the lifecycle refuses `working -> working`.
 pub(crate) fn worker_is_waiting(db: &Connection, session_id: &str) -> Result<bool, BridgeError> {
@@ -114,15 +155,7 @@ pub(crate) fn close_in_transaction(
         .unwrap_or_default();
     let mut closed = Vec::new();
     for (sequence, kind) in pending {
-        let answering = closing == Closing::TurnEnded
-            && db
-                .query_row(
-                    "SELECT status='settling' FROM interaction_resolutions WHERE session_id=?1 AND request_sequence=?2",
-                    params![session_id, sequence],
-                    |row| row.get(0),
-                )
-                .unwrap_or(false);
-        if answering {
+        if closing == Closing::TurnEnded && answer_in_flight(db, session_id, sequence) {
             continue;
         }
         let question = kind == "question.requested";
@@ -135,6 +168,7 @@ pub(crate) fn close_in_transaction(
             "reason": reason,
         });
         if let Ok(stored) = store::session_event_in_transaction(db, session_id, &event, &serde_json::json!({"adapter": harness})) {
+            let _ = settle_claim(db, session_id, sequence, "cancelled", stored.sequence);
             closed.push(stored);
         }
     }
@@ -196,7 +230,9 @@ mod tests {
         let closed = close(&db, "chat", "turn_ended", Closing::TurnEnded);
         assert_eq!(closed.iter().map(|event| event.kind.as_str()).collect::<Vec<_>>(), ["permission.resolved", "question.resolved"]);
         assert_eq!(open(&db, "chat").unwrap(), HashSet::from([answering]));
+        assert!(answer_in_flight(&db, "chat", answering));
         assert_eq!(close(&db, "chat", "process_exited", Closing::ProcessGone).len(), 1);
+        assert!(!answer_in_flight(&db, "chat", answering), "the claim ends with its request");
         assert!(close(&db, "chat", "process_exited", Closing::ProcessGone).is_empty());
     }
 
