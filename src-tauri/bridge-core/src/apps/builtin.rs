@@ -27,6 +27,8 @@ pub struct BuiltinApp {
     pub badge: BadgeSource,
     /// False for the Store: it is where apps are turned back on.
     pub can_disable: bool,
+    /// Still being tried out: off until the person turns it on in the Store.
+    pub beta: bool,
 }
 
 struct Spec {
@@ -40,6 +42,10 @@ struct Spec {
     badge: BadgeSource,
     can_disable: bool,
 }
+
+/// Apps that start off. Nothing offers one, and core refuses to run it, until
+/// the person turns it on.
+const BETA: &[&str] = &["bench"];
 
 const SCREEN: &[AppSlot] = &[AppSlot::Screen];
 const SCREEN_DOCK: &[AppSlot] = &[AppSlot::Screen, AppSlot::Dock];
@@ -74,6 +80,7 @@ const SPECS: &[Spec] = &[
     Spec { id: "trails", name: "Trails", description: "One page per piece of work: its chats, notes, PRs and drafts", slots: SCREEN, tools: &[], events: &[], memory: &[], badge: BadgeSource::TrailsNeedingYou, can_disable: true },
     Spec { id: "pulls", name: "Pulls", description: "Pull requests across your repositories", slots: SCREEN_DOCK, tools: &[], events: &[], memory: &[], badge: BadgeSource::None, can_disable: true },
     Spec { id: "reviews", name: "Reviews", description: "Every PR review, what needs you, and how each reviewer does", slots: SCREEN, tools: &[], events: &[], memory: &[], badge: BadgeSource::None, can_disable: true },
+    Spec { id: "bench", name: "Bench", description: "Test a model on work from your own finished chats", slots: SCREEN, tools: &[], events: &[], memory: &[], badge: BadgeSource::None, can_disable: true },
     Spec { id: "workflows", name: "Workflows", description: "Runs that repeat on a schedule", slots: SCREEN, tools: &[], events: &[], memory: &[], badge: BadgeSource::WorkflowRuns, can_disable: true },
     Spec {
         id: "memory",
@@ -120,6 +127,7 @@ fn build(spec: &Spec) -> BuiltinApp {
         },
         badge: spec.badge,
         can_disable: spec.can_disable,
+        beta: BETA.contains(&spec.id),
     }
 }
 
@@ -148,13 +156,14 @@ mod tests {
     use std::collections::BTreeSet;
 
     #[test]
-    fn builtins_validate_and_list_thirteen_apps_in_order() {
+    fn builtins_validate_and_list_fourteen_apps_in_order() {
         let ids: Vec<&str> = builtins().iter().map(|app| app.manifest.id.as_str()).collect();
         assert_eq!(
             ids,
-            ["notes", "trails", "pulls", "reviews", "workflows", "memory", "mission-control", "terminals", "usage", "projects", "agents", "store", "outgoing"]
+            ["notes", "trails", "pulls", "reviews", "bench", "workflows", "memory", "mission-control", "terminals", "usage", "projects", "agents", "store", "outgoing"]
         );
         assert_eq!(builtins().iter().filter(|app| !app.can_disable).map(|app| app.manifest.id.as_str()).collect::<Vec<_>>(), ["store"]);
+        assert_eq!(builtins().iter().filter(|app| app.beta).map(|app| app.manifest.id.as_str()).collect::<Vec<_>>(), BETA, "every beta id is an app");
         assert_eq!(builtin("outgoing").unwrap().manifest.views, vec![AppView { slot: AppSlot::Card, title: None }]);
     }
 

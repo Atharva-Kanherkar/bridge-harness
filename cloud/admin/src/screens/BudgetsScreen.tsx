@@ -9,8 +9,8 @@ import { pendingClass, SkeletonRegion, SkeletonRows } from "@/components/ui/skel
 import { cn } from "@/lib/utils";
 import { ApiError, type Api, type BudgetChannel, type BudgetChannelInput, type BudgetList, type BudgetStatus, type BudgetTarget } from "../api";
 import type { ScreenProps } from "../Console";
-import { personHref, Section, teamHref } from "../rollups";
-import { AppLink, ConfirmDialog, Heading, Notice } from "../ui";
+import { personHref, teamHref } from "../rollups";
+import { AppLink, ConfirmDialog, Heading, Notice, Section } from "../ui";
 import { formatCost } from "../usage";
 
 /**
@@ -393,7 +393,6 @@ export function SecretsDialog({ secrets, onClose }: { secrets: { label: string; 
                 <Button
                   type="button"
                   variant="outline"
-                 
                   onClick={() => {
                     void navigator.clipboard?.writeText(item.secret).then(() => setCopied(item.secret));
                   }}
@@ -527,6 +526,7 @@ export function BudgetsScreen({ api, org }: ScreenProps) {
                       list.budgets.length > 1 ? (
                         <SelectField
                           label="Chart"
+                          className="w-56"
                           value={shown.budget_id}
                           onChange={setCharted}
                           options={list.budgets.map((budget) => ({ value: budget.budget_id, label: `${budget.target_name} (${KIND_LABEL[budget.target_kind]})` }))}
@@ -620,7 +620,6 @@ export function BudgetsScreen({ api, org }: ScreenProps) {
                               <div className="flex justify-end gap-1">
                                 <Button
                                   variant="ghost"
-                                 
                                   aria-label={`Edit the budget for ${budget.target_name}`}
                                   onClick={() => {
                                     setMessage(null);
@@ -631,7 +630,6 @@ export function BudgetsScreen({ api, org }: ScreenProps) {
                                 </Button>
                                 <Button
                                   variant="ghost"
-                                 
                                   aria-label={`Archive the budget for ${budget.target_name}`}
                                   onClick={() => {
                                     setMessage(null);

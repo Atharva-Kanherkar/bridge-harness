@@ -89,6 +89,28 @@ describe("AgentConversation scroll placement", () => {
     await act(async () => { el.dispatchEvent(new Event("scroll")); });
   };
 
+  // The main chat's top fade waits for something scrolled above, so the first
+  // message of a chat is never dimmed; over a picture the text fades itself.
+  it("marks the edge-faded scroller while anything is scrolled above it", async () => {
+    const entries = history("fade", 40);
+    const el = await show({ session: chat("fade"), forestEntries: entries, activeLeafId: entries[entries.length - 1].id, edgeFade: true }, 40);
+    expect(el.className).toContain("peer/transcript");
+    expect(el.className).toContain("u-picture-edge-fade");
+    expect(el.hasAttribute("data-scrolled-from-top")).toBe(true);
+
+    await scrollTo(el, 0);
+    expect(el.hasAttribute("data-scrolled-from-top")).toBe(false);
+    await scrollTo(el, 200);
+    expect(el.hasAttribute("data-scrolled-from-top")).toBe(true);
+  });
+
+  it("leaves a chat without edge fades unmasked", async () => {
+    const entries = history("plain", 4);
+    const el = await show({ session: chat("plain"), forestEntries: entries, activeLeafId: entries[entries.length - 1].id }, 4);
+    expect(el.className).not.toContain("peer/transcript");
+    expect(el.className).not.toContain("u-picture-edge-fade");
+  });
+
   // The bug: history arrives from the forest snapshot after the first commit,
   // so the transcript used to mount at `scrollTop = 0` and stay there.
   it("lands on the latest message when history arrives after mount", async () => {
@@ -647,8 +669,11 @@ describe("AgentConversation scroll placement", () => {
 
     for (const mounted of [80, 128, 176]) {
       contentHeight = VIEWPORT + mounted * 120;
-      await act(async () => { await new Promise(resolve => setTimeout(resolve, 40)); });
-      expect(el.scrollTop).toBe(bottom());
+      // Slices run when the machine is idle, which a busy one is later.
+      await vi.waitFor(async () => {
+        await act(async () => { await new Promise(resolve => setTimeout(resolve, 40)); });
+        expect(el.scrollTop).toBe(bottom());
+      }, 4_000);
     }
   });
 
@@ -665,9 +690,11 @@ describe("AgentConversation scroll placement", () => {
     // webviews Bridge ships on do not implement it, so the added height moves
     // the offset by the same amount before paint.
     contentHeight = VIEWPORT + 80 * 120;
-    await act(async () => { await new Promise(resolve => setTimeout(resolve, 40)); });
     const kept = 120 + (80 - INITIAL_TRANSCRIPT_ROWS) * 120;
-    expect(el.scrollTop).toBe(kept);
+    await vi.waitFor(async () => {
+      await act(async () => { await new Promise(resolve => setTimeout(resolve, 40)); });
+      expect(el.scrollTop).toBe(kept);
+    }, 4_000);
 
     // The remembered offset follows the same text, not the old pixel. Reopening
     // this chat must land where the reader actually is.

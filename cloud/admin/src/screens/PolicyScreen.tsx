@@ -230,7 +230,7 @@ const retentionValid = (days: number) => Number.isInteger(days) && days >= RETEN
 function Row({ title, sentence, children }: { title: string; sentence: string; children: React.ReactNode }) {
   return (
     <div className="flex flex-wrap items-start justify-between gap-4 px-4 py-4">
-      <div className="min-w-0 basis-96">
+      <div className="min-w-0 max-w-2xl flex-1 basis-96">
         <h2 className="text-ui font-medium">{title}</h2>
         <p className="mt-1 text-meta text-muted-foreground">{sentence}</p>
       </div>
@@ -331,7 +331,7 @@ export function PolicyScreen({ api, org }: ScreenProps) {
         title="Policy"
         description="What may leave members' Macs for Bridge Cloud. Bridge Cloud refuses what the policy keeps out, and members' Macs stop sending it."
       />
-      <div className="mb-4 flex flex-col gap-2">
+      <div className="mb-4 flex flex-col gap-2 empty:hidden">
         <Notice error={error} />
         <Notice error={notice} tone="success" />
       </div>

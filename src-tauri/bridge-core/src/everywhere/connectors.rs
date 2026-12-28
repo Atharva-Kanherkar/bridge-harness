@@ -4,7 +4,7 @@
 //! Bridge never talks to a connector itself. Claude Code, Codex and the rest
 //! keep their own MCP servers and their own sign-ins; Everywhere lists every
 //! one of them. It reads through Claude Code held to read-only tools, under
-//! the same scoped read policy the work briefing and the connector inbox use.
+//! the same scoped read policy the connector inbox uses.
 //! Codex cannot be held to them (it has no per-call tool gate), so its
 //! connectors run only when the person allows Codex at their own risk, and
 //! then only for Ask: see [`unrestricted_lookup`].
@@ -19,7 +19,7 @@ use std::time::{Duration as StdDuration, Instant};
 
 use bridge_protocol::messages::{
     EverywhereConnector, EverywhereConnectorStatus, EverywhereSettings, EverywhereSource,
-    EverywhereSourceKind, EverywhereToolCall, WorkBriefLimits,
+    EverywhereSourceKind, EverywhereToolCall, RunLimits,
 };
 use chrono::Utc;
 use rusqlite::params;
@@ -29,7 +29,7 @@ use uuid::Uuid;
 use super::context;
 use crate::adapters::{ShutdownReason, StartRequest};
 use crate::briefing_policy::{adapter_may_brief, BriefingRuntimePolicy};
-use crate::work_connectors::{resolve_target, EvidenceTarget};
+use crate::connector_family::{resolve_target, EvidenceTarget};
 use crate::{BridgeCore, BridgeError};
 
 /// The hidden session kind lookups run under: the connector runs' own, so
@@ -44,8 +44,8 @@ const CODEX_LIST_TIMEOUT: StdDuration = StdDuration::from_secs(8);
 /// How long Codex's list serves Ask before Ask lists again.
 const CODEX_LIST_FRESH: StdDuration = StdDuration::from_secs(5 * 60);
 
-pub fn limits() -> WorkBriefLimits {
-    WorkBriefLimits {
+pub fn limits() -> RunLimits {
+    RunLimits {
         max_wall_seconds: LOOKUP_WALL_SECONDS,
         max_turns: LOOKUP_MAX_TURNS,
         max_tool_calls: LOOKUP_MAX_TOOL_CALLS,
@@ -294,7 +294,7 @@ pub fn describe(found: &[Found], settings: &EverywhereSettings) -> Vec<Everywher
                 harness: found.harness.clone(),
                 server: found.server.clone(),
                 display_name: display_name(&found.server),
-                family: crate::work_briefing_live::family_for_server(&found.server).map(|family| family.as_str().to_owned()),
+                family: crate::connector_family::family_for_server(&found.server).map(|family| family.as_str().to_owned()),
                 status: found.status,
                 usable: reason.is_none(),
                 reason,
@@ -773,7 +773,7 @@ pub fn tool_sources(transcript: &LookupTranscript, cited: &[String], reply: &str
             (true, true) => vec![None],
             (true, false) => continue,
         };
-        let family = crate::work_briefing_live::family_for_server(server);
+        let family = crate::connector_family::family_for_server(server);
         for record in picked {
             let link = match (family, record) {
                 (Some(family), Some(record)) => match resolve_target(family, record) {

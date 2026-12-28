@@ -25,6 +25,17 @@ thread_local! {
     // main thread, and Destroyed releases our ownership before a later launch.
     static MATERIALS: std::cell::RefCell<std::collections::HashMap<String, std::rc::Rc<Material>>> =
         std::cell::RefCell::new(std::collections::HashMap::new());
+    static TOOLBARS: std::cell::RefCell<std::collections::HashMap<String, TitlebarToolbar>> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
+}
+
+/// Bridge's own reference to the toolbar, which outlives its time off the
+/// window in fullscreen, and the observer that takes it off.
+#[cfg(target_os = "macos")]
+struct TitlebarToolbar {
+    toolbar: objc2::rc::Retained<objc2_app_kit::NSToolbar>,
+    observer:
+        objc2::rc::Retained<objc2::runtime::ProtocolObject<dyn objc2_foundation::NSObjectProtocol>>,
 }
 
 #[cfg(target_os = "macos")]
@@ -63,7 +74,9 @@ fn sync_fullscreen_chrome_inner<R: tauri::Runtime>(window: &tauri::Window<R>) {
     apply_window_corner_radius(window, if flush { 0.0 } else { WINDOWED_CORNER_RADIUS });
     let native = window.is_fullscreen().unwrap_or(false);
     #[cfg(target_os = "macos")]
-    set_toolbar_visible(window, !native);
+    if !native {
+        restore_titlebar_toolbar(window);
+    }
     set_document_flush_window(window, flush, native);
 }
 
@@ -78,10 +91,18 @@ fn retained_toolbar(
     unsafe { objc2::rc::Retained::retain(raw) }
 }
 
-/// AppKit keeps a visible toolbar on screen in native fullscreen, where it
-/// would cover the app's own top row.
+/// Put the toolbar back once the window has left native fullscreen.
 #[cfg(target_os = "macos")]
-fn set_toolbar_visible<R: tauri::Runtime>(window: &tauri::Window<R>, visible: bool) {
+fn restore_titlebar_toolbar<R: tauri::Runtime>(window: &tauri::Window<R>) {
+    let toolbar = TOOLBARS.with(|toolbars| {
+        toolbars
+            .borrow()
+            .get(window.label())
+            .map(|installed| installed.toolbar.clone())
+    });
+    let Some(toolbar) = toolbar else {
+        return;
+    };
     let Ok(handle) = window.ns_window() else {
         return;
     };
@@ -90,10 +111,54 @@ fn set_toolbar_visible<R: tauri::Runtime>(window: &tauri::Window<R>, visible: bo
     }
     // The live Window and main-thread dispatch bound the raw-pointer borrow.
     let ns_window: &objc2_app_kit::NSWindow = unsafe { &*handle.cast() };
-    if let Some(toolbar) = retained_toolbar(ns_window) {
-        if toolbar.isVisible() != visible {
-            toolbar.setVisible(visible);
-        }
+    if retained_toolbar(ns_window).is_none() {
+        ns_window.setToolbar(Some(&toolbar));
+    }
+}
+
+/// Take the toolbar off just before the window enters native fullscreen.
+/// AppKit moves the titlebar into a window of its own there. With a toolbar
+/// attached at that moment, even a hidden one, that window stays on screen as
+/// an opaque strip over the app's top row. Later is too late, so this cannot
+/// wait for the resize that follows.
+#[cfg(target_os = "macos")]
+fn detach_toolbar_before_fullscreen<R: tauri::Runtime>(
+    window: &tauri::Window<R>,
+    ns_window: &objc2_app_kit::NSWindow,
+) -> objc2::rc::Retained<objc2::runtime::ProtocolObject<dyn objc2_foundation::NSObjectProtocol>> {
+    use tauri::Manager;
+    let app = window.app_handle().clone();
+    let label = window.label().to_owned();
+    let detach = block2::RcBlock::new(
+        move |_: std::ptr::NonNull<objc2_foundation::NSNotification>| {
+            if let Err(error) = crate::diagnostics::native_boundary(|| {
+                let Some(window) = app.get_webview_window(&label) else {
+                    return;
+                };
+                let Ok(handle) = window.ns_window() else {
+                    return;
+                };
+                if handle.is_null() {
+                    return;
+                }
+                // AppKit posts this on the main thread for a live window.
+                let ns_window: &objc2_app_kit::NSWindow = unsafe { &*handle.cast() };
+                ns_window.setToolbar(None);
+            }) {
+                crate::diagnostics::record(&format!("fullscreen toolbar: {error}"));
+            }
+        },
+    );
+    // The object is this NSWindow, and with no queue the block runs on the
+    // thread that posts, which for NSWindow is the main thread.
+    unsafe {
+        objc2_foundation::NSNotificationCenter::defaultCenter()
+            .addObserverForName_object_queue_usingBlock(
+                Some(objc2_app_kit::NSWindowWillEnterFullScreenNotification),
+                Some(ns_window),
+                None,
+                &detach,
+            )
     }
 }
 
@@ -169,6 +234,13 @@ pub fn install_titlebar_toolbar<R: tauri::Runtime>(window: &tauri::Window<R>) {
         toolbar.setAllowsUserCustomization(false);
         ns_window.setToolbarStyle(NSWindowToolbarStyle::Unified);
         ns_window.setToolbar(Some(&toolbar));
+        let observer = detach_toolbar_before_fullscreen(window, ns_window);
+        TOOLBARS.with(|toolbars| {
+            toolbars.borrow_mut().insert(
+                window.label().to_owned(),
+                TitlebarToolbar { toolbar, observer },
+            );
+        });
     });
 }
 
@@ -230,7 +302,7 @@ fn apply_wallpaper_tint_inner<R: tauri::Runtime>(
 }
 
 /// Destroyed callbacks run on the event-loop thread. Release only the material
-/// we own; AppKit handles removal of the closing window's native hierarchy.
+/// and toolbar we own; AppKit handles removal of the closing window's native hierarchy.
 /// Do not use on_next_main_loop here: its live-window guard skips destroyed
 /// windows, retaining the cached effect after close.
 pub fn release_window_material(label: &str) {
@@ -243,6 +315,12 @@ pub fn release_window_material(label: &str) {
             };
             let material = MATERIALS.with(|materials| materials.borrow_mut().remove(label));
             drop(material);
+            let installed = TOOLBARS.with(|toolbars| toolbars.borrow_mut().remove(label));
+            if let Some(installed) = installed {
+                let center = objc2_foundation::NSNotificationCenter::defaultCenter();
+                // The token came from this center's block observer API.
+                unsafe { center.removeObserver((*installed.observer).as_ref()) };
+            }
         }) {
             crate::diagnostics::record(&format!("window material cleanup: {error}"));
         }

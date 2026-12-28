@@ -225,6 +225,7 @@ fn create_chat(core: &Arc<BridgeCore>, target: &Target) -> Result<String, String
         tool_selection: None,
         auto_mode: None,
         incognito: None,
+        cloud: None,
     };
     let deadline = Instant::now() + CREATE_LIMIT;
     loop {

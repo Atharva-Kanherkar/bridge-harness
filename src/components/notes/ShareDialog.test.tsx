@@ -19,6 +19,8 @@ beforeEach(() => {
 afterEach(() => { act(() => root.unmount()); host.remove(); vi.restoreAllMocks(); });
 
 const settle = async () => { for (let i = 0; i < 6; i++) await act(async () => { await Promise.resolve(); }); };
+/** Drawing a card loads its scene and hashes what it shows, which takes more than microtasks. */
+const until = async (check: () => void) => { await vi.waitFor(async () => { await act(async () => { await new Promise(resolve => setTimeout(resolve, 5)); }); check(); }, 3_000); };
 const control = (label: string) =>
   [...document.body.querySelectorAll<HTMLElement>("button")].reverse().find(node => node.getAttribute("aria-label") === label || node.textContent?.trim() === label);
 const click = async (label: string) => {
@@ -277,7 +279,7 @@ it("offers the embed code only while the public link is on, and copies the ifram
 });
 
 it("gives the public link its card image when it turns on, and a failed upload stays quiet", async () => {
-  vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({ fillRect() {}, fillText() {}, measureText: (text: string) => ({ width: text.length * 10 }) } as never);
+  vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({ canvas: document.createElement("canvas"), createLinearGradient: () => ({ addColorStop() {} }), fillRect() {}, fillText() {}, measureText: (text: string) => ({ width: text.length * 10 }) } as never);
   vi.spyOn(HTMLCanvasElement.prototype, "toDataURL").mockReturnValue("data:image/png;base64,iVBORw0KGgo=");
   vi.spyOn(console, "warn").mockImplementation(() => {});
   const put = vi.spyOn(bridgeApi, "putArtifactOgImage").mockRejectedValue(new Error("Bridge Cloud is unreachable."));
@@ -285,10 +287,9 @@ it("gives the public link its card image when it turns on, and a failed upload s
   const artifact = published();
   await open(artifact);
   await click("Anyone with the link can view");
-  await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
-  expect(put).toHaveBeenCalledWith(artifact.id, "iVBORw0KGgo=");
+  await until(() => expect(control("Copy embed code")).toBeDefined());
+  expect(put, "before the link can be copied").toHaveBeenCalledWith(artifact.id, "iVBORw0KGgo=");
   expect(document.body.querySelector('[role="alert"]')).toBeNull();
-  expect(control("Copy embed code")).toBeDefined();
 });
 
 it("builds no embed code while the link is paused, and escapes the title", () => {

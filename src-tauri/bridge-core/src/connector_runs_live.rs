@@ -34,7 +34,7 @@ use crate::connector_surface::{
 };
 use crate::events::CoreEvent;
 use crate::runtime::BridgeCore;
-use crate::work_connectors::ConnectorFamily;
+use crate::connector_family::ConnectorFamily;
 
 /// Hidden session kind. No surface lists these.
 pub const CONNECTOR_SESSION_KIND: &str = "connector";
@@ -515,7 +515,7 @@ pub(crate) fn connector_policy(
     kind: RunKind,
     server: &str,
     action_intent: Option<ActionIntent>,
-    limits: bridge_protocol::messages::WorkBriefLimits,
+    limits: bridge_protocol::messages::RunLimits,
 ) -> Result<BriefingRuntimePolicy, String> {
     let policy = match kind {
         RunKind::Ingress | RunKind::Render => {

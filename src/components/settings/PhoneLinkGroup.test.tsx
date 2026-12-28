@@ -83,12 +83,12 @@ async function click(element: Element) {
 
 it("is off by default and turning it on shows where it listens and lets a phone pair", async () => {
   const fake = await mount(status({ enabled: false, port: 4319 }));
-  expect(container.textContent).toContain("Control from your iPhone");
-  expect(container.textContent).not.toContain("Pair iPhone");
+  expect(container.textContent).toContain("Control from your phone");
+  expect(container.textContent).not.toContain("Pair phone");
   await click(container.querySelector('[role="switch"]')!);
   expect(fake.api.savePhoneLinkSettings).toHaveBeenCalledWith({ enabled: true, port: 4319 });
   expect(container.textContent).toContain("Listening at 192.168.1.24:4319.");
-  expect(button("Pair iPhone")).toBeTruthy();
+  expect(button("Pair phone")).toBeTruthy();
 });
 
 it("reads again quickly after turning on, so Pair appears once the listener binds rather than 15 s later", async () => {
@@ -102,11 +102,11 @@ it("reads again quickly after turning on, so Pair appears once the listener bind
   await click(container.querySelector('[role="switch"]')!);
   expect(container.querySelector('[role="status"][aria-label="Waiting for the listener"]')).not.toBeNull();
   expect(container.textContent).not.toContain("Not listening yet.");
-  expect(container.textContent).not.toContain("Pair iPhone");
+  expect(container.textContent).not.toContain("Pair phone");
   await act(async () => {
     vi.advanceTimersByTime(PHONE_BIND_POLL_MS);
   });
-  expect(button("Pair iPhone")).toBeTruthy();
+  expect(button("Pair phone")).toBeTruthy();
   expect(container.textContent).toContain("Listening at 192.168.1.24:4319.");
 });
 
@@ -131,7 +131,7 @@ it("stops reading quickly when the listener never binds", async () => {
 it("shows the code until the phone it was made for pairs, and never shows the link as text", async () => {
   vi.useFakeTimers({ shouldAdvanceTime: true });
   const fake = await mount(status({ enabled: true, port: 4319 }, [PHONE]));
-  await click(button("Pair iPhone"));
+  await click(button("Pair phone"));
   expect(container.querySelector('svg[role="img"]')).not.toBeNull();
   expect(container.textContent).not.toContain(OFFER.link);
   expect(container.textContent).toContain("Works once.");
@@ -146,12 +146,12 @@ it("shows the code until the phone it was made for pairs, and never shows the li
 
 it("cancel withdraws the code on the Mac, and so does leaving the page with one on screen", async () => {
   const fake = await mount(status({ enabled: true, port: 4319 }));
-  await click(button("Pair iPhone"));
+  await click(button("Pair phone"));
   await click(button("Cancel"));
   expect(fake.api.cancelPhoneOffer).toHaveBeenCalledWith(OFFER.deviceId);
   expect(container.querySelector('svg[role="img"]')).toBeNull();
 
-  await click(button("Pair iPhone"));
+  await click(button("Pair phone"));
   act(() => root.unmount());
   root = createRoot(container);
   expect(fake.api.cancelPhoneOffer).toHaveBeenCalledTimes(2);
@@ -188,11 +188,11 @@ it("a listener that could not start says why", async () => {
   expect(container.querySelector(".text-destructive")?.textContent).toContain("could not listen for phones on port 4319");
 });
 
-it("copies the link for pasting on the iPhone without showing it", async () => {
+it("copies the link for pasting on the phone without showing it", async () => {
   const writeText = vi.fn(async (_text: string) => {});
   Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
   await mount(status({ enabled: true, port: 4319 }));
-  await click(button("Pair iPhone"));
+  await click(button("Pair phone"));
   await click(button("Copy link"));
   expect(writeText).toHaveBeenCalledWith(OFFER.link);
   expect(container.textContent).toContain("Link copied.");

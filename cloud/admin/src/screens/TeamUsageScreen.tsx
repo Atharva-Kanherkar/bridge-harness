@@ -5,19 +5,8 @@ import { SelectField } from "@/components/ui/select";
 import { pendingClass, SkeletonRegion, SkeletonRows } from "@/components/ui/skeleton";
 import type { Attribution, BoardMetric, TeamMemberRow, TeamUsagePage } from "../api";
 import type { ScreenProps } from "../Console";
-import {
-  AttributionSwitch,
-  attributionOf,
-  attributionQuery,
-  Card,
-  PERSON_COUNTS_NOTE,
-  personHref,
-  rememberAttribution,
-  repositoryHref,
-  Section,
-  TeamTable,
-} from "../rollups";
-import { AppLink, Heading, Notice } from "../ui";
+import { AttributionSwitch, attributionOf, attributionQuery, PERSON_COUNTS_NOTE, personHref, rememberAttribution, repositoryHref, TeamTable } from "../rollups";
+import { AppLink, Figure, Figures, Heading, Notice, Section } from "../ui";
 import { formatCost, formatCount, formatPercent, formatTokens, RANGES, type Range, rangeOf } from "../usage";
 import { formatMetric, metricValue, TRACK, TrendChart } from "./OverviewScreen";
 
@@ -45,18 +34,18 @@ const memberLabel = (row: TeamMemberRow) => row.name || row.email || row.person_
 function Kpis({ page }: { page: TeamUsagePage }) {
   const row = page.figures;
   return (
-    <dl aria-label="Key figures" className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-      <Card label="People" value={formatCount(row.people)} note={`${formatCount(row.members_now)} members now`} />
-      <Card label="Active people" value={formatCount(row.active_people)} note="Started a session" />
-      <Card label="Sessions" value={formatCount(row.sessions)} />
-      <Card label="Tokens" value={formatTokens(row.tokens)} />
-      <Card label="Billed spend" value={money(row.billed_microusd)} note="API keys" />
-      <Card label="API-equivalent value" value={money(row.api_equivalent_microusd)} note="Subscriptions at list price, not billed" />
-      {row.seats_microusd !== undefined ? <Card label="Seats" value={formatCost(row.seats_microusd)} note="Today's members, over the range" /> : null}
-      <Card label="At plan pressure" value={formatCount(row.pressure)} note="7-day peak of 90% or a 5-hour limit hit" />
-      <Card label="Not reporting" value={formatCount(row.not_reporting)} note="Managed members, last 14 days" />
-      {row.unpriced_turns > 0 ? <Card label="Unpriced turns" value={formatCount(row.unpriced_turns)} /> : null}
-    </dl>
+    <Figures label="Key figures">
+      <Figure label="People" value={formatCount(row.people)} note={`${formatCount(row.members_now)} members now`} />
+      <Figure label="Active people" value={formatCount(row.active_people)} note="Started a session" />
+      <Figure label="Sessions" value={formatCount(row.sessions)} />
+      <Figure label="Tokens" value={formatTokens(row.tokens)} />
+      <Figure label="Billed spend" value={money(row.billed_microusd)} note="API keys" />
+      <Figure label="API-equivalent value" value={money(row.api_equivalent_microusd)} note="Subscriptions at list price, not billed" />
+      {row.seats_microusd !== undefined ? <Figure label="Seats" value={formatCost(row.seats_microusd)} note="Today's members, over the range" /> : null}
+      <Figure label="At plan pressure" value={formatCount(row.pressure)} note="7-day peak of 90% or a 5-hour limit hit" />
+      <Figure label="Not reporting" value={formatCount(row.not_reporting)} note="Managed members, last 14 days" />
+      {row.unpriced_turns > 0 ? <Figure label="Unpriced turns" value={formatCount(row.unpriced_turns)} /> : null}
+    </Figures>
   );
 }
 
@@ -205,11 +194,10 @@ export function TeamUsageScreen({ api, org, teamId }: ScreenProps & { teamId: st
     </span>
   );
   const filters = (
-    <div className="flex flex-wrap items-end gap-3">
+    <div className="flex flex-wrap items-center gap-3">
       <AttributionSwitch value={attribution} onChange={choose} />
       <SelectField
         label="Range"
-        size="sm"
         className="w-36"
         value={String(days)}
         options={RANGES.map((value) => ({ value: String(value), label: `Last ${value} days` }))}
@@ -279,7 +267,6 @@ export function TeamUsageScreen({ api, org, teamId }: ScreenProps & { teamId: st
               {page.next_cursor ? (
                 <Button
                   variant="outline"
-                 
                   className={pendingClass(busy === key) || undefined}
                   disabled={stale || busy !== null}
                   onClick={() => void more()}

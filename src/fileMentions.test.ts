@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { appendFileMention, appendFileMentions, applyFileMention, fileMentionQuery, formatFileMention } from "./fileMentions";
+import { appendFileMention, appendFileMentions, applyFileMention, fileMentionQuery, formatFileMention, mentionCandidates, rankFileMentions } from "./fileMentions";
 
 describe("file mentions", () => {
   it("keeps simple paths readable", () => {
@@ -37,5 +37,21 @@ describe("file mentions", () => {
     expect(fileMentionQuery('review @"design sp')).toBe("design sp");
     expect(fileMentionQuery('review @"a\\\"b')).toBe('a"b');
     expect(fileMentionQuery("email name@host")).toBeUndefined();
+  });
+});
+
+describe("rankFileMentions", () => {
+  const files = mentionCandidates(["src/deep/app.ts", "src/App.tsx", "docs/apple.md", "zapp.ts", "README.md"]);
+
+  it("puts name and path prefixes first, then shorter paths", () => {
+    expect(rankFileMentions(files, "app")).toEqual(["src/App.tsx", "docs/apple.md", "src/deep/app.ts", "zapp.ts"]);
+  });
+
+  it("offers every file, shortest first, for a bare @", () => {
+    expect(rankFileMentions(files, "")).toEqual(["zapp.ts", "README.md", "src/App.tsx", "docs/apple.md", "src/deep/app.ts"]);
+  });
+
+  it("keeps the list to the limit", () => {
+    expect(rankFileMentions(files, "", 2)).toEqual(["zapp.ts", "README.md"]);
   });
 });

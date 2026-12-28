@@ -131,6 +131,16 @@ describe("agent shortcut composer", () => {
     expect(field.value).toBe("");
   });
 
+  it("drops the pending message when the backend answers the command itself", async () => {
+    vi.spyOn(bridgeApi, "submitInput").mockResolvedValue({ disposition: "startedNewTurn", handled: true, interceptions: [] });
+    const field = await setComposer("/context please");
+
+    await act(async () => field.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })));
+    await settle();
+
+    expect(container.textContent).not.toContain("/context please");
+  });
+
   it("sends a non-agent hash reference with its image attachment", async () => {
     const dispatch = vi.spyOn(bridgeApi, "dispatchAgentShortcut");
     const submit = vi.spyOn(bridgeApi, "submitInput").mockResolvedValue({ disposition: "startedNewTurn", interceptions: [] });

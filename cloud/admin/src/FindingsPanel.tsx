@@ -9,12 +9,12 @@ import type { OrgView } from "./Console";
 import { FindingSettingsDialog } from "./FindingSettingsDialog";
 import { agoLabel, RULE_LABELS } from "./findings";
 import { draftPlaybook } from "./playbookDraft";
-import { personHref, Section } from "./rollups";
+import { personHref } from "./rollups";
 import { navigate } from "./router";
 import { TRACK } from "./screens/OverviewScreen";
 import { sessionHref } from "./sessions";
 import { levelName } from "./telemetry";
-import { AppLink, Notice } from "./ui";
+import { AppLink, Notice, Section } from "./ui";
 import { formatCost } from "./usage";
 
 /**

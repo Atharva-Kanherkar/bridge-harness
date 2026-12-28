@@ -31,7 +31,6 @@ mod host_start;
 use bridge_core::api;
 use bridge_core::managed_agents;
 use bridge_core::live_turn;
-use bridge_core::work_observation;
 use bridge_core::model::*;
 use bridge_core::{
     agent_config, automations, browser_bridge, marketplace, opencode_adapter,
@@ -851,105 +850,6 @@ async fn marketplace_catalog() -> Result<marketplace::MarketplaceCatalog, Bridge
 async fn marketplace_app_auth_states(
 ) -> Result<Vec<marketplace::MarketplaceAppAuthState>, BridgeError> {
     blocking("Marketplace auth", api::marketplace_app_auth_states).await
-}
-
-#[tauri::command]
-async fn get_work_board(
-    state: State<'_, Arc<BridgeCore>>,
-) -> Result<bridge_protocol::messages::WorkBoard, BridgeError> {
-    api::get_work_board(state.inner())
-}
-
-#[tauri::command]
-async fn task_action(
-    state: State<'_, Arc<BridgeCore>>,
-    task_id: String,
-    action: bridge_protocol::messages::WorkTaskActionKind,
-    snoozed_until: Option<String>,
-) -> Result<(), BridgeError> {
-    api::work_task_action(
-        state.inner(),
-        &bridge_protocol::messages::TaskActionParams { task_id, action, snoozed_until },
-    )
-}
-
-#[tauri::command]
-async fn task_pin(
-    state: State<'_, Arc<BridgeCore>>,
-    task_id: String,
-    pinned: bool,
-) -> Result<(), BridgeError> {
-    api::work_task_pin(
-        state.inner(),
-        &bridge_protocol::messages::TaskPinParams { task_id, pinned },
-    )
-}
-
-#[tauri::command]
-async fn task_prepare_session(
-    state: State<'_, Arc<BridgeCore>>,
-    task_id: String,
-    harness: bridge_protocol::messages::HarnessId,
-    model: Option<String>,
-) -> Result<bridge_protocol::messages::WorkTaskDraft, BridgeError> {
-    api::work_task_prepare_session(
-        state.inner(),
-        &bridge_protocol::messages::TaskPrepareSessionParams { task_id, harness, model },
-    )
-}
-
-#[tauri::command]
-async fn task_open_evidence(
-    state: State<'_, Arc<BridgeCore>>,
-    task_id: String,
-) -> Result<bridge_protocol::messages::WorkEvidenceTarget, BridgeError> {
-    api::work_task_open_evidence(
-        state.inner(),
-        &bridge_protocol::messages::TaskOpenEvidenceParams { task_id },
-    )
-}
-
-#[tauri::command]
-async fn read_settings(
-    state: State<'_, Arc<BridgeCore>>,
-) -> Result<bridge_protocol::messages::WorkSettingsSnapshot, BridgeError> {
-    api::read_work_settings(state.inner())
-}
-
-#[tauri::command]
-async fn write_settings(
-    state: State<'_, Arc<BridgeCore>>,
-    settings: bridge_protocol::messages::WorkSettings,
-) -> Result<bridge_protocol::messages::WorkSettingsSnapshot, BridgeError> {
-    api::write_work_settings(
-        state.inner(),
-        &bridge_protocol::messages::WriteSettingsParams { settings },
-    )
-}
-
-#[tauri::command]
-async fn briefing_options(
-    state: State<'_, Arc<BridgeCore>>,
-) -> Result<bridge_protocol::messages::WorkBriefingOptions, BridgeError> {
-    Ok(api::work_briefing_options(state.inner()))
-}
-
-#[tauri::command]
-async fn run_briefing(
-    state: State<'_, Arc<BridgeCore>>,
-    trigger: bridge_protocol::messages::WorkBriefTrigger,
-) -> Result<bridge_protocol::messages::WorkBriefReceipt, BridgeError> {
-    api::run_work_briefing(
-        state.inner(),
-        &bridge_protocol::messages::RunBriefingParams { trigger },
-    )
-}
-
-#[tauri::command]
-async fn cancel_briefing(
-    state: State<'_, Arc<BridgeCore>>,
-) -> Result<bridge_protocol::messages::WorkBriefReceipt, BridgeError> {
-    api::cancel_work_briefing(state.inner())
 }
 
 #[tauri::command]
@@ -1995,6 +1895,11 @@ async fn unarchive_chat(session_id: String, state: State<'_, Arc<BridgeCore>>) -
 }
 
 #[tauri::command]
+async fn rename_chat(session_id: String, title: String, state: State<'_, Arc<BridgeCore>>) -> Result<(), BridgeError> {
+    api::rename_chat(state.inner(), &session_id, &title)
+}
+
+#[tauri::command]
 async fn get_worker_settings(workspace_id: String, state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::WorkerSettings, BridgeError> {
     api::get_worker_settings(state.inner(), &workspace_id)
 }
@@ -2118,6 +2023,41 @@ async fn save_companion_settings(settings: bridge_protocol::messages::CompanionS
 async fn send_companion_test(state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::CompanionTestResult, BridgeError> {
     let core = state.inner().clone();
     blocking("Send a test to iPhone", move || api::send_companion_test(&core)).await
+}
+#[tauri::command]
+async fn slack_status(state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::SlackStatus, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Read the Slack connection", move || api::slack_status(&core)).await
+}
+#[tauri::command]
+async fn connect_slack(app_token: String, bot_token: String, state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::SlackStatus, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Connect Slack", move || api::connect_slack(&core, &bridge_protocol::messages::ConnectSlackParams { app_token, bot_token })).await
+}
+#[tauri::command]
+async fn disconnect_slack(state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::SlackStatus, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Disconnect Slack", move || api::disconnect_slack(&core)).await
+}
+#[tauri::command]
+async fn slack_directory(state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::SlackDirectory, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Read the Slack channels and people", move || api::slack_directory(&core)).await
+}
+#[tauri::command]
+async fn set_slack_channel(channel_id: String, project_id: Option<String>, state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::SlackStatus, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Set the Slack channel's project", move || api::set_slack_channel(&core, &bridge_protocol::messages::SetSlackChannelParams { channel_id, project_id })).await
+}
+#[tauri::command]
+async fn set_slack_person(person_id: String, allowed: bool, state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::SlackStatus, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Set who may ask in Slack", move || api::set_slack_person(&core, &bridge_protocol::messages::SetSlackPersonParams { person_id, allowed })).await
+}
+#[tauri::command]
+async fn set_slack_team_key(key: Option<String>, state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::SlackStatus, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Save the Claude API key for Slack", move || api::set_slack_team_key(&core, &bridge_protocol::messages::SetSlackTeamKeyParams { key })).await
 }
 #[tauri::command]
 async fn phone_link_status(state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::PhoneLinkStatus, BridgeError> {
@@ -2253,14 +2193,14 @@ async fn download_open_vsx_pack(extension_id: String) -> Result<bridge_protocol:
 #[tauri::command]
 async fn resolve_chat_settings(workspace_id: Option<String>, overrides:bridge_protocol::messages::ChatDefaults, expected_revision:Option<bridge_protocol::messages::ChatDefaultsRevision>, state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::ResolvedChatSettings, BridgeError> { api::resolve_chat_settings(state.inner(),&bridge_protocol::messages::ResolveChatSettingsParams {workspace_id,overrides,expected_revision}) }
 #[tauri::command]
-async fn create_configured_chat(workspace_id: Option<String>, overrides:bridge_protocol::messages::ChatDefaults, expected_revision:bridge_protocol::messages::ChatDefaultsRevision, title:Option<String>, tool_selection:Option<bridge_protocol::messages::ChatToolSelection>, auto_mode:Option<bool>, incognito:Option<bool>, state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::ConfiguredChatResult, BridgeError> {
+async fn create_configured_chat(workspace_id: Option<String>, overrides:bridge_protocol::messages::ChatDefaults, expected_revision:bridge_protocol::messages::ChatDefaultsRevision, title:Option<String>, tool_selection:Option<bridge_protocol::messages::ChatToolSelection>, auto_mode:Option<bool>, incognito:Option<bool>, cloud:Option<bool>, state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::ConfiguredChatResult, BridgeError> {
     let core=state.inner().clone();
-    tauri::async_runtime::spawn_blocking(move ||api::create_configured_chat(&core,&bridge_protocol::messages::CreateConfiguredChatParams {workspace_id,overrides,expected_revision,title,tool_selection,auto_mode,incognito})).await.map_err(|e|BridgeError::Invalid(e.to_string()))?
+    tauri::async_runtime::spawn_blocking(move ||api::create_configured_chat(&core,&bridge_protocol::messages::CreateConfiguredChatParams {workspace_id,overrides,expected_revision,title,tool_selection,auto_mode,incognito,cloud})).await.map_err(|e|BridgeError::Invalid(e.to_string()))?
 }
 #[tauri::command]
-async fn create_configured_chat_session(workspace_id: Option<String>, overrides:bridge_protocol::messages::ChatDefaults, expected_revision:bridge_protocol::messages::ChatDefaultsRevision, title:Option<String>, tool_selection:Option<bridge_protocol::messages::ChatToolSelection>, auto_mode:Option<bool>, reserved_id:Option<String>, incognito:Option<bool>, state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::ConfiguredChatSessionResult, BridgeError> {
+async fn create_configured_chat_session(workspace_id: Option<String>, overrides:bridge_protocol::messages::ChatDefaults, expected_revision:bridge_protocol::messages::ChatDefaultsRevision, title:Option<String>, tool_selection:Option<bridge_protocol::messages::ChatToolSelection>, auto_mode:Option<bool>, reserved_id:Option<String>, incognito:Option<bool>, cloud:Option<bool>, state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::ConfiguredChatSessionResult, BridgeError> {
     let core=state.inner().clone();
-    tauri::async_runtime::spawn_blocking(move ||api::create_configured_chat_session_reserved(&core,bridge_protocol::messages::CreateConfiguredChatSessionParams {workspace_id,overrides,expected_revision,title,tool_selection,auto_mode,reserved_id,incognito})).await.map_err(|e|BridgeError::Invalid(e.to_string()))?
+    tauri::async_runtime::spawn_blocking(move ||api::create_configured_chat_session_reserved(&core,bridge_protocol::messages::CreateConfiguredChatSessionParams {workspace_id,overrides,expected_revision,title,tool_selection,auto_mode,reserved_id,incognito,cloud})).await.map_err(|e|BridgeError::Invalid(e.to_string()))?
 }
 /// Answers at once; the warm spawn runs on the core's prewarm worker. The
 /// embedded host has one window, so it names no owner.
@@ -2345,9 +2285,15 @@ async fn list_attention(after_sequence: Option<i64>, limit: Option<u32>, unseen_
 
 /// Resuming an adapter spawns a provider process, so off the async runtime.
 #[tauri::command]
-async fn deliver_queued_input(session_id: String, state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::DeliverQueuedInputResult, BridgeError> {
+async fn deliver_queued_input(session_id: String, queue_id: Option<String>, state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::DeliverQueuedInputResult, BridgeError> {
     let core = state.inner().clone();
-    blocking("Queued input delivery", move || api::deliver_queued_input(&core, &bridge_protocol::messages::DeliverQueuedInputParams { session_id })).await
+    blocking("Queued input delivery", move || api::deliver_queued_input(&core, &bridge_protocol::messages::DeliverQueuedInputParams { session_id, queue_id })).await
+}
+
+#[tauri::command]
+async fn discard_queued_input(session_id: String, queue_id: String, state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::DiscardQueuedInputResult, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Queued input removal", move || api::discard_queued_input(&core, &bridge_protocol::messages::DiscardQueuedInputParams { session_id, queue_id })).await
 }
 
 #[tauri::command]
@@ -2737,6 +2683,23 @@ async fn get_org_change(id: String, core: State<'_, Arc<BridgeCore>>) -> Result<
 async fn decide_org_change(id: String, decision: bridge_protocol::messages::ArtifactAccessDecision, core: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::OrgChange, BridgeError> {
     let core = core.inner().clone();
     blocking("decide an agent's organization change", move || api::decide_org_change(&core, &bridge_protocol::messages::DecideOrgChangeParams { id, decision })).await
+}
+
+#[tauri::command]
+async fn call_cloud_projects(
+    verb: bridge_protocol::messages::CloudProjectsVerb,
+    path: String,
+    body: Option<serde_json::Value>,
+    core: State<'_, Arc<BridgeCore>>,
+) -> Result<bridge_protocol::messages::CloudProjectsAnswer, BridgeError> {
+    let core = core.inner().clone();
+    blocking("call cloud projects", move || api::call_cloud_projects(&core, &bridge_protocol::messages::CallCloudProjectsParams { verb, path, body })).await
+}
+
+#[tauri::command]
+async fn sign_in_cloud_agent(agent: String, start: bool, core: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::CloudAgentSignIn, BridgeError> {
+    let core = core.inner().clone();
+    blocking("sign an agent in for the cloud", move || api::sign_in_cloud_agent(&core, &bridge_protocol::messages::SignInCloudAgentParams { agent, start })).await
 }
 
 #[tauri::command]
@@ -3362,6 +3325,13 @@ async fn list_everywhere_connectors(
         api::list_everywhere_connectors(&core, &bridge_protocol::messages::ListEverywhereConnectorsParams { refresh })
     })
     .await
+}
+
+#[tauri::command]
+async fn list_chat_agents(
+    state: State<'_, Arc<BridgeCore>>,
+) -> Result<bridge_protocol::messages::ChatAgentsResult, BridgeError> {
+    api::list_chat_agents(state.inner())
 }
 
 #[tauri::command]
@@ -5009,6 +4979,21 @@ async fn run_shell_command(
     .await
 }
 
+/// Writes a file into the data dir, so off the async runtime.
+#[tauri::command]
+async fn save_chat_upload(
+    session_id: String,
+    name: String,
+    data: String,
+    state: State<'_, Arc<BridgeCore>>,
+) -> Result<wire::SaveChatUploadResult, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Save chat upload", move || {
+        api::save_chat_upload(&core, &wire::SaveChatUploadParams { session_id, name, data })
+    })
+    .await
+}
+
 #[tauri::command]
 async fn stop_shell_command(
     session_id: String,
@@ -5875,9 +5860,7 @@ fn start_embedded(
     app.manage(core.clone());
     live_turn::start_worker_maintenance(core.clone());
     live_turn::start_completion_check_maintenance(core.clone());
-    work_observation::start_work_fact_maintenance(core.clone());
     live_turn::start_learning_maintenance(core.clone());
-    bridge_core::work_briefing_live::start_briefing_maintenance(core.clone());
     bridge_core::github_poll::start_github_poll_maintenance(core.clone());
     bridge_core::agent_updates::start_agent_update_maintenance(core.clone());
     bridge_core::connector_runs_live::start_connector_poll_maintenance(core.clone());
@@ -5897,8 +5880,10 @@ fn start_embedded(
     bridge_core::cloud_sync::start_cloud_sync(core.clone());
     bridge_core::team_telemetry::start_team_telemetry(core.clone());
     bridge_core::companion::start_companion_relay(core.clone());
+    bridge_core::slack_bot::start_slack_bot(core.clone());
     bridge_core::notes::live::start_note_maintenance(core.clone());
     live_turn::start_queued_input_maintenance(core.clone());
+    bridge_core::cloud_chat::start_maintenance(core.clone());
     live_turn::start_worktree_maintenance(core.clone());
     live_turn::start_history_snapshot_maintenance(core);
     Ok(())
@@ -6050,16 +6035,6 @@ pub fn run() -> i32 {
             uninstall_acp_agent,
             authenticate_acp_agent,
             marketplace_action,
-            get_work_board,
-            task_action,
-            task_pin,
-            task_prepare_session,
-            task_open_evidence,
-            read_settings,
-            write_settings,
-            briefing_options,
-            run_briefing,
-            cancel_briefing,
             skill_catalog,
             skill_suggestions,
             preview_skill_change,
@@ -6142,6 +6117,7 @@ pub fn run() -> i32 {
             get_chat_layout,
             arrange_chats,
             run_shell_command,
+            save_chat_upload,
             stop_shell_command,
             get_project_layout,
             create_project_group,
@@ -6152,6 +6128,7 @@ pub fn run() -> i32 {
             stop_background_task,
             list_archived_chats,
             unarchive_chat,
+            rename_chat,
             get_worker_settings,
             save_worker_settings,
             get_chat_defaults,
@@ -6180,6 +6157,13 @@ pub fn run() -> i32 {
             begin_companion_pairing,
             remove_companion,
             save_companion_settings,
+            slack_status,
+            connect_slack,
+            disconnect_slack,
+            slack_directory,
+            set_slack_channel,
+            set_slack_person,
+            set_slack_team_key,
             send_companion_test,
             phone_link_status,
             save_phone_link_settings,
@@ -6234,6 +6218,7 @@ pub fn run() -> i32 {
             post,
             wait,
             deliver_queued_input,
+            discard_queued_input,
             get_attribution_settings,
             save_attribution_settings,
             get_chat_search_settings,
@@ -6284,6 +6269,8 @@ pub fn run() -> i32 {
             decide_agent_artifact_change,
             get_org_change,
             decide_org_change,
+            call_cloud_projects,
+            sign_in_cloud_agent,
             create_database,
             update_schema,
             save_view,
@@ -6355,6 +6342,7 @@ pub fn run() -> i32 {
             get_everywhere_overview,
             list_everywhere_connectors,
             get_config_state,
+            list_chat_agents,
             save_harness_config,
             reset_harness_config,
             refresh_opencode_catalog,

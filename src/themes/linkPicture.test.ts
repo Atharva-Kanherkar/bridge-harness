@@ -1,9 +1,9 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { CARD_HEIGHT, CARD_WIDTH } from "../linkCard";
+import { CARD_HEIGHT, CARD_WIDTH, MAX_LINK_PICTURE } from "../linkCard";
 import type { ThemeFile } from "../protocol/generated/protocol";
 import { paletteFrom, SCENE_THEMES } from "./active";
-import { coarsen, drawLinkPicture, linkPicturePng, MAX_LINK_PICTURE } from "./linkPicture";
+import { coarsen, drawLinkPicture, linkPicturePng } from "./linkPicture";
 
 vi.mock("./ownPicture", async original => ({ ...await original<typeof import("./ownPicture")>(), openPicture: vi.fn(async () => ({ naturalWidth: 2000, naturalHeight: 1250 })) }));
 

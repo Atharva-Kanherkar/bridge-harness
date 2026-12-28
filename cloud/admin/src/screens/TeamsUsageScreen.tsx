@@ -82,11 +82,10 @@ function TeamsUsageList({ api, org }: ScreenProps) {
   };
 
   const filters = (
-    <div className="flex flex-wrap items-end gap-3">
+    <div className="flex flex-wrap items-center gap-3">
       <AttributionSwitch value={attribution} onChange={choose} />
       <SelectField
         label="Range"
-        size="sm"
         className="w-36"
         value={String(days)}
         options={RANGES.map((value) => ({ value: String(value), label: `Last ${value} days` }))}
@@ -139,7 +138,6 @@ function TeamsUsageList({ api, org }: ScreenProps) {
             {shown.head.next_cursor ? (
               <Button
                 variant="outline"
-               
                 className={pendingClass(busy === key) || undefined}
                 disabled={stale || busy !== null}
                 onClick={() => void more()}

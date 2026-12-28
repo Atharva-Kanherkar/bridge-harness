@@ -26,7 +26,7 @@ export const buttonVariants = cva(
         icon: "h-control w-8 [&_svg:not([class*='size-'])]:size-4",
         "icon-compact": "size-control-sm [&_svg:not([class*='size-'])]:size-3.5",
         // Sits in a line of text: no box of its own, so it takes the text's size.
-        inline: "h-auto gap-1 rounded-sm p-0 font-normal text-[length:inherit] [&_svg:not([class*='size-'])]:size-[1em]",
+        inline: "h-auto gap-1 rounded-control p-0 font-normal text-[length:inherit] [&_svg:not([class*='size-'])]:size-[1em]",
       },
       variant: {
         // The screen's one main action: filled ink.

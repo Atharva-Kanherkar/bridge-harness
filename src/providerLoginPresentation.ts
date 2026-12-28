@@ -1,4 +1,7 @@
-import { isExternalUrl } from "./externalLinks";
+import { isExternalUrl } from "./externalUrl";
+
+/** The terminal session every provider sign-in runs under on the Mac. */
+export const PROVIDER_LOGIN_SESSION = "provider-login";
 
 /** The stable PTY id for a provider sign-in. Extra accounts need a separate
  * PTY, so their browser handoff cannot be confused with the default login. */

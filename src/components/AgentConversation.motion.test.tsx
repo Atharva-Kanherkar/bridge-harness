@@ -253,15 +253,33 @@ describe("pending bubbles", () => {
 
   it("keeps the queued label once the real row replaces the optimistic one", async () => {
     const acknowledged = event(1, "message.completed", { role: "user", text: "then run lint", data: { delivery: "queued" } });
-    mount([acknowledged], { working: true, queuedFollowUps: 1, pendingMessages: [{ text: "then run lint", delivery: "queued" }] });
+    mount([acknowledged], { working: true, followUps: { waiting: ["legacy"], removed: new Set() }, pendingMessages: [{ text: "then run lint", delivery: "queued" }] });
     await settle();
     expect(bubblesWith("then run lint")).toHaveLength(1);
     expect([...host.querySelectorAll("p")].filter(node => node.textContent === QUEUED)).toHaveLength(1);
     expectAbove(captions()[0], "then run lint");
 
     // Delivered: the queue let it go, so the note goes too.
-    mount([acknowledged], { working: true, queuedFollowUps: 0 });
+    mount([acknowledged], { working: true, followUps: { waiting: [], removed: new Set() } });
     expect(host.textContent).not.toContain(QUEUED);
+  });
+
+  it("offers Send now and Remove on a waiting follow-up, and says a removed one was not sent", () => {
+    const queued = event(1, "message.completed", { role: "user", text: "then run lint", data: { delivery: "queued", queueId: "q-lint" } });
+    const acted: string[] = [];
+    const onQueuedFollowUp = (queueId: string, action: string) => acted.push(`${action}:${queueId}`);
+    mount([queued], { working: true, followUps: { waiting: ["q-lint"], removed: new Set() }, onQueuedFollowUp });
+    act(() => buttonWith("Send now")?.click());
+    act(() => host.querySelector<HTMLButtonElement>('button[aria-label="Remove this follow-up"]')?.click());
+    expect(acted).toEqual(["send:q-lint", "remove:q-lint"]);
+
+    mount([queued], { working: true, followUps: { waiting: [], removed: new Set(["q-lint"]) }, onQueuedFollowUp });
+    expect(captions()[0]?.textContent).toBe("Removed · not sent");
+    expect(buttonWith("Send now")).toBeUndefined();
+
+    // A read-only history has nothing left to send.
+    mount([queued], { working: true, readOnly: true, followUps: { waiting: ["q-lint"], removed: new Set() }, onQueuedFollowUp });
+    expect(buttonWith("Send now")).toBeUndefined();
   });
 
   it("captions an acknowledged steer above its bubble until the step answers", () => {

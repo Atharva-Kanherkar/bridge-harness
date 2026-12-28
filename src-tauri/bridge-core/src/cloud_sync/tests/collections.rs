@@ -294,13 +294,13 @@ fn settings_converge_between_two_installs() {
 #[test]
 fn a_setting_that_stays_local_never_leaves() {
     let (cloud, a, b) = two_macs();
-    a.save_prefs(AppPreferenceValues { allow_opencode_app_courier: Some(true), theme: Some(ThemePreference::Dark), ..Default::default() });
+    a.save_prefs(AppPreferenceValues { allow_opencode_app_courier: Some(true), bench_proof: Some(true), theme: Some(ThemePreference::Dark), ..Default::default() });
     a.save_chat_defaults(ChatDefaults { access: Some(ChatAccess::Full), create_worktree: Some(false), ..Default::default() });
     a.sync(&cloud);
     let ids: Vec<String> = cloud.records(&owner_of("ana")).into_keys().collect();
     assert_eq!(ids, ["app.theme", "chat.create_worktree"], "only registry keys that are set");
     b.sync(&cloud);
-    assert_eq!(b.prefs().allow_opencode_app_courier, None);
+    assert_eq!((b.prefs().allow_opencode_app_courier, b.prefs().bench_proof), (None, None));
     assert_eq!(b.chat_defaults().1.access, None, "execution authority is never imported");
 }
 

@@ -4,6 +4,7 @@
 // transport: the WebSocket server and the in-memory dialer both drive it.
 // Development and tests only; Metro never bundles this directory.
 
+import { PROTOCOL_VERSION } from '@bridge/shared'
 import {
   hashTicket,
   parseAuthRequest,
@@ -44,8 +45,18 @@ export type MockMacOptions = {
   /** Refuse `protocol/handshake` as `incompatible_protocol`, as a Mac at this version that does not accept the phone. */
   refuseRpcAt?: { major: number; minor: number }
   serverVersion?: string
-  /** Answers for methods beyond the handshake and health; return undefined for "not found". */
+  /**
+   * Answers for methods beyond the handshake: a result, a promise of one for
+   * a slow call, or undefined for "not found". Throw `MacRefusal` for an error.
+   */
   handle?: (method: string, params: unknown) => unknown
+}
+
+/** An error answer from `handle`, as the Mac words them. */
+export class MacRefusal extends Error {
+  constructor(message: string, readonly code = 1000) {
+    super(message)
+  }
 }
 
 export type MacPeer = {
@@ -57,6 +68,15 @@ export type MacPeer = {
 type Offer = { ticketHash: Uint8Array; expiresAt: number }
 
 type RpcErrorAnswer = { code: number; message: string; data?: unknown }
+
+type Answer = { result: unknown } | { error: RpcErrorAnswer }
+
+function refusal(error: unknown): Answer {
+  if (error instanceof MacRefusal) {
+    return { error: { code: error.code, message: error.message } }
+  }
+  throw error
+}
 
 function reject(code: RejectCode): { reply: AuthReply } {
   return { reply: { type: 'rejected', code } }
@@ -241,8 +261,8 @@ export class MockMac {
     }
   }
 
-  /** @internal One JSON-RPC request; undefined result means no answer. */
-  answer(method: string, params: unknown): { result: unknown } | { error: RpcErrorAnswer } | null {
+  /** @internal One JSON-RPC request; null means no answer. */
+  answer(method: string, params: unknown): Answer | Promise<Answer> | null {
     this.calls.push(method)
     if (this.silent) {
       return null
@@ -260,18 +280,26 @@ export class MockMac {
     if (method === 'protocol/handshake') {
       return {
         result: {
-          protocolVersion: this.options.rpcVersion ?? { major: 1, minor: 113 },
+          protocolVersion: this.options.rpcVersion ?? PROTOCOL_VERSION,
           server: { name: 'bridged', version: this.options.serverVersion ?? '0.0.0-mock' },
           capabilities: ['health', 'protocol']
         }
       }
     }
-    if (method === 'health/health') {
-      return { result: { ok: true, version: this.options.serverVersion ?? '0.0.0-mock' } }
+    let handled: unknown
+    try {
+      handled = this.options.handle?.(method, params)
+    } catch (error) {
+      return refusal(error)
     }
-    const handled = this.options.handle?.(method, params)
+    if (handled instanceof Promise) {
+      return handled.then((result: unknown) => ({ result }), refusal)
+    }
     if (handled !== undefined) {
       return { result: handled }
+    }
+    if (method === 'health/health') {
+      return { result: { ok: true, version: this.options.serverVersion ?? '0.0.0-mock' } }
     }
     return { error: { code: RPC_CODES.methodNotFound, message: 'The method is not in the registry' } }
   }
@@ -383,13 +411,18 @@ export class MacConnection {
     if (!answer) {
       return
     }
+    const { id } = request
+    if (answer instanceof Promise) {
+      void answer.then((late) => this.reply(id, late))
+      return
+    }
     if (request.method === 'protocol/handshake' && 'result' in answer) {
       this.handshaken = true
     }
     this.reply(request.id, answer)
   }
 
-  private reply(id: number, answer: { result: unknown } | { error: RpcErrorAnswer }): void {
+  private reply(id: number, answer: Answer): void {
     this.send(JSON.stringify({ jsonrpc: '2.0', id, ...answer }))
   }
 

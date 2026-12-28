@@ -40,13 +40,18 @@ const PROJECT_REASON: &str = "about this project";
 const PROJECT_MAX_CHARS: usize = 1_200;
 /// The share of the packet team rules may take before memories get the rest.
 const TEAM_RULES_MAX_CHARS: usize = MAX_PACKET_CHARS / 2;
+/// The person's own taste rules, on top of [`MAX_PACKET_CHARS`].
+const TASTE_MAX_CHARS: usize = 4_000;
 const EXCLUDE_OVER_BUDGET: &str = "over_budget";
+/// A taste rule that did not fit in the space taste has.
+const EXCLUDE_TASTE_OVER_BUDGET: &str = "taste_over_budget";
 /// The codes that say an active record was held back at the gate. The audit
 /// also codes records that were never eligible (proposed, superseded); those
 /// are not "left out" in any sense a reader cares about.
-pub(crate) const GATE_EXCLUSION_CODES: [&str; 5] = [
+pub(crate) const GATE_EXCLUSION_CODES: [&str; 6] = [
     EXCLUDE_UNSAFE,
     EXCLUDE_OVER_BUDGET,
+    EXCLUDE_TASTE_OVER_BUDGET,
     EXCLUDE_CONFLICT_GROUP,
     EXCLUDE_TRUNCATED,
     EXCLUDE_NEAR_DUPLICATE,
@@ -414,6 +419,8 @@ struct Selection {
     candidate_count: i64,
     exclusions: Vec<(String, &'static str)>,
     truncated: bool,
+    /// Characters of the packet that are the person's taste rules.
+    taste_chars: usize,
 }
 
 /// What a chat started now would be told.
@@ -435,7 +442,7 @@ pub(crate) fn preview(db: &Connection, scope_key: &str) -> Result<PacketPreview,
     let retrieval = retrieval_for(crate::apps::registry::is_enabled(db, "memory").unwrap_or(true));
     let selection = select(db, &scope_key, "", retrieval)?;
     let left_out = selection.exclusions.iter().filter(|(_, code)| *code == EXCLUDE_OVER_BUDGET).count();
-    let (selected, chars_used) = selection.packet.map(|packet| (packet.selected, packet.text.len())).unwrap_or_default();
+    let (selected, chars_used) = selection.packet.map(|packet| (packet.selected, packet.text.len() - selection.taste_chars)).unwrap_or_default();
     Ok(PacketPreview { enabled: true, selected, left_out, chars_used })
 }
 
@@ -519,6 +526,12 @@ fn select(
                 updated_at: r.updated_at,
             })
             .collect();
+    }
+    // The same order as the query, and one step finer: within a kind, what was
+    // learned in this chat's project comes first. Preferences about videos
+    // used to take the space of preferences about the code at hand.
+    let learned_here = learned_in_project_of(db, scope_key, recipient_session_id)?;
+    {
         let kind_rank = |k: &str| match k {
             "constraint" => 0u8,
             "preference" => 1,
@@ -530,6 +543,7 @@ fn select(
             (b.provenance == "user_explicit")
                 .cmp(&(a.provenance == "user_explicit"))
                 .then(kind_rank(&a.kind).cmp(&kind_rank(&b.kind)))
+                .then(learned_here.contains(&b.id).cmp(&learned_here.contains(&a.id)))
                 .then(b.confidence_bps.unwrap_or(-1).cmp(&a.confidence_bps.unwrap_or(-1)))
                 .then(b.updated_at.cmp(&a.updated_at))
                 .then(b.id.cmp(&a.id))
@@ -646,8 +660,9 @@ fn select(
         });
     }
 
-    // The person's code taste for the chat's repository (#1204), after the
-    // memories and inside the same budget. Best effort: a packet is never
+    // The person's code taste for the chat's repository, after the memories and
+    // in space of its own. Inside the memories' budget a full account left it
+    // none, and no rule ever reached a chat. Best effort: a packet is never
     // lost because the rules could not be read.
     let taste = crate::taste::chat_rules::for_chat(db, recipient_session_id).unwrap_or_else(|error| {
         eprintln!("[taste] code rules for {recipient_session_id} could not be read: {error}");
@@ -657,8 +672,8 @@ fn select(
     let mut taste_used = if taste.is_empty() { 0 } else { crate::taste::chat_rules::HEADING.len() };
     for rule in &taste {
         let line = crate::taste::chat_rules::line(rule);
-        if used + taste_used + line.len() + 1 > MAX_PACKET_CHARS {
-            exclusions.push((rule.id.clone(), EXCLUDE_OVER_BUDGET));
+        if taste_used + line.len() + 1 > TASTE_MAX_CHARS {
+            exclusions.push((rule.id.clone(), EXCLUDE_TASTE_OVER_BUDGET));
             continue;
         }
         taste_used += line.len() + 1;
@@ -713,7 +728,32 @@ fn select(
         })
     };
 
-    Ok(Selection { packet, candidate_count, exclusions, truncated })
+    let taste_chars = if taste_lines.is_empty() { 0 } else { taste_used };
+    Ok(Selection { packet, candidate_count, exclusions, truncated, taste_chars })
+}
+
+/// The records a chat in the recipient's own project taught, by id. Empty for
+/// a recipient in no project.
+fn learned_in_project_of(
+    db: &Connection,
+    scope_key: &str,
+    recipient_session_id: &str,
+) -> Result<std::collections::HashSet<String>, BridgeError> {
+    let mut statement = db.prepare(
+        "SELECT record.id FROM memory_records AS record
+         JOIN sessions AS source ON source.id = record.source_session_id
+         JOIN workspaces AS place ON place.id = source.workspace_id
+         WHERE record.scope_key=?1 AND record.layer='memory' AND record.status='active'
+           AND place.project_id = (
+               SELECT own.project_id FROM sessions AS recipient
+               JOIN workspaces AS own ON own.id = recipient.workspace_id
+               WHERE recipient.id=?2
+           )",
+    )?;
+    let ids = statement
+        .query_map(params![scope_key, recipient_session_id], |row| row.get(0))?
+        .collect::<Result<_, _>>()?;
+    Ok(ids)
 }
 
 /// Build the packet for one recipient session and write its audit row.
@@ -728,7 +768,7 @@ pub fn for_session(
     if !injection_enabled(db, &scope_key)? {
         return Ok(None);
     }
-    let Selection { packet, candidate_count, exclusions, truncated } =
+    let Selection { packet, candidate_count, exclusions, truncated, .. } =
         select(db, &scope_key, recipient_session_id, retrieval)?;
     let objective_hash = format!(
         "{:x}",
@@ -778,7 +818,13 @@ pub fn for_session(
                 .collect()
         })
         .unwrap_or_default();
-    db.execute(
+    let selected_json = serde_json::to_string(&selected_items)
+        .map_err(|error| BridgeError::Invalid(error.to_string()))?;
+    let exclusions_json = serde_json::to_string(&exclusion_json)
+        .map_err(|error| BridgeError::Invalid(error.to_string()))?;
+    // The record is about the packet. Failing to write it must not take the
+    // person's memories and rules away from the chat.
+    let recorded = db.execute(
         "INSERT INTO memory_retrieval_audits(
             id, scope_key, recipient_session_id, objective_hash, candidate_count,
             selected_ids, exclusions, token_estimate, created_at, team_rules
@@ -789,10 +835,8 @@ pub fn for_session(
             recipient_session_id,
             objective_hash,
             candidate_count,
-            serde_json::to_string(&selected_items)
-                .map_err(|error| BridgeError::Invalid(error.to_string()))?,
-            serde_json::to_string(&exclusion_json)
-                .map_err(|error| BridgeError::Invalid(error.to_string()))?,
+            selected_json,
+            exclusions_json,
             packet
                 .as_ref()
                 .map(|value| value.token_estimate)
@@ -800,13 +844,19 @@ pub fn for_session(
             Utc::now().to_rfc3339(),
             (!team_rules.is_empty()).then(|| serde_json::Value::Array(team_rules).to_string()),
         ],
-    )?;
+    );
+    if let Err(error) = recorded {
+        crate::diagnostics::record(&format!("[memory] packet for {recipient_session_id} not recorded: {error}"));
+    }
     if let Some(packet) = packet.as_ref() {
-        crate::memory_retention::stamp_used(
+        let used = crate::memory_retention::stamp_used(
             db,
             packet.selected.iter().map(|item| item.record_id.as_str()),
             Utc::now(),
-        )?;
+        );
+        if let Err(error) = used {
+            crate::diagnostics::record(&format!("[memory] use of {recipient_session_id}'s packet not recorded: {error}"));
+        }
     }
     Ok(packet)
 }
@@ -1023,6 +1073,32 @@ mod tests {
         insert(&db, "copy-b", &long, "user_explicit", "active", None);
         assert_eq!(selected_ids(&db).len(), 1);
         assert!(audit_exclusions(&db).iter().any(|(_, code)| code == EXCLUDE_NEAR_DUPLICATE));
+    }
+
+    #[test]
+    fn within_a_kind_what_this_project_taught_goes_first() {
+        let (_dir, db) = packet_db();
+        db.execute_batch(
+            "INSERT INTO projects(id,name,path,created_at) VALUES('here','app','/tmp/app','t'),('there','videos','/tmp/videos','t');
+             INSERT INTO workspaces(id,project_id,city,title,branch,path,status,created_at) VALUES
+                 ('w-here','here','c','w','b','/tmp/app/w','ready','t'),('w-there','there','c','w','b','/tmp/videos/w','ready','t');
+             INSERT INTO sessions(id,workspace_id,harness,label,status,metric_source,kind) VALUES
+                 ('chat','w-here','claude','c','idle','reported','direct'),('taught-here','w-here','claude','c','idle','reported','direct'),
+                 ('taught-there','w-there','claude','c','idle','reported','direct'),('no-project',NULL,'claude','c','idle','reported','direct');",
+        )
+        .unwrap();
+        insert_kind(&db, "video-pref", "preference", "Prefers quick cuts in videos", "model_proposal", Some(9000));
+        insert_kind(&db, "app-pref", "preference", "Wants features easy to discover", "model_proposal", Some(6000));
+        insert_kind(&db, "video-rule", "constraint", "Never publishes wrong information", "model_proposal", Some(5000));
+        for (record, source) in [("video-pref", "taught-there"), ("app-pref", "taught-here"), ("video-rule", "taught-there")] {
+            db.execute("UPDATE memory_records SET source_session_id=?2 WHERE id=?1", params![record, source]).unwrap();
+        }
+        let order = |chat: &str| -> Vec<String> {
+            let packet = for_session(&db, "account:local", chat, Retrieval::MemorySearch).unwrap().unwrap();
+            packet.selected.into_iter().map(|item| item.record_id).collect()
+        };
+        assert_eq!(order("chat"), ["video-rule", "app-pref", "video-pref"], "a constraint still outranks a preference");
+        assert_eq!(order("no-project"), ["video-rule", "video-pref", "app-pref"], "in no project, confidence decides");
     }
 
     #[test]
@@ -1681,6 +1757,20 @@ mod tests {
         assert_eq!(audit.selected[0].reason, "explicit pin");
         assert!(audit.token_estimate > 0);
         assert!(latest_audit(&db, "session-none").unwrap().is_none());
+    }
+
+    #[test]
+    fn a_record_that_cannot_be_written_does_not_cost_the_chat_its_rules() {
+        let (_dir, db) = packet_db();
+        db.execute_batch(
+            "INSERT INTO sessions(id,harness,label,status,kind) VALUES('chat','claude','Chat','ready','direct');
+             CREATE UNIQUE INDEX one_per_chat ON memory_retrieval_audits(recipient_session_id);",
+        )
+        .unwrap();
+        insert(&db, "rule", "Never push to main.", "user_explicit", "active", None);
+        let first = for_compile(&db, "chat").unwrap();
+        assert!(first.is_some());
+        assert_eq!(for_compile(&db, "chat").unwrap(), first, "the second launch gets the same packet");
     }
 
     #[test]

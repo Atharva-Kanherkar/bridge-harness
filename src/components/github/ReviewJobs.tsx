@@ -3,7 +3,7 @@ import { CircleAlert, CircleCheck, History, RotateCcw, SquareArrowOutUpRight, X 
 import { cn } from "@/lib/utils";
 import { bridgeApi } from "../../api";
 import { friendlyError } from "../../errors";
-import { relativeTime } from "../workDashboard";
+import { relativeTime } from "../relativeTime";
 import type { ReviewJob, ReviewJobStatus } from "../../protocol/generated/protocol";
 import { ReviewDraft } from "./ReviewDraft";
 import { harnessLabel, REVIEW_STATUS, SEVERITIES, SEVERITY_TEXT } from "./reviewLabels";

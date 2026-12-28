@@ -57,7 +57,7 @@ fn status_from(text: &str) -> wire::WorkflowRunStatus {
 /// The definition step `index` runs under: that step alone, its own grants
 /// and always-allowed tools, its own files and `budget`. For a single-step
 /// definition with the full budget this is the definition itself.
-pub fn step_view(definition: &wire::WorkflowDefinition, index: usize, budget: wire::WorkBriefLimits) -> wire::WorkflowDefinition {
+pub fn step_view(definition: &wire::WorkflowDefinition, index: usize, budget: wire::RunLimits) -> wire::WorkflowDefinition {
     let servers = workflows::step_servers(definition, index);
     let grants: Vec<wire::WorkflowGrant> =
         definition.grants.iter().filter(|grant| servers.contains(&grant.server)).cloned().collect();
@@ -156,8 +156,8 @@ pub struct Spent {
 }
 
 /// The budget a step starts with, or `None` when nothing is left.
-pub fn remaining(budget: wire::WorkBriefLimits, spent: Spent) -> Option<wire::WorkBriefLimits> {
-    let left = wire::WorkBriefLimits {
+pub fn remaining(budget: wire::RunLimits, spent: Spent) -> Option<wire::RunLimits> {
+    let left = wire::RunLimits {
         max_wall_seconds: budget.max_wall_seconds - spent.wall_seconds,
         max_turns: budget.max_turns - spent.turns,
         max_tool_calls: budget.max_tool_calls - spent.tool_calls,
@@ -181,7 +181,7 @@ pub fn start(
     index: usize,
     session_id: &str,
     step: &wire::WorkflowStep,
-    budget: &wire::WorkBriefLimits,
+    budget: &wire::RunLimits,
     now: DateTime<Utc>,
 ) -> Result<(), BridgeError> {
     db.execute(
@@ -254,7 +254,7 @@ pub fn close_open(
 }
 
 /// The run and step a session works for, with the budget it started with.
-pub fn for_session(db: &Connection, session_id: &str) -> Result<Option<(String, usize, wire::WorkBriefLimits)>, BridgeError> {
+pub fn for_session(db: &Connection, session_id: &str) -> Result<Option<(String, usize, wire::RunLimits)>, BridgeError> {
     let row: Option<(String, i64, String)> = db
         .query_row(
             "SELECT run_id, step_index, budget FROM workflow_run_steps WHERE session_id=?1",

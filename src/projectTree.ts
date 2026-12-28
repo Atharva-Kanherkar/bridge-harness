@@ -291,3 +291,11 @@ export function placeNames(nodes: readonly StructureNode[]): Map<string, string>
   walk(nodes, []);
   return out;
 }
+
+/** The leaf directory identifies a repo; its ancestors rarely do. Shortening in
+ * JS rather than clipping with `direction: rtl`, which reorders a leading slash
+ * onto the end and renders `/Users/x/harness` as `Users/x/harness/`. */
+export function shortPath(path: string): string {
+  const parts = path.split("/").filter(Boolean);
+  return parts.length > 3 ? `…/${parts.slice(-3).join("/")}` : path;
+}

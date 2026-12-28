@@ -1,5 +1,8 @@
 import type { AdapterDescriptor, UnavailableKind } from "./types";
 
+/** Agents whose own sign-in Bridge can run in a terminal. */
+export const SIGN_IN_AGENTS: ReadonlySet<string> = new Set(["claude", "codex", "opencode", "cursor", "grok"]);
+
 /**
  * Every adapter sends `unavailableKind` with its reason, so a reason without
  * one comes from a daemon older than the field. For that daemon these agents

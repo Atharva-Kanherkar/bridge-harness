@@ -181,12 +181,6 @@ pub fn quota_verdict(windows: &[wire::UsageQuotaWindow], reserve: i64) -> QuotaV
     }
 }
 
-/// The verdict for a run whose steps use several agents: it waits while any
-/// of their plans is above the reserve, and is unknown when any is unknown.
-pub(crate) fn quota_for_providers(overviews: Option<&wire::ProviderUsageOverviews>, harnesses: &[String], reserve: i64) -> QuotaVerdict {
-    combined_verdict(harnesses.iter().map(|harness| quota_for_provider(overviews, harness, reserve)))
-}
-
 /// Wait if any waits; otherwise proceed, unknown if any is unknown.
 fn combined_verdict(verdicts: impl IntoIterator<Item = QuotaVerdict>) -> QuotaVerdict {
     let mut unknown = false;
@@ -210,12 +204,24 @@ pub(crate) fn step_harnesses(definition: &wire::WorkflowDefinition) -> Vec<Strin
     harnesses
 }
 
-pub(crate) fn quota_for_provider(overviews: Option<&wire::ProviderUsageOverviews>, harness: &str, reserve: i64) -> QuotaVerdict {
-    let windows = overviews.into_iter()
-        .flat_map(|overviews| &overviews.providers)
-        .filter(|snapshot| snapshot.provider == harness)
-        .flat_map(|snapshot| snapshot.windows.iter().cloned())
-        .collect::<Vec<_>>();
+pub(crate) fn quota_for_cached_providers(core: &BridgeCore, harnesses: &[String], reserve: i64) -> QuotaVerdict {
+    let entries = crate::usage_overview::cached_providers_windows(core, harnesses).unwrap_or_default();
+    quota_for_providers(&entries, harnesses, reserve)
+}
+
+pub(crate) fn quota_for_providers(entries: &[(String, Vec<wire::UsageQuotaWindow>)], harnesses: &[String], reserve: i64) -> QuotaVerdict {
+    combined_verdict(harnesses.iter().map(|harness| {
+        let windows = entries
+            .iter()
+            .find(|(name, _)| name == harness)
+            .map(|(_, windows)| windows.as_slice())
+            .unwrap_or(&[]);
+        quota_verdict(windows, reserve)
+    }))
+}
+
+pub(crate) fn quota_for_cached_provider(core: &BridgeCore, harness: &str, reserve: i64) -> QuotaVerdict {
+    let windows = crate::usage_overview::cached_provider_windows(core, harness).unwrap_or_default();
     quota_verdict(&windows, reserve)
 }
 
@@ -335,7 +341,7 @@ fn request_tool(event: &NormalizedEvent) -> Option<(String, serde_json::Value)> 
 }
 
 fn effect_key(run_id: &str, identity: &str, input: &serde_json::Value) -> (String, String) {
-    let arguments = crate::work_connectors::canonical_json(input);
+    let arguments = crate::connector_family::canonical_json(input);
     let arguments_digest = crate::usage_import::sha256_hex(&arguments);
     (crate::usage_import::sha256_hex(&format!("{run_id}\n{identity}\n{arguments}")), arguments_digest)
 }
@@ -387,6 +393,11 @@ pub fn permission_decision(
     session_id: &str,
     event: &NormalizedEvent,
 ) -> Result<Option<PermissionDecision>, BridgeError> {
+    if event.kind == "permission.requested" {
+        if let Some(reason) = crate::slack_bot::chats::declines_permissions(db, session_id) {
+            return Ok(Some(PermissionDecision::Decline(reason)));
+        }
+    }
     if event.kind != "permission.requested" || !is_workflow_session(db, session_id) {
         return Ok(None);
     }
@@ -797,8 +808,7 @@ fn run_with_actions(core: &Arc<BridgeCore>, claimed: ClaimedRun, actions: &dyn S
         Some(verdict) => verdict,
         None => {
             let reserve = workflow_trigger::read_settings(&core.db.lock().unwrap())?.settings.quota_reserve_percent;
-            let overviews = crate::usage_overview::provider_snapshots(core).ok();
-            quota_for_providers(overviews.as_ref(), &step_harnesses(&definition), reserve)
+            quota_for_cached_providers(core, &step_harnesses(&definition), reserve)
         }
     };
     let quota_unknown = match verdict {
@@ -1173,7 +1183,7 @@ fn prepare_cwd(
     Ok(cwd)
 }
 
-fn max_sequence(db: &Connection, session_id: &str) -> Result<i64, BridgeError> {
+pub(crate) fn max_sequence(db: &Connection, session_id: &str) -> Result<i64, BridgeError> {
     Ok(db.query_row(
         "SELECT COALESCE(MAX(sequence), 0) FROM session_entries WHERE session_id=?1",
         params![session_id],
@@ -1189,7 +1199,7 @@ fn wait_for_turn_within(
     lease_owner: &str,
     session_id: &str,
     baseline: i64,
-    budget: &wire::WorkBriefLimits,
+    budget: &wire::RunLimits,
     approval_wait: StdDuration,
 ) -> Result<TurnEnd, BridgeError> {
     let mut worked = StdDuration::ZERO;
@@ -1203,7 +1213,7 @@ fn wait_for_turn(
     lease_owner: &str,
     session_id: &str,
     baseline: i64,
-    budget: &wire::WorkBriefLimits,
+    budget: &wire::RunLimits,
 ) -> Result<TurnEnd, BridgeError> {
     wait_for_turn_within(core, run, lease_owner, session_id, baseline, budget, APPROVAL_WAIT)
 }
@@ -1221,7 +1231,7 @@ fn wait_for_step(
     lease_owner: &str,
     session_id: &str,
     baseline: i64,
-    budget: &wire::WorkBriefLimits,
+    budget: &wire::RunLimits,
     approval_wait: StdDuration,
     worked: &mut StdDuration,
 ) -> Result<TurnEnd, BridgeError> {
@@ -1356,7 +1366,7 @@ fn connector_unavailable_end(
     })
 }
 
-fn last_message(db: &Connection, session_id: &str, baseline: i64) -> Result<Option<String>, BridgeError> {
+pub(crate) fn last_message(db: &Connection, session_id: &str, baseline: i64) -> Result<Option<String>, BridgeError> {
     Ok(db
         .query_row(
             "SELECT json_extract(payload,'$.text') FROM session_entries
@@ -1507,7 +1517,7 @@ pub(crate) fn record_claude_usage(
     Ok(recorded)
 }
 
-fn budget_reached(db: &Connection, session_id: &str, baseline: i64, budget: &wire::WorkBriefLimits) -> Result<bool, BridgeError> {
+fn budget_reached(db: &Connection, session_id: &str, baseline: i64, budget: &wire::RunLimits) -> Result<bool, BridgeError> {
     let (turns, tools) = step_counts(db, session_id, baseline)?;
     let usage = usage_used(db, session_id)?;
     Ok(turns > budget.max_turns || tools > budget.max_tool_calls
@@ -2774,7 +2784,7 @@ mod tests {
         assert_eq!(combined_verdict([room(false), QuotaVerdict::Wait, room(true)]), QuotaVerdict::Wait);
         assert_eq!(combined_verdict([room(false), room(false)]), room(false));
         assert_eq!(combined_verdict([room(false), room(true)]), room(true));
-        assert_eq!(quota_for_providers(None, &["claude".to_owned(), "codex".to_owned()], 20), room(true), "no snapshot is unknown, never a wait");
+        assert_eq!(quota_for_providers(&[], &["claude".to_owned(), "codex".to_owned()], 20), room(true), "no snapshot is unknown, never a wait");
         assert_eq!(step_harnesses(&test_support::three_steps()), ["claude", "codex"]);
     }
 

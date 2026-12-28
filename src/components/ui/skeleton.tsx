@@ -39,8 +39,8 @@ const LINE_WIDTHS = ["w-full", "w-11/12", "w-10/12", "w-full"] as const;
 
 const LEAD = {
   dot: "size-3.5 rounded-full",
-  icon: "size-7 rounded-lg",
-  tile: "size-9 rounded-lg",
+  icon: "size-7 rounded-tile",
+  tile: "size-9 rounded-tile",
 } as const;
 
 /** One placeholder shape. Decorative: the region around it carries the label. */
@@ -139,7 +139,7 @@ export function SkeletonRows({ label, rows = 4, lead, meta = true, trailing = fa
       <Skeleton index={row} className={TITLE_WIDTHS[row % TITLE_WIDTHS.length]} />
       {meta && <Skeleton index={row} className={cn("h-2.5", META_WIDTHS[row % META_WIDTHS.length])} />}
     </span>
-    {trailing && <Skeleton index={row} className="h-6 w-14 shrink-0 rounded-md" />}
+    {trailing && <Skeleton index={row} className="h-6 w-14 shrink-0 rounded-control" />}
   </div>);
   return label === undefined
     ? <div aria-hidden="true" className={frame}>{items}</div>

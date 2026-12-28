@@ -250,6 +250,7 @@ fn launch_discovery(
 /// discovers, so that server's explicit copy is handed over beside them.
 fn skips_connector_discovery(policy: &crate::briefing_policy::BriefingRuntimePolicy) -> bool {
     policy.toolless()
+        || policy.bridge_tools()
         || policy.workflow_worktree()
         || (policy.native_connectors()
             && policy.read_scope_servers().iter().all(|server| server.starts_with("claude.ai ")))
@@ -617,7 +618,7 @@ pub(crate) fn prepare_command(
                 // A workflow run: the sidecar asks Bridge before any call that
                 // is not a read on a read-granted server. Absent otherwise.
                 "workflow": policy.workflow_servers().map(|servers| json!({
-                    "servers": servers, "worktree": policy.workflow_worktree(), "budget": policy.limits(),
+                    "servers": servers, "worktree": policy.workflow_worktree(), "sandbox": policy.sandboxed_commands(), "budget": policy.limits(),
                 })),
             }))
         }
@@ -657,7 +658,7 @@ pub(crate) fn prepare_command(
     // connector handshake cost described on `sidecar_mcp_servers`.
     let bridge_server = crate::mcp_apps::server_for(bridge_session_id, interactive, write_mode, read_only_sandbox, briefing);
     let launch_mcp_servers = sidecar_mcp_servers(
-        briefing_config.is_some() || (read_only_sandbox.is_some() && network_allowed),
+        (briefing_config.is_some() && !briefing.is_some_and(|policy| policy.bridge_tools())) || (read_only_sandbox.is_some() && network_allowed),
         &sdk_configuration.mcp_servers,
         bridge_server.as_ref(),
     );
@@ -2806,7 +2807,7 @@ mod briefing_boundary_tests {
         };
         BriefingRuntimePolicy::compile(
             vec![reviewed.clone()],
-            wire::WorkBriefLimits {
+            wire::RunLimits {
                 max_wall_seconds: 600,
                 max_turns: 12,
                 max_tool_calls: 24,
@@ -2898,7 +2899,7 @@ mod briefing_boundary_tests {
 
     #[test]
     fn a_direct_call_skips_discovery_but_the_same_send_as_a_turn_keeps_it() {
-        let limits = wire::WorkBriefLimits {
+        let limits = wire::RunLimits {
             max_wall_seconds: 60, max_turns: 2, max_tool_calls: 2,
             max_output_tokens: None, cost_ceiling_microusd: None,
         };
@@ -2929,7 +2930,7 @@ mod briefing_boundary_tests {
     #[test]
     fn a_toolless_or_worktree_launch_skips_discovery_but_other_launches_keep_it() {
         let ordinary = policy();
-        let toolless = BriefingRuntimePolicy::compile_toolless(wire::WorkBriefLimits {
+        let toolless = BriefingRuntimePolicy::compile_toolless(wire::RunLimits {
             max_wall_seconds: 60, max_turns: 4, max_tool_calls: 1,
             max_output_tokens: None, cost_ceiling_microusd: None,
         }).unwrap();

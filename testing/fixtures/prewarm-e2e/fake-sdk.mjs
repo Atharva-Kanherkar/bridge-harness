@@ -8,6 +8,9 @@
 //   usage. Each turn appends `{pid, model, prompt}` as one JSON line to
 //   `<data dir>/prewarm-e2e/turns.jsonl` (a direct chat's cwd is
 //   `<data dir>/chats/<id>`).
+// - A message that ends in "/compact" compacts first, as a long turn does: the
+//   `SessionStart` hooks run with source "compact", and the turn's line also
+//   holds what they put back, as `restored`.
 // - With `PREWARM_E2E_HOLD` set, the process outlives its stdin, as a boot
 //   stuck in a slow SessionStart hook would: the orphan recovery test needs a
 //   warm process that survives its supervisor.
@@ -30,8 +33,17 @@ export function query({ prompt, options = {} }) {
   const usage = { input_tokens: 12, output_tokens: 3, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 };
   const hook = { hook_id: "h1", hook_name: "SessionStart:startup", hook_event: "SessionStart" };
 
+  async function compact() {
+    const input = { hook_event_name: "SessionStart", source: "compact", session_id: sessionId };
+    const answers = await Promise.all((options.hooks?.SessionStart ?? []).flatMap((entry) => entry.hooks).map((run) => run(input)));
+    return answers.map((answer) => answer?.hookSpecificOutput?.additionalContext).filter(Boolean).join("\n");
+  }
+
   async function* turn(text) {
-    if (records) appendFileSync(join(records, "turns.jsonl"), `${JSON.stringify({ pid: process.pid, model: options.model ?? "", prompt: text })}\n`);
+    const compacts = text.endsWith("/compact");
+    const restored = compacts ? { restored: await compact() } : {};
+    if (records) appendFileSync(join(records, "turns.jsonl"), `${JSON.stringify({ pid: process.pid, model: options.model ?? "", prompt: text, ...restored })}\n`);
+    if (compacts) yield { type: "system", subtype: "compact_boundary", session_id: sessionId, compact_metadata: { trigger: "auto", pre_tokens: 1000, post_tokens: 100 } };
     yield { type: "system", subtype: "status", status: "requesting", session_id: sessionId };
     yield {
       type: "assistant",

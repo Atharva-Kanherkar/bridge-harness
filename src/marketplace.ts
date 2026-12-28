@@ -192,17 +192,40 @@ function matchingReason(
   return null;
 }
 
+/**
+ * Every key `matchingReason` compares on, so a variant finds the services it
+ * could join by lookup rather than by comparing it with every variant so far.
+ */
+function matchKeys(variant: MarketplaceVariant, aliases: MarketplaceAliases): string[] {
+  const keys: string[] = [];
+  const alias = aliases[variantKey(variant)];
+  if (alias) keys.push(`alias:${alias}`);
+  const repository = clean(variant.repository);
+  const publisher = clean(variant.publisher);
+  if (repository && publisher) keys.push(`repository:${repository}\n${publisher}`);
+  const endpoint = clean(variant.mcpEndpoint);
+  if (endpoint) keys.push(`endpoint:${endpoint}`);
+  const pkg = verifiedPackage(variant);
+  if (pkg) keys.push(`package:${pkg}`);
+  return keys;
+}
+
 export function groupMarketplaceServices(
   variants: MarketplaceVariant[],
   aliases: MarketplaceAliases = {},
 ): MarketplaceService[] {
   const services: MarketplaceService[] = [];
+  // Each key to the first service holding it: the one a scan in order would find.
+  const firstWith = new Map<string, number>();
   for (const variant of variants) {
-    let target: MarketplaceService | undefined;
-    let reason: MarketplaceService["matchReason"] | null = null;
-    for (const service of services) {
-      reason = service.variants.map(existing => matchingReason(variant, existing, aliases)).find(Boolean) ?? null;
-      if (reason) { target = service; break; }
+    const keys = matchKeys(variant, aliases);
+    const found = keys.map(key => firstWith.get(key)).filter((index): index is number => index !== undefined);
+    const index = found.length ? Math.min(...found) : -1;
+    const target = index >= 0 ? services[index] : undefined;
+    let reason: ReturnType<typeof matchingReason> = null;
+    for (const existing of target?.variants ?? []) {
+      reason = matchingReason(variant, existing, aliases);
+      if (reason) break;
     }
     if (target && reason) {
       if (target.variants.every(isUnnamedVariant) && !isUnnamedVariant(variant)) {
@@ -211,15 +234,17 @@ export function groupMarketplaceServices(
       }
       target.variants.push(variant);
       target.matchReason = reason;
-      continue;
+    } else {
+      services.push({
+        id: aliases[variantKey(variant)] ?? `${variant.provider}:${variant.pluginId}`,
+        name: variant.name,
+        description: variant.description,
+        variants: [variant],
+        matchReason: "single",
+      });
     }
-    services.push({
-      id: aliases[variantKey(variant)] ?? `${variant.provider}:${variant.pluginId}`,
-      name: variant.name,
-      description: variant.description,
-      variants: [variant],
-      matchReason: "single",
-    });
+    const home = target && reason ? index : services.length - 1;
+    for (const key of keys) if (!firstWith.has(key)) firstWith.set(key, home);
   }
   return services.sort((a, b) => a.name.localeCompare(b.name));
 }

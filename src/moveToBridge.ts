@@ -12,16 +12,16 @@ import { friendlyError } from "./errors";
  * chats in more than one folder (your own and an account's in Settings),
  * it says how many, so an account's chats are visibly included.
  */
-export function sourceSummary(source: DetectedImportSource): string {
+export function sourceSummary(source: DetectedImportSource, compact = false): string {
   if (!source.installed) return "Not found on this Mac";
   const { chats, projects, workspaces, setup } = source.counts;
   const background = source.counts.background ?? 0;
   const parts: string[] = [];
   if (chats > 0) parts.push(`${chats.toLocaleString()} ${chats === 1 ? "chat" : "chats"}${projects > 0 && workspaces === 0 ? ` in ${projects.toLocaleString()} ${projects === 1 ? "project" : "projects"}` : ""}`);
   if (workspaces > 0) parts.push(`${workspaces.toLocaleString()} ${workspaces === 1 ? "workspace" : "workspaces"} in ${projects.toLocaleString()} ${projects === 1 ? "repo" : "repos"}`);
-  if (source.supported && chats > 0 && source.roots.length > 1) parts.push(`from ${source.roots.length.toLocaleString()} folders`);
+  if (!compact && source.supported && chats > 0 && source.roots.length > 1) parts.push(`from ${source.roots.length.toLocaleString()} folders`);
   if (setup > 0) parts.push(`${setup.toLocaleString()} setup ${setup === 1 ? "item" : "items"}`);
-  if (background > 0) parts.push(`${background.toLocaleString()} background ${background === 1 ? "run" : "runs"} left out`);
+  if (!compact && background > 0) parts.push(`${background.toLocaleString()} background ${background === 1 ? "run" : "runs"} left out`);
   return parts.length > 0 ? parts.join(" · ") : "Found, but nothing to bring over yet";
 }
 

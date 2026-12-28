@@ -2,6 +2,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { chooseModel } from "./components/modelPickerTestKit";
 import type { ManagedAgentStatus } from "./protocol/generated/protocol";
 
 // The first-run guide through the real App and the api layer's mock backend.
@@ -282,7 +283,7 @@ describe("the first chat's work mode", () => {
 
     const modelButton = [...container!.querySelectorAll<HTMLButtonElement>("button")].find(item => (item.getAttribute("aria-label") ?? "").startsWith("Chat model:"))!;
     await click(modelButton);
-    await click([...container!.querySelectorAll<HTMLButtonElement>("button")].find(item => (item.textContent ?? "").includes("Claude Opus")));
+    await chooseModel(container!, "Claude Opus");
     await act(async () => { document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
     await settle();
     await type(composerField()!, "keep these words");

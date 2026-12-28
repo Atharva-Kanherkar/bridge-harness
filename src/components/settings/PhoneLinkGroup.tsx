@@ -1,4 +1,4 @@
-// Settings > iPhone > Control from your iPhone: let Bridge for iPhone reach
+// Settings > iPhone > Control from your phone: let the Bridge phone app reach
 // this Mac directly on the local network, end-to-end encrypted, pair it from
 // a QR code, and rename or remove the phones that paired. Off until the
 // person turns it on. The pairing link is a password for ten minutes, so it
@@ -39,7 +39,7 @@ function describe(device: PhoneDevice, now: number): string {
 }
 
 function listening(status: PhoneLinkStatus): string {
-  if (!status.settings.enabled) return "Chats, approvals and terminals from Bridge for iPhone on the same Wi-Fi or Tailscale.";
+  if (!status.settings.enabled) return "Chats, approvals and terminals from the Bridge phone app on the same Wi-Fi or Tailscale.";
   if (status.lastError) return status.lastError;
   if (!status.listening) return "Not listening yet.";
   const where = status.endpoints[0];
@@ -166,7 +166,7 @@ export function PhoneLinkGroup({ api = bridgeApi }: { api?: PhoneLinkApi }) {
     if (!offer) return;
     try {
       await navigator.clipboard.writeText(offer.link);
-      if (alive.current) setNotice("Link copied. It works once, for ten minutes. Paste it only into Bridge on your iPhone.");
+      if (alive.current) setNotice("Link copied. It works once, for ten minutes. Paste it only into Bridge on your phone.");
     } catch {
       if (alive.current) setFailure("Couldn't copy the link.");
     }
@@ -216,7 +216,7 @@ export function PhoneLinkGroup({ api = bridgeApi }: { api?: PhoneLinkApi }) {
 
   const note = "Directly on your network, end to end encrypted. Not through Bridge Cloud.";
   if (!status) {
-    return <SettingsGroup anchor="iphone-control" label="Control from your iPhone" note={note}>
+    return <SettingsGroup anchor="iphone-control" label="Control from your phone" note={note}>
       {failure
         ? <SettingsRow
           label="Couldn't read the phone link"
@@ -230,12 +230,12 @@ export function PhoneLinkGroup({ api = bridgeApi }: { api?: PhoneLinkApi }) {
   const expired = offer ? Date.parse(offer.expiresAt) <= now : false;
   const ready = status.settings.enabled && status.listening && status.endpoints.length > 0;
 
-  return <SettingsGroup anchor="iphone-control" label="Control from your iPhone" note={note}>
+  return <SettingsGroup anchor="iphone-control" label="Control from your phone" note={note}>
     <SettingsRow
       anchor="iphone-control-switch"
-      label="Let Bridge for iPhone in"
+      label="Let the Bridge phone app in"
       description={<span className={status.settings.enabled && status.lastError ? "text-destructive" : undefined}>{binding ? <SkeletonDot label="Waiting for the listener" /> : listening(status)}</span>}
-      control={<Switch checked={status.settings.enabled} disabled={busy} onChange={on => void toggle(on)} label="Let Bridge for iPhone in" />}
+      control={<Switch checked={status.settings.enabled} disabled={busy} onChange={on => void toggle(on)} label="Let the Bridge phone app in" />}
     />
     {status.devices.map(device => <SettingsRow
       key={device.deviceId}
@@ -250,12 +250,12 @@ export function PhoneLinkGroup({ api = bridgeApi }: { api?: PhoneLinkApi }) {
     />)}
     {ready && !offer && <SettingsRow
       label={status.devices.length === 0 ? "No phone paired yet" : "Pair another phone"}
-      description="Scan a code with Bridge for iPhone. The phone must be on this Wi-Fi or your Tailscale network."
-      control={<PrimaryButton busy={busy} disabled={busy} onClick={() => void pair()}>Pair iPhone</PrimaryButton>}
+      description="Scan a code with the Bridge phone app. The phone must be on this Wi-Fi or your Tailscale network."
+      control={<PrimaryButton busy={busy} disabled={busy} onClick={() => void pair()}>Pair phone</PrimaryButton>}
     />}
     {offer && <SettingsBlockRow
       anchor="iphone-control-pairing"
-      label="Scan with Bridge for iPhone"
+      label="Scan with the Bridge phone app"
       description={expired ? "This code expired." : `Works once. Expires in ${countdown(offer.expiresAt, now)}.`}
       action={<TextButton onClick={() => void cancelOffer()}>Cancel</TextButton>}
     >
@@ -264,15 +264,15 @@ export function PhoneLinkGroup({ api = bridgeApi }: { api?: PhoneLinkApi }) {
           ? <div className="grid size-44 shrink-0 place-items-center rounded-lg border border-border">
             <GhostButton busy={busy} disabled={busy} onClick={() => void pair()}>New code</GhostButton>
           </div>
-          : <QrCode rows={offer.qr} label="Pairing code for controlling this Mac from Bridge for iPhone" />}
+          : <QrCode rows={offer.qr} label="Pairing code for controlling this Mac from the Bridge phone app" />}
         <ol className="min-w-0 flex-1 list-decimal space-y-1.5 pl-4 text-ui text-muted-foreground">
-          <li>Open Bridge for iPhone and tap Scan code.</li>
+          <li>Open the Bridge phone app and tap Scan code.</li>
           <li>Point it at the code.</li>
           <li className="list-none pt-1">
             <span className="flex items-center gap-2">
               <GhostButton disabled={expired} onClick={() => void copyLink()}>Copy link</GhostButton>
-              <SkeletonDot label="Waiting for your iPhone" />
-              <span className="text-meta">This closes when your iPhone pairs.</span>
+              <SkeletonDot label="Waiting for your phone" />
+              <span className="text-meta">This closes when your phone pairs.</span>
             </span>
           </li>
         </ol>

@@ -1199,6 +1199,7 @@ fn populated_session() -> model::Session {
         auto_non_interactive: Some(true),
         background_tasks: Some(2),
         incognito: Some(true),
+        cloud: Some(true),
     }
 }
 
@@ -1780,7 +1781,7 @@ fn notes_database_records_mirror_their_wire_shapes() {
 #[test]
 fn hidden_session_kinds_and_session_lookup_dtos_mirror_wire_contracts() {
     let core_hidden = [
-        crate::work_briefing_config::BRIEFING_SESSION_KIND,
+        crate::usage_insights::BRIEFING_SESSION_KIND,
         crate::suggestion_engine::SUGGESTION_SESSION_KIND,
         crate::memory_extraction::EXTRACTION_SESSION_KIND,
         crate::routing_evaluation::EVALUATION_SESSION_KIND,
@@ -1830,6 +1831,7 @@ fn hidden_session_kinds_and_session_lookup_dtos_mirror_wire_contracts() {
         auto_non_interactive: None,
         background_tasks: None,
         incognito: None,
+        cloud: None,
     };
     assert_mirrors::<wire::GetSessionResult>(&crate::store::SessionLookup {
         session: Some(sample.clone()),

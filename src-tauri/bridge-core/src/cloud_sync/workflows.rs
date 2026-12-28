@@ -163,7 +163,7 @@ fn contains_token(haystack: &str, needle: &str) -> bool {
 
 /// Whether `text` names an absolute local path (home, root, drive, UNC, or
 /// `file:` URI). Shared with the memory collection.
-pub(super) fn has_absolute_path(text: &str) -> bool {
+pub(crate) fn has_absolute_path(text: &str) -> bool {
     if re_is_match(&FILE_URI_RE, text) {
         return true;
     }
@@ -685,7 +685,7 @@ pub(crate) fn parse_workflow(scope_key: &str, payload: &Value) -> Option<wire::W
     if !validate_grants_and_steps(&grants, &always_allow, &steps) {
         return None;
     }
-    let budget = wire::WorkBriefLimits {
+    let budget = wire::RunLimits {
         max_wall_seconds: raw.budget.max_wall_seconds,
         max_turns: raw.budget.max_turns,
         max_tool_calls: raw.budget.max_tool_calls,
