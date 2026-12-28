@@ -115,7 +115,9 @@ pub(crate) fn is_task_frame(event: &NormalizedEvent) -> bool {
 }
 
 /// Close the latest task snapshots without inferring an outcome. `None` is
-/// startup recovery; a session id is a generation-checked reader exit.
+/// startup recovery, which leaves cloud chats alone: their work went on. A
+/// session id is a generation-checked reader exit, or a cloud chat whose
+/// computer was turned off.
 pub(crate) fn interrupt(
     db: &Connection,
     session_id: Option<&str>,
@@ -137,6 +139,7 @@ pub(crate) fn interrupt_in_transaction(
         .collect::<Result<_, _>>()?;
     drop(statement);
     rows.into_iter()
+        .filter(|(session, _)| session_id.is_some() || !crate::cloud_chat::is_cloud(db, session).unwrap_or(false))
         .map(|(session, payload)| {
             let payload: Value = serde_json::from_str(&payload).map_err(|error| {
                 BridgeError::Invalid(format!("invalid background task snapshot: {error}"))
@@ -779,6 +782,19 @@ mod tests {
                 .as_deref(),
             Some("unknown")
         );
+    }
+
+    #[test]
+    fn a_restart_leaves_what_runs_on_a_cloud_computer_open() {
+        let db = store::open(std::path::Path::new(":memory:")).unwrap();
+        db.execute("INSERT INTO sessions(id,harness,label,status,metric_source,cloud_seen) VALUES('s','codex','Chat','working','reported',3)", []).unwrap();
+        let mut event = NormalizedEvent::new("tool.started");
+        event.item_id = Some("task".into());
+        event.status = Some("inProgress".into());
+        event.data = json!({"backgroundTask":true,"background":true});
+        store::session_event(&db, "s", &event, &json!({})).unwrap();
+        assert!(interrupt(&db, None).unwrap().is_empty());
+        assert_eq!(interrupt(&db, Some("s")).unwrap().len(), 1);
     }
 
     #[test]

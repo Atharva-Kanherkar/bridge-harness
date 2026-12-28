@@ -540,6 +540,8 @@ methods![
     (ResolvePlaybookDraft, "sync", "resolve_playbook_draft"),
     (GetOrgChange, "sync", "get_org_change"),
     (DecideOrgChange, "sync", "decide_org_change"),
+    (CallCloudProjects, "sync", "call_cloud_projects"),
+    (SignInCloudAgent, "sync", "sign_in_cloud_agent"),
     // companion — a paired iPhone; no method carries a token or a push token
     (ListCompanions, "companion", "list_companions"),
     (BeginCompanionPairing, "companion", "begin_companion_pairing"),

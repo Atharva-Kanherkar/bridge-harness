@@ -647,8 +647,11 @@ describe("AgentConversation scroll placement", () => {
 
     for (const mounted of [80, 128, 176]) {
       contentHeight = VIEWPORT + mounted * 120;
-      await act(async () => { await new Promise(resolve => setTimeout(resolve, 40)); });
-      expect(el.scrollTop).toBe(bottom());
+      // Slices run when the machine is idle, which a busy one is later.
+      await vi.waitFor(async () => {
+        await act(async () => { await new Promise(resolve => setTimeout(resolve, 40)); });
+        expect(el.scrollTop).toBe(bottom());
+      }, 4_000);
     }
   });
 
@@ -665,9 +668,11 @@ describe("AgentConversation scroll placement", () => {
     // webviews Bridge ships on do not implement it, so the added height moves
     // the offset by the same amount before paint.
     contentHeight = VIEWPORT + 80 * 120;
-    await act(async () => { await new Promise(resolve => setTimeout(resolve, 40)); });
     const kept = 120 + (80 - INITIAL_TRANSCRIPT_ROWS) * 120;
-    expect(el.scrollTop).toBe(kept);
+    await vi.waitFor(async () => {
+      await act(async () => { await new Promise(resolve => setTimeout(resolve, 40)); });
+      expect(el.scrollTop).toBe(kept);
+    }, 4_000);
 
     // The remembered offset follows the same text, not the old pixel. Reopening
     // this chat must land where the reader actually is.

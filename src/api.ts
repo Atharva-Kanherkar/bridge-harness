@@ -63,7 +63,9 @@ import { asWireKind, readWireKind } from "./transcript/wire";
 import type { AdapterDescriptor, AgentDefinition, ArchiveChatResult, AgentEvent, ApprovalDecision, AutomationAction, AutomationActionResult, AutomationCatalog, AutomationProvider, BaseBranchDivergence, BridgeState, BrowserActionRequest, BrowserBridgeSnapshot, BrowserCloneSnapshot, BrowserFrame, BrowserRouteDecision, BrowserRouteRequest, BrowserSkill, CapabilitySuggestion, CompletionCheckRun, CompletionSummary, ConfigState, EarlierEntries, SessionHistoryPage, CompiledPromptPreviewResult, ExternalLearningTriggerKind, PermissionPolicy, Harness, HarnessConfig, Health, LearningRun, LearningSchedule, LearningState, ListMemoryProjectsResult, ListMemoryRecordsResult, LocalLearningTriggerKind, ReviewMemoryRecordsResult, MemoryRetentionSettings, MarketplaceAction, MarketplaceActionResult, MarketplaceAppAuthState, MarketplaceCatalog, MarketplaceProvider, MemoryCapabilities, MemoryChangedPayload, MemoryCleanUpResult, MemoryCleanupSuggestion, MemoryCleanupSuggestions, MemoryConsolidationSettings, MemoryDreamReport, MemoryDreamStarted, MemoryDreamUndoResult, MemoryExtractionSettings, MemoryInjectionSettings, MemoryModelChoice, MemoryModelSettings, MemoryModelSource, SkippedMemoryModel, MemoryPacketAudit, MemoryRecord, MemorySources, MemoryStory, MemoryTopics, NewChatMemories, ModelProfileDraft, ModelSetupState, OpenCodeCatalog, PromptProviderLayerStatus, PromptRevisionView, PromptSectionMutationResult, PromptSectionStatePayload, PromptStackView, PromptTargetChoice, RemoteBrowserConfig, RouterPreferences, SanitizedTurn, ExportSessionTranscriptResult, TranscriptExportScope, SearchSessionEntriesResult, SessionEntry, SessionStartupPayload, TerminalExit, SessionForestSnapshot, SkillAction, SkillActionResult, SkillCatalog, SkillPreview, SkillProvider, SlashCommand, SlashCommandResolve, TerminalChunk, VerifierCandidate, VerifierManifest, WorkerRepositoryBinding, WorktreeInventoryEntry, WorktreeReclaimResult, WorktreeSweepResult, WorktreeUsage, Workspace, WorkspaceSessionKind } from "./types";
 import type { AutomationSaveResult, SaveAutomationParams } from "./types";
 import type { AutoPlanProposal, AutoRunActionResult, AutoSandboxOffer, AutoSandboxSetup } from "./types";
-import type { AgentArtifactChange, OrgChange, Artifact, ArtifactImage, ArtifactList, ArtifactReading, ArtifactVersion, ArtifactVersionList, ArtifactsChangedPayload, CopySharedPageResult, DecideArtifactAccessRequestParams, DuplicateArtifactResult, OpenArtifactLinkResult, PublishArtifactResult, RemoveSharedPageResult, ShareArtifactParams, SharedPage } from "./types";
+import type { AgentArtifactChange, CloudAgentSignIn, CloudProjectsAnswer, CloudProjectsVerb, OrgChange, Artifact, ArtifactImage, ArtifactList, ArtifactReading, ArtifactVersion, ArtifactVersionList, ArtifactsChangedPayload, CopySharedPageResult, DecideArtifactAccessRequestParams, DuplicateArtifactResult, OpenArtifactLinkResult, PublishArtifactResult, RemoveSharedPageResult, ShareArtifactParams, SharedPage } from "./types";
+import { isAgent } from "../shared/cloud-projects/agents";
+import { mockCallCloudProjects, mockCloudTurn, mockSignInCloudAgent } from "./cloudProjectsMock";
 import { mockCopySharedPage, mockDecideAgentArtifactChange, mockDecideOrgChange, mockGetAgentArtifactChange, mockGetOrgChange, mockPinSharedPage, mockRemoveSharedPage, mockSyncSharedPage, mockListArtifacts, mockOpenArtifactLink, mockReadArtifact, mockReadArtifactImage, mockDecideArtifactAccessRequest, mockDeleteArtifactVersion, mockListArtifactVersions, mockListPageArtifacts, mockNameArtifactVersion, mockPublishArtifact, mockResetArtifactLink, mockPutArtifactOgImage, mockRestoreArtifactVersion, mockRevokeArtifactInvite, mockShareArtifact, mockShareTheme, mockUnpublishArtifact } from "./artifactsMock";
 import type { EarlyCompactionSettings } from "./types";
 import type { CloneSettings, CloneSettingsSnapshot, CloneSignInPath, BrowserCloneStatus } from "./types";
@@ -2896,9 +2898,10 @@ export const bridgeApi = {
     const settings = mockResolveSettings(mockState,mockHealth.adapters,mockConfigState.agents,params);
     // The host's own refusal, so the mock never starts what the app cannot.
     if (params.incognito && (params.workspaceId || params.autoMode || settings.target.kind !== "direct" || settings.createWorktree)) throw new Error("Incognito chats are direct chats outside a project, with no agent, Auto mode or worktree");
+    if (params.cloud && (!params.workspaceId || params.autoMode || params.incognito || settings.target.kind !== "direct" || !isAgent(settings.model.harness) || settings.createWorktree)) throw new Error("Cloud chats are direct chats with Claude, Codex or OpenCode in a project, with no Auto mode, incognito or worktree");
     const id=crypto.randomUUID();
     if (params.toolSelection) mockSaveFirstToolChoice(id,settings.model,params.toolSelection);
-    mockState.sessions.push({ id, workspaceId: params.workspaceId ?? null, harness: settings.model.harness, label: settings.target.kind === "direct" ? "Chat" : "Orchestrator", status: "idle", startedAt:null, endedAt:null, contextPercent:null,usagePercent:null,metricSource:"estimated",providerSessionId:null,activeTurnId:null,model:settings.model.model ?? null,account:normalizeAccount(settings.model.harness,settings.model.account),effort:settings.effort,requestedTier:"standard",restorationMode:"fresh",continuationFidelity:"native",title:params.title ?? null,kind:settings.target.kind === "direct" ? "direct" : "orchestrator",cwd:settings.createWorktree ? `/tmp/bridge/worktrees/${id}` : mockState.workspaces.find(w=>w.id===params.workspaceId)?.path ?? null, ...(params.autoMode ? { autoMode: true, autoRunState: "planning" as const } : {}), ...(params.incognito ? { incognito: true } : {}) });
+    mockState.sessions.push({ id, workspaceId: params.workspaceId ?? null, harness: settings.model.harness, label: settings.target.kind === "direct" ? "Chat" : "Orchestrator", status: "idle", startedAt:null, endedAt:null, contextPercent:null,usagePercent:null,metricSource:"estimated",providerSessionId:null,activeTurnId:null,model:settings.model.model ?? null,account:normalizeAccount(settings.model.harness,settings.model.account),effort:settings.effort,requestedTier:"standard",restorationMode:"fresh",continuationFidelity:"native",title:params.title ?? null,kind:settings.target.kind === "direct" ? "direct" : "orchestrator",cwd:settings.createWorktree ? `/tmp/bridge/worktrees/${id}` : mockState.workspaces.find(w=>w.id===params.workspaceId)?.path ?? null, ...(params.autoMode ? { autoMode: true, autoRunState: "planning" as const } : {}), ...(params.incognito ? { incognito: true } : {}), ...(params.cloud ? { cloud: true } : {}) });
     const configuration={revision:1,settings};mockSessionSettings.set(id,configuration);emitState();return {sessionId:id,state:snapshot(),configuration};
   },
   createConfiguredChatSession: async (params: CreateConfiguredChatSessionParams): Promise<ConfiguredChatSessionResult> => {
@@ -4585,6 +4588,14 @@ export const bridgeApi = {
     if (hasBackend()) return call("sync/decide_org_change", { id, decision });
     return mockDecideOrgChange(id, decision);
   },
+  // One signed-in call to the projects server. `cloudProjects.ts` is its only caller.
+  callCloudProjects: async (verb: CloudProjectsVerb, path: string, body?: unknown): Promise<CloudProjectsAnswer> => {
+    if (hasBackend()) return call("sync/call_cloud_projects", body === undefined ? { verb, path } : { verb, path, body });
+    return mockCallCloudProjects(verb, path, body);
+  },
+  /** Signs an agent in for cloud chats, in the person's browser. `start` begins; without it, this asks how it goes. */
+  signInCloudAgent: async (agent: string, start: boolean): Promise<CloudAgentSignIn> => hasBackend()
+    ? call("sync/sign_in_cloud_agent", { agent, start }) : mockSignInCloudAgent(agent, start),
   // Shared with me (A5): lists and readings come from Bridge Cloud and are
   // never stored; a duplicate is a new page in my own space.
   listArtifacts: async (filter: "mine" | "shared_with_me", cursor?: string | null): Promise<ArtifactList> => {
@@ -5539,6 +5550,15 @@ export const bridgeApi = {
     // A new turn ends the cut-off mark, as the store does.
     session.status = "working"; session.stopReason = null; session.activeTurnId = `mock-turn-${nextEventId}`;
     appendAgent(sessionId, "message.completed", { itemId: `user-${nextEventId}`, role: "user", status: "completed", text });
+    if (session.cloud) {
+      mockCloudTurn(sessionId, session.harness, text, {
+        say: words => appendAgent(sessionId, "message.completed", { itemId: `assistant-${nextEventId}`, role: "assistant", status: "completed", text: words }),
+        run: command => appendAgent(sessionId, "command.completed", { itemId: `command-${nextEventId}`, status: "completed", title: command, data: { type: "commandExecution", command, exitCode: 0, durationMs: 41_000 } }),
+        wait: () => { session.status = "waiting"; emitState(); },
+        finish: () => { session.status = "ready"; session.activeTurnId = null; emitState(); },
+      });
+      return;
+    }
     const assistantItemId = `assistant-${nextEventId}`;
     appendAgent(sessionId, "message.delta", { itemId: assistantItemId, role: "assistant", status: "streaming", text: "I’ll handle that through the normalized adapter layer. " });
     if (mockFirstRunScenario()) appendAgent(sessionId, "file_change.completed", { itemId: `edit-${nextEventId}`, status: "completed", title: "README.md", data: { path: "README.md", additions: 3, deletions: 1, durationMs: 300, patch: MOCK_FIRST_RUN_PATCH } });

@@ -55,11 +55,11 @@ describe("saving words", () => {
   it("writes at once when asked", () => {
     const drafts = new ComposerDrafts({});
     drafts.put("a", { ...words("hello"), replyTo: { entryId: "e", excerpt: "Earlier" } });
-    drafts.put(NEW_CHAT_DRAFT, { ...words("new"), newChat: { workspaceId: "w", autoMode: true } });
+    drafts.put(NEW_CHAT_DRAFT, { ...words("new"), newChat: { workspaceId: "w", autoMode: true, cloud: true } });
     drafts.flush();
     const restarted = new ComposerDrafts({});
     expect(restarted.peek("a").replyTo).toEqual({ entryId: "e", excerpt: "Earlier" });
-    expect(restarted.peek(NEW_CHAT_DRAFT).newChat).toEqual({ workspaceId: "w", autoMode: true });
+    expect(restarted.peek(NEW_CHAT_DRAFT).newChat).toEqual({ workspaceId: "w", autoMode: true, cloud: true });
   });
 
   it("forgets a cleared draft and leaves no empty file", () => {

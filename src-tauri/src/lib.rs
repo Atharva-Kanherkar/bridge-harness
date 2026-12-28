@@ -2193,14 +2193,14 @@ async fn download_open_vsx_pack(extension_id: String) -> Result<bridge_protocol:
 #[tauri::command]
 async fn resolve_chat_settings(workspace_id: Option<String>, overrides:bridge_protocol::messages::ChatDefaults, expected_revision:Option<bridge_protocol::messages::ChatDefaultsRevision>, state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::ResolvedChatSettings, BridgeError> { api::resolve_chat_settings(state.inner(),&bridge_protocol::messages::ResolveChatSettingsParams {workspace_id,overrides,expected_revision}) }
 #[tauri::command]
-async fn create_configured_chat(workspace_id: Option<String>, overrides:bridge_protocol::messages::ChatDefaults, expected_revision:bridge_protocol::messages::ChatDefaultsRevision, title:Option<String>, tool_selection:Option<bridge_protocol::messages::ChatToolSelection>, auto_mode:Option<bool>, incognito:Option<bool>, state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::ConfiguredChatResult, BridgeError> {
+async fn create_configured_chat(workspace_id: Option<String>, overrides:bridge_protocol::messages::ChatDefaults, expected_revision:bridge_protocol::messages::ChatDefaultsRevision, title:Option<String>, tool_selection:Option<bridge_protocol::messages::ChatToolSelection>, auto_mode:Option<bool>, incognito:Option<bool>, cloud:Option<bool>, state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::ConfiguredChatResult, BridgeError> {
     let core=state.inner().clone();
-    tauri::async_runtime::spawn_blocking(move ||api::create_configured_chat(&core,&bridge_protocol::messages::CreateConfiguredChatParams {workspace_id,overrides,expected_revision,title,tool_selection,auto_mode,incognito})).await.map_err(|e|BridgeError::Invalid(e.to_string()))?
+    tauri::async_runtime::spawn_blocking(move ||api::create_configured_chat(&core,&bridge_protocol::messages::CreateConfiguredChatParams {workspace_id,overrides,expected_revision,title,tool_selection,auto_mode,incognito,cloud})).await.map_err(|e|BridgeError::Invalid(e.to_string()))?
 }
 #[tauri::command]
-async fn create_configured_chat_session(workspace_id: Option<String>, overrides:bridge_protocol::messages::ChatDefaults, expected_revision:bridge_protocol::messages::ChatDefaultsRevision, title:Option<String>, tool_selection:Option<bridge_protocol::messages::ChatToolSelection>, auto_mode:Option<bool>, reserved_id:Option<String>, incognito:Option<bool>, state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::ConfiguredChatSessionResult, BridgeError> {
+async fn create_configured_chat_session(workspace_id: Option<String>, overrides:bridge_protocol::messages::ChatDefaults, expected_revision:bridge_protocol::messages::ChatDefaultsRevision, title:Option<String>, tool_selection:Option<bridge_protocol::messages::ChatToolSelection>, auto_mode:Option<bool>, reserved_id:Option<String>, incognito:Option<bool>, cloud:Option<bool>, state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::ConfiguredChatSessionResult, BridgeError> {
     let core=state.inner().clone();
-    tauri::async_runtime::spawn_blocking(move ||api::create_configured_chat_session_reserved(&core,bridge_protocol::messages::CreateConfiguredChatSessionParams {workspace_id,overrides,expected_revision,title,tool_selection,auto_mode,reserved_id,incognito})).await.map_err(|e|BridgeError::Invalid(e.to_string()))?
+    tauri::async_runtime::spawn_blocking(move ||api::create_configured_chat_session_reserved(&core,bridge_protocol::messages::CreateConfiguredChatSessionParams {workspace_id,overrides,expected_revision,title,tool_selection,auto_mode,reserved_id,incognito,cloud})).await.map_err(|e|BridgeError::Invalid(e.to_string()))?
 }
 /// Answers at once; the warm spawn runs on the core's prewarm worker. The
 /// embedded host has one window, so it names no owner.
@@ -2677,6 +2677,23 @@ async fn get_org_change(id: String, core: State<'_, Arc<BridgeCore>>) -> Result<
 async fn decide_org_change(id: String, decision: bridge_protocol::messages::ArtifactAccessDecision, core: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::OrgChange, BridgeError> {
     let core = core.inner().clone();
     blocking("decide an agent's organization change", move || api::decide_org_change(&core, &bridge_protocol::messages::DecideOrgChangeParams { id, decision })).await
+}
+
+#[tauri::command]
+async fn call_cloud_projects(
+    verb: bridge_protocol::messages::CloudProjectsVerb,
+    path: String,
+    body: Option<serde_json::Value>,
+    core: State<'_, Arc<BridgeCore>>,
+) -> Result<bridge_protocol::messages::CloudProjectsAnswer, BridgeError> {
+    let core = core.inner().clone();
+    blocking("call cloud projects", move || api::call_cloud_projects(&core, &bridge_protocol::messages::CallCloudProjectsParams { verb, path, body })).await
+}
+
+#[tauri::command]
+async fn sign_in_cloud_agent(agent: String, start: bool, core: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::CloudAgentSignIn, BridgeError> {
+    let core = core.inner().clone();
+    blocking("sign an agent in for the cloud", move || api::sign_in_cloud_agent(&core, &bridge_protocol::messages::SignInCloudAgentParams { agent, start })).await
 }
 
 #[tauri::command]
@@ -5860,6 +5877,7 @@ fn start_embedded(
     bridge_core::slack_bot::start_slack_bot(core.clone());
     bridge_core::notes::live::start_note_maintenance(core.clone());
     live_turn::start_queued_input_maintenance(core.clone());
+    bridge_core::cloud_chat::start_maintenance(core.clone());
     live_turn::start_worktree_maintenance(core.clone());
     live_turn::start_history_snapshot_maintenance(core);
     Ok(())
@@ -6244,6 +6262,8 @@ pub fn run() -> i32 {
             decide_agent_artifact_change,
             get_org_change,
             decide_org_change,
+            call_cloud_projects,
+            sign_in_cloud_agent,
             create_database,
             update_schema,
             save_view,

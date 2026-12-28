@@ -3166,6 +3166,20 @@
       "resultSchema": "org-change.json"
     },
     {
+      "command": "call_cloud_projects",
+      "domain": "sync",
+      "method": "sync/call_cloud_projects",
+      "paramsSchema": "call-cloud-projects-params.json",
+      "resultSchema": "cloud-projects-answer.json"
+    },
+    {
+      "command": "sign_in_cloud_agent",
+      "domain": "sync",
+      "method": "sync/sign_in_cloud_agent",
+      "paramsSchema": "sign-in-cloud-agent-params.json",
+      "resultSchema": "cloud-agent-sign-in.json"
+    },
+    {
       "command": "list_companions",
       "domain": "companion",
       "method": "companion/list_companions",
@@ -4141,7 +4155,7 @@
   ],
   "protocolVersion": {
     "major": 1,
-    "minor": 148
+    "minor": 149
   },
   "reserved": {
     "cancel": "$/cancel",

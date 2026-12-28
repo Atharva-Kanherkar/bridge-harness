@@ -9,6 +9,8 @@ export interface NewChatChoices {
   carryFromSessionId?: string;
   toolSelection?: ChatToolSelection | null;
   autoMode?: boolean;
+  /** The agent works on a cloud computer instead of here. */
+  cloud?: boolean;
 }
 
 /** A draft as it is saved. Its images are saved apart; this names them, in order. */
@@ -90,6 +92,7 @@ function parseNewChat(value: unknown): NewChatChoices | undefined {
     ...(isText(value.carryFromSessionId) ? { carryFromSessionId: value.carryFromSessionId } : {}),
     ...(toolSelection ? { toolSelection } : {}),
     ...(value.autoMode === true ? { autoMode: true } : {}),
+    ...(value.cloud === true ? { cloud: true } : {}),
   };
 }
 

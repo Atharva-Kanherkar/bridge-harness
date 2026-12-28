@@ -421,6 +421,11 @@ impl Daemon {
             },
             error => StartupError::Boot(error),
         })?;
+        // On the computer of a cloud chat: the memory and rules it took along.
+        if let Some(pack) = std::env::var_os("BRIDGE_CARRIED_PACK") {
+            let db = core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            bridge_core::cloud_pack::load(&db, pack.as_ref()).map_err(StartupError::Boot)?;
+        }
         let core = Arc::new(core);
         let events = EventHub::start(&core);
 
@@ -487,6 +492,7 @@ impl Daemon {
         bridge_core::slack_bot::start_slack_bot(core.clone());
         bridge_core::notes::live::start_note_maintenance(core.clone());
         bridge_core::live_turn::start_queued_input_maintenance(core.clone());
+        bridge_core::cloud_chat::start_maintenance(core.clone());
         bridge_core::live_turn::start_worktree_maintenance(core.clone());
         bridge_core::live_turn::start_history_snapshot_maintenance(core.clone());
 

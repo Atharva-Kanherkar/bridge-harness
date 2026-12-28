@@ -6,7 +6,7 @@ describe("settings pages", () => {
     expect(RAIL_GROUPS.map(group => group.label)).toEqual(["Basics", "Agents & models", "Data", "Advanced"]);
     expect(RAIL_GROUPS.map(group => group.pages)).toEqual([
       ["account", "general", "themes", "notifications", "voice", "composer", "everywhere", "menuBar", "iphone", "slack"],
-      ["chatDefaults", "codingAgents", "models", "agents", "permissions", "keys"],
+      ["chatDefaults", "codingAgents", "models", "agents", "permissions", "keys", "cloud"],
       ["import", "archives", "data"],
       ["workers", "prompts"],
     ]);

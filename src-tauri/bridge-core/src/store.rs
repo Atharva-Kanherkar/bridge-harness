@@ -125,6 +125,8 @@ pub fn open(path: &Path) -> Result<Connection, BridgeError> {
     // Then erase any a crash left behind. See `incognito`.
     crate::incognito::install(&mut connection)?;
     crate::incognito::sweep(&connection, path);
+    // Chats whose agent works on a cloud computer. See `cloud_chat`.
+    crate::cloud_chat::install(&mut connection)?;
     // Chats created before titles existed still read "Orchestrator"; name them
     // from what they already contain. Local-only, so opening stays cheap.
     let _ = crate::session_titles::backfill_from_messages(&connection);
@@ -3750,9 +3752,9 @@ pub fn workspace(db: &Connection, workspace_id: &str) -> Result<Option<Workspace
 const SESSION_COLUMNS: &str = concat!(
     "s.id,s.workspace_id,s.harness,s.label,s.status,COALESCE(s.listed_at,s.started_at),s.ended_at,s.context_percent,s.usage_percent,s.metric_source,s.provider_session_id,s.active_turn_id,s.model,s.requested_tier,s.effort,s.parent_session_id,s.depth,COALESCE(h.restoration_mode,'fresh'),s.continuation_fidelity,s.title,s.kind,s.cwd,s.fork_parent_session_id,s.fork_parent_entry_id,s.account,CASE WHEN s.title_ladder_for IS s.title THEN s.title_ladder END,s.speed,CASE WHEN s.status='stopped' THEN s.stop_reason END,s.auto_mode,s.auto_run_state,s.auto_non_interactive,",
     crate::background_activity::open_background_count_column!(),
-    ",s.incognito"
+    ",s.incognito,s.cloud_seen IS NOT NULL"
 );
-const SESSION_COLUMN_COUNT: usize = 33;
+const SESSION_COLUMN_COUNT: usize = 34;
 
 fn session_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Session> {
     let auto_mode_flag = r.get::<_, i64>(28)? != 0;
@@ -3805,6 +3807,7 @@ fn session_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Session> {
         auto_non_interactive,
         background_tasks: Some(r.get::<_, u32>(31)?).filter(|count| *count > 0),
         incognito: (r.get::<_, i64>(32)? != 0).then_some(true),
+        cloud: r.get::<_, bool>(33)?.then_some(true),
     })
 }
 

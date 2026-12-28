@@ -620,6 +620,8 @@ typed_methods![
     (ResolvePlaybookDraft, ResolvePlaybookDraftParams, ResolvePlaybookDraftResult),
     (GetOrgChange, GetOrgChangeParams, OrgChange),
     (DecideOrgChange, DecideOrgChangeParams, OrgChange),
+    (CallCloudProjects, CallCloudProjectsParams, CloudProjectsAnswer),
+    (SignInCloudAgent, SignInCloudAgentParams, CloudAgentSignIn),
     (ListCompanions, _, CompanionList),
     (BeginCompanionPairing, _, CompanionPairing),
     (RemoveCompanion, RemoveCompanionParams, CompanionList),

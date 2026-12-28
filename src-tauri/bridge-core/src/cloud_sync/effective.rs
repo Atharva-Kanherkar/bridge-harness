@@ -261,7 +261,7 @@ pub fn effective_taste_rules(
     status_filter: Option<&str>,
 ) -> Result<Vec<MemoryRecord>, BridgeError> {
     let Some(user) = crate::bridge_account::stored_user(db)? else {
-        return Ok(personal);
+        return crate::cloud_pack::with_team(db, personal, status_filter);
     };
     let owners: HashMap<String, CloudOwnerRow> = store::list_owners(db, &user.id)?
         .into_iter()

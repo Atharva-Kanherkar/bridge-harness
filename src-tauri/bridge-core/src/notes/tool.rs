@@ -675,6 +675,9 @@ fn tool_listing(db: &rusqlite::Connection, access: Access, apps: bool, harness: 
     if !crate::slack_bot::tools::offered_to_chats(db) {
         tools.retain(|name| !crate::slack_bot::tools::CHAT_TOOLS.contains(name));
     }
+    if crate::cloud_pack::is_carried(db) {
+        tools.retain(|name| crate::cloud_pack::tool_travels(name));
+    }
     let tools = crate::apps::filter_tools(db, tools)?;
     // The locked apps `apps_open` can open, for its description.
     let personal_apps = if tools.contains(&"apps_open") { crate::apps::open::listing(db)? } else { Vec::new() };
