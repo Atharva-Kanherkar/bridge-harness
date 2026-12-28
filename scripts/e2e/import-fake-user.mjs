@@ -125,6 +125,25 @@ async function click(label, selector = "button, a, [role=button], [role=switch]"
   await sleep(1200);
 }
 
+async function details(tool) {
+  await click("", `[data-import-tool="${tool}"] [data-slot="list-row-title"]`);
+  await waitFor("source details", '!!document.querySelector("[role=dialog]")');
+  return js('document.querySelector("[role=dialog]").innerText');
+}
+
+async function openReport(tool) {
+  await waitFor(tool + " import", `document.querySelector('[data-import-action="${tool}"]')?.textContent.includes("Import again")`, 120000);
+  await details(tool);
+  await click("Last import report", "[role=dialog] button");
+  await waitFor(tool + " report", `!!document.querySelector('[data-import-report="${tool}"]')`);
+}
+
+async function sourceInfo(tool) {
+  const info = await details(tool);
+  await click("Close", "[role=dialog] button");
+  return info;
+}
+
 try {
   await send("Page.enable");
   await send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
@@ -180,14 +199,15 @@ try {
   await waitFor("the tools list", `document.body.innerText.includes("Found on this Mac") && !document.body.innerText.includes("Looking for other tools")`);
   await caption("Bridge finds the tools already on this Mac, without reading any chat");
   const found = await text();
-  check("Claude Code is found with its chats from both folders, projects, setup and the background run left out", new RegExp(`${CHATS.toLocaleString("en-US")} chats in 9 projects · from 2 folders · 1 setup item · \\d+ background runs? left out`).test(found), found.slice(found.indexOf("Found on this Mac"), found.indexOf("Found on this Mac") + 700).replace(/\n+/g, " | "));
-  check("Codex is found with its own section, mark and Import button", found.includes("Codex keeps using its own memory")
-    && await js(`!!document.querySelector('[data-import-tool="codex"] [data-tool-mark] svg') && !!document.querySelector('[data-import-tool="codex"] button')`));
-  check("OpenCode is found with its own section, mark and Import button, its background run apart", found.includes("OpenCode keeps its own memory and setup")
-    && /1 chat in 1 project · 1 background run left out/.test(await js(`document.querySelector('[data-import-tool="opencode"]').innerText`))
-    && await js(`!!document.querySelector('[data-import-tool="opencode"] [data-tool-mark] svg') && !!document.querySelector('[data-import-tool="opencode"] button')`));
+  check("Claude Code is found with its chats from both folders, projects, setup and the background run left out", new RegExp(`${CHATS.toLocaleString("en-US")} chats in 9 projects · from 2 folders · 1 setup item · \\d+ background runs? left out`).test(await sourceInfo("claude_code")), found.slice(found.indexOf("Found on this Mac"), found.indexOf("Found on this Mac") + 700).replace(/\n+/g, " | "));
+  check("Codex is found with its own section, mark and Import button", (await sourceInfo("codex")).includes("Codex keeps using its own memory")
+    && await js(`!!document.querySelector('[data-import-tool="codex"] [data-tool-mark] svg') && !!document.querySelector('[data-import-action="codex"]')`));
+  const openCodeInfo = await sourceInfo("opencode");
+  check("OpenCode is found with its own section, mark and Import button, its background run apart", openCodeInfo.includes("OpenCode keeps its own memory and setup")
+    && /1 chat in 1 project · 1 background run left out/.test(openCodeInfo)
+    && await js(`!!document.querySelector('[data-import-tool="opencode"] [data-tool-mark] svg') && !!document.querySelector('[data-import-action="opencode"]')`));
   check("Every tool Bridge imports from is found, each with its own Import button", !found.includes("Not found on this Mac")
-    && await js(`document.querySelectorAll('[data-import-tool] button').length`) === 7);
+    && await js(`document.querySelectorAll('[data-import-action]').length`) === 7);
   await shot("01-found-dark");
 
   // The generated chats plus 5 hand-made ones, the Explore subagent and
@@ -196,7 +216,7 @@ try {
   // memory file stays where it is.
   const EXPECTED = CHATS + 2 - PROBES;
   await caption("One click: Import");
-  await click("Import", '[data-import-tool="claude_code"] button');
+  await click("Import", '[data-import-action="claude_code"]');
   await waitFor("the progress card", `!!document.querySelector('section[aria-label="Import progress"]')`, 10000);
   // Centre the card first so it stays put for the clip and the close-ups;
   // the clip starts with the frame on screen once it is there.
@@ -204,11 +224,10 @@ try {
   await sleep(300);
   transferFrom = frames.length;
   check("Import starts at once and shows its progress", true);
-  check("The Import button waits while the import runs", await js(`[...document.querySelectorAll("button")].some(b => b.textContent.includes("Importing") && b.disabled)`));
+  check("The Import button waits while the import runs", await js(`document.querySelector('[data-import-action="claude_code"]')?.disabled`));
   await waitFor("the first batches", `/\\d+ of \\d+/.test(document.querySelector('section[aria-label="Import progress"]')?.innerText ?? "")`, 30000);
   await sleep(700);
   await shot("02-progress-dark");
-  // A close-up of the transfer card, sharp, twice: the cards are mid-flight.
   // A few seconds in, so the time left has a pace to go on.
   await sleep(3500);
   await js(`(() => { const dot = document.getElementById("fake-user-cursor"); if (dot) dot.style.opacity = "0"; })()`);
@@ -221,7 +240,7 @@ try {
     await sleep(450);
   }
   await js(`(() => { const dot = document.getElementById("fake-user-cursor"); if (dot) dot.style.opacity = "1"; })()`);
-  check("The transfer shows chats moving from Claude Code to Bridge", await js(`document.querySelectorAll('[data-transfer="running"] .import-transfer-card').length === 6`));
+  check("The transfer shows chats moving from Claude Code to Bridge", await js(`!!document.querySelector('[data-transfer="running"] [data-tool-mark="claude_code"]')`));
   check("It says how long is left", /left|Working out/.test(await js(`document.querySelector("[data-import-time-left]")?.textContent ?? ""`)));
   const card = await js(`document.querySelector('section[aria-label="Import progress"]').innerText`);
   check("The card counts files and says what came over", new RegExp(`of ${(CHATS + 1).toLocaleString("en-US")}`).test(card) && /came over/.test(card), card.replace(/\n+/g, " | "));
@@ -236,7 +255,7 @@ try {
 
   await caption("Open the summary from the notice");
   await click("Import finished: open the import summary", "button[aria-label]");
-  await waitFor("the summary", `!!document.querySelector('[data-import-result="imported"]')`, 10000);
+  await openReport("claude_code");
   const imported = Number((await js(`document.querySelector('[data-import-result="imported"]')?.textContent`)).replace(/,/g, ""));
   const skippedFirst = Number(await js(`document.querySelector('[data-import-result="skipped"]')?.textContent`));
   const summary = await text();
@@ -261,28 +280,31 @@ try {
   check("A /usage probe and a run Bridge made itself did not come back as chats", !placed.probe && !placed.bridgeRun, JSON.stringify(placed));
   await caption(`${imported} items came over; background runs left out`);
   await shot("04-summary-dark");
+  await click("Done", "[role=dialog] button");
 
   await caption("Codex has its own section and its own Import");
-  await click("Import", '[data-import-tool="codex"] button');
-  await waitFor("the Codex import to finish", `!!document.querySelector('[data-import-tool="codex"] [data-import-result="imported"]')`, 60000);
-  const codexImported = Number(await js(`document.querySelector('[data-import-tool="codex"] [data-import-result="imported"]').textContent`));
+  await click("Import", '[data-import-action="codex"]');
+  await openReport("codex");
+  const codexImported = Number(await js(`document.querySelector('[data-import-report="codex"] [data-import-result="imported"]').textContent`));
   check("Codex imports from its own section", codexImported === 1, `imported=${codexImported}`);
-  const claudeKept = Number((await js(`document.querySelector('[data-import-tool="claude_code"] [data-import-result="imported"]').textContent`)).replace(/,/g, ""));
-  check("Claude Code's section keeps its own result", claudeKept === EXPECTED, `claude=${claudeKept}`);
-  await js(`document.querySelector('[data-import-tool="codex"]').scrollIntoView({ block: "center" })`);
-  await sleep(600);
   await shot("05-codex-summary-dark");
+  await click("Done", "[role=dialog] button");
+  await openReport("claude_code");
+  const claudeKept = Number((await js(`document.querySelector('[data-import-report="claude_code"] [data-import-result="imported"]').textContent`)).replace(/,/g, ""));
+  check("Claude Code's section keeps its own result", claudeKept === EXPECTED, `claude=${claudeKept}`);
+  await click("Done", "[role=dialog] button");
 
   await caption("OpenCode has its own section and its own Import");
-  await click("Import", '[data-import-tool="opencode"] button');
-  await waitFor("the OpenCode import to finish", `!!document.querySelector('[data-import-tool="opencode"] [data-import-result="imported"]')`, 60000);
-  const openCodeImported = Number(await js(`document.querySelector('[data-import-tool="opencode"] [data-import-result="imported"]').textContent`));
+  await click("Import", '[data-import-action="opencode"]');
+  await openReport("opencode");
+  const openCodeImported = Number(await js(`document.querySelector('[data-import-report="opencode"] [data-import-result="imported"]').textContent`));
   check("OpenCode imports its chat and the chat's subagent from its own section", openCodeImported === 2, `imported=${openCodeImported}`);
-  check("Codex's section keeps its own result", Number(await js(`document.querySelector('[data-import-tool="codex"] [data-import-result="imported"]').textContent`)) === 1);
   check("Nothing shows OpenCode's credentials", !(await text()).includes("CANARY"));
-  await js(`document.querySelector('[data-import-tool="opencode"]').scrollIntoView({ block: "center" })`);
-  await sleep(600);
   await shot("05b-opencode-summary-dark");
+  await click("Done", "[role=dialog] button");
+  await openReport("codex");
+  check("Codex's section keeps its own result", Number(await js(`document.querySelector('[data-import-report="codex"] [data-import-result="imported"]').textContent`)) === 1);
+  await click("Done", "[role=dialog] button");
 
   await caption("The OpenCode chat, with its commands, edit and subagent");
   await click("Back to app");
@@ -326,20 +348,21 @@ try {
   await waitFor("Settings to open", `[...document.querySelectorAll("button, a, [role=button]")].some(el => el.offsetParent !== null && el.textContent.trim() === "Archived chats")`);
   await click("Import");
   await waitFor("the tools list", `!!document.querySelector('[data-import-tool="conductor"]') && !document.body.innerText.includes("Looking for other tools")`);
-  const conductorFound = await js(`document.querySelector('[data-import-tool="conductor"]').innerText`);
+  const conductorFound = await sourceInfo("conductor");
   check("Conductor is found with its workspaces and its own Import button", conductorFound.includes("2 workspaces in 1 repo") && conductorFound.includes("left where they are")
-    && await js(`!!document.querySelector('[data-import-tool="conductor"] button')`), conductorFound.replace(/\n+/g, " | "));
-  await click("Import", '[data-import-tool="conductor"] button');
-  await waitFor("the Conductor import to finish", `!!document.querySelector('[data-import-tool="conductor"] [data-import-result="imported"]')`, 60000);
-  const conductorSummary = await js(`document.querySelector('[data-import-tool="conductor"]').innerText`);
+    && await js(`!!document.querySelector('[data-import-action="conductor"]')`), conductorFound.replace(/\n+/g, " | "));
+  await click("Import", '[data-import-action="conductor"]');
+  await openReport("conductor");
+  const conductorSummary = await js(`document.querySelector('[data-import-report="conductor"]').innerText`);
   check("Conductor's active workspace came over, the archived one was left out, and the detached one needs a branch",
-    Number(await js(`document.querySelector('[data-import-tool="conductor"] [data-import-result="imported"]').textContent`)) === 1
+    Number(await js(`document.querySelector('[data-import-report="conductor"] [data-import-result="imported"]').textContent`)) === 1
       && conductorSummary.includes("Archived in Conductor, left out") && conductorSummary.includes("need a branch first"),
     conductorSummary.replace(/\n+/g, " | "));
   check("Nothing shows Conductor's secrets", !(await text()).includes("CANARY"));
   await js(`document.querySelector('[data-import-tool="conductor"]').scrollIntoView({ block: "center" })`);
   await sleep(600);
   await shot("05h-conductor-summary-dark");
+  await click("Done", "[role=dialog] button");
   const adopted = await js(`(async () => {
     const { bridgeApi } = await import("/src/api.ts");
     const state = await bridgeApi.state();
@@ -364,11 +387,11 @@ try {
   await js(`document.querySelector('[data-import-tool="t3code"]').scrollIntoView({ block: "center" })`);
   const t3Found = await js(`document.querySelector('[data-import-tool="t3code"]').innerText`);
   check("T3 Code is found with its chats and worktree, and its own Import button", t3Found.includes("2 chats · 1 workspace in 1 repo")
-    && await js(`!!document.querySelector('[data-import-tool="t3code"] button')`), t3Found.replace(/\n+/g, " | "));
-  await click("Import", '[data-import-tool="t3code"] button');
-  await waitFor("the T3 Code import to finish", `!!document.querySelector('[data-import-tool="t3code"] [data-import-result="imported"]')`, 60000);
+    && await js(`!!document.querySelector('[data-import-action="t3code"]')`), t3Found.replace(/\n+/g, " | "));
+  await click("Import", '[data-import-action="t3code"]');
+  await openReport("t3code");
   const t3 = await js(`(() => {
-    const section = document.querySelector('[data-import-tool="t3code"]');
+    const section = document.querySelector('[data-import-report="t3code"]');
     const count = selector => Number(section.querySelector(selector)?.textContent ?? -1);
     return { imported: count('[data-import-result="imported"]'), skipped: count('[data-import-result="skipped"]'), workspaces: count('[data-import-result="workspaces"]'), text: section.innerText };
   })()`);
@@ -378,6 +401,7 @@ try {
   check("Nothing shows T3 Code's secrets", !(await text()).includes("CANARY"));
   await sleep(600);
   await shot("05i-t3code-summary-dark");
+  await click("Done", "[role=dialog] button");
   const t3State = await js(`(async () => {
     const { bridgeApi } = await import("/src/api.ts");
     const state = await bridgeApi.state();
@@ -418,11 +442,11 @@ try {
   await js(`document.querySelector('[data-import-tool="orca"]').scrollIntoView({ block: "center" })`);
   const orcaFound = await js(`document.querySelector('[data-import-tool="orca"]').innerText`);
   check("Orca is found with its chats and worktree, and its own Import button", orcaFound.includes("2 chats · 1 workspace in 1 repo")
-    && await js(`!!document.querySelector('[data-import-tool="orca"] button')`), orcaFound.replace(/\n+/g, " | "));
-  await click("Import", '[data-import-tool="orca"] button');
-  await waitFor("the Orca import to finish", `!!document.querySelector('[data-import-tool="orca"] [data-import-result="imported"]')`, 60000);
+    && await js(`!!document.querySelector('[data-import-action="orca"]')`), orcaFound.replace(/\n+/g, " | "));
+  await click("Import", '[data-import-action="orca"]');
+  await openReport("orca");
   const orcaResult = await js(`(() => {
-    const section = document.querySelector('[data-import-tool="orca"]');
+    const section = document.querySelector('[data-import-report="orca"]');
     const count = selector => Number(section.querySelector(selector)?.textContent ?? -1);
     return { imported: count('[data-import-result="imported"]'), skipped: count('[data-import-result="skipped"]'), workspaces: count('[data-import-result="workspaces"]'), text: section.innerText };
   })()`);
@@ -436,6 +460,7 @@ try {
   await js(`document.querySelector('[data-import-tool="orca"]').scrollIntoView({ block: "start" })`);
   await sleep(600);
   await shot("05k-orca-summary-dark");
+  await click("Done", "[role=dialog] button");
   const orcaState = await js(`(async () => {
     const { bridgeApi } = await import("/src/api.ts");
     const state = await bridgeApi.state();
@@ -477,11 +502,11 @@ try {
   await js(`document.querySelector('[data-import-tool="superset"]').scrollIntoView({ block: "center" })`);
   const supersetFound = await js(`document.querySelector('[data-import-tool="superset"]').innerText`);
   check("Superset is found with its chats and workspace, and its own Import button", supersetFound.includes("2 chats · 1 workspace in 1 repo")
-    && await js(`!!document.querySelector('[data-import-tool="superset"] button')`), supersetFound.replace(/\n+/g, " | "));
-  await click("Import", '[data-import-tool="superset"] button');
-  await waitFor("the Superset import to finish", `!!document.querySelector('[data-import-tool="superset"] [data-import-result="imported"]')`, 60000);
+    && await js(`!!document.querySelector('[data-import-action="superset"]')`), supersetFound.replace(/\n+/g, " | "));
+  await click("Import", '[data-import-action="superset"]');
+  await openReport("superset");
   const supersetResult = await js(`(() => {
-    const section = document.querySelector('[data-import-tool="superset"]');
+    const section = document.querySelector('[data-import-report="superset"]');
     const count = selector => Number(section.querySelector(selector)?.textContent ?? -1);
     return { imported: count('[data-import-result="imported"]'), skipped: count('[data-import-result="skipped"]'), workspaces: count('[data-import-result="workspaces"]'), text: section.innerText };
   })()`);
@@ -496,6 +521,7 @@ try {
   await js(`document.querySelector('[data-import-tool="superset"]').scrollIntoView({ block: "start" })`);
   await sleep(600);
   await shot("05m-superset-summary-dark");
+  await click("Done", "[role=dialog] button");
   const supersetState = await js(`(async () => {
     const { bridgeApi } = await import("/src/api.ts");
     const state = await bridgeApi.state();
@@ -571,9 +597,9 @@ try {
   await waitFor("Settings to open", `[...document.querySelectorAll("button, a, [role=button]")].some(el => el.offsetParent !== null && el.textContent.trim() === "Archived chats")`);
   await click("Import");
   await waitFor("the tools list", `document.body.innerText.includes("Found on this Mac") && !document.body.innerText.includes("Looking for other tools")`);
-  check("The finished import is still summarised on the page", (await text()).includes("Import finished"));
-  await click("Import again", "button");
-  await waitFor("the second import to finish", `document.body.innerText.includes("Import finished") && document.querySelector('[data-import-result="skipped"]')?.textContent.replace(/,/g, "") === "${EXPECTED}"`, 120000);
+  check("The finished import is still summarised on the page", (await text()).includes("Last import"));
+  await click("Import again", '[data-import-action="claude_code"]');
+  await openReport("claude_code");
   const importedAgain = Number(await js(`document.querySelector('[data-import-result="imported"]')?.textContent`));
   const skippedAgain = Number((await js(`document.querySelector('[data-import-result="skipped"]')?.textContent`)).replace(/,/g, ""));
   check("A second import brings over nothing new", importedAgain === 0, `imported=${importedAgain}`);
