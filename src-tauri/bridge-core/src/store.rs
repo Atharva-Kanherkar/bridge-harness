@@ -10,7 +10,7 @@ use std::{
 };
 use uuid::Uuid;
 
-const LATEST_SCHEMA_VERSION: i64 = 155;
+const LATEST_SCHEMA_VERSION: i64 = 156;
 pub(crate) const MIGRATION_BACKUP_TIMESTAMP_FORMAT: &str = "%Y%m%dT%H%M%S%fZ";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1189,6 +1189,8 @@ fn run_migrations(connection: &mut Connection, path: &Path) -> Result<Option<Pat
             // later launch, and the launch then went out without its memories
             // and rules.
             155 => crate::memory_packet::install_bounded_audit_retention(&transaction)?,
+            // Everywhere promised that Ask answers are not kept.
+            156 => crate::everywhere::store::clear_kept_answers(&transaction)?,
             _ => {
                 return Err(BridgeError::Invalid(format!(
                     "unknown schema migration {version}"
@@ -11039,6 +11041,31 @@ mod tests {
             .unwrap();
         assert_eq!(rows, 0);
         assert!(crate::menu_bar::load(&db).unwrap().claude_enabled);
+    }
+
+    #[test]
+    fn migration_156_clears_kept_ask_answers_and_nothing_else() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("bridge.db");
+        let db = open(&path).unwrap();
+        db.execute_batch(
+            "INSERT INTO everywhere_assists(id,kind,bundle_id,app_name,suggestion,suggestion_chars,text_kept,created_at)
+                VALUES('a','ask','com.apple.mail','Mail','a private answer',16,1,'now'),
+                      ('c','continue','com.apple.mail','Mail',' see you then',13,1,'now');
+             DELETE FROM schema_version WHERE version>=156;",
+        )
+        .unwrap();
+        drop(db);
+
+        let db = open(&path).unwrap();
+        let row = |id: &str| -> (String, i64, i64) {
+            db.query_row("SELECT suggestion,suggestion_chars,text_kept FROM everywhere_assists WHERE id=?1", [id], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+            })
+            .unwrap()
+        };
+        assert_eq!(row("a"), (String::new(), 16, 0));
+        assert_eq!(row("c"), (" see you then".into(), 13, 1));
     }
 
     #[test]

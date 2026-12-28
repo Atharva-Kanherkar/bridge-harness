@@ -68,6 +68,12 @@ pub(crate) fn install(transaction: &Transaction<'_>) -> Result<(), BridgeError> 
     Ok(())
 }
 
+/// Earlier versions kept Ask answers when an app's text could be kept.
+pub(crate) fn clear_kept_answers(transaction: &Transaction<'_>) -> Result<(), BridgeError> {
+    transaction.execute("UPDATE everywhere_assists SET suggestion='',text_kept=0 WHERE kind='ask'", [])?;
+    Ok(())
+}
+
 pub fn stamp(at: DateTime<Utc>) -> String {
     at.to_rfc3339_opts(SecondsFormat::Millis, true)
 }
