@@ -418,6 +418,7 @@ fn superset(paths: &crate::superset_import::Paths) -> wire::DetectedImportSource
         match crate::superset_import::read(paths) {
             Ok(store) => {
                 let found = crate::superset_import::counts(&store);
+                counts.setup = crate::superset_import::own_configs(&store).count() as u64;
                 counts.chats = found.chats;
                 counts.projects = found.projects;
                 counts.workspaces = found.workspaces;
@@ -616,6 +617,7 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let h = home.path();
         let fixture = Fixture::newest(&h.join(".paradev"));
+        fixture.config("custom", Some("custom"), "Local agent", &serde_json::json!({}));
         fixture.project("p", &h.join("code/shop"), "shop");
         let tree = |id, name: &str, archived| {
             fixture.workspace(&WorkspaceRow { id, project: Some("p"), path: &h.join(".paradev/worktrees/shop").join(name), branch: name, name, kind: "worktree", archived });
@@ -629,6 +631,7 @@ mod tests {
         std::os::unix::fs::symlink(".paradev", h.join(".superset")).unwrap();
         let superset = detect(h, None, &[]).into_iter().find(|source| source.tool == "superset").unwrap();
         assert!(superset.installed && superset.supported);
+        assert_eq!(superset.counts.setup, 1, "count custom configurations but not seeded presets");
         assert_eq!(superset.roots.len(), 1, "a ~/.superset symlink to ~/.paradev is one home");
         assert_eq!((superset.counts.chats, superset.counts.projects, superset.counts.workspaces), (2, 1, 1), "Pi's chat and the archived workspace are not counted");
         let empty = tempfile::tempdir().unwrap();

@@ -1320,6 +1320,30 @@ mod t3code {
     }
 
     #[test]
+    fn replaying_an_interrupted_t3_import_counts_each_thread_once() {
+        let root = tempfile::tempdir().unwrap();
+        let home = home(root.path());
+        let scratch = tempfile::tempdir().unwrap();
+        let core = core(scratch.path());
+        let mut job = run_t3(&core, &home);
+        // Last batch persisted, but the process exited before saving the final status.
+        job.status = "running".into();
+        job.finished_at = None;
+        job.warnings.push("Workspace adopted in place".into());
+        run_with(&core, job, std::slice::from_ref(&home.t3), None, &|source| match source {
+            Source::Claude => home.claude.clone(),
+            Source::Codex => home.codex.clone(),
+            _ => Vec::new(),
+        });
+        let result = status(&core).unwrap().unwrap();
+        assert_eq!(result.status, "done");
+        assert_eq!((result.processed, result.total), (3, 3));
+        assert_eq!((result.imported, result.already_in_bridge), (0, 3));
+        assert_eq!(chats(&core).len(), 3);
+        assert!(result.warnings.iter().any(|text| text == "Workspace adopted in place"));
+    }
+
+    #[test]
     fn importing_claude_code_before_or_after_t3_code_makes_one_chat() {
         let root = tempfile::tempdir().unwrap();
         let home = home(root.path());
