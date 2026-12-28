@@ -62,7 +62,7 @@ used for access.
 
 | Route | Does |
 | --- | --- |
-| `GET /v1/me` | Person, their owners (a personal owner is created on the first call), their devices. Applies invitations sent to the caller's WorkOS-verified address that WorkOS says they accepted; a caller nobody invited makes no WorkOS call |
+| `GET /v1/me` | Person, their owners (a personal owner is created on the first call), their devices. Applies invitations sent to the caller's WorkOS-verified address that WorkOS says they accepted, when the webhook has not already; a caller nobody invited makes no WorkOS call |
 | `POST /v1/devices` | Register `{id, name, platform}`; idempotent on `id` |
 | `GET /v1/devices` | List; revoked devices carry `revoked_at` |
 | `DELETE /v1/devices/{id}` | Revoke; the device gets 401 from then on |
@@ -1147,7 +1147,7 @@ and a delivery more than five minutes old is refused. Without
 | `dsync.group.user_added` | Adds the person to the team and marks them managed. A person with no Bridge account yet answers `503 person_unknown`, and WorkOS retries |
 | `dsync.group.user_removed` | Removes their directory team membership |
 | `dsync.user.updated` (not active), `dsync.user.deleted` | Offboards the person |
-| `organization_membership.created`, `.updated`, `.deleted` | Marks an active directory-managed member managed; an inactive or deleted membership offboards |
+| `organization_membership.created`, `.updated`, `.deleted` | Marks an active directory-managed member managed. Any other active member who accepted a Bridge invitation joins with its role and team, before they open Bridge; while WorkOS still calls that invitation pending the answer is `503 invitation_pending`, for ten minutes at most, and WorkOS retries. An inactive or deleted membership offboards |
 | `authentication.sso_succeeded` | Marks the person managed |
 
 A person is managed when their company's directory or SSO vouches for them.

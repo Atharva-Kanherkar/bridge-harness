@@ -48,16 +48,19 @@ describe("console shell", () => {
     expect(host.querySelector("h1")?.textContent).toBe("Create an organization");
     expect(host.querySelector<HTMLInputElement>("#org-name")).not.toBeNull();
     expect(byText<HTMLButtonElement>("Create organization").disabled).toBe(true);
-    expect(host.textContent).not.toContain("You already belong to");
+    expect(host.textContent).not.toContain("You're in");
     expect(cloud.sent.map((sent) => `${sent.method} ${sent.path}`)).toEqual(["GET /v1/me"]);
   });
 
-  it("names the organizations a guest belongs to, and still offers the form", async () => {
+  it("tells a member they are in, and keeps creating an organization behind a button", async () => {
     // A member the organization does not manage, who admins no team in it.
     const cloud = cloudWith([org("org_1", "Acme", "member")]);
     const host = await render(<Console api={apiFor(cloud)} email="ada@acme.test" onSignOut={() => {}} />);
-    expect(host.textContent).toContain("You already belong to Acme. To manage it, ask an admin there");
-    expect(host.querySelector("h1")?.textContent).toBe("Create an organization");
+    expect(host.querySelector("h1")?.textContent).toBe("You're in Acme");
+    expect(host.textContent).toContain("Open the Bridge app and sign in as ada@acme.test to get its teams and rules.");
+    expect(host.querySelector("#org-name")).toBeNull();
+    await click(byText("New organization"));
+    expect(document.querySelector('[role="dialog"] #org-name')).not.toBeNull();
     expect(cloud.sent.map((sent) => `${sent.method} ${sent.path}`)).toEqual(["GET /v1/me"]);
   });
 

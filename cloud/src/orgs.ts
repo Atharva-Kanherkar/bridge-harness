@@ -93,9 +93,9 @@ import {
   listWorkosDirectories,
   sendWorkosInvitation,
   getWorkosUser,
-  readWorkosInvitation,
   workosConfigured,
 } from "./workos";
+import { inviteStanding } from "./invites";
 
 const iso = (ms: number) => new Date(ms).toISOString();
 export const ORG_ADMIN_ROLES: readonly Role[] = ["org_owner", "org_admin"];
@@ -196,7 +196,9 @@ export const ME_INVITES_PER_CALL = 10;
 /**
  * Called during `GET /v1/me`: apply any invitation sent to the caller's
  * address that WorkOS says the caller accepted, granting their org (and
- * optional team) membership in D1.
+ * optional team) membership in D1. The WorkOS webhook normally did this when
+ * they accepted (`planJoin` in `enterprise.ts`); this covers a delivery that
+ * never came.
  *
  * Only invitations to the caller's own address are looked at, so callers
  * nobody invited ask WorkOS nothing however many invitations other
@@ -221,8 +223,8 @@ export async function reconcileInvitesOnMe(ctx: Context): Promise<void> {
 
   await Promise.all(candidates.map(async ({ org, invite }) => {
     try {
-      const invitation = await readWorkosInvitation(ctx.env, invite.invitation_id, org.workosOrganizationId);
-      if (invitation?.state === "revoked") {
+      const standing = await inviteStanding(ctx.env, org, invite, personId);
+      if (standing === "revoked") {
         await dropPendingInvite(
           db,
           { orgId: org.orgId, invitationId: invite.invitation_id, action: null },
@@ -231,12 +233,7 @@ export async function reconcileInvitesOnMe(ctx: Context): Promise<void> {
         );
         return;
       }
-      if (invitation?.state !== "accepted" || invitation.accepted_user_id !== personId) return;
-      const memberships = await listWorkosOrgMemberships(ctx.env, personId, org.workosOrganizationId);
-      if (!memberships.some((m) =>
-        m.user_id === personId && m.organization_id === org.workosOrganizationId && m.status === "active"
-      )) return;
-      await acceptPendingInvite(db, org, invite, personId, now);
+      if (standing === "joined") await acceptPendingInvite(db, org, invite, personId, now);
     } catch {
       // WorkOS did not answer: the next `/v1/me` asks again.
     }
