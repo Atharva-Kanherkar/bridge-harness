@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { flushSync } from "react-dom";
 import { SkeletonRegion, SkeletonRows } from "@/components/ui/skeleton";
 import type { Api, Me, Role, TelemetryAccess } from "./api";
-import { CreateOrganizationPage, NewOrganizationDialog } from "./CreateOrganization";
+import { CreateOrganizationPage, MemberPage, NewOrganizationDialog } from "./CreateOrganization";
 import { navigate, usePath } from "./router";
 import { ArtifactsScreen } from "./screens/ArtifactsScreen";
 import { AuditScreen } from "./screens/AuditScreen";
@@ -244,11 +244,19 @@ export function Console({
     );
   }
   if (me && orgs.length === 0) {
+    const memberOf = memberOrgNames(me);
     return (
       <PlainShell email={email} onSignOut={onSignOut}>
         <main className="mx-auto flex max-w-md flex-col gap-3 px-6 py-16">
-          <CreateOrganizationPage api={api} memberOf={memberOrgNames(me)} onCreated={openCreated} />
+          {memberOf.length > 0 ? (
+            <MemberPage email={email} memberOf={memberOf} onNewOrganization={() => setCreating(true)} />
+          ) : (
+            <CreateOrganizationPage api={api} onCreated={openCreated} />
+          )}
         </main>
+        {creating ? (
+          <NewOrganizationDialog api={api} onClose={() => setCreating(false)} onCreated={openCreated} />
+        ) : null}
       </PlainShell>
     );
   }
