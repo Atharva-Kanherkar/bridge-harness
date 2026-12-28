@@ -167,8 +167,9 @@ pub(crate) fn close_in_transaction(
             "decision": if question { reason } else { "cancel" },
             "reason": reason,
         });
-        if let Ok(stored) = store::session_event_in_transaction(db, session_id, &event, &serde_json::json!({"adapter": harness})) {
-            let _ = settle_claim(db, session_id, sequence, "cancelled", stored.sequence);
+        let stored = store::session_event_in_transaction(db, session_id, &event, &serde_json::json!({"adapter": harness}))
+            .and_then(|stored| settle_claim(db, session_id, sequence, "cancelled", stored.sequence).map(|()| stored));
+        if let Ok(stored) = stored {
             closed.push(stored);
         }
     }
