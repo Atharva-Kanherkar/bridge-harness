@@ -411,7 +411,7 @@ impl Manifest {
 
 /// Write `path` through a temporary file in the same folder, keeping an
 /// existing file's mode, so a reader never sees half a file.
-fn write_atomically(path: &Path, bytes: &[u8], new_mode: u32) -> io::Result<()> {
+pub(crate) fn write_atomically(path: &Path, bytes: &[u8], new_mode: u32) -> io::Result<()> {
     let parent = path.parent().ok_or_else(|| io::Error::other("no parent folder"))?;
     fs::create_dir_all(parent)?;
     let mode = fs::metadata(path).map(|meta| meta.permissions().mode() & 0o7777).unwrap_or(new_mode);

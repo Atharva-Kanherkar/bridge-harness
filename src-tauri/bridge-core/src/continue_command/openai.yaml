@@ -1,0 +1,5 @@
+interface:
+  display_name: "Bridge"
+  short_description: "Continue this chat in Bridge"
+policy:
+  allow_implicit_invocation: false

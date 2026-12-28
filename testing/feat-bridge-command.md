@@ -33,6 +33,18 @@ Checked on Linux in throwaway config folders, with no login:
 - [x] A line shows while the chat arrives. A failure says why and offers Try again.
 - [x] The copy says the old chat can be closed. It says "delete" only after the copy has a session of its own and has answered.
 
+## The command
+
+- [x] Adding it gives each agent on this computer the command, and nothing to the others.
+- [x] Adding it twice changes nothing. Removing it leaves every other file and entry as it was.
+- [x] A settings file Bridge cannot use, or a `bridge` skill it did not make, is left alone and named.
+- [x] The command opens the right chat with no model turn, in the real CLIs.
+- [x] A Codex prompt that is not `$bridge` never starts the app.
+- [x] An app that moved changes no file of the agents.
+- [x] An agent added later gets the command. Off stays off.
+- [ ] On a Mac it is added only from an Applications folder.
+- [x] A chat in Bridge says it is already there, and Bridge's own menus do not list the command.
+
 ## Not covered here
 
 macOS, the Claude Code tab in Claude Desktop, and the Codex app need a person with a Mac.

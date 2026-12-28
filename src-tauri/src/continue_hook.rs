@@ -12,6 +12,9 @@ use std::process::{Command, Stdio};
 /// prompt is not a bare command.
 const MAX_INPUT: u64 = 4 * 1024 * 1024;
 
+const UNKNOWN_CHAT: &str = "Bridge couldn't tell which chat this is.";
+const IN_SANDBOX: &str = "Bridge can't open from inside this sandbox. Run the same command again outside it.";
+const ALREADY_HERE: &str = "You're already in Bridge.";
 const OPENING: &str = "Opening this chat in Bridge. You can carry on there.";
 
 /// What to do with one prompt.
@@ -38,7 +41,7 @@ pub fn decide(harness: &str, input: &str) -> Verdict {
     }
     match ContinueFrom::new(harness, text("session_id")) {
         Some(from) => Verdict::Open(from),
-        None => Verdict::Refuse("Bridge couldn't tell which chat this is.".into()),
+        None => Verdict::Refuse(UNKNOWN_CHAT.into()),
     }
 }
 
@@ -59,11 +62,7 @@ fn answer(reason: &str) -> String {
 
 /// Start Bridge on `from` and let go of it, so the agent's prompt returns.
 fn open(from: &ContinueFrom) -> std::io::Result<()> {
-    let program = match std::env::var_os("APPIMAGE") {
-        Some(appimage) => appimage.into(),
-        None => std::env::current_exe()?,
-    };
-    let mut command = Command::new(program);
+    let mut command = Command::new(crate::continue_command::program()?);
     command
         .args(["--continue", from.harness(), from.native_session_id()])
         .stdin(Stdio::null())
@@ -97,6 +96,11 @@ fn is_agent_marker(key: &str) -> bool {
     ) || ["CLAUDE_CODE_CHILD_", "CLAUDE_CODE_MESSAGING_", "CODEX_SANDBOX"].iter().any(|prefix| key.starts_with(prefix))
 }
 
+/// Codex marks what it runs in its sandbox, and not what it runs outside it.
+fn is_sandbox(key: &str) -> bool {
+    key.starts_with("CODEX_SANDBOX")
+}
+
 /// Run the hook; returns the process's exit code. Always 0: any other code is
 /// a hook failure to the agent.
 pub fn run(harness: &str) -> i32 {
@@ -107,12 +111,38 @@ pub fn run(harness: &str) -> i32 {
     match decide(harness, &input) {
         Verdict::Pass => {}
         Verdict::Refuse(reason) => println!("{}", answer(&reason)),
-        Verdict::Open(from) => match open(&from) {
-            Ok(()) => println!("{}", answer(OPENING)),
-            Err(error) => println!("{}", answer(&format!("Bridge couldn't be opened: {error}"))),
-        },
+        Verdict::Open(from) => println!("{}", answer(&hand_over(&from))),
     }
     0
+}
+
+/// `--continue-hook <agent> <id>`: the same for an agent that names its chat
+/// itself, answered in plain words. An app started inside the agent's sandbox
+/// cannot open its window or its data, so that is refused and is an error.
+pub fn run_for(harness: &str, native_session_id: &str) -> i32 {
+    if std::env::vars_os().any(|(key, _)| key.to_str().is_some_and(is_sandbox)) {
+        println!("{IN_SANDBOX}");
+        return 1;
+    }
+    println!(
+        "{}",
+        match ContinueFrom::new(harness, native_session_id) {
+            Some(from) => hand_over(&from),
+            None => UNKNOWN_CHAT.into(),
+        }
+    );
+    0
+}
+
+/// Open `from`, and say what happened.
+fn hand_over(from: &ContinueFrom) -> String {
+    if std::env::var_os(bridge_core::continue_command::CHAT_ENV).is_some() {
+        return ALREADY_HERE.into();
+    }
+    match open(from) {
+        Ok(()) => OPENING.into(),
+        Err(error) => format!("Bridge couldn't be opened: {error}"),
+    }
 }
 
 #[cfg(test)]

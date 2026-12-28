@@ -134,6 +134,7 @@ pub mod everywhere;
 pub mod external_import;
 pub mod factory;
 pub mod import_bundle;
+pub mod continue_command;
 pub mod import_continue;
 pub mod import_flags;
 pub mod incognito;

@@ -804,6 +804,7 @@ fn sidecar_command(
         crate::credential_broker::apply_proxy_pass(&mut command);
     }
     crate::adapters::configure_process_group(&mut command);
+    command.env(crate::continue_command::CHAT_ENV, "1");
     Ok(command)
 }
 
