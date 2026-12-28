@@ -101,6 +101,7 @@ export default function RootLayout() {
             <Stack.Screen name="h/[hostId]/connection" options={{ title: t('host.connection', 'Connection') }} />
             <Stack.Screen name="h/[hostId]/new-chat" options={{ title: t('chats.new', 'New chat') }} />
             <Stack.Screen name="h/[hostId]/chat/[sessionId]" options={{ title: '' }} />
+            <Stack.Screen name="h/[hostId]/archived" options={{ title: t('archived.title', 'Archived chats') }} />
           </Stack>
         </ThemeProvider>
       </PersistQueryClientProvider>

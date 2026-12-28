@@ -6,6 +6,16 @@
 
 import type {
   ActiveTurnInput,
+  ArchivedChatsResult,
+  ChatLayout,
+  ChatLearning,
+  CreateAsideChatResult,
+  LearningRun,
+  LearningState,
+  MemoryPacketAudit,
+  SearchChatsResult,
+  SearchSessionEntriesResult,
+  TrailSummary,
   ApprovalDecision,
   AppStateDelta,
   ChatAccess,
@@ -89,6 +99,7 @@ const ForestShape = z.looseObject({
   sessionId: text,
   entries: z.array(EntryShape),
   head: HeadShape.nullish(),
+  leaves: z.array(EntryShape).optional(),
   workerRuntimes: z.array(WorkerRuntimeShape).optional()
 })
 const EarlierShape = z.looseObject({ entries: z.array(EntryShape), hasMore: z.boolean() })
@@ -256,6 +267,78 @@ const VoiceStartShape = z.looseObject({
   sessionId: maybeText
 })
 
+const LayoutShape = z.looseObject({ order: z.array(text), pinned: z.array(text) })
+const ArchiveShape = z.looseObject({ archived: z.boolean(), bytesFreed: z.number(), worktreeDetail: maybeText })
+const ArchivedShape = z.looseObject({
+  chats: z.array(z.looseObject({ id: text, title: text, harness: text, archivedAt: text, workspaceTitle: maybeText })),
+  hasMore: z.boolean()
+})
+const RecallShape = z.looseObject({
+  sessionId: text,
+  query: text,
+  hits: z.array(z.looseObject({ entryId: text, kind: text, sequence: count, snippet: text, createdAt: text })),
+  hasMore: z.boolean().optional()
+})
+const ChatSearchShape = z.looseObject({
+  query: text,
+  stage: text,
+  confident: z.boolean(),
+  deepAvailable: z.boolean(),
+  detail: maybeText,
+  terms: z.array(text),
+  hits: z.array(
+    z.looseObject({
+      sessionId: text,
+      title: text,
+      harness: text,
+      why: text,
+      snippet: text,
+      lastActiveAt: text,
+      archived: z.boolean(),
+      ended: z.boolean(),
+      workspaceTitle: maybeText
+    })
+  )
+})
+const AsideShape = z.looseObject({ sessionId: text, sourceSessionId: text, handoffStatus: text, fidelity: text })
+const TrailShape = z.looseObject({ id: text, title: text, stage: count, memberCount: count, sessionIds: z.array(text), archivedAt: maybeText })
+const TrailsShape = z.looseObject({ trails: z.array(TrailShape) })
+const TrailReplyShape = z.looseObject({ trail: TrailShape })
+const MemoryRecordShape = z.looseObject({ id: text, body: text, status: text, scopeKey: text })
+const LearningShape = z.looseObject({
+  runId: text,
+  sessionId: text,
+  status: z.enum(['reading', 'done', 'failed']),
+  failure: maybeText,
+  rules: z.array(z.looseObject({ record: MemoryRecordShape, said: maybeText })),
+  memories: z.array(MemoryRecordShape),
+  alreadyKnown: count,
+  more: z.boolean()
+})
+const ReviewShape = z.looseObject({ refused: z.array(z.looseObject({ reason: text })) })
+const AuditShape = z.looseObject({
+  sessionId: text,
+  selected: z.array(z.looseObject({ recordId: text, body: text, kind: text, reason: text }))
+})
+const LearningRunShape = z.looseObject({
+  id: text,
+  status: text,
+  promotionStatus: text,
+  duplicate: z.boolean(),
+  report: z
+    .looseObject({
+      reason: text,
+      evidenceCount: count,
+      evidenceBoundary: count,
+      qualityBps: count.nullable(),
+      basePolicyVersion: count,
+      candidatePolicyVersion: count.nullable(),
+      replayPassed: z.boolean().nullable()
+    })
+    .nullable()
+})
+const LearningStateShape = z.looseObject({ latestRun: LearningRunShape.nullable(), activePolicyVersion: count })
+
 const anything = z.unknown()
 
 /** Where a fork works: the parent's checkout, or a new worktree and branch. */
@@ -310,7 +393,7 @@ export const METHODS = {
   chatSettings: { method: 'sessions/resolve_chat_settings', params: ['workspaceId', 'overrides'], reply: SettingsShape },
   createChat: {
     method: 'sessions/create_configured_chat_session',
-    params: ['workspaceId', 'overrides', 'expectedRevision', 'autoMode', 'toolSelection'],
+    params: ['workspaceId', 'overrides', 'expectedRevision', 'autoMode', 'toolSelection', 'incognito'],
     reply: CreatedShape
   },
   sessionSettings: { method: 'sessions/get_chat_settings', params: ['sessionId'], reply: SessionSettingsShape },
@@ -335,6 +418,29 @@ export const METHODS = {
   pullRequests: { method: 'github/github_session_prs', params: ['sessionId', 'refresh'], reply: PullRequestsShape },
   branches: { method: 'workspaces/list_workspace_branches', params: ['workspaceId'], reply: BranchesShape },
   checkoutBranch: { method: 'workspaces/checkout_workspace_branch', params: ['workspaceId', 'branch'], reply: anything },
+  chatLayout: { method: 'sessions/get_chat_layout', params: [], reply: LayoutShape },
+  arrangeChats: { method: 'sessions/arrange_chats', params: ['order', 'pinned'], reply: LayoutShape },
+  renameChat: { method: 'sessions/rename_chat', params: ['sessionId', 'title'], reply: anything },
+  archiveChat: { method: 'sessions/archive_chat', params: ['sessionId'], reply: ArchiveShape },
+  archivedChats: { method: 'sessions/list_archived_chats', params: ['query', 'offset'], reply: ArchivedShape },
+  unarchiveChat: { method: 'sessions/unarchive_chat', params: ['sessionId'], reply: anything },
+  stopSession: { method: 'sessions/stop_session', params: ['sessionId'], reply: anything },
+  searchEntries: { method: 'sessions/search_session_entries', params: ['sessionId', 'query', 'limit', 'offset'], reply: RecallShape },
+  searchChats: { method: 'sessions/search_chats', params: ['query', 'deep'], reply: ChatSearchShape },
+  activateEntry: { method: 'sessions/activate_session_entry', params: ['sessionId', 'entryId'], reply: anything },
+  createAside: { method: 'sessions/create_aside_chat', params: ['sourceSessionId', 'harness', 'model'], reply: AsideShape },
+  trails: { method: 'trails/list_trails', params: [], reply: TrailsShape },
+  createTrail: { method: 'trails/create_trail', params: ['title', 'workspaceId', 'sessionId'], reply: TrailReplyShape },
+  addTrailMember: { method: 'trails/add_trail_member', params: ['trailId', 'member'], reply: TrailReplyShape },
+  learnFromChat: { method: 'memory/learn_from_chat', params: ['sessionId', 'restOf'], reply: LearningShape },
+  chatLearning: { method: 'memory/get_chat_learning', params: ['runId'], reply: LearningShape },
+  reviewMemory: { method: 'memory/review_memory_records', params: ['approve', 'reject', 'scopeKey'], reply: ReviewShape },
+  deleteMemory: { method: 'memory/delete_memory_record', params: ['recordId'], reply: anything },
+  packetAudit: { method: 'memory/get_packet_audit', params: ['sessionId'], reply: AuditShape },
+  learningState: { method: 'learning/get_learning_state', params: ['workspaceId'], reply: anything },
+  runLearning: { method: 'learning/run_learning', params: ['triggerKind', 'workspaceId'], reply: anything },
+  approveLearning: { method: 'learning/approve_learning_run', params: ['runId'], reply: anything },
+  cancelLearning: { method: 'learning/cancel_learning_run', params: ['runId'], reply: anything },
   health: { method: 'health/health', params: [], reply: HealthShape },
   refreshModels: { method: 'health/refresh_model_catalogs', params: [], reply: HealthShape }
 } as const satisfies Record<string, { method: string; params: readonly string[]; reply: z.ZodType }>
@@ -357,13 +463,18 @@ export type NewChatChoice = {
   target?: ChatLaunchTarget
   autoMode?: boolean
   toolSelection?: ChatToolSelection | null
+  /** Erased when it ends, kept out of search and memory. Always a direct chat outside any project. */
+  incognito?: boolean
 }
 export type SubmitReply = z.infer<typeof SubmitShape>
 export type SlashResolution = z.infer<typeof SlashResolveShape>
 export type SuggestionSettingsReply = z.infer<typeof SuggestionSettingsShape>
 export type VoiceCapabilities = z.infer<typeof VoiceCapabilitiesShape>
 export type WorkerRuntime = Pick<SessionForestSnapshot['workerRuntimes'][number], 'sessionId' | 'resultStatus' | 'lifecycleState'>
-export type Forest = Pick<SessionForestSnapshot, 'sessionId' | 'entries' | 'head'> & { workerRuntimes?: WorkerRuntime[] }
+export type Forest = Pick<SessionForestSnapshot, 'sessionId' | 'entries' | 'head'> & {
+  leaves?: SessionEntry[]
+  workerRuntimes?: WorkerRuntime[]
+}
 export type EarlierPage = { entries: SessionEntry[]; hasMore: boolean }
 
 /** The Mac answered, with something this app cannot read. */
@@ -538,7 +649,8 @@ export class MacApi {
       overrides: overridesFor(workspaceId, choice),
       expectedRevision: settings.revision,
       autoMode: choice.autoMode || undefined,
-      toolSelection: choice.toolSelection ?? undefined
+      toolSelection: choice.toolSelection ?? undefined,
+      incognito: choice.incognito || undefined
     })
     return created.session as unknown as Session
   }
@@ -596,6 +708,111 @@ export class MacApi {
 
   refreshModels(): Promise<Health> {
     return this.call('refreshModels')
+  }
+  async chatLayout(): Promise<ChatLayout> {
+    return this.call('chatLayout')
+  }
+
+  /** The pinned chats, in order: the Mac keeps the rest of the layout. */
+  async setPinned(pinned: readonly string[]): Promise<ChatLayout> {
+    return this.call('arrangeChats', { pinned: [...pinned] })
+  }
+
+  /** An empty title gives the naming back to the Mac. */
+  async renameChat(sessionId: string, title: string): Promise<void> {
+    await this.call('renameChat', { sessionId, title })
+  }
+
+  /** Puts a chat away; an incognito chat ends and is erased. */
+  async archiveChat(sessionId: string): Promise<{ archived: boolean; worktreeDetail?: string | null | undefined }> {
+    return this.call('archiveChat', { sessionId })
+  }
+
+  async archivedChats(query: string, offset: number): Promise<ArchivedChatsResult> {
+    return (await this.call('archivedChats', { query, offset })) as unknown as ArchivedChatsResult
+  }
+
+  async unarchiveChat(sessionId: string): Promise<void> {
+    await this.call('unarchiveChat', { sessionId })
+  }
+
+  async stopSession(sessionId: string): Promise<void> {
+    await this.call('stopSession', { sessionId })
+  }
+
+  async searchEntries(sessionId: string, query: string, limit: number, offset: number): Promise<SearchSessionEntriesResult> {
+    return (await this.call('searchEntries', { sessionId, query, limit, offset })) as unknown as SearchSessionEntriesResult
+  }
+
+  /** `deep` lets the Mac run a model to find related chats. */
+  async searchChats(query: string, deep = false): Promise<SearchChatsResult> {
+    return (await this.call('searchChats', { query, deep: deep || undefined })) as unknown as SearchChatsResult
+  }
+
+  /** Makes `entryId` the chat's head: the branch it ends moves to the front. Files never change. */
+  async activateEntry(sessionId: string, entryId: string): Promise<void> {
+    await this.call('activateEntry', { sessionId, entryId })
+  }
+
+  async createAside(sourceSessionId: string, harness: string, model: string | null): Promise<CreateAsideChatResult> {
+    return (await this.call('createAside', { sourceSessionId, harness, model: model ?? undefined })) as unknown as CreateAsideChatResult
+  }
+
+  async trails(): Promise<TrailSummary[]> {
+    return (await this.call('trails')).trails as unknown as TrailSummary[]
+  }
+
+  /** A new trail that starts with this chat. */
+  async createTrail(title: string, workspaceId: string | null, sessionId: string): Promise<void> {
+    await this.call('createTrail', { title, workspaceId, sessionId })
+  }
+
+  async addChatToTrail(trailId: string, sessionId: string): Promise<void> {
+    await this.call('addTrailMember', { trailId, member: { kind: 'session', ref: sessionId } })
+  }
+
+  /** `restOf` reads on past the first part of a long chat. */
+  async learnFromChat(sessionId: string, restOf?: string): Promise<ChatLearning> {
+    return (await this.call('learnFromChat', { sessionId, restOf })) as unknown as ChatLearning
+  }
+
+  async chatLearning(runId: string): Promise<ChatLearning> {
+    return (await this.call('chatLearning', { runId })) as unknown as ChatLearning
+  }
+
+  /** Approves or rejects proposed records; resolves to the first refusal, if any. */
+  async reviewMemory(scopeKey: string, approve: readonly string[], reject: readonly string[]): Promise<string | null> {
+    const reply = await this.call('reviewMemory', { scopeKey, approve: [...approve], reject: [...reject] })
+    return reply.refused[0]?.reason ?? null
+  }
+
+  async deleteMemory(recordId: string): Promise<void> {
+    await this.call('deleteMemory', { recordId })
+  }
+
+  async packetAudit(sessionId: string): Promise<MemoryPacketAudit> {
+    return (await this.call('packetAudit', { sessionId })) as unknown as MemoryPacketAudit
+  }
+
+  /** The protocol publishes no schema for this reply, so it is read here, against the fields the app shows. */
+  async learningState(workspaceId: string): Promise<LearningState> {
+    const parsed = LearningStateShape.safeParse(await this.call('learningState', { workspaceId }))
+    if (!parsed.success) {
+      throw new UnreadableReply(METHODS.learningState.method)
+    }
+    return parsed.data as unknown as LearningState
+  }
+
+  async runLearning(workspaceId: string): Promise<LearningRun> {
+    return (await this.call('runLearning', { triggerKind: 'manual', workspaceId })) as LearningRun
+  }
+
+  async approveLearning(runId: string): Promise<void> {
+    await this.call('approveLearning', { runId })
+  }
+
+  async cancelLearning(runId: string): Promise<void> {
+    await this.call('cancelLearning', { runId })
   }
 }
 

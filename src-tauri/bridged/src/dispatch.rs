@@ -1500,6 +1500,10 @@ pub fn dispatch(
             let p: wire::UnarchiveChatParams = decode(method, params)?;
             reply(api::unarchive_chat(core, &p.session_id))
         }
+        MethodName::RenameChat => {
+            let p: wire::RenameChatParams = decode(method, params)?;
+            reply(api::rename_chat(core, &p.session_id, &p.title))
+        }
         MethodName::UsageSummary => {
             let p: wire::SummaryParams = decode(method, params)?;
             let request = into_core(method, &p)?;

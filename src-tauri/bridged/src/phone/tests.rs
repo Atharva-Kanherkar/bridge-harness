@@ -434,8 +434,32 @@ fn the_allowlists_leave_management_out() {
         MethodName::VoiceAppend,
         MethodName::DeliverQueuedInput,
         MethodName::ForkSession,
+        MethodName::ArrangeChats,
+        MethodName::RenameChat,
+        MethodName::ArchiveChat,
+        MethodName::UnarchiveChat,
+        MethodName::SearchSessionEntries,
+        MethodName::SearchChats,
+        MethodName::ActivateSessionEntry,
+        MethodName::CreateAsideChat,
+        MethodName::AddTrailMember,
+        MethodName::LearnFromChat,
+        MethodName::ReviewMemoryRecords,
+        MethodName::GetLearningState,
+        MethodName::RunLearning,
     ] {
         assert!(PHONE_METHODS.contains(&needed), "{}", needed.as_str());
+    }
+    // The router and the learning schedule are the Mac's settings; a phone reads and runs learning only.
+    for refused in [
+        MethodName::UpdateRouterPreferences,
+        MethodName::RollbackRoutingPolicy,
+        MethodName::UpdateLearningSchedule,
+        MethodName::RegisterLearningTrigger,
+        MethodName::EnableLearningTrigger,
+        MethodName::DissolveTrail,
+    ] {
+        assert!(!PHONE_METHODS.contains(&refused), "{}", refused.as_str());
     }
     // Dictation uses the Mac's voice setup; a phone never changes it or its keys.
     for refused in [
@@ -457,7 +481,16 @@ fn the_allowlists_leave_management_out() {
         assert!(!PHONE_METHODS.contains(&refused), "{}", refused.as_str());
     }
     let names: Vec<&str> = PHONE_NOTIFICATIONS.iter().map(|name| name.as_str()).collect();
-    for name in ["agent-event", "state-changed", "terminal-frame", "attention/changed", "voice-transcript", "stream-lagged"] {
+    for name in [
+        "agent-event",
+        "state-changed",
+        "terminal-frame",
+        "attention/changed",
+        "voice-transcript",
+        "sessions/chat_layout_changed",
+        "trails/changed",
+        "stream-lagged",
+    ] {
         assert!(names.contains(&name), "{name}");
     }
     assert!(!names.contains(&"notes/page_changed"));

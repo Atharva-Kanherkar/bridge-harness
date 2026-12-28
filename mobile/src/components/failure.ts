@@ -5,7 +5,18 @@ import { t } from '../i18n'
 import { isRequestError } from '../transport/rpc/errors'
 import { UnreadableReply } from '../transport/rpc/methods'
 
+/** A refusal the app words for the person itself: shown as it is. */
+export class Refusal extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = 'Refusal'
+  }
+}
+
 export function failureText(error: unknown, fallback: string): string {
+  if (error instanceof Refusal) {
+    return error.message
+  }
   if (error instanceof UnreadableReply) {
     return t('failure.unreadable', 'This app could not read your Mac’s answer. Update Bridge on both.')
   }

@@ -22,10 +22,10 @@ export {
   userTurnWatermark,
 } from "./conversation";
 export type { ConversationItem, PendingSend, Rendered } from "./conversation";
-export { chatBucket, chatListTime, chatName, chatTimestamp, byRecency, isHiddenSession, liveAgentSessions } from "./components/sidebarChats";
+export { chatBucket, chatListTime, chatName, chatTimestamp, byRecency, isHiddenSession, liveAgentSessions, splitPinned } from "./components/sidebarChats";
 export type { StatusBucket } from "./components/sidebarChats";
 export { earlierAnchor, mergeEntries } from "./earlierEntries";
-export { describeError, friendlyError } from "./errors";
+export { describeError, friendlyError, unavailableHarnessText } from "./errors";
 export { humanizeApprovalReason, humanizeResolution } from "./humanize";
 export { offeredPermissionActions, resolutionCopy } from "./permissionActions";
 export type { PermissionAction } from "./permissionActions";
@@ -112,3 +112,14 @@ export { assemblePage } from "./html-render/pageAssembly";
 export type { PageParts, RenderTheme } from "./html-render/pageAssembly";
 export { mapThemeVariables } from "./html-render/themeMap";
 export { restoreFailedTurnText } from "./composerDrafts";
+export { RECALL_PAGE_SIZE, RECALL_UNAVAILABLE, recallPosition, recallRole } from "./sessionRecall";
+export { CHAT_SEARCH_DEBOUNCE_MS, CHAT_SEARCH_MIN_CHARS, canSearchDeeper } from "./chatSearchRules";
+export { markTerms, queryTerms } from "./searchMarks";
+export type { MarkSegment } from "./searchMarks";
+export { INCOGNITO_TEXT, harnessKeepsLine, harnessKeepsNothing } from "./incognito";
+export { canLearnFrom } from "./chatLearning";
+export { SIDE_CHAT_COMMANDS, parseSideChatCommand, quoteSelection } from "./sideChat";
+export { resolveAsideModel } from "./asideModel";
+export { chatMarkdown } from "./chatMarkdown";
+export type { ArchivedChat, ArchivedChatsResult, ChatLayout, ChatLearning, ChatSearchHit, CreateAsideChatResult, MemoryPacketAudit, MemoryRecord, SearchChatsResult, SearchSessionEntriesResult, SessionRecallHit, TrailSummary } from "./protocol/generated/protocol";
+export type { LearningRun, LearningState } from "./types";

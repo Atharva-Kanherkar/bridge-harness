@@ -76,6 +76,25 @@ function browserUses(source: ts.SourceFile): string[] {
   return uses.filter((name) => !declared.has(name))
 }
 
+// Hermes, the phone's JavaScript engine, has only these parts of Intl.
+const HERMES_INTL = new Set(['Collator', 'DateTimeFormat', 'NumberFormat', 'getCanonicalLocales'])
+
+/** Uses of a part of Intl the phone does not have, such as Intl.RelativeTimeFormat. */
+function missingIntl(source: ts.SourceFile): string[] {
+  const uses: string[] = []
+  const visit = (node: ts.Node): void => {
+    if (ts.isTypeNode(node)) {
+      return
+    }
+    if (ts.isPropertyAccessExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === 'Intl' && !HERMES_INTL.has(node.name.text)) {
+      uses.push(`Intl.${node.name.text}`)
+    }
+    ts.forEachChild(node, visit)
+  }
+  visit(source)
+  return uses
+}
+
 describe('what the app shares with the desktop', () => {
   const { files, packages } = closure(path.join(src, 'phoneShared.ts'))
 
@@ -92,6 +111,13 @@ describe('what the app shares with the desktop', () => {
   it('touches no browser global', () => {
     const problems = [...files].flatMap(([file, source]) =>
       browserUses(source).map((name) => `${path.relative(src, file)} uses ${name}`)
+    )
+    expect(problems).toEqual([])
+  })
+
+  it('uses only the parts of Intl the phone has', () => {
+    const problems = [...files].flatMap(([file, source]) =>
+      missingIntl(source).map((name) => `${path.relative(src, file)} uses ${name}`)
     )
     expect(problems).toEqual([])
   })

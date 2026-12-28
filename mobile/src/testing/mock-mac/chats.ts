@@ -16,7 +16,16 @@ export type MockChat = {
   pullRequests: Json[]
   /** Set for a worker: what its forest's runtime record says. */
   worker?: { resultStatus: string; lifecycleState: string }
+  archivedAt?: string
+  /** Other branch tips, by entry id; the head is the last entry unless `head` names one. */
+  leaves?: string[]
+  head?: string
+  /** What memory the chat started with. */
+  recalled?: { recordId: string; body: string; kind: string; reason: string }[]
 }
+
+export type MockTrail = { id: string; title: string; stage: number; sessionIds: string[]; workspaceId: string | null }
+export type MockLearning = { runId: string; sessionId: string; polls: number }
 
 const TOOLS = [
   { id: 'github', label: 'GitHub', group: 'Connectors', kind: 'server', seen: true, state: 'on' },
@@ -96,6 +105,13 @@ export class MockChats {
   private readonly log: BridgeEvent[] = []
   private readonly queued = new Map<string, { id: string; text: string }[]>()
   readonly answered: Json[] = []
+  pinned: string[] = []
+  readonly trails: MockTrail[] = []
+  readonly learnings = new Map<string, MockLearning>()
+  private readonly removed = new Set<string>()
+  readonly reviewed: { approve: string[]; reject: string[] }[] = []
+  readonly deletedMemories: string[] = []
+  learningRun: Json | null = null
   private mac: MockMac | null = null
   private revision = 1
   private nextId = 1
@@ -208,20 +224,25 @@ export class MockChats {
         return { digest: `${entries.length}:${entries.at(-1)?.id ?? ''}:${JSON.stringify(entries.at(-1)?.payload ?? null)}` }
       }
       case 'sessions/get_session_forest': {
-        const { entries, worker } = this.chat(sessionId)
-        const shown = entries.slice(-Number(input['limit'] ?? 1500))
+        const { entries, worker, leaves, head } = this.chat(sessionId)
+        const activeEntryId = head ?? entries.at(-1)?.id ?? null
+        // As the Mac does: only the branch the head ends, newest last.
+        const shown = branchTo(entries, activeEntryId).slice(-Number(input['limit'] ?? 1500))
+        const tips = [...new Set([...(leaves ?? []), entries.at(-1)?.id].filter((id): id is string => !!id))]
         return {
           sessionId,
           entries: shown,
-          head: { sessionId, activeEntryId: entries.at(-1)?.id ?? null },
+          head: { sessionId, activeEntryId },
+          leaves: tips.map((id) => entries.find((entry) => entry.id === id)).filter(Boolean),
           workerRuntimes: worker ? [{ sessionId, ...worker }] : []
         }
       }
       case 'sessions/get_earlier_entries': {
-        const { entries } = this.chat(sessionId)
-        const before = entries.findIndex((entry) => entry.id === input['beforeEntryId'])
+        // The walk follows the anchor's own parents, so a sibling branch never slips in.
+        const path = branchTo(this.chat(sessionId).entries, String(input['beforeEntryId']))
+        const before = path.length - 1
         const start = Math.max(0, before - Number(input['limit'] ?? 400))
-        return { entries: entries.slice(start, before), hasMore: start > 0, trimmedPayloads: 0 }
+        return { entries: path.slice(start, Math.max(0, before)), hasMore: start > 0, trimmedPayloads: 0 }
       }
       case 'sessions/submit_input':
         return this.submit(
@@ -352,6 +373,191 @@ export class MockChats {
         return { branches: ['main', 'feat/phone'], current: 'main' }
       case 'workspaces/checkout_workspace_branch':
         return { projects: [], workspaces: [], sessions: [], events: [] }
+      case 'sessions/get_chat_layout':
+        return { order: [], pinned: [...this.pinned] }
+      case 'sessions/arrange_chats':
+        this.pinned = [...((input['pinned'] as string[] | undefined) ?? this.pinned)]
+        this.mac?.notify('sessions/chat_layout_changed', {})
+        return { order: [], pinned: [...this.pinned] }
+      case 'sessions/rename_chat': {
+        const title = String(input['title'] ?? '').trim()
+        if (title.length > 200) {
+          throw new MacRefusal('A chat name can be at most 200 characters.')
+        }
+        this.change(sessionId, { title: title || null })
+        return null
+      }
+      case 'sessions/archive_chat': {
+        const chat = this.chat(sessionId)
+        if (chat.session.incognito) {
+          this.chats.delete(sessionId)
+          this.removed.add(sessionId)
+        } else {
+          chat.archivedAt = this.stamp()
+        }
+        this.pinned = this.pinned.filter((id) => id !== sessionId)
+        this.changed()
+        return { archived: true, bytesFreed: 0, worktreeDetail: null }
+      }
+      case 'sessions/list_archived_chats': {
+        const query = String(input['query'] ?? '').toLowerCase()
+        const chats = [...this.chats.values()]
+          .filter((chat) => chat.archivedAt && (chat.session.title ?? chat.session.label).toLowerCase().includes(query))
+          .map((chat) => ({
+            id: chat.session.id,
+            title: chat.session.title ?? chat.session.label,
+            harness: chat.session.harness,
+            archivedAt: chat.archivedAt,
+            workspaceTitle: chat.session.workspaceId ? PROJECT.name : null
+          }))
+        return { chats, hasMore: false }
+      }
+      case 'sessions/unarchive_chat':
+        delete this.chat(sessionId).archivedAt
+        this.changed()
+        return null
+      case 'sessions/stop_session':
+        this.change(sessionId, { status: 'stopped', endedAt: this.stamp(), activeTurnId: null })
+        return { projects: [], workspaces: [], sessions: [], events: [] }
+      case 'sessions/search_session_entries': {
+        const query = String(input['query'] ?? '').toLowerCase()
+        const offset = Number(input['offset'] ?? 0)
+        const limit = Number(input['limit'] ?? 20)
+        const hits = this.chat(sessionId)
+          .entries.filter((entry) => entryText(entry).toLowerCase().includes(query))
+          .map((entry) => ({ entryId: entry.id, kind: entry.kind, sequence: entry.sequence, snippet: entryText(entry), createdAt: entry.createdAt }))
+        return { sessionId, query, offset, hits: hits.slice(offset, offset + limit), hasMore: hits.length > offset + limit }
+      }
+      case 'sessions/search_chats': {
+        const query = String(input['query'] ?? '')
+        const deep = input['deep'] === true
+        const hits = [...this.chats.values()].flatMap((chat) => {
+          const said = chat.entries.find((entry) => entryText(entry).toLowerCase().includes(query.toLowerCase()))
+          const title = chat.session.title ?? chat.session.label
+          if (!said && !title.toLowerCase().includes(query.toLowerCase())) {
+            return []
+          }
+          return [
+            {
+              sessionId: chat.session.id,
+              title,
+              harness: chat.session.harness,
+              why: said ? 'Said in the chat' : 'In the title',
+              snippet: said ? entryText(said) : '',
+              lastActiveAt: chat.session.startedAt ?? this.stamp(),
+              archived: !!chat.archivedAt,
+              ended: chat.session.status === 'stopped',
+              workspaceTitle: chat.session.workspaceId ? PROJECT.name : null,
+              workspaceId: chat.session.workspaceId ?? null,
+              matchCount: 1,
+              score: 1
+            }
+          ]
+        })
+        return {
+          query,
+          stage: deep ? 'model' : 'index',
+          confident: deep || hits.length > 0,
+          deepAvailable: true,
+          detail: null,
+          terms: query.split(/\s+/).filter(Boolean),
+          hits,
+          elapsedMs: 3,
+          modelTokens: 0,
+          toolCalls: 0
+        }
+      }
+      case 'sessions/activate_session_entry': {
+        const chat = this.chat(sessionId)
+        const entryId = String(input['entryId'])
+        if (!chat.entries.some((entry) => entry.id === entryId)) {
+          throw new MacRefusal('That message is not in this chat.')
+        }
+        if (entryId === chat.entries.at(-1)?.id) {
+          delete chat.head
+        } else {
+          chat.head = entryId
+        }
+        this.changed()
+        return { sessionId, entries: chat.entries, head: { sessionId, activeEntryId: entryId } }
+      }
+      case 'sessions/create_aside_chat': {
+        const source = this.chat(String(input['sourceSessionId']))
+        const aside = this.addChat({
+          id: `aside-${this.nextId++}`,
+          workspaceId: source.session.workspaceId ?? null,
+          harness: String(input['harness']),
+          model: (input['model'] as string | undefined) ?? null,
+          kind: 'direct'
+        })
+        this.changed()
+        return { sessionId: aside.session.id, sourceSessionId: source.session.id, handoffStatus: 'carried', fidelity: 'native', state: {} }
+      }
+      case 'trails/list_trails':
+        return { trails: this.trails.map((trail) => this.trailSummary(trail)) }
+      case 'trails/create_trail': {
+        const trail: MockTrail = {
+          id: `trail-${this.nextId++}`,
+          title: String(input['title']),
+          stage: 0,
+          sessionIds: input['sessionId'] ? [String(input['sessionId'])] : [],
+          workspaceId: (input['workspaceId'] as string | null | undefined) ?? null
+        }
+        this.trails.push(trail)
+        this.mac?.notify('trails/changed', {})
+        return { trail: this.trailSummary(trail) }
+      }
+      case 'trails/add_trail_member': {
+        const trail = this.trails.find((candidate) => candidate.id === input['trailId'])
+        if (!trail) {
+          throw new MacRefusal('That trail does not exist.')
+        }
+        trail.sessionIds.push(String((input['member'] as Json)['ref']))
+        this.mac?.notify('trails/changed', {})
+        return { trail: this.trailSummary(trail) }
+      }
+      case 'memory/learn_from_chat': {
+        const runId = `learn-${this.nextId++}`
+        this.learnings.set(runId, { runId, sessionId, polls: 0 })
+        return this.learning(runId)
+      }
+      case 'memory/get_chat_learning':
+        return this.learning(String(input['runId']))
+      case 'memory/review_memory_records':
+        this.reviewed.push({ approve: (input['approve'] as string[]) ?? [], reject: (input['reject'] as string[]) ?? [] })
+        return { approved: input['approve'] ?? [], rejected: input['reject'] ?? [], refused: [], scopeKey: input['scopeKey'] }
+      case 'memory/delete_memory_record':
+        this.deletedMemories.push(String(input['recordId']))
+        return { id: input['recordId'], body: '', status: 'deleted', scopeKey: 'account' }
+      case 'memory/get_packet_audit':
+        return { sessionId, selected: this.chat(sessionId).recalled ?? [], tokenEstimate: 40 }
+      case 'learning/get_learning_state':
+        return { latestRun: this.learningRun, activePolicyVersion: 1, canaryPolicyVersion: null, rollbackTargetVersion: null, schedule: {} }
+      case 'learning/run_learning':
+        this.learningRun = {
+          id: `run-${this.nextId++}`,
+          status: 'completed',
+          promotionStatus: 'awaiting_approval',
+          duplicate: false,
+          report: {
+            reason: 'Replay found a cheaper model for small edits',
+            evidenceCount: 12,
+            evidenceBoundary: 40,
+            qualityBps: 9200,
+            basePolicyVersion: 1,
+            candidatePolicyVersion: 2,
+            replayPassed: true
+          }
+        }
+        this.mac?.notify('learning-job-changed', {})
+        return this.learningRun
+      case 'learning/approve_learning_run':
+      case 'learning/cancel_learning_run':
+        if (this.learningRun) {
+          this.learningRun = { ...this.learningRun, promotionStatus: method.endsWith('approve_learning_run') ? 'promoted' : 'cancelled' }
+        }
+        this.mac?.notify('learning-job-changed', {})
+        return this.learningRun
       case 'health/refresh_model_catalogs':
         return { ok: true, version: '0.0.0-mock', adapters: MODELS }
       default:
@@ -609,8 +815,44 @@ export class MockChats {
     this.timers.add(timer)
   }
 
+  private trailSummary(trail: MockTrail): Json {
+    return {
+      id: trail.id,
+      title: trail.title,
+      stage: trail.stage,
+      memberCount: trail.sessionIds.length,
+      sessionIds: [...trail.sessionIds],
+      workspaceId: trail.workspaceId,
+      archivedAt: null,
+      createdAt: this.stamp(),
+      updatedAt: this.stamp(),
+      harnesses: [],
+      state: 'open'
+    }
+  }
+
+  /** The first read is still running; the next one has finished. */
+  private learning(runId: string): Json {
+    const run = this.learnings.get(runId)
+    if (!run) {
+      throw new MacRefusal('That reading does not exist.')
+    }
+    const done = run.polls++ > 0
+    return {
+      runId,
+      sessionId: run.sessionId,
+      status: done ? 'done' : 'reading',
+      failure: null,
+      rules: done ? [{ record: record('rule-1', 'Answer in short sentences.'), said: 'keep it short' }] : [],
+      memories: done ? [record('mem-1', 'Works on Bridge, a Mac app for coding agents.')] : [],
+      alreadyKnown: done ? 1 : 0,
+      more: false
+    }
+  }
+
   private delta(since: unknown): Json {
-    const sessions = [...this.chats.values()].map((chat) => ({ ...chat.session }))
+    const sessions = [...this.chats.values()].filter((chat) => !chat.archivedAt).map((chat) => ({ ...chat.session }))
+    const removedSessionIds = [...this.removed, ...[...this.chats.values()].filter((chat) => chat.archivedAt).map((chat) => chat.session.id)]
     const revision = String(this.revision)
     // Enough of the contract: whole without a base, every chat with one.
     return since === undefined
@@ -620,7 +862,7 @@ export class MockChats {
           removedSessionIds: [],
           full: { projects: [PROJECT, SITE], workspaces: [workspace('w1', PROJECT), workspace('w2', SITE)], sessions, events: [...this.log] }
         }
-      : { revision, since, sessions, removedSessionIds: [], events: [...this.log] }
+      : { revision, since, sessions, removedSessionIds, events: [...this.log] }
   }
 
   private event(sessionId: string, kind: string, fields: Partial<AgentEvent>): AgentEvent {
@@ -652,4 +894,25 @@ function suggestionFor(text: string): string {
     return ''
   }
   return /\btests?$/i.test(words) ? ' and update the snapshot' : words.endsWith('.') ? ' Then run the checks.' : ' and run the checks'
+}
+
+/** The words of a stored entry, for search. */
+function entryText(entry: SessionEntry): string {
+  const text = (entry.payload as Json)['text']
+  return typeof text === 'string' ? text : ''
+}
+
+/** The entries from the root to `tip`, oldest first; none when the tip is not stored. */
+function branchTo(entries: readonly SessionEntry[], tip: string | null): SessionEntry[] {
+  const byId = new Map(entries.map((entry) => [entry.id, entry]))
+  const path: SessionEntry[] = []
+  for (let entry = tip ? byId.get(tip) : undefined; entry; entry = entry.parentEntryId ? byId.get(entry.parentEntryId) : undefined) {
+    path.push(entry)
+  }
+  return path.reverse()
+}
+
+/** A record a reading proposes. */
+function record(id: string, body: string): Json {
+  return { id, body, status: 'proposed', scopeKey: 'account', kind: 'preference' }
 }

@@ -1995,6 +1995,11 @@ async fn unarchive_chat(session_id: String, state: State<'_, Arc<BridgeCore>>) -
 }
 
 #[tauri::command]
+async fn rename_chat(session_id: String, title: String, state: State<'_, Arc<BridgeCore>>) -> Result<(), BridgeError> {
+    api::rename_chat(state.inner(), &session_id, &title)
+}
+
+#[tauri::command]
 async fn get_worker_settings(workspace_id: String, state: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::WorkerSettings, BridgeError> {
     api::get_worker_settings(state.inner(), &workspace_id)
 }
@@ -6211,6 +6216,7 @@ pub fn run() -> i32 {
             stop_background_task,
             list_archived_chats,
             unarchive_chat,
+            rename_chat,
             get_worker_settings,
             save_worker_settings,
             get_chat_defaults,

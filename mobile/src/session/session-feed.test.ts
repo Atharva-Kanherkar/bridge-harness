@@ -138,6 +138,36 @@ describe('reading a chat', () => {
   })
 })
 
+describe('branches', () => {
+  it('lists each tip of the conversation, reading back along a branch not shown, and switches to the one picked', async () => {
+    let tryA = ''
+    const { feed, chats } = await openChat((mock) => {
+      say(mock, 'user', 'hello')
+      say(mock, 'assistant', 'hi')
+      say(mock, 'user', 'try A')
+      // The other branch ends in bookkeeping, so its words come only from reading back along it.
+      tryA = mock.addEntry('s1', 'usage.updated', {}).id
+      vi.setSystemTime(Date.now() + 60_000)
+      const tryB = mock.addEntry('s1', 'user.message', { role: 'user', text: 'try B' })
+      ;(tryB as { parentEntryId: string | null }).parentEntryId = mock.chat('s1').entries[1]?.id ?? null
+      mock.chat('s1').leaves = [tryA]
+    })
+    expect(shown(feed)).toEqual(['user: hello', 'assistant: hi', 'user: try B'])
+    expect(feed.getSnapshot().branches.map((tip) => [tip.said, tip.current])).toEqual([
+      ['try B', true],
+      ['try A', false]
+    ])
+    await feed.send('and the cache?', [], 'queue')
+    expect(feed.getSnapshot().sent.map((message) => message.status)).toEqual(['sent'])
+    await feed.activate(tryA)
+    await vi.advanceTimersByTimeAsync(50)
+    expect(chats.chat('s1').head).toBe(tryA)
+    expect(feed.getSnapshot().sent).toEqual([])
+    expect(shown(feed)).toEqual(['user: hello', 'assistant: hi', 'user: try A'])
+    expect(feed.getSnapshot().branches.find((tip) => tip.current)?.said).toBe('try A')
+  })
+})
+
 describe('the live stream', () => {
   it('streams a reply into one row, which its stored copy replaces', async () => {
     const { chats, feed } = await openChat()

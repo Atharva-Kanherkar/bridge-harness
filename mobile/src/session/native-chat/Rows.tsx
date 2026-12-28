@@ -63,6 +63,8 @@ export type RowActions = {
   onReply?: (target: ReplyTarget) => void
   /** Words picked from a message, for the composer to answer. Never sends. */
   onCite?: (target: ReplyTarget) => void
+  /** Words picked from a message, quoted as a new side chat's first message. */
+  onAskAside?: (quoted: string) => void
   /** Fork the chat at this message; the screen finds its stored entry. */
   onFork?: (item: ConversationItem) => void
   /** Runs a shell block from a reply in the chat's folder. */
@@ -147,10 +149,11 @@ function ItemRow(props: { item: ConversationItem; turnActive: boolean }) {
       return <Worker item={item} onOpen={actions.onOpenWorker} />
     case 'checkpoint':
     case 'compaction':
-      return <Line text={item.title || t('row.checkpoint', 'Checkpoint saved')} />
+      return <ForestLine label={item.title || t('row.checkpoint', 'Checkpoint saved')} text={item.text} />
     case 'context-compacted':
-      return <Line text={item.title || t('row.compacted', 'Context compacted')} />
+      return <ForestLine label={item.title || t('row.compacted', 'Context compacted')} text={item.text} />
     case 'branch-summary':
+      return <ForestLine label={item.title || t('row.branchSummary', 'Branch summary')} text={item.text} />
     case 'model-change':
       return <Line text={item.title || item.text} />
     case 'raw':
@@ -185,7 +188,14 @@ function AgentMessage(props: { item: ConversationItem; actions: RowActions }) {
         </View>
       ) : null}
       {selecting ? (
-        <SelectSheet visible text={item.text} entryId={item.entryId} onCite={actions.onCite} onClose={() => setSelecting(false)} />
+        <SelectSheet
+          visible
+          text={item.text}
+          entryId={item.entryId}
+          onCite={actions.onCite}
+          onAskAside={actions.onAskAside}
+          onClose={() => setSelecting(false)}
+        />
       ) : null}
     </View>
   )
@@ -216,7 +226,14 @@ function MineWithActions(props: { item: ConversationItem; actions: RowActions })
       />
       {menu ? <ActionMenu visible actions={menuActions} onClose={() => setMenu(false)} /> : null}
       {selecting ? (
-        <SelectSheet visible text={words} entryId={item.entryId} onCite={actions.onCite} onClose={() => setSelecting(false)} />
+        <SelectSheet
+          visible
+          text={words}
+          entryId={item.entryId}
+          onCite={actions.onCite}
+          onAskAside={actions.onAskAside}
+          onClose={() => setSelecting(false)}
+        />
       ) : null}
     </>
   )
@@ -605,6 +622,48 @@ function Failure(props: { title: string; message: string; onRetry?: () => Promis
   )
 }
 
+/** A one-line summary is shown whole only while it fits; past this it opens to show the rest. */
+const FOREST_LINE_FITS = 72
+
+/** A checkpoint, compaction or branch summary as one faint line that opens to its saved text (the desktop's ForestLine). */
+export function ForestLine(props: { label: string; text: string }) {
+  const [open, setOpen] = useState(false)
+  const text = props.text.trim()
+  const preview = text
+    .split('\n')
+    .map((line) => line.trim())
+    .find(Boolean)
+  const line = preview ? `${props.label} · ${preview}` : props.label
+  const expandable = !!preview && (preview !== text || preview.length > FOREST_LINE_FITS)
+  if (!expandable) {
+    return <Line text={line} />
+  }
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityState={{ expanded: open }}
+      accessibilityLabel={props.label}
+      onPress={() => setOpen((value) => !value)}
+      style={styles.forest}
+    >
+      {open ? (
+        <>
+          <AppText variant="caption" tone="muted" style={styles.line}>
+            {props.label}
+          </AppText>
+          <AppText variant="caption" tone="muted" style={styles.line}>
+            {text}
+          </AppText>
+        </>
+      ) : (
+        <AppText variant="caption" tone="muted" style={styles.line} numberOfLines={2}>
+          {line}
+        </AppText>
+      )}
+    </Pressable>
+  )
+}
+
 function Line(props: { text: string }) {
   return props.text ? (
     <AppText variant="caption" tone="muted" style={styles.line} numberOfLines={2}>
@@ -614,6 +673,7 @@ function Line(props: { text: string }) {
 }
 
 const styles = StyleSheet.create({
+  forest: { gap: space.xs },
   agent: { gap: space.xs },
   agentActions: { flexDirection: 'row', gap: space.xs, marginLeft: -space.sm + 2 },
   failureActions: { flexDirection: 'row', gap: space.xs, marginLeft: -space.sm + 2 },

@@ -55,9 +55,12 @@ use tungstenite::{Error as WsError, Message, WebSocket};
 /// Its composer may list a chat's commands and files, run a `!` command in
 /// the chat's folder, ask for a suggestion, dictate through the Mac's voice
 /// provider, and hand over a file for the uploads folder. It may fork a chat
-/// at a message. Never the Mac's defaults, settings, accounts, keys, sync,
-/// pairing or workflow management, and never the voice setup or its keys. Widening this list is a security
-/// change.
+/// at a message. It may manage a chat: pin, rename, archive, end, search,
+/// branch, open a side chat, put it on a trail, learn from it and review what
+/// was learned, and read and run the learning router. Never the Mac's
+/// defaults, settings, accounts, keys, sync, pairing or workflow management,
+/// never the router's preferences, and never the voice setup or its keys.
+/// Widening this list is a security change.
 pub(crate) const PHONE_METHODS: &[MethodName] = &[
     MethodName::Health,
     MethodName::GetAppState,
@@ -113,10 +116,33 @@ pub(crate) const PHONE_METHODS: &[MethodName] = &[
     MethodName::ResizeTerminal,
     MethodName::CloseTerminal,
     MethodName::GetTerminalSnapshot,
+    MethodName::GetChatLayout,
+    MethodName::ArrangeChats,
+    MethodName::RenameChat,
+    MethodName::ArchiveChat,
+    MethodName::ListArchivedChats,
+    MethodName::UnarchiveChat,
+    MethodName::SearchSessionEntries,
+    MethodName::SearchChats,
+    MethodName::ActivateSessionEntry,
+    MethodName::CreateAsideChat,
+    MethodName::ListTrails,
+    MethodName::CreateTrail,
+    MethodName::AddTrailMember,
+    MethodName::LearnFromChat,
+    MethodName::GetChatLearning,
+    MethodName::ReviewMemoryRecords,
+    MethodName::DeleteMemoryRecord,
+    MethodName::GetPacketAudit,
+    MethodName::GetLearningState,
+    MethodName::RunLearning,
+    MethodName::ApproveLearningRun,
+    MethodName::CancelLearningRun,
 ];
 
-/// What a phone hears: chat and terminal streams, refetch hints for state
-/// and attention, dictated words, and the lag marker.
+/// What a phone hears: chat and terminal streams, refetch hints for state,
+/// attention, pinned chats, trails and learning runs, dictated words, and the
+/// lag marker.
 pub(crate) const PHONE_NOTIFICATIONS: &[NotificationName] = &[
     NotificationName::AgentEvent,
     NotificationName::StateChanged,
@@ -126,6 +152,9 @@ pub(crate) const PHONE_NOTIFICATIONS: &[NotificationName] = &[
     NotificationName::TerminalExited,
     NotificationName::AttentionChanged,
     NotificationName::VoiceTranscript,
+    NotificationName::ChatLayoutChanged,
+    NotificationName::TrailsChanged,
+    NotificationName::LearningJobChanged,
     NotificationName::StreamLagged,
 ];
 

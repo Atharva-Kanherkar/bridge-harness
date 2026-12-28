@@ -4,7 +4,7 @@
 
 import type { DeliveryNote, Rendered } from '@bridge/shared'
 import { ArrowDown } from 'lucide-react-native'
-import { useMemo, useRef, useState } from 'react'
+import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState, type ForwardedRef, type ReactElement } from 'react'
 import {
   ActivityIndicator,
   FlatList,
@@ -22,7 +22,7 @@ import { space, useTheme } from '../../theme'
 import type { FeedSnapshot, SentMessage } from '../session-feed'
 import { RowActionsContext, SentRow, TranscriptRow, type RowActions } from './Rows'
 
-type Line = { key: string; row: Rendered } | { key: string; sent: SentMessage }
+export type Line = { key: string; row: Rendered } | { key: string; sent: SentMessage }
 
 /** This close to the newest row still counts as being there. */
 const AT_END_PX = 80
@@ -34,8 +34,24 @@ const AWAY_PX = 400
 const EARLIER_PX = 600
 /** iOS keeps the rows on screen still when earlier ones are put above them. */
 const ANCHOR = { minIndexForVisible: 0 }
+/** How long a revealed row stays marked. */
+const MARKED_MS = 2000
 
-export function Transcript(props: {
+/** Whether a line holds the stored entry, alone or inside a group of tool work. */
+export function lineHolds(line: Line, entryId: string): boolean {
+  if (!('row' in line)) {
+    return false
+  }
+  const { row } = line
+  return row.kind === 'item' ? row.item.entryId === entryId : row.items.some((item) => item.entryId === entryId)
+}
+
+export type TranscriptHandle = {
+  /** Scrolls to the row of a stored entry and marks it. False when no loaded row holds it. */
+  reveal: (entryId: string) => boolean
+}
+
+type TranscriptProps = {
   chat: FeedSnapshot
   /** The agent is at work, or is about to be. */
   working: boolean
@@ -46,7 +62,11 @@ export function Transcript(props: {
   onTakeBack: (message: SentMessage) => void
   /** What rows can do: reply to a message, stop a command. */
   actions?: RowActions
-}) {
+  /** Drawn above the first row once the start of the chat is loaded. */
+  leading?: ReactElement
+}
+
+function TranscriptBody(props: TranscriptProps, ref: ForwardedRef<TranscriptHandle>) {
   const { colors } = useTheme()
   const { chat } = props
   const listRef = useRef<FlatList<Line>>(null)
@@ -55,6 +75,14 @@ export function Transcript(props: {
   const scrolledAt = useRef(0)
   const held = useRef({ first: '', height: 0, offset: 0, viewport: 0 })
   const [away, setAway] = useState(false)
+  const [marked, setMarked] = useState<string | null>(null)
+  useEffect(() => {
+    if (!marked) {
+      return
+    }
+    const timer = setTimeout(() => setMarked(null), MARKED_MS)
+    return () => clearTimeout(timer)
+  }, [marked])
   const lines = useMemo(
     (): Line[] => [
       ...chat.rows.map((row) => ({ key: row.key, row })),
@@ -62,7 +90,27 @@ export function Transcript(props: {
     ],
     [chat.rows, chat.sent]
   )
-  const extra = useMemo(() => ({ turnActive: props.turnActive, delivery: props.delivery }), [props.turnActive, props.delivery])
+  const extra = useMemo(
+    () => ({ turnActive: props.turnActive, delivery: props.delivery, marked }),
+    [props.turnActive, props.delivery, marked]
+  )
+  useImperativeHandle(
+    ref,
+    () => ({
+      reveal: (entryId) => {
+        const index = lines.findIndex((line) => lineHolds(line, entryId))
+        if (index < 0) {
+          return false
+        }
+        atEnd.current = false
+        scrolledAt.current = Date.now()
+        setMarked(lines[index]?.key ?? null)
+        listRef.current?.scrollToIndex({ index, viewPosition: 0.2, animated: true })
+        return true
+      }
+    }),
+    [lines]
+  )
   // The first window draws whole, so the list opens at its end, not on a guess.
   const [firstWindow] = useState(() => Math.max(12, lines.length))
   const { earlier } = chat
@@ -117,7 +165,7 @@ export function Transcript(props: {
           keyExtractor={(line) => line.key}
           extraData={extra}
           renderItem={({ item }) => (
-            <View style={styles.row}>
+            <View style={[styles.row, item.key === marked ? { backgroundColor: colors.selection } : null]}>
               {'row' in item ? (
                 <TranscriptRow
                   row={item.row}
@@ -139,6 +187,11 @@ export function Transcript(props: {
           scrollEventThrottle={100}
           onScroll={onScroll}
           onContentSizeChange={onContentSizeChange}
+          // Rows far from the window have no size yet: move near, then try again.
+          onScrollToIndexFailed={(info) => {
+            listRef.current?.scrollToOffset({ offset: info.averageItemLength * info.index, animated: false })
+            setTimeout(() => listRef.current?.scrollToIndex({ index: info.index, viewPosition: 0.2, animated: true }), 100)
+          }}
           // The keyboard or the answer panel took room: stay at the end.
           onLayout={(event) => {
             held.current.viewport = event.nativeEvent.layout.height
@@ -147,7 +200,9 @@ export function Transcript(props: {
             }
           }}
           ListHeaderComponent={
-            earlier.loading ? (
+            !earlier.available && props.leading ? (
+              props.leading
+            ) : earlier.loading ? (
               <ActivityIndicator style={styles.earlier} accessibilityLabel={t('chat.loadingEarlier', 'Loading earlier messages')} />
             ) : earlier.failed ? (
               <View style={styles.earlier}>
@@ -194,12 +249,14 @@ export function Transcript(props: {
   )
 }
 
+export const Transcript = forwardRef(TranscriptBody)
+
 const NO_ACTIONS: RowActions = {}
 
 const styles = StyleSheet.create({
   fill: { flex: 1 },
   content: { paddingHorizontal: space.lg, paddingVertical: space.md },
-  row: { paddingVertical: space.sm },
+  row: { paddingVertical: space.sm, marginHorizontal: -space.sm, paddingHorizontal: space.sm, borderRadius: 10 },
   status: { flexDirection: 'row', alignItems: 'center', gap: space.sm, paddingVertical: space.sm },
   earlier: { alignItems: 'center', gap: space.xs, paddingVertical: space.lg },
   down: {

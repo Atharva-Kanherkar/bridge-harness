@@ -34,12 +34,15 @@ import { systemClock, type Clock, type TimerHandle } from '../transport/clock'
 import type { HostConnection } from '../transport/connection/host-connection'
 import { isRequestError } from '../transport/rpc/errors'
 import { MacApi, type WorkerRuntime } from '../transport/rpc/methods'
+import { branchTips, type BranchTip } from './branches'
 import { Coalesced } from './coalesced'
 
 /** Entries the first read asks for: several screens, and quick on a weak link. */
 
 export const WINDOW_ENTRIES = 120
 export const EARLIER_ENTRIES = 200
+/** Enough of another branch's end to find the last thing said on it. */
+const TIP_ENTRIES = 40
 const FLUSH_MS = 100
 const RELOAD_MS = 1_000
 
@@ -72,6 +75,8 @@ export type FeedSnapshot = {
   earlier: { available: boolean; loading: boolean; failed: boolean }
   /** This chat as a worker: what the Mac's steer gate reads. Null for a chat no orchestrator runs. */
   worker: WorkerRuntime | null
+  /** Every tip of the conversation's forest that is loaded; more than one means it has branches. */
+  branches: readonly BranchTip[]
 }
 
 export type SendResult = 'sent' | 'unknown'
@@ -104,7 +109,8 @@ export class SessionFeed {
     turn: null,
     stopped: false,
     earlier: { available: false, loading: false, failed: false },
-    worker: null
+    worker: null,
+    branches: []
   }
   private readonly listeners = new Set<() => void>()
   private readonly api: MacApi
@@ -114,6 +120,9 @@ export class SessionFeed {
   private flushTimer: TimerHandle | null = null
 
   private stored: Stored = { entries: [], leaf: null }
+  private leaves: readonly SessionEntry[] = []
+  /** The end of each other branch, read once by its tip: the forest carries only the branch shown. */
+  private readonly tipPaths = new Map<string, readonly SessionEntry[]>()
   private storedItems: ConversationItem[] = []
   private digest: string | null = null
   private live: AgentEvent[] = []
@@ -169,6 +178,15 @@ export class SessionFeed {
     const same = (one: ConversationItem): boolean =>
       one.type === item.type && one.role === item.role && (item.itemId ? one.itemId === item.itemId : one.text === item.text)
     return this.snapshot.items.find((one) => one.entryId && same(one))?.entryId ?? null
+  }
+
+  /** Moves the conversation's head to `entryId`, then reads the branch it ends. Files never change. */
+  async activate(entryId: string): Promise<void> {
+    await this.api.activateEntry(this.sessionId, entryId)
+    // A message the Mac stored belongs to the branch it was sent on, which may no longer be shown.
+    this.publish({ sent: this.snapshot.sent.filter((message) => message.status !== 'sent') })
+    this.digest = null
+    await this.read()
   }
 
   /** The page before the oldest entry held. One at a time. */
@@ -395,6 +413,8 @@ export class SessionFeed {
           entries: mergeEntries(this.stored.entries, forest.entries),
           leaf: forest.head?.activeEntryId ?? null
         })
+        this.leaves = forest.leaves ?? []
+        await this.readTips()
       }
       if (turnOver && this.turnOver) {
         this.settled = new Set(live)
@@ -408,6 +428,7 @@ export class SessionFeed {
         phase: 'ready',
         error: null,
         worker: this.worker,
+        branches: branchTips([...this.stored.entries, ...[...this.tipPaths.values()].flat()], this.leaves, this.stored.leaf),
         earlier: { ...this.snapshot.earlier, available: this.anchor() !== null }
       })
     } catch (error) {
@@ -415,6 +436,20 @@ export class SessionFeed {
         this.publish({ phase: 'failed', error })
       }
     }
+  }
+
+  private async readTips(): Promise<void> {
+    const held = new Set(this.stored.entries.map((entry) => entry.id))
+    const unread = this.leaves.filter((leaf) => !held.has(leaf.id) && !this.tipPaths.has(leaf.id))
+    await Promise.all(
+      // A tip that cannot be read now is listed without its words and read again next time.
+      unread.map((leaf) =>
+        this.api.earlier(this.sessionId, leaf.id, TIP_ENTRIES).then(
+          (page) => void this.tipPaths.set(leaf.id, page.entries),
+          () => {}
+        )
+      )
+    )
   }
 
   private store(next: Stored): void {

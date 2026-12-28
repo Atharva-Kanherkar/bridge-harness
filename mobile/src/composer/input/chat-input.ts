@@ -8,6 +8,7 @@ import {
   failedTurn,
   folderName,
   formatReplyPrompt,
+  parseSideChatCommand,
   queuedFollowUps,
   shellCommand,
   slashCommandsForHarness,
@@ -32,6 +33,8 @@ import { imageData } from '../composer-state'
 import type { Photo } from '../photos'
 import { t } from '../../i18n'
 import { pickFiles } from './files'
+import { openAside } from '../../chat-actions/aside'
+import { sessionFeed } from '../../session/session-feed'
 
 export function useChatInput(input: {
   hostId: string
@@ -46,6 +49,8 @@ export function useChatInput(input: {
   adapters: readonly AdapterDescriptor[]
   activeTurnInput: ActiveTurnInput
   steerNote: string | undefined
+  /** A side chat was made from this one: open it. */
+  onAside: (sessionId: string) => void
 }) {
   const { hostId, connection, sessionId, session, online, turnActive } = input
   const api = useMemo(() => new MacApi(connection), [connection])
@@ -121,11 +126,24 @@ export function useChatInput(input: {
     input.steerNote
   ])
 
-  const { feed, chat, adapters, activeTurnInput } = input
+  const { feed, chat, adapters, activeTurnInput, onAside } = input
+  const aside = useCallback(
+    async (question: string, photos: readonly Photo[]): Promise<void> => {
+      if (!session) {
+        return
+      }
+      const images = photos.map(({ base64Data, mediaType }) => ({ base64Data, mediaType }))
+      const opened = await openAside(api, session, adapters, question, images, (id, text, sent) =>
+        sessionFeed(connection, id).sendFirst(text, sent)
+      )
+      onAside(opened)
+    },
+    [api, session, adapters, connection, onAside]
+  )
   const send = useCallback(
     async (text: string, photos: readonly Photo[]): Promise<void> => {
       const sentReply = await sendFromChat(
-        { api, sessionId, kind: session?.kind, adapters, reply, items: chat.items, feed, activeTurnInput },
+        { api, sessionId, kind: session?.kind, adapters, reply, items: chat.items, feed, activeTurnInput, aside },
         text,
         photos
       )
@@ -133,7 +151,7 @@ export function useChatInput(input: {
         setReply((current) => (current === sentReply ? null : current))
       }
     },
-    [api, sessionId, session?.kind, adapters, reply, chat.items, feed, activeTurnInput]
+    [api, sessionId, session?.kind, adapters, reply, chat.items, feed, activeTurnInput, aside]
   )
 
   const events = input.state?.events
@@ -157,7 +175,7 @@ export function useChatInput(input: {
     [api, sessionId, failed, feed, activeTurnInput]
   )
 
-  return { extras, send, queued: queued.length, delivery, deliver, actions, answer: setReply }
+  return { extras, send, queued: queued.length, delivery, deliver, actions, answer: setReply, aside }
 }
 
 export type SendContext = {
@@ -169,15 +187,22 @@ export type SendContext = {
   items: readonly ConversationItem[]
   feed: Pick<SessionFeed, 'send'>
   activeTurnInput: ActiveTurnInput
+  /** Opens a side chat with this question; `/btw` and `/side` are the Mac's own commands, not the agent's. */
+  aside?: (question: string, photos: readonly Photo[]) => Promise<void>
 }
 
-/** A `!` line runs and is not a turn. A `/` command may move the chat to another agent first, and never carries a reply.
+/** A `!` line runs and is not a turn; `/btw` and `/side` open a side chat. A `/` command may move the chat to another agent first, and never carries a reply.
  *  Resolves to the reply that went with the message, if one did. */
 export async function sendFromChat(context: SendContext, text: string, photos: readonly Photo[]): Promise<ReplyTarget | null> {
   const { api, sessionId } = context
   const command = shellCommand(text)
   if (command !== null) {
     await api.runShell(sessionId, command)
+    return null
+  }
+  const side = context.aside ? parseSideChatCommand(text) : null
+  if (side && context.aside) {
+    await context.aside(side.query, photos)
     return null
   }
   const slash = text.startsWith('/')
