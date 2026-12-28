@@ -216,15 +216,25 @@ export function AsideChat({ session, adapters, accounts, events, pendingMessages
     setComposerError(undefined);
     setDraft("");
     setAttachments([]);
+    let current = { text, attachments: sentAttachments };
     try {
-      await onSend(text, sentAttachments);
-      const queued = queuedFollowUpsRef.current;
+      await onSend(current.text, current.attachments);
+      while (queuedFollowUpsRef.current.length > 0) {
+        const [next, ...rest] = queuedFollowUpsRef.current;
+        queuedFollowUpsRef.current = rest;
+        setQueuedFollowUps(rest);
+        current = next;
+        await onSend(next.text, next.attachments);
+      }
+    } catch (error) {
+      // The message that failed and every follow-up behind it come back,
+      // never one that was already sent.
+      const unsent = [current, ...queuedFollowUpsRef.current];
       queuedFollowUpsRef.current = [];
       setQueuedFollowUps([]);
-      for (const followUp of queued) await onSend(followUp.text, followUp.attachments);
-    } catch (error) {
-      setDraft(text);
-      setAttachments(sentAttachments);
+      const restored = unsent.map(item => item.text).filter(Boolean).join("\n\n");
+      setDraft(typed => [restored, typed].filter(Boolean).join("\n\n"));
+      setAttachments(attached => [...unsent.flatMap(item => item.attachments), ...attached]);
       setComposerError(friendlyError(error, "Couldn't send the message. It's back in the box to retry."));
     } finally {
       setSending(false);

@@ -22,6 +22,8 @@ use uuid::Uuid;
 
 pub use bridge_protocol::messages::InputDisposition;
 
+use bridge_protocol::messages::TurnImage;
+
 use crate::{slash, BridgeError};
 
 /// Waiting for a phase boundary.
@@ -394,6 +396,92 @@ pub fn discard_for_session(db: &Connection, session_id: &str) -> Result<Vec<Stri
     Ok(ids)
 }
 
+/// The most image data, in base64 characters, that one session may hold in
+/// its queue at a time. The bytes wait in SQLite until delivery, and a
+/// forgotten queue should not grow the database without bound.
+pub const MAX_QUEUED_IMAGE_BYTES: usize = 64 * 1024 * 1024;
+
+/// The images of queued input, beside the text row. Rows go when their input
+/// is delivered, abandoned or deleted, so the bytes never outlive the message.
+pub(crate) fn install_images(db: &Connection) -> Result<(), BridgeError> {
+    db.execute_batch(
+        "CREATE TABLE IF NOT EXISTS queued_session_input_image (
+            input_id TEXT NOT NULL,
+            position INTEGER NOT NULL,
+            media_type TEXT NOT NULL,
+            base64_data TEXT NOT NULL,
+            PRIMARY KEY (input_id, position)
+        );
+        CREATE TRIGGER IF NOT EXISTS queued_session_input_image_settled
+        AFTER UPDATE OF state ON queued_session_input
+        WHEN NEW.state IN ('delivered','abandoned')
+        BEGIN
+            DELETE FROM queued_session_input_image WHERE input_id=NEW.id;
+        END;
+        CREATE TRIGGER IF NOT EXISTS queued_session_input_image_deleted
+        AFTER DELETE ON queued_session_input
+        BEGIN
+            DELETE FROM queued_session_input_image WHERE input_id=OLD.id;
+        END;",
+    )?;
+    Ok(())
+}
+
+/// Why a session's queue cannot take these images, if it cannot.
+pub fn queued_image_room(db: &Connection, session_id: &str, images: &[TurnImage]) -> Result<Option<&'static str>, BridgeError> {
+    if images.is_empty() {
+        return Ok(None);
+    }
+    let waiting: i64 = db.query_row(
+        "SELECT COALESCE(SUM(LENGTH(i.base64_data)),0)
+         FROM queued_session_input_image i JOIN queued_session_input q ON q.id=i.input_id
+         WHERE q.session_id=?1 AND q.state IN (?2,?3)",
+        params![session_id, STATE_QUEUED, STATE_CLAIMING],
+        |row| row.get(0),
+    )?;
+    let adding: usize = images.iter().map(|image| image.base64_data.len()).sum();
+    if usize::try_from(waiting).unwrap_or(usize::MAX).saturating_add(adding) > MAX_QUEUED_IMAGE_BYTES {
+        return Ok(Some(
+            "The queued images for this chat are too large to hold until the current step finishes. Send fewer or smaller images, or wait and send them then.",
+        ));
+    }
+    Ok(None)
+}
+
+/// Keep a queued input's images, in the order they were attached.
+pub fn store_images(db: &Connection, input_id: &str, images: &[TurnImage]) -> Result<(), BridgeError> {
+    let mut statement = db.prepare_cached(
+        "INSERT INTO queued_session_input_image(input_id,position,media_type,base64_data) VALUES(?1,?2,?3,?4)",
+    )?;
+    for (position, image) in images.iter().enumerate() {
+        statement.execute(params![input_id, position as i64, image.media_type, image.base64_data])?;
+    }
+    Ok(())
+}
+
+/// A queued input's images, in the order they were attached. Empty for text
+/// and for rows queued before images could be.
+pub fn queued_images(db: &Connection, input_id: &str) -> Result<Vec<TurnImage>, BridgeError> {
+    let mut statement = db.prepare_cached(
+        "SELECT media_type,base64_data FROM queued_session_input_image WHERE input_id=?1 ORDER BY position",
+    )?;
+    let rows = statement
+        .query_map(params![input_id], |row| {
+            Ok(TurnImage { media_type: row.get(0)?, base64_data: row.get(1)? })
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(rows)
+}
+
+/// Give up a claimed row that can no longer be delivered as it was written.
+pub fn abandon_claimed(db: &Connection, id: &str) -> Result<(), BridgeError> {
+    db.execute(
+        "UPDATE queued_session_input SET state=?2 WHERE id=?1 AND state=?3",
+        params![id, STATE_ABANDONED, STATE_CLAIMING],
+    )?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -413,7 +501,82 @@ mod tests {
             );",
         )
         .unwrap();
+        install_images(&db).unwrap();
         db
+    }
+
+    fn image(data: &str) -> TurnImage {
+        TurnImage { media_type: "image/png".into(), base64_data: data.into() }
+    }
+
+    #[test]
+    fn images_come_back_in_attachment_order() {
+        let db = db();
+        let queued = enqueue(&db, "s", "look", "look").unwrap();
+        store_images(&db, &queued.id, &[image("b"), image("a"), image("c")]).unwrap();
+
+        let data: Vec<String> = queued_images(&db, &queued.id).unwrap().into_iter().map(|image| image.base64_data).collect();
+
+        assert_eq!(data, ["b", "a", "c"]);
+    }
+
+    #[test]
+    fn text_only_rows_have_no_images() {
+        let db = db();
+        let queued = enqueue(&db, "s", "plain", "plain").unwrap();
+
+        assert!(queued_images(&db, &queued.id).unwrap().is_empty());
+    }
+
+    #[test]
+    fn images_are_deleted_when_their_row_is_delivered_abandoned_or_deleted() {
+        let db = db();
+        let delivered = enqueue(&db, "s", "1", "1").unwrap();
+        let recovered = enqueue(&db, "s", "2", "2").unwrap();
+        let deleted = enqueue(&db, "s", "3", "3").unwrap();
+        let waiting = enqueue(&db, "s", "4", "4").unwrap();
+        for row in [&delivered, &recovered, &deleted, &waiting] {
+            store_images(&db, &row.id, &[image("x")]).unwrap();
+        }
+
+        assert!(claim(&db, &delivered.id).unwrap());
+        mark_delivered(&db, &delivered.id).unwrap();
+        assert!(claim(&db, &recovered.id).unwrap());
+        recover_claimed(&db).unwrap();
+        db.execute("DELETE FROM queued_session_input WHERE id=?1", [&deleted.id]).unwrap();
+
+        for row in [&delivered, &recovered, &deleted] {
+            assert!(queued_images(&db, &row.id).unwrap().is_empty(), "{}", row.display_text);
+        }
+        assert_eq!(queued_images(&db, &waiting.id).unwrap().len(), 1, "waiting rows keep theirs");
+    }
+
+    #[test]
+    fn a_released_row_keeps_its_images() {
+        let db = db();
+        let queued = enqueue(&db, "s", "retry", "retry").unwrap();
+        store_images(&db, &queued.id, &[image("x")]).unwrap();
+
+        assert!(claim(&db, &queued.id).unwrap());
+        release(&db, &queued.id).unwrap();
+
+        assert_eq!(queued_images(&db, &queued.id).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn the_image_budget_counts_only_waiting_rows_of_the_session() {
+        let db = db();
+        let half = MAX_QUEUED_IMAGE_BYTES / 2;
+        let waiting = enqueue(&db, "s", "1", "1").unwrap();
+        store_images(&db, &waiting.id, &[image(&"a".repeat(half))]).unwrap();
+        let other = enqueue(&db, "other", "2", "2").unwrap();
+        store_images(&db, &other.id, &[image(&"a".repeat(half))]).unwrap();
+
+        assert!(queued_image_room(&db, "s", &[image(&"a".repeat(half))]).unwrap().is_none());
+        assert!(queued_image_room(&db, "s", &[image(&"a".repeat(half + 1))]).unwrap().is_some());
+        assert!(claim(&db, &waiting.id).unwrap());
+        mark_delivered(&db, &waiting.id).unwrap();
+        assert!(queued_image_room(&db, "s", &[image(&"a".repeat(MAX_QUEUED_IMAGE_BYTES))]).unwrap().is_none());
     }
 
     #[test]
