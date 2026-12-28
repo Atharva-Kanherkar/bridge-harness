@@ -440,6 +440,22 @@ pub fn save_harness_with_env_var(
     state(db)
 }
 
+/// On the computer of a cloud chat: the person's instructions, by agent, in
+/// place of the ones that came with the message before.
+pub(crate) fn carry_instructions(db: &Connection, instructions: &std::collections::BTreeMap<String, String>) -> Result<(), BridgeError> {
+    for mut config in state(db)?.harnesses {
+        let text = instructions.get(&config.id).map(String::as_str).unwrap_or_default();
+        if config.system_prompt == text {
+            continue;
+        }
+        config.system_prompt = text.to_owned();
+        config.is_override = true;
+        let id = config.id.clone();
+        upsert(db, "harness", &id, &config)?;
+    }
+    Ok(())
+}
+
 pub fn reset_harness(db: &Connection, id: &str) -> Result<ConfigState, BridgeError> {
     reset_harness_allowing(db, id, false)
 }

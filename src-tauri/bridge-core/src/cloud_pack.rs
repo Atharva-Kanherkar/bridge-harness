@@ -1,5 +1,6 @@
-//! What a cloud chat takes along: the person's memory, their taste rules and
-//! their team's rules, for the Bridge that runs on the chat's computer.
+//! What a cloud chat takes along: the person's memory, their taste rules, their
+//! team's rules and how they want agents to work, for the Bridge that runs on
+//! the chat's computer.
 //!
 //! The Bridge here picks what belongs to the chat ([`for_session`]): the
 //! person's own shelf and the project's, never another project's. The Bridge
@@ -8,9 +9,10 @@
 //! as one here. What an agent there proposes to remember comes back to be
 //! reviewed here ([`propose`]).
 
+use std::collections::BTreeMap;
 use std::path::Path;
 
-use bridge_protocol::messages::{MemoryRecord, ACCOUNT_MEMORY_SCOPE, MEMORY_LAYER};
+use bridge_protocol::messages::{AttributionSettings, MemoryRecord, SaveAttributionSettingsParams, ACCOUNT_MEMORY_SCOPE, MEMORY_LAYER};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -36,6 +38,11 @@ pub struct Pack {
     pub rules: Vec<MemoryRecord>,
     /// Their organization's and teams' rules.
     pub team: Vec<MemoryRecord>,
+    /// The person's own instructions, by agent: those for every agent, and
+    /// those for the one the chat uses.
+    pub instructions: BTreeMap<String, String>,
+    /// Whether agents leave themselves out of commits and pull requests.
+    pub hide_attribution: bool,
 }
 
 pub(crate) fn install(db: &Connection) -> Result<(), BridgeError> {
@@ -65,6 +72,8 @@ pub(crate) fn for_session(db: &Connection, session_id: &str) -> Result<Pack, Bri
         memories,
         rules: crate::taste::chat_rules::for_chat(db, session_id)?,
         team: crate::taste::chat_rules::team_for_chat(db, session_id)?,
+        instructions: instructions_for(db, session_id)?,
+        hide_attribution: crate::attribution_settings::hide_enabled(db),
     };
     for memory in &mut pack.memories {
         // The chat it came from, and why it was kept, stay here.
@@ -73,6 +82,16 @@ pub(crate) fn for_session(db: &Connection, session_id: &str) -> Result<Pack, Bri
     }
     while serde_json::to_vec(&pack).is_ok_and(|bytes| bytes.len() > MAX_BYTES) && pack.memories.pop().is_some() {}
     Ok(pack)
+}
+
+/// What the person wrote for every agent, and for the one the chat uses.
+fn instructions_for(db: &Connection, session_id: &str) -> Result<BTreeMap<String, String>, BridgeError> {
+    let harness: String = db.query_row("SELECT harness FROM sessions WHERE id=?1", params![session_id], |row| row.get(0))?;
+    Ok(["bridge", harness.as_str()]
+        .into_iter()
+        .map(|agent| (agent.to_owned(), crate::agent_config::harness_prompt(db, agent)))
+        .filter(|(_, text)| !text.trim().is_empty())
+        .collect())
 }
 
 /// The memories an organization or team shares with the person, next to `held`.
@@ -113,6 +132,9 @@ pub(crate) fn apply(db: &Connection, pack: &Pack) -> Result<(), BridgeError> {
     memory_ledger::replace_carried(&transaction, pack.memories.iter().chain(&pack.rules))?;
     let team = serde_json::to_string(&pack.team).map_err(|error| BridgeError::Invalid(error.to_string()))?;
     transaction.execute("INSERT INTO carried_pack(id, team) VALUES(1, ?1) ON CONFLICT(id) DO UPDATE SET team=excluded.team", params![team])?;
+    crate::agent_config::carry_instructions(&transaction, &pack.instructions)?;
+    let settings = AttributionSettings { hide_ai_attribution: pack.hide_attribution };
+    crate::attribution_settings::save(&transaction, &SaveAttributionSettingsParams { settings })?;
     transaction.commit()?;
     let now = chrono::Utc::now().to_rfc3339();
     for app in STAYS_HOME {

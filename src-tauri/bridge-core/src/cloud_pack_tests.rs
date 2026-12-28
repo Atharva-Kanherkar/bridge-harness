@@ -81,6 +81,42 @@ fn the_other_bridge_tells_its_agent_what_this_one_would() {
 }
 
 #[test]
+fn the_persons_instructions_and_the_attribution_switch_travel() {
+    let (here, there) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let db = chat_in(here.path(), "octo/shop");
+    let write = |agent: &str, text: &str| {
+        let mut config = crate::agent_config::harness_config(&db, agent).unwrap();
+        config.system_prompt = text.into();
+        crate::agent_config::save_harness(&db, config).unwrap();
+    };
+    write("bridge", "Be very concise.");
+    write("codex", "Use the plan tool.");
+    write("claude", "Only for Claude.");
+    let hide = |on| crate::attribution_settings::save(&db, &SaveAttributionSettingsParams { settings: AttributionSettings { hide_ai_attribution: on } }).unwrap();
+    hide(true);
+    let pack = for_session(&db, "chat").unwrap();
+    assert_eq!(pack.instructions.keys().collect::<Vec<_>>(), ["bridge", "codex"], "another agent's instructions stay here");
+
+    let cloud = chat_in(there.path(), "octo/shop");
+    let told = || {
+        let stack = crate::prompt_sections::resolve(&cloud, crate::prompts::PromptTarget::DirectSession, 0).unwrap();
+        let hides = stack.sections.iter().any(|section| section.text == crate::prompts::ATTRIBUTION_HIDING_RULE);
+        (crate::agent_config::session_prompt(&cloud, "codex"), hides)
+    };
+    // As it goes over the wire, and as an older Bridge sent it.
+    apply(&cloud, &serde_json::from_value(serde_json::to_value(&pack).unwrap()).unwrap()).unwrap();
+    assert_eq!(told(), (crate::agent_config::session_prompt(&db, "codex"), true));
+    assert!(told().0.contains("Be very concise.") && told().0.contains("Use the plan tool."));
+
+    hide(false);
+    write("bridge", "");
+    apply(&cloud, &for_session(&db, "chat").unwrap()).unwrap();
+    assert!(!told().0.contains("Be very concise."), "taken back here, gone there with the next message");
+    assert!(!told().1);
+    apply(&cloud, &serde_json::from_value(json!({ "memories": [], "rules": [], "team": [] })).unwrap()).unwrap();
+}
+
+#[test]
 fn a_large_memory_is_cut_from_its_end() {
     let home = tempfile::tempdir().unwrap();
     let db = chat_in(home.path(), "octo/shop");
