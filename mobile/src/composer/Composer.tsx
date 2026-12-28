@@ -13,8 +13,12 @@ import { radius, space, type, useTheme } from '../theme'
 import { composerState, MAX_PHOTOS, restoredText } from './composer-state'
 import { photoFrom, pickPhotos, type Photo } from './photos'
 
-/** A message that did not go, or may not have: back in the box, with why. */
-export type ComposerHandle = { putBack: (message: { id: string; text: string; images: readonly string[] }, problem?: string) => void }
+export type ComposerHandle = {
+  /** A message that did not go, or may not have: back in the box, with why. */
+  putBack: (message: { id: string; text: string; images: readonly string[] }, problem?: string) => void
+  /** Words for the person to read and send, put before what they typed. */
+  draft: (text: string) => void
+}
 
 export function Composer(props: {
   hostId: string
@@ -69,7 +73,8 @@ export function Composer(props: {
         message.text,
         message.images.map((uri, index) => photoFrom(`${message.id}-${index}`, uri)),
         why ?? null
-      )
+      ),
+    draft: (words) => write(restoredText(words, typed.current))
   }))
 
   const state = composerState({ text, photos: photos.length, online: props.online, sending, turnActive: props.turnActive })
@@ -217,7 +222,7 @@ const styles = StyleSheet.create({
   box: { borderRadius: 22, borderWidth: StyleSheet.hairlineWidth, paddingHorizontal: space.sm, paddingVertical: space.sm, gap: space.xs },
   input: { maxHeight: 160, minHeight: 36, paddingHorizontal: space.sm, paddingTop: space.sm, paddingBottom: space.xs },
   actions: { flexDirection: 'row', alignItems: 'center', gap: space.sm },
-  accessory: { flex: 1, flexDirection: 'row' },
+  accessory: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: space.xs, minWidth: 0 },
   round: { width: 36, height: 36, borderRadius: 18, alignItems: 'center', justifyContent: 'center' },
   photos: { flexDirection: 'row', gap: space.md, padding: space.sm },
   photo: { width: 64, height: 64, borderRadius: radius.md },

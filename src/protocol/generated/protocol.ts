@@ -164,6 +164,7 @@ export type BridgeMethod =
   | "sessions/create_configured_chat"
   | "sessions/create_configured_chat_session"
   | "sessions/get_chat_settings"
+  | "sessions/list_chat_agents"
   | "sessions/update_chat_options"
   | "sessions/get_chat_tools"
   | "sessions/prewarm_chat"
@@ -764,6 +765,7 @@ export const BRIDGE_METHODS = [
   { method: "sessions/create_configured_chat", domain: "sessions", command: "create_configured_chat" },
   { method: "sessions/create_configured_chat_session", domain: "sessions", command: "create_configured_chat_session" },
   { method: "sessions/get_chat_settings", domain: "sessions", command: "get_chat_settings" },
+  { method: "sessions/list_chat_agents", domain: "sessions", command: "list_chat_agents" },
   { method: "sessions/update_chat_options", domain: "sessions", command: "update_chat_options" },
   { method: "sessions/get_chat_tools", domain: "sessions", command: "get_chat_tools" },
   { method: "sessions/prewarm_chat", domain: "sessions", command: "prewarm_chat" },
@@ -1746,6 +1748,7 @@ export interface BridgeMethodParams {
   "sessions/create_configured_chat": CreateConfiguredChatParams;
   "sessions/create_configured_chat_session": CreateConfiguredChatSessionParams;
   "sessions/get_chat_settings": GetChatSettingsParams;
+  "sessions/list_chat_agents": undefined;
   "sessions/update_chat_options": UpdateChatOptionsParams;
   "sessions/get_chat_tools": GetChatToolsParams;
   "sessions/prewarm_chat": PrewarmChatParams;
@@ -2107,6 +2110,7 @@ export interface BridgeMethodResults {
   "sessions/create_configured_chat": ConfiguredChatResult;
   "sessions/create_configured_chat_session": ConfiguredChatSessionResult;
   "sessions/get_chat_settings": ChatSessionSettings;
+  "sessions/list_chat_agents": ChatAgentsResult;
   "sessions/update_chat_options": ChatSessionSettings;
   "sessions/get_chat_tools": GetChatToolsResult;
   "sessions/prewarm_chat": PrewarmChatResult;
@@ -3157,6 +3161,13 @@ export type CaretStyle = "line" | "thinLine" | "block" | "blockOutline" | "under
 export type CaretWidth = number;
 
 export type ChatAccess = "ask" | "full";
+
+export interface ChatAgent {
+  description?: string | null;
+  harness: string;
+  id: string;
+  name: string;
+}
 
 export interface ChatApiKey {
   hosts: string[];
@@ -10465,6 +10476,10 @@ export interface ConfiguredChatSessionResult {
 
 export interface GetChatSettingsParams {
   sessionId: string;
+}
+
+export interface ChatAgentsResult {
+  agents: ChatAgent[];
 }
 
 export interface UpdateChatOptionsParams {

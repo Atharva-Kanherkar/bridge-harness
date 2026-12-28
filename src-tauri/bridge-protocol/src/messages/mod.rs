@@ -668,6 +668,7 @@ typed_methods![
         ConfiguredChatSessionResult
     ),
     (GetChatSettings, GetChatSettingsParams, ChatSessionSettings),
+    (ListChatAgents, _, ChatAgentsResult),
     (UpdateChatOptions, UpdateChatOptionsParams, ChatSessionSettings),
     (GetChatTools, GetChatToolsParams, GetChatToolsResult),
     (PrewarmChat, PrewarmChatParams, PrewarmChatResult),
@@ -1078,6 +1079,7 @@ mod tests {
             MethodName::GetRecallStats,
             MethodName::GetActivityLog,
             MethodName::GetConfigState,
+            MethodName::ListChatAgents,
             MethodName::MarketplaceCatalog,
             MethodName::TakeoverBrowser,
             MethodName::GetWorkBoard,

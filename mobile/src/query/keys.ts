@@ -4,5 +4,11 @@
 export const hostKeys = {
   all: (hostId: string) => ['host', hostId] as const,
   health: (hostId: string) => ['host', hostId, 'health'] as const,
-  chatSettings: (hostId: string, workspaceId: string | null) => ['host', hostId, 'chat-settings', workspaceId] as const
+  chatSettings: (hostId: string, workspaceId: string | null) => ['host', hostId, 'chat-settings', workspaceId] as const,
+  chatAgents: (hostId: string) => ['host', hostId, 'chat-agents'] as const,
+  sessionSettings: (hostId: string, sessionId: string) => ['host', hostId, 'session-settings', sessionId] as const,
+  chatTools: (hostId: string, target: string) => ['host', hostId, 'chat-tools', target] as const,
+  contextWindows: (hostId: string, sessionId: string) => ['host', hostId, 'context-windows', sessionId] as const,
+  pullRequests: (hostId: string, sessionId: string) => ['host', hostId, 'pull-requests', sessionId] as const,
+  branches: (hostId: string, workspaceId: string) => ['host', hostId, 'branches', workspaceId] as const
 }

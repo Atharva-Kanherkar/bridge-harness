@@ -5,17 +5,10 @@
 import { Check, Zap } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { MenuItem, MenuPanel, useMenuPanel } from "@/components/ui/menu-panel";
-import type { AdapterDescriptor } from "../../types";
 import type { SpeedTier } from "../../protocol/generated/protocol";
+import { STANDARD_SPEED, speedTiersOf } from "../../composerModes";
 
-/** The wire value for going back to the provider's standard speed. */
-export const STANDARD_SPEED = "standard";
-
-/** The faster tiers a catalog lists for a model; `null` is the adapter's default. */
-export function speedTiersOf(adapters: readonly Pick<AdapterDescriptor, "id" | "models" | "defaultModel">[], harness: string, model: string | null): SpeedTier[] {
-  const adapter = adapters.find(item => item.id === harness);
-  return adapter?.models.find(item => item.id === (model ?? adapter.defaultModel))?.speedTiers ?? [];
-}
+export { STANDARD_SPEED, speedTiersOf };
 
 export function SpeedToggle({ tiers, value, onChange, disabled }: {
   tiers: readonly SpeedTier[];

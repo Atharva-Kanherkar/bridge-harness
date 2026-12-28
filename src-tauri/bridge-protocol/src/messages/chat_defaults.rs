@@ -295,6 +295,24 @@ pub struct GetChatSettingsParams {
     pub session_id: String,
 }
 
+/// An agent a new chat can run as: only what a picker shows, never its
+/// prompt. Enabled, not the orchestrator, and on an enabled harness.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatAgent {
+    pub id: String,
+    pub name: String,
+    pub harness: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatAgentsResult {
+    pub agents: Vec<ChatAgent>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct UpdateChatOptionsParams {

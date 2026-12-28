@@ -107,6 +107,26 @@ describe('reading a chat', () => {
     expect(shown(feed)).toHaveLength(WINDOW_ENTRIES + 3)
     expect(feed.getSnapshot().earlier.failed).toBe(false)
   })
+  it('hands the background tool calls and the newest turn to the Work shelf', async () => {
+    const { feed } = await openChat((chats) => {
+      say(chats, 'user', 'build it')
+      chats.addEntry('s1', 'tool.started', {
+        itemId: 'b1',
+        title: 'Install, build and test',
+        status: 'inProgress',
+        data: { type: 'backgroundTask', backgroundTask: true, background: true, command: 'bun run build > /tmp/b.log' }
+      })
+      chats.addEntry('s1', 'tool.started', {
+        itemId: 't1',
+        title: 'List files',
+        status: 'completed',
+        data: { type: 'commandExecution', command: 'ls' }
+      })
+    })
+    const { background } = feed.getSnapshot()
+    expect(background.items.map((item) => item.title)).toEqual(['Install, build and test'])
+    expect(background.latestTurn).toBeGreaterThan(0)
+  })
 })
 
 describe('the live stream', () => {

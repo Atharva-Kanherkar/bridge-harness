@@ -12,13 +12,17 @@ import { KeyboardScreen } from '../../../../src/components/KeyboardScreen'
 import { Notice } from '../../../../src/components/Notice'
 import { Screen } from '../../../../src/components/Screen'
 import { Composer, type ComposerHandle } from '../../../../src/composer/Composer'
+import { useOpenChatControls } from '../../../../src/composer/controls/OpenChatControls'
 import { t } from '../../../../src/i18n'
-import { useConnectionState, useHost, useHostState, useSessionFeed } from '../../../../src/services/hooks'
+import { modelFavorites } from '../../../../src/services'
+import { useConnectionState, useHost, useHostHealth, useHostState, useSessionFeed } from '../../../../src/services/hooks'
 import { ConnectionBar } from '../../../../src/session/ConnectionBar'
 import { Transcript } from '../../../../src/session/native-chat/Transcript'
 import { turnRunning } from '../../../../src/session/turn'
 import { space } from '../../../../src/theme'
-import type { HostConnection } from '../../../../src/transport/connection/host-connection'
+import type { HostEntry } from '../../../../src/transport/hosts/host-registry'
+import { MacApi } from '../../../../src/transport/rpc/methods'
+import { adapterDescriptors } from '../../../../src/session/adapters'
 
 export default function ChatScreen() {
   const router = useRouter()
@@ -32,12 +36,13 @@ export default function ChatScreen() {
       </Screen>
     )
   }
-  return <Chat key={sessionId} hostId={hostId} sessionId={sessionId} connection={host.connection} />
+  return <Chat key={sessionId} host={host} sessionId={sessionId} />
 }
 
-function Chat(props: { hostId: string; sessionId: string; connection: HostConnection }) {
+function Chat(props: { host: HostEntry; sessionId: string }) {
   const router = useRouter()
-  const { hostId, sessionId, connection } = props
+  const { host, sessionId } = props
+  const { hostId, connection } = host
   const { feed, chat } = useSessionFeed(connection, sessionId)
   const link = useConnectionState(connection)
   const { state, readAt } = useHostState(connection)
@@ -46,6 +51,23 @@ function Chat(props: { hostId: string; sessionId: string; connection: HostConnec
   const online = link.status === 'online'
   const turnActive = turnRunning(chat.turn, session, readAt)
   const starting = chat.sent.some((message) => message.status === 'sending' || message.status === 'sent')
+  const health = useHostHealth(host, online)
+  const controls = useOpenChatControls({
+    hostId,
+    caller: connection,
+    session,
+    state,
+    adapters: adapterDescriptors(health.data),
+    online,
+    turnActive,
+    background: chat.background,
+    favorites: modelFavorites,
+    onDraft: (text) => composerRef.current?.draft(text),
+    onRefreshModels: async () => {
+      await new MacApi(connection).refreshModels()
+      await health.refetch()
+    }
+  })
 
   // The first message of a new chat can fail after this screen opened for it.
   const failed = chat.sent.find((message) => message.status === 'failed')
@@ -54,12 +76,13 @@ function Chat(props: { hostId: string; sessionId: string; connection: HostConnec
       composerRef.current?.putBack(failed, failureText(failed.error, t('composer.failed', 'Your message was not sent. Try again.')))
       feed.dismiss(failed.id)
     }
-  }, [failed, feed])
+  }, [failed, feed, composerRef])
 
   return (
     <KeyboardScreen
       footer={
         <>
+          {controls.shelf}
           <AskPanel
             asks={chat.asks}
             online={online}
@@ -79,7 +102,9 @@ function Chat(props: { hostId: string; sessionId: string; connection: HostConnec
               feed.send(text, photos.map(({ base64Data, mediaType }) => ({ base64Data, mediaType })))
             }
             onStop={() => feed.interrupt()}
+            accessory={controls.accessory}
           />
+          {controls.strip}
         </>
       }
     >
