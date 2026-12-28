@@ -71,6 +71,55 @@ check(KeyboardLayout.named("com.apple.keylayout.French")?.selectAllKey() == 12, 
 check(KeyboardLayout.named("com.apple.keylayout.Dvorak")?.selectAllKey() == 0, "⌘A on Dvorak")
 check(KeyboardLayout.named("com.apple.keylayout.none-such") == nil, "an unknown layout has no keys")
 
+// MARK: Input methods
+
+let japanese = InputMethod.named("com.apple.inputmethod.Kotoeri.RomajiTyping.Japanese")
+let korean = InputMethod.named("com.apple.inputmethod.Korean.2SetKorean")
+check(japanese?.composes == true && japanese?.spaceChooses == true, "Japanese composes, and Space picks a candidate")
+check(InputMethod.named("com.apple.inputmethod.SCIM.ITABC")?.spaceChooses == true, "so does Chinese")
+check(korean?.composes == true && korean?.spaceChooses == false, "Korean composes, and Space confirms")
+check(InputMethod.named("com.apple.inputmethod.Kotoeri.RomajiTyping.Roman") == InputMethod.off, "the Latin letters mode of Japanese does not compose")
+check(InputMethod.named("com.apple.keylayout.US") == InputMethod.off, "nor does a keyboard layout")
+
+check(KeyTap.kind(36) == .enter && KeyTap.kind(76) == .enter && KeyTap.kind(49) == .space, "both Return keys and Space are told apart")
+check(KeyTap.kind(51) == .edit && KeyTap.kind(123) == .edit && KeyTap.kind(0) == .other, "deleting and moving type nothing; a letter does")
+check(KeyTap.kind(48) == .tab && KeyTap.kind(53) == .escape, "Tab and Esc")
+
+do {
+    var word = Composition()
+    _ = word.key(KeyStroke(kind: .other))
+    check(!word.open, "on a plain layout nothing is ever unconfirmed")
+    word.use(japanese ?? .off)
+    check(!word.key(KeyStroke(kind: .tab)), "Tab with no word open is Everywhere's")
+    _ = word.key(KeyStroke(kind: .edit))
+    _ = word.key(KeyStroke(kind: .other, command: true))
+    check(!word.open, "moving, deleting and shortcuts open no word")
+    check(!word.key(KeyStroke(kind: .other)) && word.open, "a letter opens a word")
+    for kind in [KeyStroke.Kind.space, .tab, .escape, .edit] {
+        check(word.key(KeyStroke(kind: kind)) && word.open, "\(kind) belongs to the open Japanese word")
+    }
+    check(!word.key(KeyStroke(kind: .modifiers, option: true, command: true)), "Ask's keys still work")
+    check(word.key(KeyStroke(kind: .enter)) && !word.open, "Return confirms it, and is the word's own key")
+    check(!word.key(KeyStroke(kind: .escape)), "after that Esc is Everywhere's again")
+    _ = word.key(KeyStroke(kind: .other))
+    word.confirmed()
+    check(!word.open, "a click confirms")
+    _ = word.key(KeyStroke(kind: .other))
+    word.use(korean ?? .off)
+    check(!word.open, "changing the input source confirms")
+    _ = word.key(KeyStroke(kind: .other))
+    _ = word.key(KeyStroke(kind: .space))
+    check(!word.open, "Space confirms Korean")
+}
+
+do {
+    var router = KeyRouter()
+    check(router.key(KeyStroke(kind: .tab).asTyping, suggestionShowing: false, now: 0) == RouterResult(consume: false, effects: []), "Tab in an open word reaches the app and is not held")
+    router.tabTwiceInserted(now: 1)
+    check(router.key(KeyStroke(kind: .escape).asTyping, suggestionShowing: false, now: 2) == RouterResult(consume: false, effects: []), "Esc in an open word undoes nothing")
+    check(KeyStroke(kind: .enter).asTyping == KeyStroke(kind: .enter), "other keys are unchanged")
+}
+
 // MARK: The key router
 
 func stroke(_ kind: KeyStroke.Kind, shift: Bool = false, command: Bool = false, option: Bool = false, control: Bool = false, repeated: Bool = false) -> KeyStroke {
@@ -412,7 +461,7 @@ do {
     let object = (try? JSONSerialization.jsonObject(with: tried.json ?? Data())) as? [String: Any] ?? [:]
     check(object["app"] as? String == "Mail" && object["outcome"] as? String == "no_caret" && (object["atMs"] as? NSNumber)?.int64Value == 1_796_472_000_000, "the last try's JSON names the app, the outcome and when")
     check(object["detail"] == nil && Set(object.keys) == ["app", "outcome", "atMs"], "nothing else: no draft text has a place in it")
-    let words = ["suggested", "nothing_to_suggest", "no_field", "no_caret", "not_read", "error"]
+    let words = ["suggested", "nothing_to_suggest", "no_field", "no_caret", "not_read", "composing", "error"]
     check(words.allSatisfy { EverywhereLastTry.Outcome(rawValue: $0) != nil }, "every outcome Settings words has a native twin")
     let failed = EverywhereLastTry(app: "", outcome: .error, detail: String(repeating: "x", count: 900), at: noon)
     check(failed.app == "Unknown app" && failed.detail?.count == EverywhereLastTry.detailLimit, "an error's message is cut short, and an app always has a name")

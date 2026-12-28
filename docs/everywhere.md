@@ -80,10 +80,17 @@ edge handle pauses, and both the native layer and the dashboard reread.
   from character-sized text-marker bounds, else from the last text run when it
   is one line and ends the draft. Otherwise no ghost text is shown rather than
   ghost text in the wrong place.
+- **Japanese, Chinese, Korean and other input methods:** while a word is
+  unconfirmed, Tab and Esc go to the app and a pause asks for nothing. Return
+  confirms, and so do a click, another app or another input source. Space
+  confirms too, except in Japanese and Chinese, where it picks a candidate.
+  Where an app says whether text is unconfirmed, that decides at a pause;
+  Chromium apps such as Slack do not say, so there Everywhere stays quiet
+  until one of those keys.
 - **Why nothing appeared:** Settings → Everywhere → Last try names the app and
   what happened the last time you paused: suggested, nothing to suggest, no
   text field here, caret position unknown, Everywhere does not read this app,
-  or the error. It is kept in memory only and holds no draft text.
+  text not confirmed yet, or the error. It is kept in memory only and holds no draft text.
 
 ## Privacy
 

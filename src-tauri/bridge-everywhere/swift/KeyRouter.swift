@@ -5,6 +5,10 @@ struct KeyStroke: Equatable {
     enum Kind: Equatable {
         case tab
         case escape
+        case enter
+        case space
+        /// Moves the caret or deletes: it types nothing.
+        case edit
         case other
         /// Only modifier keys changed (flagsChanged).
         case modifiers
@@ -22,6 +26,14 @@ struct KeyStroke: Equatable {
     var repeated = false
 
     var modified: Bool { command || option || control }
+
+    /// This key while a word is unconfirmed: Tab and Esc are the input
+    /// method's, so Everywhere sees them as typing.
+    var asTyping: KeyStroke {
+        var typing = self
+        if kind == .tab || kind == .escape { typing.kind = .other }
+        return typing
+    }
 }
 
 enum RouterEffect: Equatable {
