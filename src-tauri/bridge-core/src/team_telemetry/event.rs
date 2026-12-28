@@ -87,6 +87,8 @@ pub(crate) enum Origin {
 #[serde(rename_all = "snake_case")]
 pub(crate) enum BillingMode {
     ApiKey,
+    /// A plan pays: the cost is what the same use would cost by API key.
+    Subscription,
     Unknown,
 }
 

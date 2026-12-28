@@ -2146,6 +2146,51 @@ fn telemetry_attributes_turns_per_account() {
 }
 
 #[test]
+fn a_turn_on_a_plan_says_so_and_an_unread_login_stays_unknown() {
+    let (mac, _home, host, telemetry) = setup_account_telemetry();
+    for (at, harness) in [(1, "claude"), (2, "codex"), (3, "opencode"), (4, "cursor")] {
+        mac.session(&format!("chat-{harness}"), harness, Some(&mac.acme), t(at));
+    }
+    let turn = |harness: &str, account: &str, model: &str| {
+        let id = mac.turn(&format!("chat-{harness}"), harness, t(5), 5, None, None);
+        mac.sql("UPDATE usage_ledger SET account = ?2, model = ?3 WHERE id = ?1", params![id, account, model]);
+        format!("ledger:{id}")
+    };
+    let own = turn("claude", "", "claude-opus-5-5");
+    let extra = turn("claude", "personal", "claude-opus-5-5");
+    let codex = turn("codex", "", "gpt-6-luna");
+    let go = turn("opencode", "", "opencode-go/glm-5.3-flash");
+    let other_provider = turn("opencode", "", "openrouter/some-model");
+    let cursor = turn("cursor", "", "auto");
+    let modes = |login: crate::credential_policy::AuthSource| -> std::collections::HashMap<String, Value> {
+        let pass = sources::Pass { telemetry: &telemetry, since: t(0), now: t(10) };
+        let mut sessions = sources::Sessions::with_host(host.clone());
+        sessions.claude_login = login;
+        let batch = sources::ledger(&mac.core.db.lock().unwrap(), &pass, &mut sessions, Some("0")).unwrap();
+        batch.events.into_iter().map(|built| (built.event.key.clone(), json!(built.event.billing_mode))).collect()
+    };
+    use crate::credential_policy::AuthSource;
+    let unread = modes(AuthSource::Subscription);
+    for key in [&own, &extra, &codex, &other_provider, &cursor] {
+        assert_eq!(unread[key], "unknown", "no plan was read for {key}");
+    }
+    assert_eq!(unread[&go], "subscription");
+
+    let cached = |id: &str, plan: &str| {
+        let usage = crate::provider_usage::AccountUsage { plan: Some(plan.into()), observed_at: t(5).timestamp(), ..Default::default() };
+        let payload = serde_json::to_string(&crate::usage_overview::CachedProvider { usage: Some(usage), error: None }).unwrap();
+        mac.sql("INSERT INTO configuration_entries(kind, id, payload, created_at, updated_at) VALUES ('usage_overview', ?1, ?2, 'now', 'now')", params![id, payload]);
+    };
+    cached("claude", "Claude Team");
+    let read = modes(AuthSource::Subscription);
+    assert_eq!((&read[&own], &read[&extra]), (&json!("subscription"), &json!("unknown")), "one account's plan says nothing about another");
+    cached("claude:account:personal", "Claude Max");
+    let keyed = modes(AuthSource::ApiKey);
+    assert_eq!((&keyed[&own], &keyed[&extra]), (&json!("api_key"), &json!("subscription")), "an inherited key pays for the own login only");
+    assert_eq!(modes(AuthSource::CloudProvider)[&own], "unknown");
+}
+
+#[test]
 fn telemetry_attributes_quotas_per_account() {
     use bridge_protocol::messages::{UsageMetric, UsageMetricStatus, UsageQuotaWindow};
     let (mac, _home, host, telemetry) = setup_account_telemetry();

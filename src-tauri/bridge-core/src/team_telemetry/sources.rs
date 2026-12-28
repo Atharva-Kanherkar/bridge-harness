@@ -14,6 +14,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::Value;
 
 use crate::cloud_sync::EffectiveTelemetry;
+use crate::credential_policy::AuthSource;
 use crate::model::SessionEntry;
 use crate::provider_accounts::{self, driver, AccountLogin, HostHomes, ProviderAccount};
 use crate::shared_capabilities::{self, SharedAgent};
@@ -28,6 +29,8 @@ use super::outbox::Built;
 
 /// Rows one source reads per pass and commits in one transaction.
 pub(crate) const BATCH_ROWS: i64 = 500;
+/// The provider of the models OpenCode's own plan (Go) serves.
+const OPENCODE_PLAN_MODELS: &str = "opencode-go/";
 /// A plan reading is sent at most this often per window, and only on change.
 pub(crate) const QUOTA_EVERY: Duration = Duration::minutes(15);
 
@@ -80,6 +83,10 @@ pub(crate) struct Sessions {
     configured: HashMap<String, Vec<ProviderAccount>>,
     resolved_accounts: HashMap<(String, Option<String>), Account>,
     host: HostHomes,
+    /// By usage cache key, whether that login is on a plan.
+    on_a_plan: HashMap<String, bool>,
+    /// What Claude Code runs on with the environment Bridge has.
+    pub(crate) claude_login: AuthSource,
 }
 
 impl Default for Sessions {
@@ -96,6 +103,8 @@ impl Sessions {
             configured: HashMap::new(),
             resolved_accounts: HashMap::new(),
             host,
+            on_a_plan: HashMap::new(),
+            claude_login: crate::credential_policy::claude_auth_source(|name| std::env::var(name).ok()),
         }
     }
 
@@ -154,9 +163,11 @@ impl Sessions {
         resolved
     }
 
+    /// Who pays for a session on `account`: a key, a plan Bridge has read, or
+    /// unknown. A plan is never assumed from a missing key.
     fn billing_mode(&mut self, reader: &Connection, stored_harness: &str, account: Option<&str>) -> BillingMode {
         let Some(id) = provider_accounts::normalize_choice(stored_harness, account) else {
-            return BillingMode::Unknown;
+            return self.own_login_billing(reader, stored_harness);
         };
         let on_api_key = if let Some(drv) = driver(stored_harness) {
             matches!(drv.login, AccountLogin::ApiKey { .. })
@@ -166,7 +177,36 @@ impl Sessions {
                 .find(|entry| entry.id == id)
                 .is_some_and(|entry| entry.home_path.is_empty() && entry.shadow_home_path.is_empty())
         };
-        if on_api_key { BillingMode::ApiKey } else { BillingMode::Unknown }
+        if on_api_key {
+            return BillingMode::ApiKey;
+        }
+        // An extra account launches without the inherited keys, so its login
+        // is all it can run on.
+        match stored_harness {
+            "claude" | "codex" => self.plan_billing(reader, &crate::account_usage::cache_id(stored_harness, &id)),
+            _ => BillingMode::Unknown,
+        }
+    }
+
+    fn own_login_billing(&mut self, reader: &Connection, stored_harness: &str) -> BillingMode {
+        match stored_harness {
+            // Claude Code prefers an inherited key over the login.
+            "claude" => match self.claude_login {
+                AuthSource::Subscription => self.plan_billing(reader, "claude"),
+                AuthSource::ApiKey => BillingMode::ApiKey,
+                _ => BillingMode::Unknown,
+            },
+            "codex" => self.plan_billing(reader, "codex"),
+            _ => BillingMode::Unknown,
+        }
+    }
+
+    fn plan_billing(&mut self, reader: &Connection, cache_key: &str) -> BillingMode {
+        let on_a_plan = *self
+            .on_a_plan
+            .entry(cache_key.to_owned())
+            .or_insert_with(|| crate::usage_overview::cached_plan_for_key(reader, cache_key).is_some());
+        if on_a_plan { BillingMode::Subscription } else { BillingMode::Unknown }
     }
 
     /// The facts of a chat the person drove with an agent; `None` for a
@@ -454,6 +494,16 @@ fn settle(reader: &Connection, pass: &Pass<'_>, turn: &mut OpenTurn) -> Result<S
     }
 }
 
+/// OpenCode runs models of many providers, so there the model says who pays:
+/// its own plan serves [`OPENCODE_PLAN_MODELS`].
+fn turn_billing(login: BillingMode, stored_harness: &str, model: Option<&str>) -> BillingMode {
+    if stored_harness == "opencode" && model.is_some_and(|model| model.starts_with(OPENCODE_PLAN_MODELS)) {
+        BillingMode::Subscription
+    } else {
+        login
+    }
+}
+
 /// One ledger row as `turn.usage`, unless it is from before capture or from
 /// a shell.
 fn turn_usage(reader: &Connection, pass: &Pass<'_>, sessions: &mut Sessions, row: LedgerRow) -> Result<Option<Built>, BridgeError> {
@@ -486,6 +536,7 @@ fn turn_usage(reader: &Connection, pass: &Pass<'_>, sessions: &mut Sessions, row
     } else {
         event.billing_mode = facts.billing_mode;
     }
+    event.billing_mode = event.billing_mode.map(|mode| turn_billing(mode, stored_harness, event.model.as_deref()));
     event.tokens = Some(tokens_of(tokens)).filter(|tokens| !tokens.is_empty());
     event.cost = cost_of(cost, None, cost_source);
     Ok(Some(built))
@@ -562,6 +613,8 @@ pub(crate) fn imports(reader: &Connection, pass: &Pass<'_>, cursor: Option<&str>
         })?
         .collect::<Result<_, _>>()?;
     let more = i64::try_from(rows.len()).unwrap_or(0) >= BATCH_ROWS;
+    // A terminal chat ran on the person's own login.
+    let mut sessions = Sessions::default();
     let mut batch = Batch { position: after.to_string(), events: Vec::new(), more };
     let pricing = if rows.is_empty() { None } else { Some(crate::usage_pricing::Pricing::load_list_prices(reader)?) };
     for (rowid, id, occurred_at, model, tokens, reported, native_session, agent, ran_in_bridge) in rows {
@@ -576,8 +629,8 @@ pub(crate) fn imports(reader: &Connection, pass: &Pass<'_>, cursor: Option<&str>
         event.origin = Some(Origin::Import);
         event.session_id = native_session.as_deref().map(wire_id);
         event.harness = Some(harness);
+        event.billing_mode = Some(turn_billing(sessions.own_login_billing(reader, &agent), &agent, model.as_deref()));
         event.model = model;
-        event.billing_mode = Some(BillingMode::Unknown);
         event.cost = pricing.as_ref().and_then(|pricing| import_cost(pricing, event.model.as_deref(), tokens, reported));
         event.tokens = Some(tokens_of(tokens)).filter(|tokens| !tokens.is_empty());
         batch.events.push(built);
