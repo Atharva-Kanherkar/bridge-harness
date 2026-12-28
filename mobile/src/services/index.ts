@@ -5,6 +5,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage'
 import * as Application from 'expo-application'
 import * as Device from 'expo-device'
 import { ConnectionLog } from '../diagnostics/connection-log'
+import { ChatViewStore } from '../chat-list/chat-view'
 import { FavoriteStore } from '../composer/controls/favorites'
 import { DraftStore } from '../drafts/draft-store'
 import { targetFor } from '../host-credentials/credential'
@@ -50,3 +51,5 @@ export const queryClient = createQueryClient()
 export const drafts = new DraftStore(AsyncStorage)
 
 export const modelFavorites = new FavoriteStore(AsyncStorage)
+
+export const chatViews = new ChatViewStore(AsyncStorage)

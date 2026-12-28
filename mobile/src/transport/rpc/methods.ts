@@ -49,7 +49,15 @@ import type {
   SuggestCompletionResult,
   TurnImage,
   VoiceProviderId,
-  VoiceStartResult
+  VoiceStartResult,
+  BridgeState,
+  LimitRecoveryView,
+  MarketplaceCatalog,
+  UsageSummaryResult,
+  SummaryParams,
+  TrailDetail,
+  UsageOverviewSnapshot,
+  WorkflowTrigger
 } from '@bridge/shared'
 import * as z from 'zod'
 
@@ -329,7 +337,10 @@ const AdapterShape = z.looseObject({
   unavailableReason: maybeText,
   capabilities: z.array(text),
   defaultModel: maybeText,
-  models: z.array(ModelShape)
+  models: z.array(ModelShape),
+  authState: z.enum(['signed_in', 'signed_out', 'unknown']).optional(),
+  unavailableKind: maybeText,
+  version: maybeText
 })
 const HealthShape = z.looseObject({ version: text, adapters: z.array(AdapterShape).optional() })
 
@@ -438,6 +449,177 @@ const LearningStateShape = z.looseObject({ latestRun: LearningRunShape.nullable(
 const anything = z.unknown()
 
 /** Where a fork works: the parent's checkout, or a new worktree and branch. */
+
+const NoteShape = z.looseObject({
+  id: text,
+  title: maybeText,
+  kind: text,
+  preview: text,
+  state: text,
+  parentId: maybeText,
+  updatedAt: text,
+  seq: count
+})
+const NotesShape = z.looseObject({ notes: z.array(NoteShape), root: text })
+const NotePageShape = z.looseObject({ markdown: text, seq: count, note: NoteShape, databaseId: maybeText })
+const NoteEditShape = z.looseObject({ seq: count })
+const UsageBucketShape = z.looseObject({
+  cacheSavingsMicrousd: z.number(),
+  costMicrousd: z.number(),
+  costSource: text,
+  day: text,
+  harness: text,
+  hourStart: maybeText,
+  model: text,
+  records: count,
+  totals: z.looseObject({
+    cacheReadTokens: z.number(),
+    cacheWriteTokens: z.number(),
+    outputTokens: z.number(),
+    reasoningTokens: z.number(),
+    uncachedInputTokens: z.number()
+  }),
+  unpricedRecords: count
+})
+const UsageSummaryShape = z.looseObject({ buckets: z.array(UsageBucketShape), resolution: z.enum(['day', 'hour']), timeZone: text })
+const UsageMetricShape = z.looseObject({ status: text, value: z.number().nullish(), source: maybeText })
+const ProviderUsageShape = z.looseObject({
+  providers: z.array(
+    z.looseObject({
+      provider: text,
+      accountLabel: maybeText,
+      plan: maybeText,
+      error: maybeText,
+      schemaVersion: count,
+      generatedAt: z.number(),
+      observedAt: z.number().nullish(),
+      windows: z.array(
+        z.looseObject({ id: text, label: text, usedPercent: UsageMetricShape, resetsAt: z.number().nullish(), windowMinutes: count.nullish() })
+      )
+    })
+  )
+})
+const RecoveryTargetShape = z.looseObject({ harness: z.string().optional(), model: maybeText })
+const LimitRecoveryShape = z.looseObject({
+  recovery: z
+    .looseObject({
+      attempts: count,
+      dueAt: text,
+      from: RecoveryTargetShape.nullish(),
+      mode: text,
+      outcome: maybeText,
+      resetAt: maybeText,
+      sessionId: text,
+      signal: text,
+      state: text,
+      switchesModel: z.boolean(),
+      target: RecoveryTargetShape,
+      updatedAt: text
+    })
+    .nullish()
+})
+const RepoShape = z.looseObject({ nameWithOwner: text, url: text, isPrivate: z.boolean(), pushedAt: maybeText })
+const ReposShape = z.looseObject({ repositories: z.array(RepoShape) })
+const SidebarPullsShape = z.looseObject({ chats: z.array(z.looseObject({ sessionId: text, pullRequests: z.array(PullRequestShape) })) })
+const TrailRefShape = z.looseObject({ kind: text, ref: text })
+const TrailDetailShape = z.looseObject({
+  trail: z.looseObject({
+    summary: z.looseObject({ id: text, title: text, state: text, stage: count, needsYouReason: maybeText, memberCount: count }),
+    branch: maybeText,
+    members: z.array(z.looseObject({ kind: text, ref: text, addedAt: text })),
+    events: z.array(z.looseObject({ id: text, at: text, title: text, detail: maybeText, tone: text, sessionId: maybeText, member: TrailRefShape })),
+    open: z.array(z.looseObject({ kind: text, label: text, member: TrailRefShape }))
+  })
+})
+const MemoryRowShape = z.looseObject({
+  id: text,
+  body: text,
+  kind: text,
+  status: text,
+  scopeKey: text,
+  createdAt: text,
+  rationale: maybeText,
+  pinned: z.boolean().optional(),
+  readOnly: z.boolean().optional()
+})
+const MemoryPageShape = z.looseObject({ records: z.array(MemoryRowShape), nextCursor: maybeText, total: count.optional() })
+const TasteRulesShape = z.looseObject({ rules: z.array(MemoryRowShape) })
+const WorkflowRunShape = z.looseObject({
+  id: text,
+  workflowId: text,
+  status: z.enum(['queued', 'waiting_quota', 'running', 'waiting_approval', 'succeeded', 'failed', 'cancelled', 'unverified', 'skipped']),
+  createdAt: text,
+  finishedAt: maybeText,
+  summary: maybeText,
+  sessionId: maybeText,
+  dryRun: z.boolean()
+})
+// A union too, like the launch target.
+const TriggerShape = z.custom<WorkflowTrigger>(
+  (value) => typeof value === 'object' && value !== null && typeof (value as { kind?: unknown }).kind === 'string'
+)
+const WorkflowShape = z.looseObject({
+  id: text,
+  name: text,
+  enabled: z.boolean(),
+  approved: z.boolean(),
+  harness: text,
+  model: text,
+  trigger: TriggerShape,
+  lastRun: WorkflowRunShape.nullish(),
+  nextRunAt: maybeText,
+  readOnly: z.boolean().nullish(),
+  disabledReason: maybeText,
+  averageRunCostMicrousd: z.number().nullish(),
+  monthlyCostEstimateMicrousd: z.number().nullish()
+})
+const WorkflowsShape = z.looseObject({ workflows: z.array(WorkflowShape) })
+const WorkflowRunsShape = z.looseObject({ runs: z.array(WorkflowRunShape) })
+const RunStartedShape = z.looseObject({ created: z.boolean(), run: WorkflowRunShape })
+const LoginShape = z.looseObject({ workspaceId: text, terminalId: text })
+const AttentionShape = z.looseObject({
+  items: z.array(
+    z.looseObject({
+      id: text,
+      kind: z.enum(['finished', 'failed', 'needsYou', 'escalation', 'posted', 'other']),
+      severity: z.enum(['informational', 'actionable', 'other']),
+      title: text,
+      body: maybeText,
+      sequence: count,
+      sessionId: maybeText,
+      createdAt: text,
+      resolvedAt: maybeText,
+      seenAt: maybeText
+    })
+  ),
+  latestSequence: count
+})
+// The protocol publishes no schema for the catalog; these are the fields the app shows.
+const MarketplaceShape = z.looseObject({
+  providers: z.array(
+    z.looseObject({
+      provider: text,
+      available: z.boolean(),
+      error: maybeText,
+      variants: z.array(
+        z.looseObject({
+          provider: text,
+          pluginId: text,
+          name: text,
+          description: maybeText,
+          category: maybeText,
+          publisher: maybeText,
+          installed: z.boolean(),
+          enabled: z.boolean(),
+          authenticationState: text,
+          capabilities: z.array(text),
+          appConnectorIds: z.array(text)
+        })
+      )
+    })
+  )
+})
+
 export type ForkWorktree = 'shared' | 'new'
 
 /** Method, the fields sent, and the reply. The one list methods.test.ts checks. */
@@ -559,10 +741,53 @@ export const METHODS = {
   runLearning: { method: 'learning/run_learning', params: ['triggerKind', 'workspaceId'], reply: anything },
   approveLearning: { method: 'learning/approve_learning_run', params: ['runId'], reply: anything },
   cancelLearning: { method: 'learning/cancel_learning_run', params: ['runId'], reply: anything },
+  listNotes: { method: 'notes/list_notes', params: ['query', 'kind'], reply: NotesShape },
+  readPage: { method: 'notes/read_page', params: ['id'], reply: NotePageShape },
+  createPage: { method: 'notes/create_page', params: ['title', 'content'], reply: NoteShape },
+  editPage: { method: 'notes/edit_page', params: ['id', 'text', 'baseSeq'], reply: NoteEditShape },
+  captureNote: { method: 'notes/capture_note', params: ['body'], reply: NoteShape },
+  usageSummary: {
+    method: 'usage/summary',
+    params: ['includeImported', 'resolution', 'sinceDay', 'sinceTime', 'timeZone', 'untilDay', 'untilTime'],
+    reply: UsageSummaryShape
+  },
+  providerUsage: { method: 'usage/get_provider_usage_overviews', params: [], reply: ProviderUsageShape },
+  limitRecovery: { method: 'sessions/limit_recovery_status', params: ['sessionId'], reply: LimitRecoveryShape },
+  resumeRecovery: { method: 'sessions/resume_limit_recovery', params: ['sessionId'], reply: LimitRecoveryShape },
+  cancelRecovery: { method: 'sessions/cancel_limit_recovery', params: ['sessionId'], reply: LimitRecoveryShape },
+  cloneRepo: { method: 'workspaces/clone_workspace_repo', params: ['url'], reply: BridgeStateShape },
+  searchRepos: { method: 'workspaces/search_github_repos', params: ['query'], reply: ReposShape },
+  sidebarPulls: { method: 'github/github_sidebar_prs', params: ['refresh'], reply: SidebarPullsShape },
+  readTrail: { method: 'trails/read_trail', params: ['trailId'], reply: TrailDetailShape },
+  marketplace: { method: 'marketplace/marketplace_catalog', params: [], reply: anything },
+  memories: { method: 'memory/list_memory_records', params: ['scopeKey', 'status', 'cursor'], reply: MemoryPageShape },
+  approveMemory: { method: 'memory/approve_memory_record', params: ['recordId'], reply: MemoryRowShape },
+  rejectMemory: { method: 'memory/reject_memory_record', params: ['recordId'], reply: MemoryRowShape },
+  tasteRules: { method: 'taste/list_taste_rules', params: ['status'], reply: TasteRulesShape },
+  setTasteRule: { method: 'taste/set_taste_rule_state', params: ['recordId', 'state'], reply: MemoryRowShape },
+  workflows: { method: 'workflows/list_workflows', params: [], reply: WorkflowsShape },
+  workflowRuns: { method: 'workflows/list_workflow_runs', params: ['workflowId', 'limit'], reply: WorkflowRunsShape },
+  runWorkflow: { method: 'workflows/run_workflow', params: ['workflowId', 'requestId'], reply: RunStartedShape },
+  setWorkflowEnabled: { method: 'workflows/set_workflow_enabled', params: ['workflowId', 'enabled'], reply: anything },
+  cancelWorkflowRun: { method: 'workflows/cancel_workflow_run', params: ['runId'], reply: anything },
+  startLogin: { method: 'auth/start_provider_login', params: ['provider'], reply: LoginShape },
+  cancelLogin: { method: 'auth/cancel_provider_login', params: ['provider'], reply: anything },
+  writeTerminal: { method: 'terminal/write_terminal', params: ['workspaceId', 'terminalId', 'data'], reply: anything },
+  attention: { method: 'attention/list_attention', params: ['afterSequence', 'limit', 'unseenOnly'], reply: AttentionShape },
   health: { method: 'health/health', params: [], reply: HealthShape },
   refreshModels: { method: 'health/refresh_model_catalogs', params: [], reply: HealthShape }
 } as const satisfies Record<string, { method: string; params: readonly string[]; reply: z.ZodType }>
 
+export type NoteRow = z.infer<typeof NoteShape>
+export type NotePageReply = z.infer<typeof NotePageShape>
+export type Repo = z.infer<typeof RepoShape>
+export type ChatPulls = { sessionId: string; pullRequests: SessionPullRequest[] }
+export type MemoryRow = z.infer<typeof MemoryRowShape>
+export type MemoryPage = z.infer<typeof MemoryPageShape>
+export type Workflow = z.infer<typeof WorkflowShape>
+export type WorkflowRunRow = z.infer<typeof WorkflowRunShape>
+export type AttentionPage = z.infer<typeof AttentionShape>
+export type AttentionRow = AttentionPage['items'][number]
 export type Adapter = z.infer<typeof AdapterShape>
 export type Health = z.infer<typeof HealthShape>
 export type ChatSettings = ResolvedChatSettings
@@ -991,6 +1216,126 @@ export class MacApi {
 
   async cancelLearning(runId: string): Promise<void> {
     await this.call('cancelLearning', { runId })
+  }
+
+  async listNotes(query: string): Promise<NoteRow[]> {
+    return (await this.call('listNotes', { query: query || undefined })).notes
+  }
+
+  readPage(id: string): Promise<NotePageReply> {
+    return this.call('readPage', { id })
+  }
+
+  /** A page with no title takes its name from its first line, as on the desktop. */
+  createPage(title: string | null, content: string): Promise<NoteRow> {
+    return this.call('createPage', { title, content })
+  }
+
+  /** Writes the page's whole text. `baseSeq` makes the Mac refuse it if the page changed since it was read. */
+  async editPage(id: string, body: string, baseSeq: number): Promise<number> {
+    return (await this.call('editPage', { id, text: body, baseSeq })).seq
+  }
+
+  captureNote(body: string): Promise<NoteRow> {
+    return this.call('captureNote', { body })
+  }
+
+  async usageSummary(params: SummaryParams): Promise<UsageSummaryResult> {
+    return (await this.call('usageSummary', params as unknown as Record<string, unknown>)) as unknown as UsageSummaryResult
+  }
+
+  async providerUsage(): Promise<UsageOverviewSnapshot[]> {
+    return (await this.call('providerUsage')).providers as unknown as UsageOverviewSnapshot[]
+  }
+
+  async limitRecovery(sessionId: string, act?: 'resume' | 'cancel'): Promise<LimitRecoveryView | null> {
+    const key = act === 'resume' ? 'resumeRecovery' : act === 'cancel' ? 'cancelRecovery' : 'limitRecovery'
+    return ((await this.call(key, { sessionId })).recovery ?? null) as LimitRecoveryView | null
+  }
+
+  /** Clones into the Mac's own projects folder; resolves to the Mac's state with the new project. */
+  async cloneRepo(url: string): Promise<BridgeState> {
+    return (await this.call('cloneRepo', { url })) as unknown as BridgeState
+  }
+
+  async searchRepos(query: string): Promise<Repo[]> {
+    return (await this.call('searchRepos', { query })).repositories
+  }
+
+  async sidebarPulls(refresh = false): Promise<ChatPulls[]> {
+    return (await this.call('sidebarPulls', { refresh: refresh || undefined })).chats as unknown as ChatPulls[]
+  }
+
+  async readTrail(trailId: string): Promise<TrailDetail> {
+    return (await this.call('readTrail', { trailId })).trail as unknown as TrailDetail
+  }
+
+  async marketplace(): Promise<MarketplaceCatalog> {
+    const parsed = MarketplaceShape.safeParse(await this.call('marketplace'))
+    if (!parsed.success) {
+      throw new UnreadableReply(METHODS.marketplace.method)
+    }
+    return parsed.data as unknown as MarketplaceCatalog
+  }
+
+  /** `status` left out lists the saved ones. */
+  memories(scopeKey: string, status: 'proposed' | undefined, cursor?: string): Promise<MemoryPage> {
+    return this.call('memories', { scopeKey, status, cursor })
+  }
+
+  async approveMemory(recordId: string): Promise<void> {
+    await this.call('approveMemory', { recordId })
+  }
+
+  async rejectMemory(recordId: string): Promise<void> {
+    await this.call('rejectMemory', { recordId })
+  }
+
+  async tasteRules(status: 'proposed' | 'active' | 'paused'): Promise<MemoryRow[]> {
+    return (await this.call('tasteRules', { status })).rules
+  }
+
+  async setTasteRule(recordId: string, state: 'active' | 'paused'): Promise<MemoryRow> {
+    return this.call('setTasteRule', { recordId, state })
+  }
+
+  async workflows(): Promise<Workflow[]> {
+    return (await this.call('workflows')).workflows
+  }
+
+  async workflowRuns(workflowId: string, limit: number): Promise<WorkflowRunRow[]> {
+    return (await this.call('workflowRuns', { workflowId, limit })).runs
+  }
+
+  /** `requestId` lets the Mac start the run once however often this is sent. */
+  async runWorkflow(workflowId: string, requestId: string): Promise<WorkflowRunRow> {
+    return (await this.call('runWorkflow', { workflowId, requestId })).run
+  }
+
+  async setWorkflowEnabled(workflowId: string, enabled: boolean): Promise<void> {
+    await this.call('setWorkflowEnabled', { workflowId, enabled })
+  }
+
+  async cancelWorkflowRun(runId: string): Promise<void> {
+    await this.call('cancelWorkflowRun', { runId })
+  }
+
+  /** Starts the provider's own login in a Mac terminal; resolves to where it runs. */
+  startLogin(provider: string): Promise<{ workspaceId: string; terminalId: string }> {
+    return this.call('startLogin', { provider })
+  }
+
+  async cancelLogin(provider: string): Promise<void> {
+    await this.call('cancelLogin', { provider })
+  }
+
+
+  async writeTerminal(workspaceId: string, terminalId: string, data: string): Promise<void> {
+    await this.call('writeTerminal', { workspaceId, terminalId, data })
+  }
+
+  attention(afterSequence: number | undefined, limit: number): Promise<AttentionPage> {
+    return this.call('attention', { afterSequence, limit, unseenOnly: true })
   }
 }
 

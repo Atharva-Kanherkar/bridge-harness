@@ -4,7 +4,7 @@ import { bridgeApi } from "../api";
 import type { UsageProvider } from "../usage";
 import { Skeleton, SkeletonRegion, SkeletonText } from "@/components/ui/skeleton";
 import { SignInProgress, type SignInStage } from "./SignInProgress";
-import { plainProviderLoginOutput, providerLoginCode, providerLoginTerminalId, providerLoginUrl } from "../providerLoginPresentation";
+import { PROVIDER_LOGIN_SESSION, plainProviderLoginOutput, providerLoginCode, providerLoginTerminalId, providerLoginUrl } from "../providerLoginPresentation";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { useLatest } from "../useLatest";
@@ -52,12 +52,12 @@ export function ProviderLoginPane({ provider, label, account, method, onClose, o
     let exited = false;
     void (async () => {
       unlistenOutput = await bridgeApi.onTerminal(chunk => {
-        if (!alive || chunk.sessionId !== "provider-login" || chunk.terminalId !== terminalId) return;
+        if (!alive || chunk.sessionId !== PROVIDER_LOGIN_SESSION || chunk.terminalId !== terminalId) return;
         outputTextRef.current = (outputTextRef.current + chunk.data).slice(-8000);
         setOutput(outputTextRef.current);
       });
       unlistenExit = await bridgeApi.onTerminalExited(exit => {
-        if (!alive || exit.sessionId !== "provider-login" || exit.terminalId !== terminalId) return;
+        if (!alive || exit.sessionId !== PROVIDER_LOGIN_SESSION || exit.terminalId !== terminalId) return;
         exited = true;
         if (exitedRef.current) exitedRef.current(plainProviderLoginOutput(outputTextRef.current));
         else closeRef.current();
@@ -86,7 +86,7 @@ export function ProviderLoginPane({ provider, label, account, method, onClose, o
   useEffect(() => {
     outputRef.current?.scrollTo?.({ top: outputRef.current.scrollHeight });
   }, [output]);
-  const writeReply = (data: string) => bridgeApi.writeTerminal("provider-login", terminalId, data).catch(() => {
+  const writeReply = (data: string) => bridgeApi.writeTerminal(PROVIDER_LOGIN_SESSION, terminalId, data).catch(() => {
     setError(`Bridge could not send your response to ${label}. Close sign-in and try again.`);
   });
   const send = () => {

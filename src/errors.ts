@@ -544,8 +544,8 @@ const KNOWN_FAULTS: Array<[RegExp, string]> = [
 ];
 
 // Category prefixes the runtime puts in front of the real sentence
-// (`BridgeError`'s Display, Git's own `fatal:`, a JavaScript error's name).
-const NOISE_PREFIX = /^(?:(?:uncaught\s+)?(?:\w*error|error|fatal|warning|git|gh|database|i\/o|io|adapter|pty|credential policy|invalid|exception|rpc)\s*(?:\[[^\]]*\])?\s*:\s*)+/i;
+// (`BridgeError`'s Display, Git's own `fatal:` and `remote:`, a JavaScript error's name).
+const NOISE_PREFIX = /^(?:(?:uncaught\s+)?(?:\w*error|error|fatal|warning|remote|git|gh|database|i\/o|io|adapter|pty|credential policy|invalid|exception|rpc)\s*(?:\[[^\]]*\])?\s*:\s*)+/i;
 
 // What marks text as written for a developer: code, structures, paths with
 // line numbers, hex, identifiers in SCREAMING_CASE, call syntax.
@@ -686,8 +686,11 @@ export function unavailableHarnessText(adapter: { label: string; unavailableReas
 const CODED = /(\b[1-5]\d{2}\b|\bE[A-Z]{3,}\b|\berrno\b|\bos error\b|https?:\/\/)/;
 
 /** The raw text as one plain sentence, or undefined when it reads like code. */
+// Git prints its progress to stderr ahead of the reason it stopped.
+const GIT_PROGRESS = /^(?:git(?: error)?\s*:\s*)?Cloning into .*\.\.\.$/i;
+
 function plainSentence(raw: string): string | undefined {
-  const line = raw.split(/\r?\n/).map((part) => part.trim()).find(Boolean) ?? "";
+  const line = raw.split(/\r?\n/).map((part) => part.trim()).find((part) => part && !GIT_PROGRESS.test(part)) ?? "";
   let text = shortenPaths(line)
     .replace(NOISE_PREFIX, "")
     .replace(/\s*\((?:os error|code|errno)[^)]*\)/gi, "")

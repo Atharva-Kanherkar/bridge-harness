@@ -1,13 +1,13 @@
 import { open } from "@tauri-apps/plugin-shell";
 import { isAppArtifactLink } from "./artifactLinks";
 import { parseNoteLink } from "./noteLinks";
+import { isExternalUrl } from "./externalUrl";
 
 // Anchors and window.open() targets a bare WKWebView/WebView2 has no browser
 // chrome to open — without this they either no-op or spawn an empty app
 // window. Routing through the shell plugin's `open` hands the URL to the OS
 // default browser instead. Scheme-gated to match the shell:allow-open scope
 // in capabilities/default.json.
-const EXTERNAL_SCHEME = /^(https?|mailto):/i;
 
 /** An anchor carrying this attribute always leaves the app, even when the
  * router could show it inside — it is how an "open on GitHub" affordance says
@@ -54,9 +54,7 @@ async function routeSafely(router: InternalLinkRouter, url: string, click?: Link
   }
 }
 
-export function isExternalUrl(url: string): boolean {
-  return EXTERNAL_SCHEME.test(url.trim());
-}
+export { isExternalUrl };
 
 /**
  * Decides whether a URL has a home inside Bridge. Returning true means the

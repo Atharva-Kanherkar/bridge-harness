@@ -85,3 +85,38 @@ it('believes the newer of the stream and the Mac’s state about a turn', () => 
   expect(turnRunning(null, running, 20)).toBe(true)
   expect(turnRunning(null, undefined, 0)).toBe(false)
 })
+
+const titles = (sections: ReturnType<typeof chatSections>) => sections.map((section) => [section.title, section.chats.map((chat) => chat.title)])
+
+it('hides chats the view filters out, by status and by agent', () => {
+  const waiting = chatSections(state, NOW, [], { status: 'waiting', agent: 'all', groupBy: 'project', sortBy: 'recency' })
+  expect(titles(waiting)).toEqual([['Zeta', ['in a worktree']]])
+  const failed = chatSections(state, NOW, [], { status: 'failed', agent: 'all', groupBy: 'project', sortBy: 'recency' })
+  expect(titles(failed)).toEqual([['', ['loose']]])
+  expect(chatSections(state, NOW, [], { status: 'all', agent: 'codex', groupBy: 'project', sortBy: 'recency' })).toEqual([])
+})
+
+it('groups by status or not at all, and sorts by name or the Mac’s manual order', () => {
+  const byStatus = chatSections(state, NOW, [], { status: 'all', agent: 'all', groupBy: 'status', sortBy: 'name' })
+  // As on the desktop: a chat whose worker runs is active; the status alone decides the rest.
+  expect(titles(byStatus)).toEqual([
+    ['Active', ['old', 'up but idle']],
+    ['Waiting on you', ['in a worktree']],
+    ['Failed', ['loose']],
+    ['Idle', ['newest']]
+  ])
+  const manual = chatSections(state, NOW, [], { status: 'all', agent: 'all', groupBy: 'none', sortBy: 'manual' }, ['old', 'loose'])
+  // A chat never arranged leads, newest first; then the arranged ones in order.
+  expect(titles(manual)).toEqual([['', ['newest', 'in a worktree', 'up but idle', 'old', 'loose']]])
+})
+
+it('keeps pinned chats on top under any grouping, and orders projects by name when sorted by name', () => {
+  const sections = chatSections(state, NOW, ['old'], { status: 'all', agent: 'all', groupBy: 'project', sortBy: 'name' })
+  expect(sections[0]?.pinned).toBe(true)
+  expect(titles(sections)).toEqual([
+    ['', ['old']],
+    ['Scratch', ['up but idle']],
+    ['Zeta', ['in a worktree', 'newest']],
+    ['', ['loose']]
+  ])
+})

@@ -59,10 +59,16 @@ use tungstenite::{Error as WsError, Message, WebSocket};
 /// branch, open a side chat, put it on a trail, learn from it and review what
 /// was learned, and read and run the learning router. It may read a chat's
 /// changes and diffs, commit, push and open or attach a pull request for it,
-/// and act on that pull request as [`phone_may_send`] allows. Never the Mac's
-/// defaults, settings, accounts, keys, sync, pairing or workflow management,
-/// never the router's preferences, and never the voice setup or its keys.
-/// Widening this list is a security change.
+/// and act on that pull request as [`phone_may_send`] allows. Outside a chat
+/// it may read, write and capture notes, read usage and provider limits and
+/// resume or cancel a chat's limit recovery, clone a repository as a project,
+/// list pull requests and trails, browse the marketplace without installing,
+/// review memories and taste rules, list, run and turn workflows on or off,
+/// and start or cancel a provider's sign-in terminal. Never the Mac's
+/// defaults, settings, accounts, keys, sync, pairing, a marketplace install or
+/// any other workflow management (edit, approve, share, delete), never the
+/// router's preferences, and never the voice setup or its keys. Widening this
+/// list is a security change.
 pub(crate) const PHONE_METHODS: &[MethodName] = &[
     MethodName::Health,
     MethodName::GetAppState,
@@ -154,6 +160,33 @@ pub(crate) const PHONE_METHODS: &[MethodName] = &[
     MethodName::RunLearning,
     MethodName::ApproveLearningRun,
     MethodName::CancelLearningRun,
+    MethodName::ListNotes,
+    MethodName::ReadPage,
+    MethodName::CreatePage,
+    MethodName::EditPage,
+    MethodName::CaptureNote,
+    MethodName::UsageSummary,
+    MethodName::GetProviderUsageOverviews,
+    MethodName::LimitRecoveryStatus,
+    MethodName::ResumeLimitRecovery,
+    MethodName::CancelLimitRecovery,
+    MethodName::CloneWorkspaceRepo,
+    MethodName::SearchGithubRepos,
+    MethodName::GithubSidebarPrs,
+    MethodName::ReadTrail,
+    MethodName::MarketplaceCatalog,
+    MethodName::ListMemoryRecords,
+    MethodName::ApproveMemoryRecord,
+    MethodName::RejectMemoryRecord,
+    MethodName::ListTasteRules,
+    MethodName::SetTasteRuleState,
+    MethodName::ListWorkflows,
+    MethodName::ListWorkflowRuns,
+    MethodName::RunWorkflow,
+    MethodName::SetWorkflowEnabled,
+    MethodName::CancelWorkflowRun,
+    MethodName::StartProviderLogin,
+    MethodName::CancelProviderLogin,
 ];
 
 /// What a phone hears: chat and terminal streams, refetch hints for state,
@@ -178,10 +211,19 @@ pub(crate) const PHONE_NOTIFICATIONS: &[NotificationName] = &[
 /// The GitHub actions a phone may prepare: merge a pull request, mark it
 /// ready, re-run its failed checks, and close or reopen it. Never a comment,
 /// review, reply, label, branch restore or resolved thread, and never one on
-/// an issue. Every other method's parameters pass as they are.
+/// an issue. A phone clones only into the Mac's own projects folder, never a
+/// path it names, and its note edits never delete the pages under a note.
+/// Every other method's parameters pass as they are.
 pub(crate) fn phone_may_send(method: MethodName, params: Option<&serde_json::Value>) -> bool {
-    if method != MethodName::GithubPrepareAct {
-        return true;
+    let set = |field: &str| params.and_then(|params| params.get(field)).is_some_and(|value| !value.is_null());
+    match method {
+        MethodName::CloneWorkspaceRepo => return !set("destination"),
+        MethodName::EditPage => {
+            return params.and_then(|params| params.get("allowDeletingChildren")).and_then(serde_json::Value::as_bool)
+                != Some(true)
+        }
+        MethodName::GithubPrepareAct => {}
+        _ => return true,
     }
     let Some(action) = params.and_then(|params| params.get("action")) else {
         return false;
