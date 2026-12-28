@@ -541,6 +541,7 @@ struct OpenRow {
     body: Option<String>,
     approval: Option<i64>,
     request: Option<i64>,
+    seen: bool,
 }
 
 impl OpenRow {
@@ -562,7 +563,7 @@ impl OpenRow {
 /// Newest first.
 fn open_rows(db: &Connection, session_id: &str) -> Result<Vec<OpenRow>, BridgeError> {
     let mut statement = db.prepare_cached(
-        "SELECT sequence,title,body,approval_event_id,request_event_id FROM attention_events
+        "SELECT sequence,title,body,approval_event_id,request_event_id,seen_at IS NOT NULL FROM attention_events
          WHERE session_id=?1 AND audience=?2 AND kind='needs_you' AND resolved_at IS NULL ORDER BY sequence DESC",
     )?;
     let rows = statement.query_map(params![session_id, HUMAN], |row| {
@@ -572,6 +573,7 @@ fn open_rows(db: &Connection, session_id: &str) -> Result<Vec<OpenRow>, BridgeEr
             body: row.get(2)?,
             approval: row.get(3)?,
             request: row.get(4)?,
+            seen: row.get(5)?,
         })
     })?;
     Ok(rows.collect::<Result<_, _>>()?)
@@ -580,7 +582,8 @@ fn open_rows(db: &Connection, session_id: &str) -> Result<Vec<OpenRow>, BridgeEr
 /// Every reader takes a session's newest row as its state. With two requests
 /// open, answering the newer one would leave an answered row on top, and the
 /// chat would read as waiting on nobody. The older request is raised again as
-/// the newest row, so the mark, the badge and the banner follow it.
+/// the newest row, so the mark, the badge and the banner follow it. So is a
+/// newest row the person already saw: a seen row marks nothing.
 fn raise_still_open(db: &Connection, session_id: &str) -> Result<(), BridgeError> {
     let newest: i64 = db.query_row(
         "SELECT COALESCE(MAX(sequence),0) FROM attention_events WHERE session_id=?1 AND audience=?2",
@@ -588,7 +591,7 @@ fn raise_still_open(db: &Connection, session_id: &str) -> Result<(), BridgeError
         |row| row.get(0),
     )?;
     for row in open_rows(db, session_id)? {
-        if row.sequence == newest {
+        if row.sequence == newest && !row.seen {
             return Ok(());
         }
         if row.still_open(db, session_id)? {
@@ -1184,19 +1187,21 @@ mod tests {
 
     #[test]
     fn answering_one_of_two_requests_keeps_the_chat_needing_you() {
-        let db = store();
-        session(&db, "s", "direct", None, None);
-        append(&db, "s", "permission.requested", json!({}), 1);
-        append(&db, "s", "permission.requested", json!({}), 2);
-        // The person was looking at both cards.
-        mark_seen(&db, "s").unwrap();
-        append(&db, "s", "permission.resolved", json!({"data": {"requestEventId": 2}}), 3);
-        let open = open_request(&db, "s").unwrap().expect("the first request still waits");
-        assert_eq!(open.approval_event_id, Some(1));
-        assert!(open.seen_at.is_none(), "it is unread again, so the mark comes back");
-        append(&db, "s", "permission.resolved", json!({"data": {"requestEventId": 1}}), 4);
-        assert!(open_request(&db, "s").unwrap().is_none());
-        assert!(rows(&db).iter().all(|row| row.3), "one answer closes every row of its request");
+        for (answered, left) in [(2, 1), (1, 2)] {
+            let db = store();
+            session(&db, "s", "direct", None, None);
+            append(&db, "s", "permission.requested", json!({}), 1);
+            append(&db, "s", "permission.requested", json!({}), 2);
+            // The person was looking at both cards.
+            mark_seen(&db, "s").unwrap();
+            append(&db, "s", "permission.resolved", json!({"data": {"requestEventId": answered}}), 3);
+            let open = open_request(&db, "s").unwrap().expect("the other request still waits");
+            assert_eq!(open.approval_event_id, Some(left));
+            assert_eq!(unread_summary(&db).unwrap().needs_you(), 1, "it is unread again, so the mark comes back");
+            append(&db, "s", "permission.resolved", json!({"data": {"requestEventId": left}}), 4);
+            assert!(open_request(&db, "s").unwrap().is_none());
+            assert!(rows(&db).iter().all(|row| row.3), "one answer closes every row of its request");
+        }
     }
 
     #[test]
