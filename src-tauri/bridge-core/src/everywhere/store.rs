@@ -437,9 +437,11 @@ pub fn assists_since(db: &Connection, since: &str) -> Result<Vec<AssistRow>, Bri
     Ok(rows.collect::<Result<_, _>>()?)
 }
 
+/// What the person saw, newest first: Asks, and suggestions with an outcome.
 pub fn recent_assists(db: &Connection, limit: usize) -> Result<Vec<AssistRow>, BridgeError> {
     let mut statement = db.prepare(&format!(
-        "SELECT {ASSIST_COLUMNS} FROM everywhere_assists ORDER BY created_at DESC, rowid DESC LIMIT ?1"
+        "SELECT {ASSIST_COLUMNS} FROM everywhere_assists WHERE kind='ask' OR outcome IS NOT NULL
+          ORDER BY created_at DESC, rowid DESC LIMIT ?1"
     ))?;
     let rows = statement.query_map([limit as i64], assist_row)?;
     Ok(rows.collect::<Result<_, _>>()?)

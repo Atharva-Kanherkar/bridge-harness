@@ -17,6 +17,12 @@ use crate::BridgeError;
 pub const RECENT_ASSISTS: usize = 10;
 const PREVIEW_CHARS: usize = 140;
 
+/// Whether the person saw it. The native layer reports an outcome for every
+/// suggestion it showed and none for one that arrived too late to show.
+fn shown(assist: &AssistRow) -> bool {
+    assist.suggestion_chars > 0 && assist.outcome.is_some()
+}
+
 /// Counts over a set of assists.
 pub fn stats(assists: &[AssistRow]) -> EverywhereStats {
     let mut stats = EverywhereStats::default();
@@ -30,8 +36,7 @@ pub fn stats(assists: &[AssistRow]) -> EverywhereStats {
         match assist.kind {
             EverywhereAssistKind::Ask => stats.asked += 1,
             EverywhereAssistKind::Continue => {
-                if assist.suggestion_chars == 0 {
-                    // Nothing reached the caret.
+                if !shown(assist) {
                     continue;
                 }
                 stats.suggested += 1;
@@ -134,7 +139,7 @@ pub fn overview(
     let today: Vec<AssistRow> = week.iter().filter(|row| row.created_at >= today_start).cloned().collect();
     let mut per_app: BTreeMap<String, (u32, u32)> = BTreeMap::new();
     for row in &week {
-        if row.kind == EverywhereAssistKind::Ask || row.suggestion_chars == 0 {
+        if row.kind == EverywhereAssistKind::Ask || !shown(row) {
             continue;
         }
         let entry = per_app.entry(row.bundle_id.to_ascii_lowercase()).or_default();
@@ -205,15 +210,16 @@ mod tests {
             assist("6", K::Write, Some(O::Accepted), 300, Some(2_000), at),
             assist("7", K::Rewrite, Some(O::Undone), 80, None, at),
             assist("8", K::Ask, None, 120, Some(3_000), at),
+            assist("9", K::Continue, None, 30, Some(4_000), at),
         ];
         let got = stats(&rows);
-        assert_eq!(got.suggested, 4, "an empty continuation never reached the caret");
+        assert_eq!(got.suggested, 4, "an empty one and one that came too late were never shown");
         assert_eq!((got.accepted, got.partial, got.dismissed), (1, 1, 2));
         assert_eq!((got.written, got.asked), (1, 1));
         assert_eq!(got.chars_accepted, 310);
         assert_eq!(got.acceptance_rate_bps, Some(5_000));
-        // 200, 300, 400, 500, 600, 2000, 3000 → 500.
-        assert_eq!(got.median_latency_ms, Some(500));
+        // The late one counts here: 200, 300, 400, 500, 600, 2000, 3000, 4000 → 550.
+        assert_eq!(got.median_latency_ms, Some(550));
         assert_eq!(stats(&[]), EverywhereStats::default());
         assert_eq!(median(&mut [1, 3]), Some(2));
     }
@@ -229,6 +235,8 @@ mod tests {
         kept.text_kept = true;
         kept.suggestion = " $4,180 for October.".into();
         store::insert_assist(&db, &kept).unwrap();
+        store::insert_assist(&db, &assist("late", EverywhereAssistKind::Continue, None, 12, Some(4_000), "2026-12-05T09:30:00.000Z")).unwrap();
+        store::insert_assist(&db, &assist("asked", EverywhereAssistKind::Ask, None, 40, Some(900), "2026-12-05T08:30:00.000Z")).unwrap();
         store::upsert_app(&db, "com.apple.mail", "Mail", "2026-12-05T09:00:00.000Z").unwrap();
         store::upsert_app(&db, "com.apple.Terminal", "Terminal", "2026-12-05T08:00:00.000Z").unwrap();
         store::insert_session(&db, "s1", "Working in Mail", "2026-12-05T09:00:00.000Z").unwrap();
@@ -238,10 +246,10 @@ mod tests {
         let got = overview(&db, &settings, now, day).unwrap();
         assert_eq!((got.today.suggested, got.today.dismissed), (1, 1));
         assert_eq!((got.week.suggested, got.week.accepted), (2, 1), "older than 7 days is out of the week");
-        assert_eq!(got.recent.len(), 3);
-        assert_eq!(got.recent[0].id, "today");
+        let recent: Vec<&str> = got.recent.iter().map(|row| row.id.as_str()).collect();
+        assert_eq!(recent, ["today", "asked", "yesterday", "old"], "a suggestion that came too late is not listed");
         assert_eq!(got.recent[0].preview, "$4,180 for October.");
-        assert_eq!(got.recent[1].preview, "", "text the capture level did not keep is not previewed");
+        assert_eq!(got.recent[2].preview, "", "text the capture level did not keep is not previewed");
         assert_eq!(got.sessions_today, 1);
         let names: Vec<&str> = got.apps.iter().map(|app| app.app_name.as_str()).collect();
         assert_eq!(names, vec!["Mail", "Terminal", "Notion"]);
