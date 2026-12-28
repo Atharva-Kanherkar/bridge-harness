@@ -90,7 +90,7 @@ function AutoReviewRepositories({ selectedOnly, picked, busy, saved, onSelectedO
           : picked.length === 0 ? "None selected yet, so no pull request is reviewed on its own."
           : known && choices.length === 0 ? "Every GitHub repository in your projects is selected."
           : "From the projects you have in Bridge."}
-        control={<Select label="Add a repository" disabled={busy || choices.length === 0} value="" placeholder={known || error ? "Choose a repository" : "Loading"} onChange={add} options={choices.map(repository => ({ value: repositoryKey(repository), label: repositoryName(repository) }))} />} />
+        control={<Select label="Add a repository" width="w-72" disabled={busy || choices.length === 0} value="" placeholder={known || error ? "Choose a repository" : "Loading"} onChange={add} options={choices.map(repository => ({ value: repositoryKey(repository), label: repositoryName(repository) }))} />} />
     </>}
   </>;
 }
