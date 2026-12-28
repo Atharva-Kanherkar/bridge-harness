@@ -425,8 +425,26 @@ fn the_allowlists_leave_management_out() {
         MethodName::UpdateChatTools,
         MethodName::GetContextWindows,
         MethodName::ListChatAgents,
+        MethodName::ListSlashCommands,
+        MethodName::ListWorkspaceFiles,
+        MethodName::RunShellCommand,
+        MethodName::SaveChatUpload,
+        MethodName::SuggestCompletion,
+        MethodName::VoiceStart,
+        MethodName::VoiceAppend,
+        MethodName::DeliverQueuedInput,
     ] {
         assert!(PHONE_METHODS.contains(&needed), "{}", needed.as_str());
+    }
+    // Dictation uses the Mac's voice setup; a phone never changes it or its keys.
+    for refused in [
+        MethodName::VoiceConfigSet,
+        MethodName::VoiceCloudKeySet,
+        MethodName::VoiceLocalSetup,
+        MethodName::VoiceLocalRemove,
+        MethodName::SaveSuggestionSettings,
+    ] {
+        assert!(!PHONE_METHODS.contains(&refused), "{}", refused.as_str());
     }
     // A phone changes one chat's own settings; it never writes the Mac's defaults.
     for refused in [
@@ -438,7 +456,7 @@ fn the_allowlists_leave_management_out() {
         assert!(!PHONE_METHODS.contains(&refused), "{}", refused.as_str());
     }
     let names: Vec<&str> = PHONE_NOTIFICATIONS.iter().map(|name| name.as_str()).collect();
-    for name in ["agent-event", "state-changed", "terminal-frame", "attention/changed", "stream-lagged"] {
+    for name in ["agent-event", "state-changed", "terminal-frame", "attention/changed", "voice-transcript", "stream-lagged"] {
         assert!(names.contains(&name), "{name}");
     }
     assert!(!names.contains(&"notes/page_changed"));

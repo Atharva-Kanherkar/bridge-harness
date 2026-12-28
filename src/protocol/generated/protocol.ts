@@ -134,6 +134,7 @@ export type BridgeMethod =
   | "sessions/get_chat_layout"
   | "sessions/arrange_chats"
   | "sessions/run_shell_command"
+  | "sessions/save_chat_upload"
   | "sessions/stop_shell_command"
   | "sessions/stop_background_task"
   | "config/get_worker_settings"
@@ -735,6 +736,7 @@ export const BRIDGE_METHODS = [
   { method: "sessions/get_chat_layout", domain: "sessions", command: "get_chat_layout" },
   { method: "sessions/arrange_chats", domain: "sessions", command: "arrange_chats" },
   { method: "sessions/run_shell_command", domain: "sessions", command: "run_shell_command" },
+  { method: "sessions/save_chat_upload", domain: "sessions", command: "save_chat_upload" },
   { method: "sessions/stop_shell_command", domain: "sessions", command: "stop_shell_command" },
   { method: "sessions/stop_background_task", domain: "sessions", command: "stop_background_task" },
   { method: "config/get_worker_settings", domain: "config", command: "get_worker_settings" },
@@ -1677,6 +1679,7 @@ export interface BridgeMethodParams {
   "sessions/get_chat_layout": undefined;
   "sessions/arrange_chats": ArrangeChatsParams;
   "sessions/run_shell_command": RunShellCommandParams;
+  "sessions/save_chat_upload": SaveChatUploadParams;
   "sessions/stop_shell_command": StopShellCommandParams;
   "sessions/stop_background_task": StopBackgroundTaskParams;
   "config/get_worker_settings": GetWorkerSettingsParams;
@@ -2080,6 +2083,7 @@ export interface BridgeMethodResults {
   "sessions/get_chat_layout": ChatLayout;
   "sessions/arrange_chats": ChatLayout;
   "sessions/run_shell_command": RunShellCommandResult;
+  "sessions/save_chat_upload": SaveChatUploadResult;
   "sessions/stop_shell_command": StopShellCommandResult;
   "sessions/stop_background_task": StopBackgroundTaskResult;
   "config/get_worker_settings": WorkerSettings;
@@ -8096,6 +8100,7 @@ export interface SubmitInputParams {
 
 export interface SubmitInputResult {
   disposition: InputDisposition;
+  handled?: boolean;
   interceptions: SecretInterception[];
   queuedInputId?: string | null;
 }
@@ -10014,6 +10019,16 @@ export interface RunShellCommandParams {
 
 export interface RunShellCommandResult {
   itemId: string;
+}
+
+export interface SaveChatUploadParams {
+  data: string;
+  name: string;
+  sessionId: string;
+}
+
+export interface SaveChatUploadResult {
+  path: string;
 }
 
 export interface StopShellCommandParams {

@@ -46,7 +46,15 @@ import { WorkShelf } from './WorkShelf'
 
 type Open = 'model' | 'options' | 'tools' | 'context' | null
 
-export type OpenChatControls = { accessory: ReactNode; strip: ReactNode; shelf: ReactNode }
+export type OpenChatControls = {
+  accessory: ReactNode
+  strip: ReactNode
+  shelf: ReactNode
+  /** What a message sent while the agent works does: the chat's own choice. */
+  activeTurnInput: ActiveTurnInput
+  /** Said when Steer has to stop the turn, because the agent cannot take guidance mid-turn. */
+  steerNote: string | undefined
+}
 
 export function useOpenChatControls(props: {
   hostId: string
@@ -91,7 +99,7 @@ export function useOpenChatControls(props: {
 
   const now = useNow(props.background.items.length > 0)
   if (!session) {
-    return { accessory: null, strip: null, shelf: null }
+    return { accessory: null, strip: null, shelf: null, activeTurnInput: 'steer', steerNote: undefined }
   }
 
   const pick = { harness: session.harness, model: session.model ?? null, account: null }
@@ -237,5 +245,11 @@ export function useOpenChatControls(props: {
 
   const shelf = <WorkShelf prs={prs.data ?? []} tasks={tasks} onFix={(pr) => props.onDraft(fixPrompt(pr))} />
 
-  return { accessory, strip, shelf }
+  const activeTurnInput = chosen?.activeTurnInput ?? 'steer'
+  const steers = props.adapters.find((adapter) => adapter.id === session.harness)?.capabilities.includes('steering')
+  const steerNote =
+    activeTurnInput === 'steer' && !steers
+      ? t('composer.steerStops', 'Steer interrupts the current turn and continues with your guidance.')
+      : undefined
+  return { accessory, strip, shelf, activeTurnInput, steerNote }
 }

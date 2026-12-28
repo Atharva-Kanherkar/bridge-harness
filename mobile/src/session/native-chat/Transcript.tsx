@@ -2,7 +2,7 @@
 // there. Not an inverted list: iOS 26 draws its scroll edge effect and the
 // header's insets on the flipped side, which blurred the whole transcript.
 
-import type { Rendered } from '@bridge/shared'
+import type { DeliveryNote, Rendered } from '@bridge/shared'
 import { ArrowDown } from 'lucide-react-native'
 import { useMemo, useRef, useState } from 'react'
 import {
@@ -20,7 +20,7 @@ import { TextButton } from '../../components/TextButton'
 import { t } from '../../i18n'
 import { space, useTheme } from '../../theme'
 import type { FeedSnapshot, SentMessage } from '../session-feed'
-import { SentRow, TranscriptRow } from './Rows'
+import { RowActionsContext, SentRow, TranscriptRow, type RowActions } from './Rows'
 
 type Line = { key: string; row: Rendered } | { key: string; sent: SentMessage }
 
@@ -40,8 +40,12 @@ export function Transcript(props: {
   /** The agent is at work, or is about to be. */
   working: boolean
   turnActive: boolean
+  /** Captions for messages sent mid-turn, by item key. */
+  delivery?: ReadonlyMap<string, DeliveryNote>
   onEarlier: () => void
   onTakeBack: (message: SentMessage) => void
+  /** What rows can do: reply to a message, stop a command. */
+  actions?: RowActions
 }) {
   const { colors } = useTheme()
   const { chat } = props
@@ -58,6 +62,7 @@ export function Transcript(props: {
     ],
     [chat.rows, chat.sent]
   )
+  const extra = useMemo(() => ({ turnActive: props.turnActive, delivery: props.delivery }), [props.turnActive, props.delivery])
   // The first window draws whole, so the list opens at its end, not on a guess.
   const [firstWindow] = useState(() => Math.max(12, lines.length))
   const { earlier } = chat
@@ -104,83 +109,92 @@ export function Transcript(props: {
   }
 
   return (
-    <View style={styles.fill}>
-      <FlatList
-        ref={listRef}
-        data={lines}
-        keyExtractor={(line) => line.key}
-        renderItem={({ item }) => (
-          <View style={styles.row}>
-            {'row' in item ? (
-              <TranscriptRow row={item.row} turnActive={props.turnActive} />
-            ) : (
-              <SentRow message={item.sent} onTakeBack={() => props.onTakeBack(item.sent)} />
-            )}
-          </View>
-        )}
-        initialNumToRender={firstWindow}
-        windowSize={11}
-        maintainVisibleContentPosition={ANCHOR}
-        contentInsetAdjustmentBehavior="never"
-        keyboardDismissMode="interactive"
-        keyboardShouldPersistTaps="handled"
-        contentContainerStyle={styles.content}
-        scrollEventThrottle={100}
-        onScroll={onScroll}
-        onContentSizeChange={onContentSizeChange}
-        // The keyboard or the answer panel took room: stay at the end.
-        onLayout={(event) => {
-          held.current.viewport = event.nativeEvent.layout.height
-          if (atEnd.current) {
-            toEnd()
-          }
-        }}
-        ListHeaderComponent={
-          earlier.loading ? (
-            <ActivityIndicator style={styles.earlier} accessibilityLabel={t('chat.loadingEarlier', 'Loading earlier messages')} />
-          ) : earlier.failed ? (
-            <View style={styles.earlier}>
-              <AppText variant="caption" tone="muted">
-                {t('chat.earlierFailed', 'Couldn’t load earlier messages.')}
-              </AppText>
-              <TextButton label={t('host.tryAgain', 'Try again')} onPress={props.onEarlier} />
+    <RowActionsContext.Provider value={props.actions ?? NO_ACTIONS}>
+      <View style={styles.fill}>
+        <FlatList
+          ref={listRef}
+          data={lines}
+          keyExtractor={(line) => line.key}
+          extraData={extra}
+          renderItem={({ item }) => (
+            <View style={styles.row}>
+              {'row' in item ? (
+                <TranscriptRow
+                  row={item.row}
+                  turnActive={props.turnActive}
+                  delivery={item.row.kind === 'item' ? props.delivery?.get(item.row.item.key) : undefined}
+                />
+              ) : (
+                <SentRow message={item.sent} onTakeBack={() => props.onTakeBack(item.sent)} />
+              )}
             </View>
-          ) : undefined
-        }
-        ListFooterComponent={
-          props.working ? (
-            <View style={styles.status} accessibilityLiveRegion="polite">
-              <ActivityIndicator size="small" color={colors.mutedForeground} />
-              <AppText variant="caption" tone="muted">
-                {t('chat.working', 'Working')}
-              </AppText>
-            </View>
-          ) : chat.stopped ? (
-            <View style={styles.status}>
-              <AppText variant="caption" tone="muted">
-                {t('chat.stopped', 'Stopped')}
-              </AppText>
-            </View>
-          ) : undefined
-        }
-      />
-      {away ? (
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel={t('chat.toNewest', 'Go to the newest message')}
-          onPress={() => {
-            atEnd.current = true
-            setAway(false)
-            toEnd(true)
+          )}
+          initialNumToRender={firstWindow}
+          windowSize={11}
+          maintainVisibleContentPosition={ANCHOR}
+          contentInsetAdjustmentBehavior="never"
+          keyboardDismissMode="interactive"
+          keyboardShouldPersistTaps="handled"
+          contentContainerStyle={styles.content}
+          scrollEventThrottle={100}
+          onScroll={onScroll}
+          onContentSizeChange={onContentSizeChange}
+          // The keyboard or the answer panel took room: stay at the end.
+          onLayout={(event) => {
+            held.current.viewport = event.nativeEvent.layout.height
+            if (atEnd.current) {
+              toEnd()
+            }
           }}
-          style={[styles.down, { backgroundColor: colors.card, borderColor: colors.border }]}
-        >
-          <ArrowDown size={18} color={colors.foreground} />
-        </Pressable>
-      ) : null}
-    </View>
+          ListHeaderComponent={
+            earlier.loading ? (
+              <ActivityIndicator style={styles.earlier} accessibilityLabel={t('chat.loadingEarlier', 'Loading earlier messages')} />
+            ) : earlier.failed ? (
+              <View style={styles.earlier}>
+                <AppText variant="caption" tone="muted">
+                  {t('chat.earlierFailed', 'Couldn’t load earlier messages.')}
+                </AppText>
+                <TextButton label={t('host.tryAgain', 'Try again')} onPress={props.onEarlier} />
+              </View>
+            ) : undefined
+          }
+          ListFooterComponent={
+            props.working ? (
+              <View style={styles.status} accessibilityLiveRegion="polite">
+                <ActivityIndicator size="small" color={colors.mutedForeground} />
+                <AppText variant="caption" tone="muted">
+                  {t('chat.working', 'Working')}
+                </AppText>
+              </View>
+            ) : chat.stopped ? (
+              <View style={styles.status}>
+                <AppText variant="caption" tone="muted">
+                  {t('chat.stopped', 'Stopped')}
+                </AppText>
+              </View>
+            ) : undefined
+          }
+        />
+        {away ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={t('chat.toNewest', 'Go to the newest message')}
+            onPress={() => {
+              atEnd.current = true
+              setAway(false)
+              toEnd(true)
+            }}
+            style={[styles.down, { backgroundColor: colors.card, borderColor: colors.border }]}
+          >
+            <ArrowDown size={18} color={colors.foreground} />
+          </Pressable>
+        ) : null}
+      </View>
+    </RowActionsContext.Provider>
   )
 }
+
+const NO_ACTIONS: RowActions = {}
 
 const styles = StyleSheet.create({
   fill: { flex: 1 },

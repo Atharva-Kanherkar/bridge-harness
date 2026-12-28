@@ -472,7 +472,8 @@ fn a_command_bridge_answers_leaves_a_completed_run_completed() -> TestResult {
     let run = approved_run(&fixture)?;
     run.start_turn(&fixture, "run-1");
     fixture.complete(&run.session, &run.turn, &run.thread, "run-1");
-    api::submit_input(&fixture.core, run.session.clone(), "/usage".into())?;
+    let reply = api::submit_input(&fixture.core, run.session.clone(), "/usage".into())?;
+    assert!(reply.handled);
     assert_eq!(run_state(&fixture, &run.session)?, Some(AutoRunState::Completed));
     assert_eq!(lock(&fixture.script)?.sent.len(), 1);
     run.finish(&fixture)

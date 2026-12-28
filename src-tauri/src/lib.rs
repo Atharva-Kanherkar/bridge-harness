@@ -5051,6 +5051,21 @@ async fn run_shell_command(
     .await
 }
 
+/// Writes a file into the data dir, so off the async runtime.
+#[tauri::command]
+async fn save_chat_upload(
+    session_id: String,
+    name: String,
+    data: String,
+    state: State<'_, Arc<BridgeCore>>,
+) -> Result<wire::SaveChatUploadResult, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Save chat upload", move || {
+        api::save_chat_upload(&core, &wire::SaveChatUploadParams { session_id, name, data })
+    })
+    .await
+}
+
 #[tauri::command]
 async fn stop_shell_command(
     session_id: String,
@@ -6185,6 +6200,7 @@ pub fn run() -> i32 {
             get_chat_layout,
             arrange_chats,
             run_shell_command,
+            save_chat_upload,
             stop_shell_command,
             get_project_layout,
             create_project_group,

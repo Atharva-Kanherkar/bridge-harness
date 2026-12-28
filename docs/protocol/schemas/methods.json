@@ -891,6 +891,13 @@
       "resultSchema": "run-shell-command-result.json"
     },
     {
+      "command": "save_chat_upload",
+      "domain": "sessions",
+      "method": "sessions/save_chat_upload",
+      "paramsSchema": "save-chat-upload-params.json",
+      "resultSchema": "save-chat-upload-result.json"
+    },
+    {
       "command": "stop_shell_command",
       "domain": "sessions",
       "method": "sessions/stop_shell_command",

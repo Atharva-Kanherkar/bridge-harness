@@ -6171,6 +6171,7 @@ pub use crate::terminal_workspace::{
 
 // A person's `!` command from the chat composer. See `shell_command`.
 pub use crate::shell_command::{run as run_shell_command, stop as stop_shell_command};
+pub use crate::chat_upload::save as save_chat_upload;
 
 /// `sessions/stop_background_task`: stop one process an agent left running.
 pub fn stop_background_task(

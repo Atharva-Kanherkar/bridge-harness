@@ -94,7 +94,11 @@ describe('the methods', () => {
     expect(params.filter((field) => !known.includes(field))).toEqual([])
     expect((sent.required ?? []).filter((field) => !(params as readonly string[]).includes(field))).toEqual([])
     // A reply the app does not read (interrupt answers null) has nothing to hold to the schema.
-    const promised = reply instanceof z.ZodObject ? schemaFile(kebab(types.result ?? '')) : {}
+    let read: z.ZodType = reply
+    while (read instanceof z.ZodNullable || read instanceof z.ZodOptional) {
+      read = read.unwrap() as z.ZodType
+    }
+    const promised = read instanceof z.ZodObject || read instanceof z.ZodArray ? schemaFile(kebab(types.result ?? '')) : {}
     expect(check(reply, promised, promised.definitions ?? {}, types.result ?? '')).toEqual([])
   })
 })

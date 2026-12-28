@@ -1,4 +1,4 @@
-import type { ActiveTurnInput } from "./activeTurnSettings";
+import type { ActiveTurnInput } from "./protocol/generated/protocol";
 import type { BridgeEvent } from "./types";
 
 /** How Bridge answered a submitted message. Mirrors the protocol's closed set. */

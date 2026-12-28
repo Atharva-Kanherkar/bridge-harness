@@ -172,6 +172,7 @@ methods![
     (GetChatLayout, "sessions", "get_chat_layout"),
     (ArrangeChats, "sessions", "arrange_chats"),
     (RunShellCommand, "sessions", "run_shell_command"),
+    (SaveChatUpload, "sessions", "save_chat_upload"),
     (StopShellCommand, "sessions", "stop_shell_command"),
     (StopBackgroundTask, "sessions", "stop_background_task"),
     (GetWorkerSettings, "config", "get_worker_settings"),

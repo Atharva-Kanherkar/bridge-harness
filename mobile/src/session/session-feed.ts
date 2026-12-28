@@ -13,6 +13,7 @@ import {
   composeTranscript,
   earlierAnchor,
   groupItems,
+  isLocalSlashCommand,
   isToolItem,
   mergeEntries,
   projectSessionConversation,
@@ -21,6 +22,7 @@ import {
   toolCallDisplay,
   userTurnWatermark,
   type AgentEvent,
+  type ActiveTurnInput,
   type ApprovalDecision,
   type ConversationItem,
   type QuestionAction,
@@ -31,10 +33,11 @@ import {
 import { systemClock, type Clock, type TimerHandle } from '../transport/clock'
 import type { HostConnection } from '../transport/connection/host-connection'
 import { isRequestError } from '../transport/rpc/errors'
-import { MacApi } from '../transport/rpc/methods'
+import { MacApi, type WorkerRuntime } from '../transport/rpc/methods'
 import { Coalesced } from './coalesced'
 
 /** Entries the first read asks for: several screens, and quick on a weak link. */
+
 export const WINDOW_ENTRIES = 120
 export const EARLIER_ENTRIES = 200
 const FLUSH_MS = 100
@@ -54,6 +57,8 @@ export type FeedSnapshot = {
   phase: 'loading' | 'ready' | 'failed'
   error: unknown
   rows: readonly Rendered[]
+  /** The items the rows are drawn from, oldest first. */
+  items: readonly ConversationItem[]
   /** Open approvals and questions, oldest first. */
   asks: readonly ConversationItem[]
   sent: readonly SentMessage[]
@@ -65,6 +70,8 @@ export type FeedSnapshot = {
   /** This phone stopped the last turn, and no other has started since. */
   stopped: boolean
   earlier: { available: boolean; loading: boolean; failed: boolean }
+  /** This chat as a worker: what the Mac's steer gate reads. Null for a chat no orchestrator runs. */
+  worker: WorkerRuntime | null
 }
 
 export type SendResult = 'sent' | 'unknown'
@@ -90,16 +97,19 @@ export class SessionFeed {
     phase: 'loading',
     error: null,
     rows: [],
+    items: [],
     asks: [],
     sent: [],
     background: { items: [], latestTurn: 0 },
     turn: null,
     stopped: false,
-    earlier: { available: false, loading: false, failed: false }
+    earlier: { available: false, loading: false, failed: false },
+    worker: null
   }
   private readonly listeners = new Set<() => void>()
   private readonly api: MacApi
   private reload: Coalesced | null = null
+  private worker: WorkerRuntime | null = null
   private detach: (() => void)[] = []
   private flushTimer: TimerHandle | null = null
 
@@ -175,10 +185,10 @@ export class SessionFeed {
    * it may have arrived: it is never sent again from here. A refusal, or a
    * send that never left the phone, takes it off the list and throws.
    */
-  async send(text: string, images: readonly TurnImage[]): Promise<SendResult> {
+  async send(text: string, images: readonly TurnImage[], activeTurnInput?: ActiveTurnInput): Promise<SendResult> {
     const id = `sent-${this.nextSent++}`
     try {
-      return await this.deliver(id, text, images)
+      return await this.deliver(id, text, images, activeTurnInput)
     } catch (error) {
       this.dismiss(id)
       throw error
@@ -194,7 +204,12 @@ export class SessionFeed {
     await this.deliver(id, text, images).catch((error: unknown) => this.mark(id, 'failed', error))
   }
 
-  private async deliver(id: string, text: string, images: readonly TurnImage[]): Promise<SendResult> {
+  private async deliver(
+    id: string,
+    text: string,
+    images: readonly TurnImage[],
+    activeTurnInput?: ActiveTurnInput
+  ): Promise<SendResult> {
     const liveItems = reduceConversation(this.live)
     const after = userTurnWatermark(text, this.storedItems, liveItems)
     const message: SentMessage = {
@@ -206,8 +221,14 @@ export class SessionFeed {
     }
     this.publish({ sent: [...this.snapshot.sent, message], stopped: false })
     try {
-      await this.api.submit(this.sessionId, text, images)
-      this.mark(id, 'sent')
+      const reply = await this.api.submit(this.sessionId, text, images, activeTurnInput)
+      // The Mac answered it itself and stored no message. A Mac older than
+      // `handled` says so only through the command's name.
+      if (reply.handled === true || isLocalSlashCommand(text)) {
+        this.dismiss(id)
+      } else {
+        this.mark(id, 'sent')
+      }
       return 'sent'
     } catch (error) {
       if (isRequestError(error, 'timeout') || isRequestError(error, 'disconnected')) {
@@ -353,6 +374,7 @@ export class SessionFeed {
       if (digest !== this.digest) {
         const forest = await this.api.forest(this.sessionId, WINDOW_ENTRIES)
         this.digest = digest
+        this.worker = forest.workerRuntimes?.find((runtime) => runtime.sessionId === this.sessionId) ?? null
         this.store({
           entries: mergeEntries(this.stored.entries, forest.entries),
           leaf: forest.head?.activeEntryId ?? null
@@ -369,6 +391,7 @@ export class SessionFeed {
         ...(turnOver && this.turnOver ? { sent: view.sent.filter((message) => message.status !== 'sent') } : {}),
         phase: 'ready',
         error: null,
+        worker: this.worker,
         earlier: { ...this.snapshot.earlier, available: this.anchor() !== null }
       })
     } catch (error) {
@@ -390,11 +413,12 @@ export class SessionFeed {
   }
 
 
-  private view(): Pick<FeedSnapshot, 'rows' | 'asks' | 'sent' | 'background'> {
+  private view(): Pick<FeedSnapshot, 'rows' | 'items' | 'asks' | 'sent' | 'background'> {
     const items = composeTranscript(this.storedItems, reduceConversation(this.live))
     const answered = answeredPending(this.snapshot.sent, items)
     return {
       rows: groupItems(items),
+      items,
       asks: items.filter((item) => ASK_TYPES.has(item.type) && item.status === 'pending'),
       sent: answered.size ? this.snapshot.sent.filter((_, index) => !answered.has(index)) : this.snapshot.sent,
       background: {

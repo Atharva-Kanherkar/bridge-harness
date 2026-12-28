@@ -7,21 +7,24 @@ import {
   describeError,
   humanizeApprovalReason,
   isHtmlRenderItem,
+  isShellRunItem,
   keyRuns,
   planSteps,
   questionFields,
   reasoningDisplayText,
   replyPreview,
+  replyTargetFor,
   resolutionCopy,
   sameItem,
   userMessageParts,
   type ConversationItem,
+  type DeliveryNote,
   type FoldedPage,
   type Rendered,
   type ReplyTarget
 } from '@bridge/shared'
-import { AppWindow, Check, ChevronDown, ChevronRight, Circle, CircleDot, Reply } from 'lucide-react-native'
-import { memo, useMemo, useState } from 'react'
+import { AppWindow, Check, ChevronDown, ChevronRight, Circle, CircleDot, CornerDownRight, Reply } from 'lucide-react-native'
+import { createContext, memo, useContext, useMemo, useState } from 'react'
 import { Image, Pressable, StyleSheet, Text, View } from 'react-native'
 import { AppText } from '../../components/AppText'
 import { TextButton } from '../../components/TextButton'
@@ -29,10 +32,20 @@ import { t } from '../../i18n'
 import { mono, radius, space, type, useTheme } from '../../theme'
 import type { SentMessage } from '../session-feed'
 import { MarkdownText } from './MarkdownText'
+import { ShellRun } from './ShellRun'
 import { ToolCard } from './ToolCard'
 
+/** What a row can do beyond showing itself. The chat screen supplies it. */
+export type RowActions = {
+  onReply?: (target: ReplyTarget) => void
+  onStopShell?: (itemId: string) => Promise<void>
+  onOpenWorker?: (sessionId: string) => void
+}
+
+export const RowActionsContext = createContext<RowActions>({})
+
 export const TranscriptRow = memo(
-  function TranscriptRow(props: { row: Rendered; turnActive: boolean }) {
+  function TranscriptRow(props: { row: Rendered; turnActive: boolean; delivery?: DeliveryNote | undefined }) {
     const { row } = props
     switch (row.kind) {
       case 'group':
@@ -40,11 +53,17 @@ export const TranscriptRow = memo(
       case 'raw-group':
         return null
       case 'item':
-        return <ItemRow item={row.item} turnActive={props.turnActive} />
+        return (
+          <>
+            {props.delivery ? <DeliveryCaption note={props.delivery} /> : null}
+            <ItemRow item={row.item} turnActive={props.turnActive} />
+          </>
+        )
     }
   },
   (before, after) =>
     before.turnActive === after.turnActive &&
+    before.delivery === after.delivery &&
     before.row.kind === 'item' &&
     after.row.kind === 'item' &&
     sameItem(before.row.item, after.row.item)
@@ -52,6 +71,10 @@ export const TranscriptRow = memo(
 
 function ItemRow(props: { item: ConversationItem; turnActive: boolean }) {
   const { item } = props
+  const actions = useContext(RowActionsContext)
+  if (isShellRunItem(item)) {
+    return <ShellRun item={item} onStop={actions.onStopShell} />
+  }
   if (isHtmlRenderItem(item)) {
     return <Line text={t('row.visual', 'A visual reply. Open this chat on your Mac to see it.')} />
   }
@@ -60,7 +83,7 @@ function ItemRow(props: { item: ConversationItem; turnActive: boolean }) {
       return item.role === 'user' ? (
         <UserMessage text={item.text} images={attachmentUris(item.data)} windows={attachedWindowLabels(item.data)} />
       ) : item.text.trim() ? (
-        <MarkdownText text={item.text} />
+        <AgentMessage item={item} onReply={actions.onReply} />
       ) : null
     case 'reasoning':
       return <Thought item={item} />
@@ -80,7 +103,7 @@ function ItemRow(props: { item: ConversationItem; turnActive: boolean }) {
     case 'artifact':
       return <ToolCard items={[item]} turnActive={props.turnActive} />
     case 'delegation':
-      return <Worker item={item} />
+      return <Worker item={item} onOpen={actions.onOpenWorker} />
     case 'checkpoint':
     case 'compaction':
       return <Line text={item.title || t('row.checkpoint', 'Checkpoint saved')} />
@@ -92,6 +115,26 @@ function ItemRow(props: { item: ConversationItem; turnActive: boolean }) {
     case 'raw':
       return null
   }
+}
+
+function AgentMessage(props: { item: ConversationItem; onReply: RowActions['onReply'] }) {
+  const { onReply } = props
+  const target = onReply ? replyTargetFor(props.item) : null
+  return (
+    <View style={styles.agent}>
+      <MarkdownText text={props.item.text} />
+      {onReply && target ? (
+        <View style={styles.agentActions}>
+          <TextButton
+            label={t('row.reply', 'Reply')}
+            accessibilityLabel={t('row.replyTo', 'Reply to this response')}
+            tone="muted"
+            onPress={() => onReply(target)}
+          />
+        </View>
+      ) : null}
+    </View>
+  )
 }
 
 /** Past this many lines, a message folds until the person asks for the rest. */
@@ -224,6 +267,24 @@ function FoldedPageChip(props: { page: FoldedPage }) {
   )
 }
 
+const DELIVERY_CAPTION: Record<DeliveryNote, () => string> = {
+  steered: () => t('delivery.steered', 'Steer · lands after this step'),
+  queued: () => t('delivery.queued', 'Queued · sent when this step finishes')
+}
+
+/** What the Mac did with a message sent mid-turn: it joined the running step, or waits for it. */
+function DeliveryCaption(props: { note: DeliveryNote }) {
+  const { colors } = useTheme()
+  return (
+    <View style={styles.delivery}>
+      {props.note === 'steered' ? <CornerDownRight size={12} color={colors.mutedForeground} /> : null}
+      <AppText variant="caption" tone="muted">
+        {DELIVERY_CAPTION[props.note]()}
+      </AppText>
+    </View>
+  )
+}
+
 /** A message this phone sent that the Mac has not stored yet. */
 export function SentRow(props: { message: SentMessage; onTakeBack: () => void }) {
   const { message } = props
@@ -344,18 +405,34 @@ function answersOf(item: ConversationItem): { id: string; prompt: string; summar
   })
 }
 
-function Worker(props: { item: ConversationItem }) {
+function Worker(props: { item: ConversationItem; onOpen: RowActions['onOpenWorker'] }) {
   const { colors } = useTheme()
-  const { item } = props
-  return (
-    <View style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border }]}>
-      <AppText variant="label">{item.title || t('row.worker', 'Worker')}</AppText>
+  const { item, onOpen } = props
+  const child = typeof item.data['childSessionId'] === 'string' ? item.data['childSessionId'] : null
+  const title = item.title || t('row.worker', 'Worker')
+  const body = (
+    <>
+      <AppText variant="label">{title}</AppText>
       {item.text ? (
         <AppText variant="caption" tone="muted" numberOfLines={3}>
           {item.text}
         </AppText>
       ) : null}
-    </View>
+    </>
+  )
+  const card = [styles.card, { backgroundColor: colors.card, borderColor: colors.border }]
+  return child && onOpen ? (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={title}
+      accessibilityHint={t('row.openWorker', 'Opens this worker')}
+      onPress={() => onOpen(child)}
+      style={({ pressed }) => [...card, { opacity: pressed ? 0.75 : 1 }]}
+    >
+      {body}
+    </Pressable>
+  ) : (
+    <View style={card}>{body}</View>
   )
 }
 
@@ -385,6 +462,9 @@ function Line(props: { text: string }) {
 }
 
 const styles = StyleSheet.create({
+  agent: { gap: space.xs },
+  agentActions: { flexDirection: 'row' },
+  delivery: { flexDirection: 'row', alignItems: 'center', justifyContent: 'flex-end', gap: space.xs, marginBottom: space.xs },
   flex: { flex: 1 },
   mine: { alignItems: 'flex-end', gap: space.sm, paddingLeft: space.xxl + space.sm },
   bubble: {
