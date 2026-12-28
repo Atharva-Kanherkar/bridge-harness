@@ -12,8 +12,7 @@ import {
   shelfPhrase,
   taskSummary,
   type BackgroundTaskView,
-  type SessionPullRequest,
-  type ShelfTone
+  type SessionPullRequest
 } from '@bridge/shared'
 import { ChevronUp, CloudOff, Eye, GitPullRequest, Loader } from 'lucide-react-native'
 import { useState, type ReactNode } from 'react'
@@ -23,20 +22,10 @@ import { Group } from '../../components/Group'
 import { Row } from '../../components/Row'
 import { TextButton } from '../../components/TextButton'
 import { t } from '../../i18n'
-import { radius, space, useTheme, type Palette } from '../../theme'
+import { radius, space, useTheme } from '../../theme'
 import type { MacApi } from '../../transport/rpc/methods'
-import { PullRequestList } from '../../work/PullRequests'
+import { PullRequestList, shelfColor } from '../../work/PullRequests'
 import { Sheet } from './Sheet'
-
-export function shelfColor(colors: Palette, tone: ShelfTone): string {
-  return tone === 'danger'
-    ? colors.destructive
-    : tone === 'success'
-      ? colors.success
-      : tone === 'merged'
-        ? colors.info
-        : colors.mutedForeground
-}
 
 /** What a pull request row needs to read and act on GitHub through the Mac. */
 export type PullRequestPlace = {

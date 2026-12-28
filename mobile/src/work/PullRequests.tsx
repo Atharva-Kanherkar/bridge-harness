@@ -22,7 +22,8 @@ import {
   type CheckTone,
   type MergeStrategy,
   type PullRequestAction,
-  type SessionPullRequest
+  type SessionPullRequest,
+  type ShelfTone
 } from '@bridge/shared'
 import { useQuery } from '@tanstack/react-query'
 import { CircleCheck, CircleDashed, CircleDot, CircleMinus, CircleX, CloudOff, GitMerge, GitPullRequest, GitPullRequestClosed, Link2 } from 'lucide-react-native'
@@ -33,7 +34,6 @@ import { Button } from '../components/Button'
 import { failureText } from '../components/failure'
 import { TextButton } from '../components/TextButton'
 import { Pick } from '../composer/controls/parts'
-import { shelfColor } from '../composer/controls/WorkShelf'
 import { t } from '../i18n'
 import { hostKeys } from '../query/keys'
 import { mono, radius, space, type, useTheme, type Palette } from '../theme'
@@ -56,6 +56,16 @@ function CheckIcon(props: { tone: CheckTone }) {
     case 'skipped':
       return <CircleMinus size={size} color={colors.mutedForeground} />
   }
+}
+
+export function shelfColor(colors: Palette, tone: ShelfTone): string {
+  return tone === 'danger'
+    ? colors.destructive
+    : tone === 'success'
+      ? colors.success
+      : tone === 'merged'
+        ? colors.info
+        : colors.mutedForeground
 }
 
 function Glyph(props: { pr: SessionPullRequest; colors: Palette }) {
