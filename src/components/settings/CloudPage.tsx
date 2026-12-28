@@ -5,10 +5,14 @@ import { Dialog, DialogDescription, DialogFooter, DialogHeader, DialogPopup, Dia
 import { Input } from "@/components/ui/input";
 import { SkeletonRows } from "@/components/ui/skeleton";
 import { Textarea } from "@/components/ui/textarea";
-import { cloudProjects, parseEnvFile, setupState, type HomeView, type ProjectView, type Setup } from "../../cloudProjects";
+import { CLOUD_AGENTS, type AgentId } from "../../../shared/cloud-projects/agents";
+import { cloudProjects, parseEnvFile, setupState, signedInWith, type HomeView, type ProjectView, type Setup } from "../../cloudProjects";
 import { friendlyError } from "../../errors";
 import { openInSystemBrowser } from "../../externalLinks";
+import { AgentSignIn } from "../cloud/AgentSignIn";
+import { CloudSetup } from "../cloud/CloudSetup";
 import { useAction } from "../cloud/useAction";
+import { HarnessMark } from "../harnessMarks";
 import { SaveBar, SettingsBlockRow, SettingsGroup, SettingsPage, SettingsRow, TextArea, TextButton } from "./kit";
 
 const LOOK_MS = 5_000;
@@ -45,18 +49,22 @@ const readHome = () => cloudProjects.home();
 export function CloudPage() {
   const [open, setOpen] = useState<{ id: string; repo: string } | null>(null);
   const { value: home, error, look } = useWatched(readHome, "Couldn't load Bridge Cloud.");
+  // Decided once, when the page first knows: the setup goes on to its end although its first steps are done.
+  const [inSetup, setInSetup] = useState<boolean>();
+  if (home && inSetup === undefined) setInSetup(!home.github || Object.keys(home.agents).length === 0);
   if (open) return <ProjectSettings key={open.id} id={open.id} repo={open.repo} onBack={() => { setOpen(null); void look(); }} />;
 
   return <SettingsPage title="Cloud" description="Chats that work on a computer Bridge runs, so this one can sleep. Choose Cloud under the message box of a new chat.">
     {error && <p role="alert" className="text-ui text-destructive">{error}</p>}
     {!home && !error && <SkeletonRows label="Loading Bridge Cloud" rows={3} lead="icon" trailing />}
-    {home && <GitHub home={home} />}
-    {home?.github && <Claude signedIn={home.claude} onChange={() => void look()} />}
-    {home?.github && <Projects home={home} repos={home.github.repos} onOpen={setOpen} />}
+    {home && inSetup && <CloudSetup home={home} github={<GitHubRow home={home} />} onChange={() => void look()} onDone={() => setInSetup(false)} />}
+    {home && inSetup === false && <Agents agents={home.agents} onChange={() => void look()} />}
+    {home && inSetup === false && <SettingsGroup label="GitHub" anchor="cloud-github"><GitHubRow home={home} /></SettingsGroup>}
+    {home?.github && inSetup === false && <Projects home={home} repos={home.github.repos} onOpen={setOpen} />}
   </SettingsPage>;
 }
 
-function GitHub({ home: { github, canConnect } }: { home: HomeView }) {
+function GitHubRow({ home: { github, canConnect } }: { home: HomeView }) {
   const [code, setCode] = useState<string>();
   const [error, setError] = useState<string>();
   const connect = () => cloudProjects.connectGitHub(github !== null)
@@ -64,19 +72,28 @@ function GitHub({ home: { github, canConnect } }: { home: HomeView }) {
     .catch(cause => setError(friendlyError(cause, "Couldn't open GitHub.")));
   const about = !canConnect && !github ? "GitHub is not set up for Bridge Cloud yet."
     : github ? `Connected as ${github.login}. The agent can only open the repositories you choose.`
-    : "Choose the repositories agents may work on. They open pull requests there.";
-  return <SettingsGroup label="GitHub" anchor="cloud-github">
-    <SettingsRow label={github ? "Repositories" : "Connect GitHub"}
+    : "Choose the ones agents may work on.";
+  return <SettingsRow label="Repositories"
       description={<>{about}{code && <span role="status" className="block">Finish in your browser. The last page shows the code <span className="font-mono text-foreground">{code}</span>.</span>}{error && <span role="alert" className="block text-destructive">{error}</span>}</>}
-      control={<Button variant={github || code ? "outline" : "default"} disabled={!github && !canConnect} onClick={() => void connect()}>{github ? "Change" : code ? "Open GitHub again" : "Connect"}</Button>} />
-  </SettingsGroup>;
+      control={<Button variant={github || code ? "outline" : "default"} disabled={!github && !canConnect} onClick={() => void connect()}>{github ? "Change" : code ? "Open GitHub again" : "Connect"}</Button>} />;
 }
 
-function Claude({ signedIn, onChange }: { signedIn: boolean; onChange: () => void }) {
+function Agents({ agents, onChange }: { agents: HomeView["agents"]; onChange: () => void }) {
   const { busy, error, act } = useAction(onChange);
-  return <SettingsGroup label="Claude">
-    <SettingsRow label="Your Claude plan" description={<>{signedIn ? "Signed in. Every cloud chat works on it." : "The first cloud chat asks you to sign in, once for all of them."}{error && <span role="alert" className="block text-destructive">{error}</span>}</>}
-      control={signedIn && <Button variant="outline" disabled={busy} onClick={() => void act(async () => { await cloudProjects.signOutOfClaude(); })}>Sign out</Button>} />
+  const [open, setOpen] = useState<AgentId | null>(null);
+  return <SettingsGroup label="Agents" note="Signed in once, for all your cloud chats.">
+    {error && <SettingsBlockRow><p role="alert" className="text-meta text-destructive">{error}</p></SettingsBlockRow>}
+    {(Object.keys(CLOUD_AGENTS) as AgentId[]).map(agent => {
+      const { name } = CLOUD_AGENTS[agent];
+      const signedIn = agents[agent];
+      return <div key={agent}>
+        <SettingsRow lead={<HarnessMark harness={agent} size={16} />} label={name} description={signedIn ? signedInWith(agent, signedIn.way) : "Not signed in"} control={<>
+          {signedIn && <Button variant="ghost" disabled={busy} aria-label={`Sign out of ${name}`} onClick={() => void act(async () => { await cloudProjects.signOutAgent(agent); })}>Sign out</Button>}
+          <Button variant="outline" aria-expanded={open === agent} aria-label={`${signedIn ? "Change" : "Sign in to"} ${name}`} onClick={() => setOpen(open === agent ? null : agent)}>{signedIn ? "Change" : "Sign in"}</Button>
+        </>} />
+        {open === agent && <div className="pb-5 pl-9"><AgentSignIn agent={agent} onSignedIn={() => { setOpen(null); onChange(); }} /></div>}
+      </div>;
+    })}
   </SettingsGroup>;
 }
 

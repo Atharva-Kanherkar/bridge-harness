@@ -112,7 +112,7 @@ export const SETTINGS_ROWS: RegistryRow[] = [
   { page: "keys", id: "saved-keys", label: "Saved keys", description: "API keys agents can use on the sites you allow, without seeing them" },
   { page: "keys", id: "pasted-keys", label: "Pasted in chats", description: "Keys you pasted into a chat, and where each may be sent" },
 
-  { page: "cloud", id: "cloud-github", label: "Cloud projects", description: "The GitHub repositories cloud chats work on, with their keys, websites and Claude sign-in" },
+  { page: "cloud", id: "cloud-github", label: "Cloud projects", description: "The GitHub repositories cloud chats work on, with their keys, websites and agent sign-ins" },
 
   { page: "data", id: "worktree-storage", label: "Worktree storage", description: "Project copies, safe cleanup, repositories and retention" },
 

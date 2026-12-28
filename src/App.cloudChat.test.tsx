@@ -81,6 +81,11 @@ async function send(words: string) {
 describe("cloud chat", () => {
   const button = (name: string) => [...container.querySelectorAll("button")].find(entry => entry.textContent === name);
   const card = () => container.querySelector('[aria-label="The agent needs you"]');
+  /** Approves in the browser: the mock's sign-in ends when the card asks again. */
+  const signIn = async () => {
+    await click([...card()!.querySelectorAll("button")].find(entry => entry.textContent === "Sign in to Codex"));
+    await settle(1_700);
+  };
 
   it("sets the project up in an ordinary chat, with the agent's requests above the composer", async () => {
     const create = vi.spyOn(bridgeApi, "createConfiguredChatSession");
@@ -93,14 +98,13 @@ describe("cloud chat", () => {
     await settle(120);
 
     expect(create).toHaveBeenCalledTimes(1);
-    expect(create.mock.calls[0][0]).toMatchObject({ workspaceId: "demo-1", cloud: true, overrides: { target: { kind: "direct" }, createWorktree: false, model: { harness: "claude" } } });
+    expect(create.mock.calls[0][0]).toMatchObject({ workspaceId: "demo-1", cloud: true, overrides: { target: { kind: "direct" }, createWorktree: false, model: { harness: "codex" } } });
     expect(create.mock.calls[0][0].reservedId).toBeUndefined();
     expect(container.querySelector("[data-chat-location]")?.textContent).toMatch(/· Cloud$/);
     expect(text()).toContain("Set up your environment for this repo.");
 
-    expect(card()?.textContent).toContain("Sign in to Claude");
-    await type(card()!.querySelector<HTMLInputElement>('input[aria-label="Code from Claude"]')!, "abc#def");
-    await click([...card()!.querySelectorAll("button")].find(entry => entry.textContent === "Continue"));
+    expect(card()?.textContent).toContain("Sign in to Codex");
+    await signIn();
     expect(card()?.textContent).toContain("PAYMENTS_SECRET_KEY");
     const file = () => card()!.querySelector<HTMLTextAreaElement>('textarea[aria-label="Whole .env file"]')!;
     await type(file(), "nothing here");
@@ -132,8 +136,7 @@ describe("cloud chat", () => {
     await choosePlace(/^Cloud/);
     await click(button("Set up"));
     await settle(120);
-    await type(card()!.querySelector<HTMLInputElement>('input[aria-label="Code from Claude"]')!, "abc#def");
-    await click([...card()!.querySelectorAll("button")].find(entry => entry.textContent === "Continue"));
+    await signIn();
     const field = (name: string) => card()!.querySelector<HTMLInputElement>(`input[aria-label="${name}"]`)!;
     const paste = async (name: string, words: string) => {
       const event = Object.assign(new Event("paste", { bubbles: true, cancelable: true }), { clipboardData: { getData: () => words } });
@@ -164,9 +167,9 @@ describe("cloud chat", () => {
     resetCloudProjectsMock();
     await click(byLabel("New Chat"));
     await choosePlace(/^Cloud/);
-    expect(text()).toContain("Connect GitHub once");
+    expect(text()).toContain("connect GitHub once");
     await click([...container.querySelectorAll("button")].find(button => button.textContent === "Set up Cloud"));
-    for (let tries = 0; tries < 60 && !text().includes("Choose the repos"); tries++) await settle(50);
-    expect(text()).toContain("Choose the repositories agents may work on");
+    for (let tries = 0; tries < 60 && !text().includes("Which agents"); tries++) await settle(50);
+    expect(text()).toContain("Which agents do you use?");
   });
 });

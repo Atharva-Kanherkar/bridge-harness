@@ -23,8 +23,10 @@ describe("what a refusal says", () => {
   const answers = (status: number, body: unknown) => vi.spyOn(bridgeApi, "callCloudProjects").mockResolvedValue({ status, body });
 
   it("explains the refusals it knows, and never shows a raw code", async () => {
-    answers(400, { error: "code_refused" });
-    await expect(cloudProjects.home()).rejects.toThrow("Claude did not accept that code");
+    answers(400, { error: "sign_in_refused", detail: "region" });
+    await expect(cloudProjects.signInAgent("claude", "bedrock", {})).rejects.toThrow("Region does not look right");
+    answers(400, { error: "sign_in_refused", detail: "way" });
+    await expect(cloudProjects.signInAgent("claude", "plan", {})).rejects.toThrow("That sign-in does not look right");
     answers(400, { error: "invalid", detail: "too_large" });
     await expect(cloudProjects.home()).rejects.toThrow("too large to store");
     answers(400, { error: "bad_setup", detail: "install must be text" });

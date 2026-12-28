@@ -53,15 +53,47 @@ afterEach(() => {
 });
 
 describe("Cloud settings", () => {
-  it("connects GitHub, adds a project, and takes its keys and websites", async () => {
+  it("starts with the agents a person uses, a sign-in for each, and GitHub", async () => {
     resetCloudProjectsMock();
+    const call = vi.spyOn(bridgeApi, "callCloudProjects");
     await mount();
+    const boxes = () => [...document.querySelectorAll<HTMLElement>('[role="checkbox"]')].map(box => [box.getAttribute("aria-label"), box.getAttribute("aria-checked")]);
+    expect(boxes()).toEqual([["Claude Code", "true"], ["Codex", "true"], ["OpenCode", "true"]]);
+    act(() => document.querySelector<HTMLElement>('[role="checkbox"][aria-label="OpenCode"]')?.click());
+    await click("Continue");
+
+    expect(text()).toContain("Step 2 of 4");
+    await click("Sign in to Claude Code");
+    expect(text()).toContain("Finish in your browser.");
+    await passing(1_500);
+    expect(text()).toContain("Sign in to Codex");
+
+    await click("Company account");
+    type("Resource name", "my-company-ai");
+    type("Deployment", "gpt");
+    type("API key", "two words");
+    await click("Save");
+    expect(alert()).toBe("API key does not look right. Check it and try again.");
+    type("API key", "not-a-real-key");
+    await click("Save");
+    expect(call).toHaveBeenLastCalledWith("get", "/v1/home", undefined);
+    expect(call).toHaveBeenCalledWith("post", "/v1/agents/codex", { way: "azure", values: { resource: "my-company-ai", model: "gpt", key: "not-a-real-key" } });
+
+    expect(text()).toContain("Step 4 of 4");
     await click("Connect");
     expect(opened).toHaveBeenCalledWith("https://github.com/login/oauth/authorize");
     expect(text()).toContain("7F3A-19CE");
     await passing(5_000);
-    expect(text()).toContain("The first cloud chat asks you to sign in");
-    await click("Add Atharva-Kanherkar/bridge-harness");
+    await click("Done");
+    expect(text()).toContain("Your plan (Claude Pro, Max, Team or Enterprise)");
+    expect(text()).toContain("Azure OpenAI");
+    expect(text()).toContain("Not signed in");
+  });
+
+  it("adds a project, and takes its keys and websites", async () => {
+    resetCloudProjectsMock("ready");
+    await mount();
+    await click("Add acme/api");
     expect(text()).toContain("Not set up yet");
 
     type("Keys to add", "PAYMENTS_SECRET_KEY=not-a-real-key\nMAIL_API_KEY='also-not-real'");
@@ -104,12 +136,28 @@ describe("Cloud settings", () => {
     expect(text()).toContain("New chats start on the last build");
   });
 
-  it("signs out of Claude", async () => {
+  it("signs an agent out, and in again another way", async () => {
     resetCloudProjectsMock("ready");
     await mount();
-    await click("Sign out");
+    await click("Sign out of Claude Code");
     await passing(100);
-    expect(text()).toContain("The first cloud chat asks you to sign in");
+    await click("Sign in to Claude Code");
+    await click("API key");
+    type("API key", "not-a-real-key");
+    await click("Save");
+    await passing(100);
+    expect(text()).toContain("Claude CodeAnthropic");
+    expect(button("Change Claude Code").getAttribute("aria-expanded")).toBe("false");
+  });
+
+  it("says why a sign-in in the browser failed", async () => {
+    resetCloudProjectsMock("ready");
+    vi.spyOn(bridgeApi, "signInCloudAgent").mockResolvedValue({ state: "failed", problem: "Codex is not installed on this Mac." });
+    await mount();
+    await click("Sign in to Codex");
+    act(() => [...container.querySelectorAll("button")].filter(entry => entry.textContent === "Sign in to Codex").at(-1)?.click());
+    await passing();
+    expect(alert()).toBe("Codex is not installed on this Mac.");
   });
 
   it("removes a project after asking", async () => {

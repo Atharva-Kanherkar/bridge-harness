@@ -344,6 +344,7 @@ export type {
   AgentArtifactChange,
   DecideArtifactAccessRequestParams,
   CloudProjectsAnswer,
+  CloudAgentSignIn,
   CloudProjectsVerb,
   OrgChange,
   OrgChangeRow,

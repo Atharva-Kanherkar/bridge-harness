@@ -65,6 +65,7 @@ import { HealthWarnings } from "./components/HealthWarnings";
 import { DaemonConnectionBanner } from "./components/DaemonConnectionBanner";
 import { CloudChatNeeds } from "./components/cloud/CloudChatNeeds";
 import { CloudDraftNote } from "./components/cloud/CloudDraftNote";
+import { isAgent } from "../shared/cloud-projects/agents";
 import { SET_UP_MESSAGE } from "./cloudProjects";
 import { ComposerContextStrip } from "./components/ComposerContextStrip";
 import { ProjectsScreen } from "./components/ProjectsScreen";
@@ -2159,16 +2160,16 @@ function AppContent() {
   function setDraftAutoMode(autoMode: boolean) {
     setNewChatDraft(current => ({ ...(current ?? { workspaceId: resolvedWelcomeWorkspaceId }), autoMode, ...(autoMode ? { incognito: false } : {}) }));
   }
-  // A cloud chat is a direct Claude chat. Going back drops what it needed, so
+  // A cloud chat is a direct chat with an agent that runs in the cloud. Going back drops what it needed, so
   // the project's own defaults return.
   function setDraftCloud(cloud: boolean) {
-    const claude = adapters.find(adapter => adapter.id === "claude");
+    const first = adapters.find(adapter => adapter.available && isAgent(adapter.id)) ?? adapters.find(adapter => isAgent(adapter.id));
     const model = draftSettings.settings?.model;
     setNewChatDraft(current => {
       const { target: _target, createWorktree: _createWorktree, model: _model, effort, ...overrides } = current?.overrides ?? {};
       const draft = { ...(current ?? { workspaceId: resolvedWelcomeWorkspaceId }), cloud, autoMode: false, incognito: false, toolSelection: undefined };
       if (!cloud) return { ...draft, overrides };
-      const kept = model?.harness === "claude" ? { model: { harness: model.harness, model: model.model }, ...(effort ? { effort } : {}) } : { model: resolveDraftHarnessModel(claude), effort: { value: null } };
+      const kept = model && isAgent(model.harness) ? { model: { harness: model.harness, model: model.model }, ...(effort ? { effort } : {}) } : { model: resolveDraftHarnessModel(first), effort: { value: null } };
       return { ...draft, overrides: { ...overrides, ...kept, target: { kind: "direct" }, createWorktree: false } };
     });
   }
@@ -5062,9 +5063,9 @@ function AppContent() {
     onSelect:selectDraftAgent,
     onCreate:() => setView("saved-setups"),
   } : undefined;
-  // A cloud chat runs on Claude, signed in on its own computer, with nothing of this one to allow.
+  // A cloud chat's agent is signed in on its own computer, with nothing of this one to allow.
   const inCloud = session ? session.cloud === true : newChatDraft?.cloud === true;
-  const composerAdapters = inCloud ? adapters.filter(adapter => adapter.id === "claude") : adapters;
+  const composerAdapters = inCloud ? adapters.filter(adapter => isAgent(adapter.id)) : adapters;
   const composerAccounts = inCloud ? [] : providerAccounts;
   const openCloudSettings = () => { setSettingsSection("cloud"); setView("settings"); };
   const chatTools = inCloud ? undefined : session
@@ -6553,7 +6554,7 @@ function Welcome({ onOpenThemes, seed, onSeedTaken, defaultsLoading, adapters, a
       disabled={busy}
       // The unstarted draft is a real chat-in-waiting: let the model be chosen
       // before the first message, the same picker the session composer uses.
-      modelControl={<ChatModelControl adapters={cloud ? adapters.filter(adapter => adapter.id === "claude") : adapters} accounts={agent ? undefined : accounts} account={account} harness={harness} model={model} knownLabel={knownLabel} loading={loading} disabled={busy || !canStartChat} onChange={onSelectModel} effort={effort} allowedEfforts={agent ? WORKER_EFFORTS : undefined} onEffortChange={onSelectEffort} speed={speed} onSpeedChange={agent ? undefined : onSelectSpeed} compact roleLabel="Chat" onRefresh={async () => { await bridgeApi.refreshModelCatalogs(); }} defaults={modelDefaults} onSetUp={onSetUpAgents} restartNote={false} onBenchmark={onBenchmark} />}
+      modelControl={<ChatModelControl adapters={cloud ? adapters.filter(adapter => isAgent(adapter.id)) : adapters} accounts={agent ? undefined : accounts} account={account} harness={harness} model={model} knownLabel={knownLabel} loading={loading} disabled={busy || !canStartChat} onChange={onSelectModel} effort={effort} allowedEfforts={agent ? WORKER_EFFORTS : undefined} onEffortChange={onSelectEffort} speed={speed} onSpeedChange={agent ? undefined : onSelectSpeed} compact roleLabel="Chat" onRefresh={async () => { await bridgeApi.refreshModelCatalogs(); }} defaults={modelDefaults} onSetUp={onSetUpAgents} restartNote={false} onBenchmark={onBenchmark} />}
       accessControl={accessControl}
       // ComposerFrame insets the footer to align with the inner column;
       // the mode toggle stays flush with the composer's right edge.
@@ -6582,7 +6583,7 @@ function Welcome({ onOpenThemes, seed, onSeedTaken, defaultsLoading, adapters, a
         first load does not shift the centered hero. */}
     <div className="mt-1.5 min-h-5 px-2.5 text-left">
       {defaultsNotice ? <p role="status" className="text-caption text-muted-foreground">{defaultsNotice}</p> : defaultsLoading && <SkeletonRegion label="Loading project defaults" className="py-1"><Skeleton className="h-2.5 w-32" /></SkeletonRegion>}
-      {cloud && <CloudDraftNote workspaceId={workspace?.id ?? null} onSetUp={() => void onStartChat(SET_UP_MESSAGE)} onOpenSettings={onOpenCloudSettings} />}
+      {cloud && <CloudDraftNote workspaceId={workspace?.id ?? null} harness={harness} onSetUp={() => void onStartChat(SET_UP_MESSAGE)} onOpenSettings={onOpenCloudSettings} />}
       {failure && <p role="alert" className="text-caption text-destructive">{failure}</p>}
       <ComposerSuggestionStatus error={completion.error} onRetry={completion.retry} />
     </div>

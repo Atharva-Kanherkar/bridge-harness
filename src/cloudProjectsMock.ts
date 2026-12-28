@@ -1,9 +1,10 @@
 // A stand-in for the projects server, for `bun run dev` and component tests.
-// The first chat signs in to Claude; a setup chat asks for some answers.
+// The first chat signs its agent in; a setup chat asks for some answers.
 
 import type { ChatView, HomeView, ProjectView, Setup } from "../shared/cloud-projects/view";
+import { isAgent, PLAN, type AgentId } from "../shared/cloud-projects/agents";
 import { SET_UP_MESSAGE } from "./cloudProjects";
-import type { CloudProjectsAnswer, CloudProjectsVerb } from "./types";
+import type { CloudAgentSignIn, CloudProjectsAnswer, CloudProjectsVerb } from "./types";
 
 /** How a turn of the stand-in agent shows in its chat. */
 export interface MockCloudTurn {
@@ -13,6 +14,7 @@ export interface MockCloudTurn {
   finish: () => void;
 }
 interface Chat {
+  agent: AgentId;
   project: ProjectView;
   phase: ChatView["phase"];
   requests: ChatView["requests"];
@@ -41,14 +43,17 @@ const SETUP: Setup = {
 };
 
 let github: HomeView["github"] = null;
-let claude = false;
+let agents: HomeView["agents"] = {};
+/** Sign-ins in the browser that end with the next look. */
+let approving = new Set<string>();
 let projects: ProjectView[] = [];
 let chats = new Map<string, Chat>();
 
 /** Puts the stand-in at a step, for tests and screenshots. */
 export function resetCloudProjectsMock(start: MockCloudStart = null): void {
   github = start === null ? null : { login: "sam", repos: REPOS };
-  claude = start === "ready" || start === "failed";
+  agents = start === "ready" || start === "failed" ? { claude: { way: PLAN, at: 0 } } : {};
+  approving = new Set();
   projects = [];
   chats = new Map();
   if (start === "ready" || start === "failed") {
@@ -63,13 +68,33 @@ function add(repo: number): ProjectView {
 }
 
 /** A message to a cloud chat in mock mode. */
-export function mockCloudTurn(session: string, text: string, turn: MockCloudTurn): void {
+export function mockCloudTurn(session: string, harness: string, text: string, turn: MockCloudTurn): void {
   github ??= { login: "sam", repos: REPOS };
-  const chat: Chat = { project: chats.get(session)?.project ?? projects[0] ?? add(1), phase: "working", requests: [], text, turn };
+  const agent = isAgent(harness) ? harness : "claude";
+  const chat: Chat = { agent, project: chats.get(session)?.project ?? projects[0] ?? add(1), phase: "working", requests: [], text, turn };
   chats.set(session, chat);
-  if (claude) return work(chat);
+  if (agents[agent]) return work(chat);
   chat.phase = "signin";
   turn.wait();
+}
+
+/** Signs an agent in, and lets the chats that waited for it go on. */
+function signIn(agent: AgentId, way: string): void {
+  agents = { ...agents, [agent]: { way, at: 0 } };
+  for (const chat of chats.values()) {
+    if (chat.phase !== "signin" || chat.agent !== agent) continue;
+    chat.phase = "working";
+    work(chat);
+  }
+}
+
+export async function mockSignInCloudAgent(agent: string, start: boolean): Promise<CloudAgentSignIn> {
+  if (start) approving.add(agent);
+  else if (approving.delete(agent) && isAgent(agent)) {
+    signIn(agent, PLAN);
+    return { state: "done" };
+  }
+  return approving.has(agent) ? { state: "waiting" } : { state: "failed", problem: "No sign-in is running." };
 }
 
 function work(chat: Chat): void {
@@ -112,11 +137,11 @@ function keep(project: ProjectView, values: Record<string, string | null> = {}):
 }
 
 const ok = (body: unknown): CloudProjectsAnswer => ({ status: 200, body: structuredClone(body) });
-const refuse = (status: number, error: string): CloudProjectsAnswer => ({ status, body: { error } });
+const refuse = (status: number, error: string, detail?: string): CloudProjectsAnswer => ({ status, body: { error, detail } });
 
 interface Given {
   repo?: number;
-  code?: string;
+  way?: string;
   values?: Record<string, string | null>;
   request?: number;
   allow?: boolean;
@@ -125,12 +150,7 @@ interface Given {
 }
 
 function callChat(chat: Chat, action: string | undefined, body: Given): CloudProjectsAnswer {
-  if (action === "claude" && body.code) {
-    if (body.code === "wrong") return refuse(400, "code_refused");
-    claude = true;
-    chat.phase = "working";
-    work(chat);
-  } else if (action === "keys") {
+  if (action === "keys") {
     keep(chat.project, body.values);
     chat.requests = chat.requests.filter(request => request.kind !== "key" || !(request.name in (body.values ?? {})));
     settle(chat);
@@ -142,13 +162,19 @@ function callChat(chat: Chat, action: string | undefined, body: Given): CloudPro
     settle(chat);
   }
   const { phase, requests } = chat;
-  return ok({ phase, working: chat.turn !== null, claudeLink: phase === "signin" ? "https://claude.com/cai/oauth/authorize?code=true" : null, requests, pr: null, lines: [] } satisfies ChatView);
+  return ok({ phase, working: chat.turn !== null, signIn: phase === "signin" ? chat.agent : null, requests, pr: null, lines: [] } satisfies ChatView);
 }
 
 export async function mockCallCloudProjects(verb: CloudProjectsVerb, path: string, given?: unknown): Promise<CloudProjectsAnswer> {
   const body = (given ?? {}) as Given;
-  if (path === "/v1/home") return ok({ github, canConnect: true, claude, projects: projects.map(({ id, repo, setup, build }) => ({ id, repo, setUp: setup !== null, build: build?.state ?? null })) } satisfies HomeView);
-  if (path === "/v1/claude/forget") { claude = false; return ok({}); }
+  if (path === "/v1/home") return ok({ github, canConnect: true, agents, projects: projects.map(({ id, repo, setup, build }) => ({ id, repo, setUp: setup !== null, build: build?.state ?? null })) } satisfies HomeView);
+  const [, agent, forget] = /^\/v1\/agents\/(\w+)(\/forget)?$/.exec(path) ?? [];
+  if (isAgent(agent)) {
+    if (forget) delete agents[agent];
+    else if (body.values?.key?.includes(" ")) return refuse(400, "sign_in_refused", "key");
+    else signIn(agent, body.way ?? PLAN);
+    return ok({});
+  }
   if (path === "/v1/github/connect") {
     github = { login: "sam", repos: REPOS };
     return ok({ url: "https://github.com/login/oauth/authorize", code: "7F3A-19CE" });

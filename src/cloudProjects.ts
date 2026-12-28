@@ -1,4 +1,5 @@
 import type { BuildView, ChatView, HomeView, Phase, ProjectView, Setup } from "../shared/cloud-projects/view";
+import { CLOUD_AGENTS, PLAN, wayOf, type AgentId } from "../shared/cloud-projects/agents";
 import { bridgeApi } from "./api";
 
 export type { ChatView, HomeView, Phase, ProjectView, Setup };
@@ -15,7 +16,7 @@ const REFUSALS: Readonly<Record<string, string>> = {
   repo_not_connected: "Bridge can no longer reach that repository. Connect GitHub again.",
   too_many_projects: "You have as many cloud projects as this account can hold. Remove one first.",
   computers_unavailable: "Cloud computers are not available right now.",
-  code_refused: "Claude did not accept that code. Open the new link and copy the code again.",
+  sign_in_refused: "That sign-in does not look right. Check it and try again.",
   already_answered: "That was answered already.",
   not_now: "The chat moved on. Look again.",
   not_found: "This is no longer in Bridge Cloud.",
@@ -28,12 +29,12 @@ const DETAILS: Readonly<Record<string, string>> = {
   sites: "Write a website as example.com or *.example.com.",
 };
 
-async function call<T>(verb: "get" | "post" | "delete", path: string, body?: unknown): Promise<T> {
+async function call<T>(verb: "get" | "post" | "delete", path: string, body?: unknown, explain?: (detail: string) => string | undefined): Promise<T> {
   const { status, body: answer } = await bridgeApi.callCloudProjects(verb, path, body);
   if (status < 400) return answer as T;
   const { error, detail } = (answer ?? {}) as { error?: string; detail?: string };
   if (error === "bad_setup" && detail) throw new Error(`The setup was not saved: ${detail}.`);
-  throw new Error(DETAILS[detail ?? ""] ?? REFUSALS[error ?? ""] ?? "Bridge Cloud did not answer as expected. Try again.");
+  throw new Error(explain?.(detail ?? "") ?? DETAILS[detail ?? ""] ?? REFUSALS[error ?? ""] ?? "Bridge Cloud did not answer as expected. Try again.");
 }
 
 const at = (id: string, action = "") => `/v1/projects/${id}${action && `/${action}`}`;
@@ -44,8 +45,13 @@ export const cloudProjects = {
   /** `more`: choose further repositories for a GitHub account that is already connected. */
   connectGitHub: (more: boolean) => call<{ url: string; code: string }>("post", "/v1/github/connect", { more }),
   create: (repo: number) => call<{ id: string }>("post", "/v1/projects", { repo }),
-  /** The next cloud chat asks for a new sign-in. */
-  signOutOfClaude: () => call<unknown>("post", "/v1/claude/forget"),
+  /** Keeps a key or a company's provider as the agent's sign-in, in place of the last one. */
+  signInAgent: (agent: AgentId, way: string, values: Record<string, string>) => call<unknown>("post", `/v1/agents/${agent}`, { way, values }, detail => {
+    const field = wayOf(agent, way)?.fields.find(entry => entry.id === detail);
+    return field && `${field.label} does not look right. Check it and try again.`;
+  }),
+  /** The next cloud chat with it asks for a new sign-in. */
+  signOutAgent: (agent: AgentId) => call<unknown>("post", `/v1/agents/${agent}/forget`),
   read: (id: string) => call<ProjectView>("get", at(id)),
   remove: (id: string) => call<unknown>("delete", at(id)),
   setKeys: (id: string, values: Record<string, string | null>) => call<ProjectView>("post", at(id, "keys"), { values }),
@@ -58,12 +64,15 @@ export const cloudProjects = {
 /** What a chat's agent waits for. The agent's lines are left out: core reads those. */
 export const cloudChat = {
   read: (session: string) => call<ChatView>("get", chat(session)),
-  /** Without a code: a new sign-in link. */
-  signInToClaude: (session: string, code?: string) => call<ChatView>("post", chat(session, "claude"), code === undefined ? {} : { code }),
   setKeys: (session: string, values: Record<string, string>) => call<ChatView>("post", chat(session, "keys"), { values }),
   /** After a no, the agent goes on without it. */
   answer: (session: string, request: number, allow: boolean) => call<ChatView>("post", chat(session, "answer"), { request, allow }),
 };
+
+/** How an agent is signed in for the cloud, in a few words. */
+export function signedInWith(agent: AgentId, way: string): string {
+  return way === PLAN ? `Your plan (${CLOUD_AGENTS[agent].plan})` : wayOf(agent, way)?.label ?? "Signed in";
+}
 
 /** How far a project's setup is, in a few words. */
 export function setupState(setUp: boolean, build: BuildView["state"] | null): string {
