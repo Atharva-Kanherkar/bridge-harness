@@ -493,9 +493,7 @@ class Turn:
     def send(self):
         """Hands the message to the chat, made first when there is none or it has to start over."""
         self.server = start_server(self.ask["server"])
-        harness = self.ask["harness"]
-        if not any(entry["id"] == harness and entry.get("available") for entry in self.server("health/health")["adapters"]):
-            self.server("agents/install_managed_agent", 600, agentId=harness)
+        self.prepare(self.ask["harness"])
         choice = {name: self.ask.get(name) for name in ("harness", "model", "effort")}
         if self.ask["fresh"] or not self.chat.get("session"):
             self.chat = {"session": self.create(choice), "choice": choice, "remembered": self.chat.get("remembered", [])}
@@ -510,6 +508,19 @@ class Turn:
         self.server("sessions/start_chat_session", sessionId=self.chat["session"])
         self.server("sessions/send_turn", sessionId=self.chat["session"], text=(STATE / "turn" / "prompt").read_text())
         write(STATE / "turn" / "heard", "")
+
+    def prepare(self, harness):
+        """Installs the agent if it is not here, and waits while it finds its models: it does that at every start."""
+        installed, end = False, time.time() + 90
+        while not (agent := next(entry for entry in self.server("health/health")["adapters"] if entry["id"] == harness)).get("available"):
+            reason = agent.get("unavailableReason") or "The agent did not start on this computer."
+            if not installed and agent.get("unavailableKind") != "not_ready":
+                self.server("agents/install_managed_agent", 600, agentId=harness)
+                installed = True
+            elif not reason.endswith("has not finished starting") or time.time() > end:
+                raise Refused(reason)
+            else:
+                time.sleep(0.3)
 
     def create(self, choice):
         state = self.server("workspaces/create_workspace", title="Project") if not self.workspace(self.server("state/get_state")) else None

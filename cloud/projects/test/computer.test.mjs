@@ -103,13 +103,17 @@ import json, os, socket, sys, threading
 home, data = os.environ["HOME"], sys.argv[2]
 note = lambda kind, value: open(home + "/told", "a").write(json.dumps([kind, value]) + "\n")
 note("env", dict(os.environ))
-state = {"events": [], "status": "ready", "folder": None}
+state = {"events": [], "status": "ready", "folder": None, "codex": ["cannot_start", "Codex binary is not installed"]}
 os.makedirs(data, exist_ok=True)
 open(data + "/daemon.token", "w").write("t")
 door = socket.socket(socket.AF_UNIX); door.bind(data + "/bridged.sock"); door.listen()
 def serve(method, params):
     if method in ("protocol/handshake", "sessions/start_chat_session"): return {}
-    if method == "health/health": return {"adapters": [{"id": "claude", "available": True}, {"id": "codex", "available": False}]}
+    if method == "health/health":
+        kind, reason = state["codex"]
+        if reason and reason.endswith("starting"): state["codex"] = [None, None]
+        return {"adapters": [{"id": "claude", "available": True}, {"id": "codex", "available": kind is None, "unavailableKind": kind, "unavailableReason": reason}, {"id": "opencode", "available": False, "unavailableKind": "not_ready", "unavailableReason": "OpenCode has no connected provider models selected"}]}
+    if method == "agents/install_managed_agent": state["codex"] = ["not_ready", "Codex has not finished starting"]
     if method in ("state/get_state", "workspaces/create_workspace", "workspaces/connect_workspace_folder"):
         state["folder"] = params.get("path", state["folder"])
         return {"workspaces": [{"id": "w1", "path": state["folder"] or ""}]}
@@ -207,6 +211,11 @@ describe("a turn", () => {
     const signedIn = await turn([DONE], { harness: "codex", model: "gpt-6-luna" }, { agents: { env: { A: "2" }, files: {} } });
     assert.deepEqual([signedIn.asked("env").length, signedIn.asked("sessions/create_configured_chat_session").length], [1, 0]);
     assert.equal((await turn([DONE], { fresh: true })).asked("sessions/create_configured_chat_session").length, 1);
+  });
+
+  test("says why an agent cannot work here", async () => {
+    const { exit, stderr, asked } = await turn([DONE], { harness: "opencode" });
+    assert.deepEqual([exit, stderr, asked("agents/install_managed_agent").length, asked("sessions/send_turn").length], [1, "OpenCode has no connected provider models selected\n", 0, 0]);
   });
 
   test("answers a question with words, since nobody can fill in a form", async () => {
