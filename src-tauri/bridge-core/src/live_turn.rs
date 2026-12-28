@@ -8653,14 +8653,8 @@ fn apply_bypass_approval(core: &Arc<BridgeCore>, session_id: &str, event_id: i64
         AutoResolve::Permission => format!("permission {event_id}"),
         AutoResolve::WebSearchConsent => format!("OpenCode web search consent {event_id}"),
     };
-    // The provider took the policy's answer also when the request closed before
-    // that answer was recorded, and the audit list must show every grant sent.
-    let sent = |result: &wire::InteractionResolutionResult| {
-        matches!(result.disposition, wire::InteractionResolutionDisposition::Resolved)
-            || (result.resolved_by == "policy" && result.status == "cancelled")
-    };
     match resolved {
-        Ok(result) if sent(&result) => {
+        Ok(result) if matches!(result.disposition, wire::InteractionResolutionDisposition::Resolved) => {
             {
                 let db = core.db.lock().unwrap();
                 let _ = store::event(
@@ -22488,24 +22482,53 @@ mod permission_policy_tests {
         assert!(handles.responded.lock().unwrap().is_empty());
     }
 
-    /// Its subagent ends before the answer it is given returns.
-    struct SubagentEndsWhileAnswered(std::sync::Weak<BridgeCore>);
+    /// Something closes the request before the answer it is given returns.
+    struct ClosedWhileAnswered {
+        core: std::sync::Weak<BridgeCore>,
+        close: fn(&rusqlite::Connection),
+    }
 
-    impl adapters::AdapterRuntime for SubagentEndsWhileAnswered {
+    impl adapters::AdapterRuntime for ClosedWhileAnswered {
         fn process_id(&self) -> u32 { 0 }
         fn provider_session_id(&self) -> &str { "root" }
         fn current_turn(&self) -> Arc<Mutex<Option<String>>> { Arc::new(Mutex::new(None)) }
         fn send_turn(&self, _: &str) -> Result<(), BridgeError> { Ok(()) }
         fn interrupt(&self) -> Result<(), BridgeError> { Ok(()) }
         fn respond(&self, _: serde_json::Value, _: &str) -> Result<(), BridgeError> {
-            let core = self.0.upgrade().unwrap();
-            let mut done = agent::NormalizedEvent::new("subagent.completed");
-            done.status = Some("interrupted".into());
-            done.data = serde_json::json!({"subagent":{"sessionId":"child"}});
-            crate::harness_subagents::route(&core.db.lock().unwrap(), "chat", &done, &serde_json::json!({})).unwrap();
+            let core = self.core.upgrade().unwrap();
+            (self.close)(&core.db.lock().unwrap());
             Ok(())
         }
         fn stop(&mut self, _: adapters::ShutdownReason) {}
+    }
+
+    fn attach_closing(core: &Arc<BridgeCore>, close: fn(&rusqlite::Connection)) {
+        core.adapters.lock().unwrap().insert("chat".into(), Box::new(ClosedWhileAnswered { core: Arc::downgrade(core), close }));
+    }
+
+    fn end_subagent(db: &rusqlite::Connection) {
+        let mut done = agent::NormalizedEvent::new("subagent.completed");
+        done.status = Some("interrupted".into());
+        done.data = serde_json::json!({"subagent":{"sessionId":"child"}});
+        crate::harness_subagents::route(db, "chat", &done, &serde_json::json!({})).unwrap();
+    }
+
+    fn lower_access(db: &rusqlite::Connection) {
+        let transaction = db.unchecked_transaction().unwrap();
+        crate::chat_defaults::cancel_permissions(&transaction, "chat").unwrap();
+        transaction.commit().unwrap();
+    }
+
+    #[test]
+    fn a_grant_sent_while_access_is_lowered_is_still_audited() {
+        let (_fixture, core, _managed_root) = core_with_session(true);
+        attach_closing(&core, lower_access);
+        deliver(&core, &approval_frame(42));
+        let claim: String = core.db.lock().unwrap()
+            .query_row("SELECT status FROM interaction_resolutions WHERE session_id='chat'", [], |row| row.get(0)).unwrap();
+        assert_eq!(claim, "declined");
+        assert_eq!(entry_kinds(&core).iter().filter(|kind| *kind == "permission.resolved").count(), 1);
+        assert_eq!(ledger(&core, "approval."), ["approval.auto_allowed"]);
     }
 
     #[test]
@@ -22513,7 +22536,7 @@ mod permission_policy_tests {
         for by_policy in [false, true] {
             let (_fixture, core, _managed_root) = core_with_session(by_policy);
             core.db.lock().unwrap().execute("UPDATE sessions SET provider_session_id='root' WHERE id='chat'", []).unwrap();
-            core.adapters.lock().unwrap().insert("chat".into(), Box::new(SubagentEndsWhileAnswered(Arc::downgrade(&core))));
+            attach_closing(&core, end_subagent);
             let mut frame = approval_frame(42);
             frame["params"]["threadId"] = serde_json::json!("child");
             deliver(&core, &frame);
@@ -22523,6 +22546,7 @@ mod permission_policy_tests {
             if !by_policy {
                 let result = crate::api::resolve_approval(&core, &child, request, "accept", None).unwrap();
                 assert_eq!(result.status, "cancelled", "the outcome is final");
+                assert!(matches!(result.disposition, wire::InteractionResolutionDisposition::Resolved), "nobody else answered it");
             }
             let (claim, outcomes): (String, i64) = core.db.lock().unwrap().query_row(
                 "SELECT status,(SELECT COUNT(*) FROM session_entries WHERE session_id=?1 AND kind='permission.resolved')

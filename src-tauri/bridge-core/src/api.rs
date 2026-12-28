@@ -5607,10 +5607,12 @@ fn finish_interaction_with_answers(
         )?;
     }
     transaction.commit()?;
-    let closed_meanwhile = if event.is_none() {
-        Some(stored_interaction_result(&db, session_id, event_id)?)
+    // This call sent the answer, so it reports `Resolved` either way, with the
+    // outcome that history holds.
+    let outcome = if event.is_none() {
+        stored_interaction_result(&db, session_id, event_id)?.status
     } else {
-        None
+        status.to_owned()
     };
     drop(db);
     if let Some(event) = event {
@@ -5620,13 +5622,10 @@ fn finish_interaction_with_answers(
         live_turn::notify_parent_child_left_waiting(core, session_id, status);
     }
     core.events.publish(CoreEvent::StateChanged);
-    if let Some(result) = closed_meanwhile {
-        return Ok(result);
-    }
     Ok(interaction_result(
         wire::InteractionResolutionDisposition::Resolved,
         interaction_kind,
-        status,
+        &outcome,
         actor,
         decision,
         reason,
