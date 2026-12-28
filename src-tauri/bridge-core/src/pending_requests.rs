@@ -85,7 +85,7 @@ pub(crate) enum Closing {
 /// paths that must not fail because bookkeeping did.
 ///
 /// It also keeps a later resume, whose process starts a new request-id
-/// namespace, from answering a request a dead process left behind (#282).
+/// namespace, from answering a request a dead process left behind.
 pub(crate) fn close(db: &Connection, session_id: &str, reason: &str, closing: Closing) -> Vec<AgentEvent> {
     let Ok(transaction) = db.unchecked_transaction() else { return Vec::new() };
     let closed = close_in_transaction(&transaction, session_id, reason, closing);
