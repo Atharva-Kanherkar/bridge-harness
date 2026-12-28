@@ -13,6 +13,9 @@
 //! `bridge.db` makes the daemon exit with
 //! `bridge_core::database_recovery::DAMAGED_DATABASE_EXIT_CODE`; it never
 //! restores or resets by itself.
+//!
+//! On the computer of a cloud chat, `BRIDGE_CARRIED_PACK` names the file with
+//! the memory and rules the chat took along (`bridge_core::cloud_pack`).
 
 use std::io::Write;
 use std::net::SocketAddr;
@@ -85,6 +88,14 @@ fn main() -> ExitCode {
             return ExitCode::from(error.exit_code());
         }
     };
+
+    if let Some(pack) = std::env::var_os("BRIDGE_CARRIED_PACK") {
+        let loaded = bridge_core::cloud_pack::load(&daemon.core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner), pack.as_ref());
+        if let Err(error) = loaded {
+            eprintln!("bridged: {error}");
+            return ExitCode::FAILURE;
+        }
+    }
 
     let remote = match remote_config.as_ref().map(|config| daemon.bind_remote(config)) {
         Some(Ok(listener)) => Some(listener),

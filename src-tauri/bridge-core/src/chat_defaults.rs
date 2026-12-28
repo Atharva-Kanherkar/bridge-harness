@@ -716,7 +716,7 @@ pub fn create_reserved(
     if cloud
         && (params.workspace_id.is_none()
             || resolved.target != ChatLaunchTarget::Direct
-            || resolved.model.harness != "claude"
+            || !crate::cloud_chat::runs(&resolved.model.harness)
             || params.auto_mode.unwrap_or(false)
             || resolved.create_worktree)
     {

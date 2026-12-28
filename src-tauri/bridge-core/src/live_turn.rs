@@ -234,11 +234,12 @@ fn launch_context_parts(
     }
     let guidance = {
         let db = state.db.lock().unwrap();
-        [
-            crate::memory_tools::session_guidance(&db, session_id),
-            crate::history_tools::why_guidance(&db, session_id),
-            crate::themes::draft::session_guidance(&db, session_id),
-        ]
+        let memory = crate::memory_tools::session_guidance(&db, session_id);
+        if crate::cloud_pack::is_carried(&db) {
+            [memory, Some(crate::cloud_pack::GUIDANCE), None]
+        } else {
+            [memory, crate::history_tools::why_guidance(&db, session_id), crate::themes::draft::session_guidance(&db, session_id)]
+        }
     };
     for guidance in guidance.into_iter().flatten() {
         capabilities.push_str("\n\n");
@@ -2714,8 +2715,8 @@ fn start_chat_claimed_when(core: &Arc<BridgeCore>, session_id: String, when: Sta
         let status: String = db.query_row("SELECT status FROM sessions WHERE id=?1", params![session_id], |row| row.get(0))?;
         (crate::cloud_chat::is_cloud(&db, &session_id)?, crate::session_interruption::turn_was_open(&status))
     };
-    if in_cloud && adapter_id != "claude" {
-        return Err(BridgeError::Invalid(crate::cloud_chat::CLAUDE_ONLY.into()));
+    if in_cloud && !crate::cloud_chat::runs(adapter_id) {
+        return Err(BridgeError::Invalid(crate::cloud_chat::OTHER_AGENT.into()));
     }
     let process_is_hot = state.adapters.lock().unwrap().contains_key(&session_id);
     if process_is_hot {
@@ -2928,6 +2929,7 @@ fn start_chat_claimed_when(core: &Arc<BridgeCore>, session_id: String, when: Sta
         _ if in_cloud => {
             let launch = crate::cloud_chat::Launch {
                 session_id: &session_id,
+                harness: adapter_id,
                 cwd: &cwd,
                 model: chosen_model.as_deref(),
                 effort: chosen_effort.as_deref(),
@@ -4174,9 +4176,8 @@ fn handle_agent_value_timed(
         if adapter_id == "claude" && session_kind == crate::workflow_run::WORKFLOW_SESSION_KIND {
             frame.to_mut()["_bridgeWorkflow"] = serde_json::json!(true);
         }
-        let normalized = state
-            .adapter_registry
-            .normalize(&adapter_id, &frame)
+        let normalized = crate::cloud_chat::events(&db, session_id, &frame)
+            .unwrap_or_else(|| state.adapter_registry.normalize(&adapter_id, &frame))
             .into_iter()
             .filter(|event| {
                 event.role.as_deref() != Some("user") || !event.kind.starts_with("message.")

@@ -3831,7 +3831,9 @@ pub fn update_chat_selection(
         // let a background waiter summarise after the switch commits. The
         // switch itself proceeds on Bridge's mechanical projection, which
         // loses nothing the stored history did not already hold.
-        let detached = if !change.resumes_natively() {
+        // The Bridge of a cloud chat hands over by itself, on its own computer.
+        let in_cloud = crate::cloud_chat::is_cloud(&core.db.lock().unwrap(), session_id)?;
+        let detached = if !in_cloud && !change.resumes_natively() {
             detach_switch_summary(core, session_id)
         } else {
             false
@@ -12735,6 +12737,11 @@ pub fn decide_org_change(core: &Arc<BridgeCore>, params: &wire::DecideOrgChangeP
 /// One call to the Bridge Cloud projects server as the signed-in person.
 pub fn call_cloud_projects(core: &Arc<BridgeCore>, params: &wire::CallCloudProjectsParams) -> Result<wire::CloudProjectsAnswer, BridgeError> {
     crate::cloud_sync::projects::call(core, params)
+}
+
+/// Sign an agent in for the person's cloud chats, in their own browser.
+pub fn sign_in_cloud_agent(core: &Arc<BridgeCore>, params: &wire::SignInCloudAgentParams) -> Result<wire::CloudAgentSignIn, BridgeError> {
+    crate::cloud_sign_in::sign_in(core, params)
 }
 
 pub fn acknowledge_telemetry_notice(core: &Arc<BridgeCore>) -> Result<wire::SyncStatus, BridgeError> {

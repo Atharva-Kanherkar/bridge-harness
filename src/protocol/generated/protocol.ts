@@ -457,6 +457,7 @@ export type BridgeMethod =
   | "sync/get_org_change"
   | "sync/decide_org_change"
   | "sync/call_cloud_projects"
+  | "sync/sign_in_cloud_agent"
   | "companion/list_companions"
   | "companion/begin_companion_pairing"
   | "companion/remove_companion"
@@ -1058,6 +1059,7 @@ export const BRIDGE_METHODS = [
   { method: "sync/get_org_change", domain: "sync", command: "get_org_change" },
   { method: "sync/decide_org_change", domain: "sync", command: "decide_org_change" },
   { method: "sync/call_cloud_projects", domain: "sync", command: "call_cloud_projects" },
+  { method: "sync/sign_in_cloud_agent", domain: "sync", command: "sign_in_cloud_agent" },
   { method: "companion/list_companions", domain: "companion", command: "list_companions" },
   { method: "companion/begin_companion_pairing", domain: "companion", command: "begin_companion_pairing" },
   { method: "companion/remove_companion", domain: "companion", command: "remove_companion" },
@@ -1706,6 +1708,7 @@ export interface BridgeMethodParams {
   "sync/get_org_change": GetOrgChangeParams;
   "sync/decide_org_change": DecideOrgChangeParams;
   "sync/call_cloud_projects": CallCloudProjectsParams;
+  "sync/sign_in_cloud_agent": SignInCloudAgentParams;
   "companion/list_companions": undefined;
   "companion/begin_companion_pairing": undefined;
   "companion/remove_companion": RemoveCompanionParams;
@@ -2403,6 +2406,7 @@ export interface BridgeMethodResults {
   "sync/get_org_change": OrgChange;
   "sync/decide_org_change": OrgChange;
   "sync/call_cloud_projects": CloudProjectsAnswer;
+  "sync/sign_in_cloud_agent": CloudAgentSignIn;
   "companion/list_companions": CompanionList;
   "companion/begin_companion_pairing": CompanionPairing;
   "companion/remove_companion": CompanionList;
@@ -3374,6 +3378,8 @@ export interface CloneSnapshot {
   status: string;
   waitingReason?: string | null;
 }
+
+export type CloudAgentSignInState = "done" | "failed" | "waiting";
 
 export interface CloudOwner {
   id: string;
@@ -10186,6 +10192,16 @@ export interface CallCloudProjectsParams {
 export interface CloudProjectsAnswer {
   body: unknown;
   status: number;
+}
+
+export interface SignInCloudAgentParams {
+  agent: string;
+  start: boolean;
+}
+
+export interface CloudAgentSignIn {
+  problem?: string | null;
+  state: CloudAgentSignInState;
 }
 
 export interface CompanionList {

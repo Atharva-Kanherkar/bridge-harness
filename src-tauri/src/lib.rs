@@ -2786,6 +2786,12 @@ async fn call_cloud_projects(
 }
 
 #[tauri::command]
+async fn sign_in_cloud_agent(agent: String, start: bool, core: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::CloudAgentSignIn, BridgeError> {
+    let core = core.inner().clone();
+    blocking("sign an agent in for the cloud", move || api::sign_in_cloud_agent(&core, &bridge_protocol::messages::SignInCloudAgentParams { agent, start })).await
+}
+
+#[tauri::command]
 async fn get_agent_artifact_change(id: String, core: State<'_, Arc<BridgeCore>>) -> Result<bridge_protocol::messages::AgentArtifactChange, BridgeError> {
     let core = core.inner().clone();
     blocking("read an agent's share request", move || api::get_agent_artifact_change(&core, &bridge_protocol::messages::GetAgentArtifactChangeParams { id })).await
@@ -6340,6 +6346,7 @@ pub fn run() -> i32 {
             get_org_change,
             decide_org_change,
             call_cloud_projects,
+            sign_in_cloud_agent,
             create_database,
             update_schema,
             save_view,

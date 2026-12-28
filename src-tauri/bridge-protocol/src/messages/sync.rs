@@ -512,3 +512,32 @@ pub struct CloudProjectsAnswer {
     pub status: u16,
     pub body: serde_json::Value,
 }
+
+/// Sign an agent in for cloud chats with the person's own plan: `claude` or
+/// `codex`. The agent's program opens the person's browser; the sign-in goes
+/// from the core to the projects server and is never part of an answer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SignInCloudAgentParams {
+    pub agent: String,
+    /// Starts over. Without it, the answer says how the running sign-in goes.
+    pub start: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CloudAgentSignInState {
+    /// The person has to finish in the browser.
+    Waiting,
+    Done,
+    Failed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct CloudAgentSignIn {
+    pub state: CloudAgentSignInState,
+    /// Why it failed, in words for the person.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub problem: Option<String>,
+}

@@ -697,9 +697,9 @@ pub const HANDSHAKE_METHOD: &str = "protocol/handshake";
 /// default, so a 1.147 client meets the new words only after a newer one turned
 /// it on.
 ///
-/// **1.149 adds Bridge Cloud projects**: `sync/call_cloud_projects`, and
-/// `cloud` on a new chat and on `Session`. Additive:
-/// a 1.148 client still pairs and never calls it; a 1.148 daemon refuses a
+/// **1.149 adds Bridge Cloud projects**: `sync/call_cloud_projects`,
+/// `sync/sign_in_cloud_agent`, and `cloud` on a new chat and on `Session`.
+/// Additive: a 1.148 client still pairs and never calls them; a 1.148 daemon refuses a
 /// 1.149 client.
 pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {
     major: 1,
@@ -2620,6 +2620,8 @@ mod tests {
         assert_eq!(CLOUD_PROJECTS_MINOR, BENCH_PROOF_MINOR + 1);
         assert!(projects.accepts(before), "a 1.148 client never starts a cloud chat");
         assert!(!before.accepts(projects), "a 1.149 client calls sync/call_cloud_projects");
-        assert!(MethodName::parse("sync/call_cloud_projects").is_some());
+        for method in ["sync/call_cloud_projects", "sync/sign_in_cloud_agent"] {
+            assert!(MethodName::parse(method).is_some(), "{method}");
+        }
     }
 }

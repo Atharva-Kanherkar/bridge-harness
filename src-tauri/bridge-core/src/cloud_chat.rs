@@ -1,10 +1,12 @@
 //! Chats whose agent works on a cloud computer.
 //!
-//! Such a chat is an ordinary Claude chat in every way but one: no process
-//! runs here. [`CloudRuntime`] stands where the Claude process would, sends
-//! what the person writes to the projects server (`cloud/projects/`), and
-//! hands on what the agent wrote there, which is in Claude's own format. So
-//! history, tool cards, Stop and follow-ups are the ones every chat has.
+//! Such a chat is an ordinary chat in every way but one: no agent runs here.
+//! A Bridge of its own runs on the cloud computer, starts whichever agent the
+//! chat uses, and writes down what happens in Bridge's own events.
+//! [`CloudRuntime`] stands where the agent's process would, sends what the
+//! person writes to the projects server (`cloud/projects/`), and hands those
+//! events on. So history, tool cards, Stop and follow-ups are the ones every
+//! chat has, for every agent.
 //!
 //! The agent does not need this computer. A chat that is busy when Bridge
 //! quits stays busy, and [`start_maintenance`] picks it up at the next start,
@@ -20,6 +22,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
+use crate::agent::NormalizedEvent;
 use crate::adapters::{AdapterRuntime, ChannelReader, InterruptRequest, ShutdownReason, StartedAdapter};
 use crate::events::CoreEvent;
 use crate::frame_queue::{bounded_frame_queue, FrameSender, QueueBudget};
@@ -27,10 +30,56 @@ use crate::runtime::BridgeCore;
 use crate::BridgeError;
 
 /// What a chat that cannot run in the cloud is told.
-pub const UNSUPPORTED: &str = "Cloud chats are direct Claude chats in a project, with no Auto mode, incognito or worktree";
-/// What a cloud chat is told when it is moved to another agent.
-pub const CLAUDE_ONLY: &str = "Cloud chats run on Claude for now. Start a new chat to use another agent.";
+pub const UNSUPPORTED: &str = "Cloud chats are direct chats with Claude, Codex or OpenCode in a project, with no Auto mode, incognito or worktree";
+/// What a cloud chat is told when it is moved to an agent that has no cloud.
+pub const OTHER_AGENT: &str = "Cloud chats run on Claude, Codex or OpenCode. Start a new chat on this Mac to use another agent.";
 const NO_CHECKPOINT: &str = "A cloud chat keeps its own context";
+
+/// Agents the Bridge on a cloud computer can sign in and start.
+pub(crate) fn runs(harness: &str) -> bool {
+    matches!(harness, "claude" | "codex" | "opencode")
+}
+
+/// The type of a line that carries Bridge's own events.
+const EVENTS: &str = "bridge";
+/// The type of a line that carries something to remember.
+const REMEMBER: &str = "bridge_memory";
+/// What the other Bridge may add to a chat here. Everything it could ask for
+/// is left out: nothing on a cloud computer gets an approval, a question or a
+/// task on this one.
+const SHOWN: [&str; 21] = [
+    "turn.started", "turn.completed", "message.completed", "reasoning.completed", "command.started", "command.completed", "tool.started",
+    "tool.completed", "file_change.started", "file_change.completed", "plan.updated", "todo.updated", "diff.updated", "subagent.started",
+    "subagent.status", "subagent.completed", "usage.updated", "context.compacting", "context.compacted", "permission.denied", "error",
+];
+
+/// The events a line of a cloud chat carries. `None` for any other line, and
+/// for one in a chat that runs here: no agent on this computer speaks for Bridge.
+pub(crate) fn events(db: &Connection, session_id: &str, line: &Value) -> Option<Vec<NormalizedEvent>> {
+    if line["type"] != EVENTS || !is_cloud(db, session_id).unwrap_or(false) {
+        return None;
+    }
+    let text = |event: &Value, name: &str| event[name].as_str().map(str::to_owned);
+    let events = line["events"].as_array().into_iter().flatten().filter_map(|event| {
+        // A stored message is called after who wrote it.
+        let kind = if event["kind"] == "assistant.message" { "message.completed" } else { event["kind"].as_str()? };
+        let role = text(event, "role");
+        (SHOWN.contains(&kind) && role.as_deref() != Some("user")).then(|| NormalizedEvent {
+            kind: kind.to_owned(),
+            item_id: text(event, "itemId"),
+            role,
+            status: text(event, "status"),
+            title: text(event, "title"),
+            text: text(event, "text"),
+            data: Some(&event["data"]).filter(|data| data.is_object()).cloned().unwrap_or_else(|| json!({})),
+        })
+    });
+    Some(events.collect())
+}
+
+fn line_of(events: Value) -> String {
+    json!({ "type": EVENTS, "events": events }).to_string()
+}
 
 const LOOK_EVERY: Duration = Duration::from_millis(1_500);
 const LONGEST_PAUSE: Duration = Duration::from_secs(20);
@@ -46,6 +95,7 @@ pub(crate) fn install(connection: &mut Connection) -> Result<(), BridgeError> {
     let transaction = connection.transaction()?;
     // Null for a chat that runs here; otherwise the last line read.
     crate::store::add_column_if_missing(&transaction, "sessions", "cloud_seen", "INTEGER")?;
+    crate::cloud_pack::install(&transaction)?;
     transaction.commit()?;
     Ok(())
 }
@@ -127,6 +177,7 @@ struct CloudRuntime {
 
 pub(crate) struct Launch<'a> {
     pub session_id: &'a str,
+    pub harness: &'a str,
     pub cwd: &'a str,
     pub model: Option<&'a str>,
     pub effort: Option<&'a str>,
@@ -144,6 +195,7 @@ pub(crate) fn start(core: &Arc<BridgeCore>, launch: Launch<'_>) -> Result<Starte
         note: CoreNote(core.clone(), launch.session_id.to_owned()),
         session_id: launch.session_id.to_owned(),
         repo,
+        harness: launch.harness.to_owned(),
         model: launch.model.map(str::to_owned),
         effort: launch.effort.map(str::to_owned),
         frames,
@@ -214,6 +266,9 @@ impl AdapterRuntime for CloudRuntime {
 
 /// What the follower tells Bridge besides the chat's lines.
 trait Note: Send {
+    /// What the chat's agent takes along.
+    fn pack(&self) -> Value;
+    fn remember(&self, proposal: &Value);
     fn seen(&self, seq: i64);
     fn waiting(&self, waiting: bool);
 }
@@ -221,6 +276,17 @@ trait Note: Send {
 struct CoreNote(Arc<BridgeCore>, String);
 
 impl Note for CoreNote {
+    fn pack(&self) -> Value {
+        let pack = self.0.with_read(|db| crate::cloud_pack::for_session(db, &self.1));
+        pack.ok().and_then(|pack| serde_json::to_value(pack).ok()).unwrap_or(Value::Null)
+    }
+    fn remember(&self, proposal: &Value) {
+        let field = |name: &str| proposal[name].as_str().unwrap_or_default();
+        let new = self.0.db.lock().is_ok_and(|db| crate::cloud_pack::propose(&db, &self.1, field("body"), field("kind"), field("rationale")));
+        if new {
+            self.0.events.publish(CoreEvent::StateChanged);
+        }
+    }
     fn seen(&self, seq: i64) {
         if let Ok(db) = self.0.db.lock() {
             db.execute("UPDATE sessions SET cloud_seen=?2 WHERE id=?1 AND cloud_seen<?2", params![self.1, seq]).ok();
@@ -244,6 +310,7 @@ struct Follower<C, N> {
     session_id: String,
     /// `owner/name` on GitHub, when the project has one.
     repo: Option<String>,
+    harness: String,
     model: Option<String>,
     effort: Option<String>,
     frames: FrameSender,
@@ -313,19 +380,19 @@ impl<C: Cloud, N: Note> Follower<C, N> {
         }
         self.told = true;
         let text = if signed_out { SIGNED_OUT } else { OUT_OF_REACH };
-        self.hand_on(&json!({"type": "assistant", "message": {"id": format!("bridge-{}", uuid::Uuid::new_v4()), "role": "assistant", "content": [{"type": "text", "text": text}]}}).to_string())
+        self.hand_on(&line_of(json!([{"kind": "message.completed", "itemId": format!("bridge-{}", uuid::Uuid::new_v4()), "role": "assistant", "status": "completed", "text": text}])))
     }
 
     fn begin(&mut self) -> bool {
         self.working = true;
         self.ended = false;
-        self.hand_on(&json!({"type": "system", "subtype": "status", "status": "requesting", "uuid": uuid::Uuid::new_v4().to_string()}).to_string())
+        self.hand_on(&line_of(json!([{"kind": "turn.started", "status": "working", "data": {"turnId": uuid::Uuid::new_v4().to_string()}}])))
     }
 
     fn fail(&mut self, problem: &str) -> bool {
         self.working = false;
         self.ended = true;
-        self.hand_on(&json!({"type": "result", "subtype": "error", "is_error": true, "result": problem}).to_string())
+        self.hand_on(&line_of(json!([{"kind": "turn.completed", "status": "failed"}, {"kind": "error", "status": "failed", "text": problem}])))
     }
 
     fn send(&mut self, text: &str) -> bool {
@@ -336,7 +403,7 @@ impl<C: Cloud, N: Note> Follower<C, N> {
             return self.fail("Cloud chats need a project whose repository is on GitHub.");
         };
         // The same id on every try: the server takes a message once.
-        let body = json!({"repo": repo, "message": uuid::Uuid::new_v4().to_string(), "text": text, "model": self.model, "effort": self.effort});
+        let body = json!({"repo": repo, "message": uuid::Uuid::new_v4().to_string(), "text": text, "harness": self.harness, "model": self.model, "effort": self.effort, "pack": self.note.pack()});
         let mut problem = String::new();
         for attempt in 0..SEND_TRIES {
             match self.post("", Some(body.clone())) {
@@ -371,11 +438,16 @@ impl<C: Cloud, N: Note> Follower<C, N> {
             }
             let view: ChatView = serde_json::from_value(answer).map_err(|error| error.to_string())?;
             for ChatLine { seq, line } in &view.lines {
+                let event: Value = serde_json::from_str(line).unwrap_or_default();
+                self.seen = *seq;
+                if event["type"] == REMEMBER {
+                    self.note.remember(&event);
+                    continue;
+                }
                 if !self.hand_on(line) {
                     return Ok(false);
                 }
-                self.ended = serde_json::from_str::<Value>(line).is_ok_and(|event| event["type"] == "result");
-                self.seen = *seq;
+                self.ended = event["events"].as_array().is_some_and(|events| events.iter().any(|event| event["kind"] == "turn.completed"));
             }
             if !view.lines.is_empty() {
                 self.note.seen(self.seen);
@@ -384,7 +456,7 @@ impl<C: Cloud, N: Note> Follower<C, N> {
             self.working = view.working;
             if !view.working && !self.ended {
                 self.ended = true;
-                return Ok(self.hand_on(&json!({"type": "result", "subtype": "success", "result": ""}).to_string()));
+                return Ok(self.hand_on(&line_of(json!([{"kind": "turn.completed", "status": "completed"}]))));
             }
             if view.working {
                 self.note.waiting(matches!(view.phase.as_str(), "signin" | "waiting"));
