@@ -98,7 +98,7 @@ do {
     for kind in [KeyStroke.Kind.space, .tab, .escape, .edit] {
         check(word.key(KeyStroke(kind: kind)) && word.open, "\(kind) belongs to the open Japanese word")
     }
-    check(!word.key(KeyStroke(kind: .modifiers, option: true, command: true)), "Ask's keys still work")
+    check(!word.key(KeyStroke(kind: .modifiers, command: true, option: true)), "Ask's keys still work")
     check(word.key(KeyStroke(kind: .enter)) && !word.open, "Return confirms it, and is the word's own key")
     check(!word.key(KeyStroke(kind: .escape)), "after that Esc is Everywhere's again")
     _ = word.key(KeyStroke(kind: .other))
