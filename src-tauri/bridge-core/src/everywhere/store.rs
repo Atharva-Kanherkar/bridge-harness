@@ -69,8 +69,14 @@ pub(crate) fn install(transaction: &Transaction<'_>) -> Result<(), BridgeError> 
 }
 
 /// Earlier versions kept Ask answers when an app's text could be kept.
+/// `secure_delete` overwrites the old text in the file instead of leaving it
+/// in free space.
 pub(crate) fn clear_kept_answers(transaction: &Transaction<'_>) -> Result<(), BridgeError> {
-    transaction.execute("UPDATE everywhere_assists SET suggestion='',text_kept=0 WHERE kind='ask'", [])?;
+    let secure: i64 = transaction.query_row("PRAGMA secure_delete", [], |row| row.get(0))?;
+    transaction.execute_batch("PRAGMA secure_delete = ON;")?;
+    let cleared = transaction.execute("UPDATE everywhere_assists SET suggestion='',text_kept=0 WHERE kind='ask'", []);
+    transaction.execute_batch(&format!("PRAGMA secure_delete = {secure};"))?;
+    cleared?;
     Ok(())
 }
 
@@ -368,8 +374,8 @@ pub struct AssistRow {
     pub bundle_id: String,
     pub app_name: String,
     pub place: String,
-    /// Kept only when the capture level allows text from the app; the
-    /// length is always kept, for the dashboard's counts.
+    /// Kept only when the capture level allows text from the app, and never for
+    /// Ask. The length is always kept, for the dashboard's counts.
     pub suggestion: String,
     pub suggestion_chars: u32,
     pub text_kept: bool,

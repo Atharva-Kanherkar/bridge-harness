@@ -11050,12 +11050,20 @@ mod tests {
         let db = open(&path).unwrap();
         db.execute_batch(
             "INSERT INTO everywhere_assists(id,kind,bundle_id,app_name,place,suggestion,suggestion_chars,text_kept,created_at,updated_at)
-                VALUES('a','ask','com.apple.mail','Mail','','a private answer',16,1,'now','now'),
+                VALUES('a','ask','com.apple.mail','Mail','','kept-answer-7f3a',16,1,'now','now'),
                       ('c','continue','com.apple.mail','Mail','',' see you then',13,1,'now','now');
-             DELETE FROM schema_version WHERE version>=156;",
+             DELETE FROM schema_version WHERE version>=156;
+             PRAGMA wal_checkpoint(TRUNCATE);",
         )
         .unwrap();
         drop(db);
+        let on_disk = || {
+            [path.clone(), dir.path().join("bridge.db-wal")]
+                .iter()
+                .filter_map(|file| std::fs::read(file).ok())
+                .any(|bytes| bytes.windows(16).any(|window| window == b"kept-answer-7f3a"))
+        };
+        assert!(on_disk(), "the old answer starts out in the file");
 
         let db = open(&path).unwrap();
         let row = |id: &str| -> (String, i64, i64) {
@@ -11066,6 +11074,9 @@ mod tests {
         };
         assert_eq!(row("a"), (String::new(), 16, 0));
         assert_eq!(row("c"), (" see you then".into(), 13, 1));
+        db.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);").unwrap();
+        assert!(!on_disk(), "the old answer is gone from the file, not only from the row");
+        assert_eq!(db.query_row("PRAGMA secure_delete", [], |row| row.get::<_, i64>(0)).unwrap(), 0);
     }
 
     #[test]

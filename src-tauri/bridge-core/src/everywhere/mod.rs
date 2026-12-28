@@ -28,7 +28,7 @@ use std::time::{Duration, Instant};
 
 use bridge_protocol::messages::{
     DeleteEverywhereHistoryResult, EverywhereAskParams, EverywhereAskResult, EverywhereAssistKind,
-    EverywhereAssistOutcome, EverywhereCaptureLevel, EverywhereCompleteParams, EverywhereCompleteResult,
+    EverywhereAssistOutcome, EverywhereCompleteParams, EverywhereCompleteResult,
     EverywhereConnectorLookups, EverywhereFieldSnapshot, EverywhereHistoryScope, EverywhereMode,
     EverywhereOverview, EverywhereSettings, EverywhereSettingsSnapshot, EverywhereSource,
     EverywhereSourceKind, EverywhereToolCall, ListEverywhereConnectorsParams, ListEverywhereConnectorsResult,
@@ -751,6 +751,7 @@ pub(crate) mod tests {
     use super::*;
     use crate::everywhere::connectors::{Found, Inventory, LookupRunner, LookupScope, LookupTranscript};
     use bridge_protocol::messages::{
+        EverywhereCaptureLevel,
         EverywhereAccess, EverywhereActivityEvent, EverywhereAppRule, EverywhereConnectorStatus, EverywhereNamedBy,
     };
     use std::sync::Mutex;
