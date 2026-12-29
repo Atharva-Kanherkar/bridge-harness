@@ -22,6 +22,7 @@ import { OpenCodeHarnessSettings, type OpenCodeAdvancedSettings } from "../OpenC
 import { accountsOf, supportsAccounts } from "../../providerAccounts";
 import { ProviderAccountsSettings } from "./ProviderAccountsSettings";
 import { SharedCapabilitiesSettings } from "./SharedCapabilitiesSettings";
+import { BridgeCommandSetting } from "./BridgeCommandSetting";
 import { AcpRegistryPanel } from "./AcpRegistryPanel";
 import { PAGES } from "./sections";
 import {
@@ -84,6 +85,7 @@ export function HarnessesPage(props: Shared & {
           control={<StatusPill tone={adapter?.available ? "success" : "neutral"}>{adapter?.available ? "Available" : "Unavailable"}</StatusPill>} />
       </SettingsGroup>;
     })}
+    <BridgeCommandSetting />
     <AcpRegistryPanel
       onAgentsChanged={onAuthenticationChanged}
       harnesses={harnesses}

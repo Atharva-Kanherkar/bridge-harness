@@ -45,6 +45,28 @@ Checked on Linux in throwaway config folders, with no login:
 - [ ] On a Mac it is added only from an Applications folder.
 - [x] A chat in Bridge says it is already there, and Bridge's own menus do not list the command.
 
-## Not covered here
+## The question and the switch
 
-macOS, the Claude Code tab in Claude Desktop, and the Codex app need a person with a Mac.
+- [x] Bridge asks one time, on the new-chat screen, after setup and never over another question.
+- [x] It waits while another dialog is open or a message is being typed, and asks nothing that Settings already answered.
+- [x] Yes has the focus. Not now, Escape and a click outside are a no, and nothing is added. They close the dialog even when the answer cannot be saved.
+- [x] A yes that failed is not acted on at the next start. An agent Bridge cannot add to is not promised.
+- [x] It is not asked with no agent on the computer, outside an Applications folder on a Mac, or in a browser.
+- [x] After a yes, each agent shows what to type, or why it could not be added. Codex shows its extra step.
+- [x] Settings shows each agent, repairs, and can turn the command off from anywhere.
+
+## Mac checklist
+
+A person with a Mac does this before `ASKS` in `src-tauri/src/continue_command.rs` becomes `true`. Start Bridge with `BRIDGE_ASK_COMMAND=1` to see the question.
+
+| Check | Pass means | Result |
+|---|---|---|
+| Open Bridge from inside the `.dmg` | It asks nothing and adds nothing | |
+| Drag it to Applications, open it, press Yes | Each agent on the Mac gets a tick | |
+| The command in the Claude, Codex and OpenCode CLIs | The right chat opens, with no model turn | |
+| The command in the Claude Code tab and the Codex app | The same, or the skill does it a few seconds later | |
+| Bridge closed, then the command | Bridge starts and opens the chat | |
+| Reply in Bridge | The old chat is unchanged | |
+| `$bridge` before trusting the hook | Codex asks to leave its sandbox, then Bridge opens | |
+| Update the app | The command still works, and Codex does not ask again | |
+| Turn it off in Settings | Only Bridge's files and entries go | |

@@ -12,6 +12,8 @@ Type a command in Claude Code, Codex or OpenCode, and that chat opens in Bridge 
 
 ## Turn it on or off
 
+Use **Settings > Coding agents > Bridge command**, or the command line:
+
 ```sh
 bridge-deck --bridge-command add
 bridge-deck --bridge-command status

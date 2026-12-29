@@ -27,6 +27,8 @@ import { Activity, Bot, Braces, Bug, Check, Clock3, FileCode2, FileDiff, FolderG
 import { BUILT_IN_HARNESSES, registryAgentName } from "./acpRegistry";
 import { asksBeforeWarmStart, mayWarmStart, useWarmStart } from "./warmStart";
 import { WarmStartDialog } from "./components/WarmStartDialog";
+import { BridgeCommandDialog } from "./components/BridgeCommandDialog";
+import { useBridgeCommandQuestion } from "./bridgeCommand";
 import { FolderTrustToast } from "./components/FolderTrustToast";
 import { useFolderTrust } from "./folderTrust";
 import { watchLinkCards } from "./linkCard";
@@ -2123,6 +2125,8 @@ function AppContent() {
   const askWarmStart = draftOpen && asksBeforeWarmStart(prewarmHarness) && warmStart.choices !== undefined
     && warmStart.choices[prewarmHarness] === undefined && !warmStartDismissed.has(prewarmHarness) ? prewarmHarness : undefined;
   const askWarmStartName = askWarmStart ? adapters.find(adapter => adapter.id === askWarmStart)?.label ?? registryAgentName(askWarmStart) ?? askWarmStart : "";
+  // Asked on the new-chat screen, once it is known that the warm-start question isn't coming.
+  const bridgeCommand = useBridgeCommandQuestion(draftOpen && !draftSettings.loading && warmStart.choices !== undefined && !askWarmStart && !newProjectOpen);
   const folderTrust = useFolderTrust(
     draftOpen && prewarmHarness === "claude" ? resolvedWelcomeWorkspaceId : null,
     (prewarmOverrides.model ?? draftSettings.settings?.model)?.account,
@@ -6103,6 +6107,7 @@ function AppContent() {
       onChoose={on => warmStart.choose(askWarmStart, on)}
       onDismiss={() => setWarmStartDismissed(dismissed => new Set(dismissed).add(askWarmStart))}
     />}
+    {bridgeCommand.overview && <BridgeCommandDialog overview={bridgeCommand.overview} onClose={bridgeCommand.close} />}
     <NewProjectDialog
       open={newProjectOpen}
       busy={busy}

@@ -23,6 +23,9 @@ use std::path::{Path, PathBuf};
 const SCRIPT: &str = "bridge-command/bridge";
 /// There while the person wants the command.
 const ON: &str = "bridge-command/on";
+/// There once the person has said no or turned it off, so they are asked one time. Kept beside
+/// the command and not in the preferences: it is about this computer.
+const ANSWERED: &str = "bridge-command/answered";
 /// The config folders the command was added under. A terminal can set them and
 /// the desktop not, and removing has to reach both.
 const ENVIRONMENTS: &str = "bridge-command/environments.json";
@@ -200,11 +203,27 @@ pub fn overview(places: &Places) -> Outcome<Agents> {
     Ok(each(&everywhere(places)?, status))
 }
 
+fn mark(places: &Places, name: &str) -> Outcome<()> {
+    let path = places.data_dir.join(name);
+    write_atomically(&path, b"", 0o644).map_err(|error| format!("Bridge can't write {}: {error}", path.display()))
+}
+
+/// Whether the person has said yes or no.
+pub fn is_answered(places: &Places) -> bool {
+    is_on(places) || places.data_dir.join(ANSWERED).is_file()
+}
+
+/// The person said no. Nothing is added and nothing is asked again.
+pub fn decline(places: &Places) -> Outcome<()> {
+    mark(places, ANSWERED)
+}
+
 /// Add the command to every agent on this computer, now and as they arrive.
 pub fn turn_on(places: &Places) -> Outcome<Agents> {
-    let on = places.data_dir.join(ON);
-    write_atomically(&on, b"", 0o644).map_err(|error| format!("Bridge can't write {}: {error}", on.display()))?;
-    refresh(places)
+    // Turned on last, so a yes that failed is not acted on at the next start.
+    let everywhere = remember(places)?;
+    mark(places, ON)?;
+    Ok(each(&everywhere, install))
 }
 
 /// Take the command away everywhere. The script stays, because an agent that
@@ -217,6 +236,7 @@ pub fn turn_off(places: &Places) -> Outcome<Agents> {
             _ => Ok(()),
         }
     };
+    mark(places, ANSWERED)?;
     gone(ON)?;
     let agents = each(&everywhere(places)?, remove);
     // What could not be removed is still known the next time.
@@ -231,6 +251,11 @@ pub fn refresh(places: &Places) -> Outcome<Agents> {
     if !is_on(places) {
         return Ok(Vec::new());
     }
+    Ok(each(&remember(places)?, install))
+}
+
+/// `everywhere`, with the config folders of today kept for later.
+fn remember(places: &Places) -> Outcome<Vec<Places>> {
     let everywhere = everywhere(places)?;
     let known: Vec<&CapabilityEnvironment> = everywhere.iter().map(|place| &place.environment).collect();
     if read_environments(places)?.len() != known.len() {
@@ -238,7 +263,7 @@ pub fn refresh(places: &Places) -> Outcome<Agents> {
         let text = serde_json::to_vec(&known).map_err(|error| error.to_string())?;
         write_atomically(&path, &text, 0o600).map_err(|error| format!("Bridge can't write {}: {error}", path.display()))?;
     }
-    Ok(each(&everywhere, install))
+    Ok(everywhere)
 }
 
 /// Whether `skill` is the command Bridge adds for other agents. Bridge's own
