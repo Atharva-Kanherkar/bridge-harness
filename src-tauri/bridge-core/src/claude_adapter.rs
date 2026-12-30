@@ -2694,14 +2694,15 @@ mod tests {
             assert_eq!(command.get_current_dir(), Some(Path::new(&cwd)));
         }
 
-        // The user's own login: the SDK module choice and the proxy pass, the
-        // hydrated PATH and the compile cache when they apply, nothing else.
+        // The user's own login: the SDK module choice, the proxy pass and the mark
+        // that this chat is Bridge's, the hydrated PATH and the compile cache when they apply, nothing else.
         let delta = env_delta(&own);
         assert!(delta.contains_key("BRIDGE_CLAUDE_SDK_ENTRY"), "{delta:?}");
         assert_eq!(delta.get(crate::credential_broker::PROXY_PASS_ENV), Some(&Some(crate::credential_broker::proxy_pass().to_owned())));
+        assert_eq!(delta.get(crate::continue_command::CHAT_ENV), Some(&Some("1".to_owned())));
         for key in delta.keys() {
             assert!(
-                ["BRIDGE_CLAUDE_SDK_ENTRY", crate::credential_broker::PROXY_PASS_ENV, "PATH", "NODE_COMPILE_CACHE"].contains(&key.as_str()),
+                ["BRIDGE_CLAUDE_SDK_ENTRY", crate::credential_broker::PROXY_PASS_ENV, crate::continue_command::CHAT_ENV, "PATH", "NODE_COMPILE_CACHE"].contains(&key.as_str()),
                 "unexpected variable {key}"
             );
         }

@@ -2053,6 +2053,14 @@ done
     }
 
     #[test]
+    fn a_chat_knows_it_is_in_bridge() {
+        let folder = tempfile::tempdir().unwrap();
+        let cwd = folder.path().to_string_lossy().into_owned();
+        let command = text_only_launcher(folder.path(), chat_request(&cwd)).command(None, false).unwrap();
+        assert!(command.get_envs().any(|(name, value)| name == crate::continue_command::CHAT_ENV && value == Some("1".as_ref())));
+    }
+
+    #[test]
     fn a_text_completion_opens_with_the_servers_off_and_its_own_instructions() {
         let folder = tempfile::tempdir().unwrap();
         let cwd = folder.path().to_string_lossy().into_owned();

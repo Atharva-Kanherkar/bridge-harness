@@ -3333,6 +3333,13 @@ mod tests {
     }
 
     #[test]
+    fn a_chat_knows_it_is_in_bridge() {
+        let folder = tempfile::tempdir().unwrap();
+        let command = launcher(chat_request(folder.path().to_str().unwrap())).command(4096, "secret").unwrap();
+        assert!(command.get_envs().any(|(name, value)| name == crate::continue_command::CHAT_ENV && value == Some("1".as_ref())));
+    }
+
+    #[test]
     fn a_warm_server_is_the_launch_of_the_same_request_and_of_no_other() {
         let folder = tempfile::tempdir().unwrap();
         let cwd = folder.path().to_str().unwrap();
