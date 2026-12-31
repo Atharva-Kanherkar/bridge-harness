@@ -10,6 +10,9 @@ use std::{
 };
 use uuid::Uuid;
 
+#[cfg(test)]
+mod test_template;
+
 const LATEST_SCHEMA_VERSION: i64 = 156;
 pub(crate) const MIGRATION_BACKUP_TIMESTAMP_FORMAT: &str = "%Y%m%dT%H%M%S%fZ";
 
@@ -787,6 +790,15 @@ fn run_migrations(connection: &mut Connection, path: &Path) -> Result<Option<Pat
         migration_backup = Some(backup_database(connection, path)?);
     }
 
+    #[cfg(test)]
+    if test_template::copy_into_empty(connection)? {
+        return Ok(migration_backup);
+    }
+    replay_migrations(connection, current)?;
+    Ok(migration_backup)
+}
+
+fn replay_migrations(connection: &mut Connection, current: i64) -> Result<(), BridgeError> {
     for version in (current + 1)..=LATEST_SCHEMA_VERSION {
         let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         match version {
@@ -1203,7 +1215,7 @@ fn run_migrations(connection: &mut Connection, path: &Path) -> Result<Option<Pat
         )?;
         transaction.commit()?;
     }
-    Ok(migration_backup)
+    Ok(())
 }
 
 /// Work briefing was removed. Its hidden chats are left to the storage sweep,
