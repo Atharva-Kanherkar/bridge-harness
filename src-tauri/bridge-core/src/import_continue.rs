@@ -332,23 +332,54 @@ fn continue_native_in(
         crate::api::unarchive_chat(core, &own)?;
         return Ok((own, Plan { mode: NATIVE, reason: None, native: None }));
     }
+    let known = {
+        let db = core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !crate::agent_config::is_harness_enabled(&db, harness) {
+            return Err(BridgeError::Invalid(format!(
+                "{} is turned off in Bridge. Turn it on in Settings, Coding agents, then try again.",
+                source.label()
+            )));
+        }
+        imported_from(&db, &key)?
+    };
     import_native_session(core, source, session, agent_roots)?;
     let (id, plan) = {
         let db = core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let imported: String = db
-            .query_row("SELECT session_id FROM import_native_sessions WHERE native_key=?1", params![key], |row| row.get(0))
-            .optional()?
+        let imported = imported_from(&db, &key)?
             .ok_or_else(|| BridgeError::Invalid("There is nothing to continue in this chat yet. Send it a message first, then try again.".into()))?;
         let plan = plan_as(&db, &imported, homes, FORK)?;
         let id = match copy_of(&db, &imported)? {
             Some(existing) => existing,
             None => continue_in(&db, &imported, &plan)?,
         };
+        if known.as_ref() != Some(&imported) {
+            shelve(&db, &imported)?;
+        }
         crate::chat_defaults::adopt_default_access(&db, &core.adapter_registry, &id)?;
         (id, plan)
     };
     core.events.publish(crate::events::CoreEvent::StateChanged);
     Ok((id, plan))
+}
+
+/// The newest import of a native session.
+fn imported_from(db: &Connection, native_key: &str) -> Result<Option<String>, BridgeError> {
+    Ok(db
+        .query_row("SELECT session_id FROM import_native_sessions WHERE native_key=?1", params![native_key], |row| row.get(0))
+        .optional()?)
+}
+
+/// Archive an import made only to be copied, with its subagents: the copy
+/// holds the same history, and two rows with one name invite a reply in the
+/// wrong one. An import the person made themselves is not shelved.
+fn shelve(db: &Connection, imported_id: &str) -> Result<(), BridgeError> {
+    db.execute(
+        "WITH RECURSIVE family(id) AS (
+            SELECT ?1 UNION SELECT s.id FROM sessions s JOIN family ON s.parent_session_id=family.id)
+         UPDATE sessions SET archived_at=?2 WHERE kind='imported' AND archived_at IS NULL AND id IN (SELECT id FROM family)",
+        params![imported_id, chrono::Utc::now().to_rfc3339()],
+    )?;
+    Ok(())
 }
 
 /// The Bridge chat that ran this native session itself, archived or not: the
