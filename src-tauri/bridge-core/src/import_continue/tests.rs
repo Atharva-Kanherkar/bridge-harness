@@ -582,6 +582,54 @@ fn continuing_twice_opens_the_same_chat_until_the_original_grows() {
     assert_eq!(fixture.entries(&first).len(), 2, "the first copy keeps what it had");
 }
 
+/// The chats the sidebar lists.
+fn listed(fixture: &Fixture) -> Vec<String> {
+    let db = fixture.core.db.lock().unwrap();
+    let mut statement = db.prepare("SELECT id FROM sessions WHERE archived_at IS NULL ORDER BY rowid").unwrap();
+    let ids = statement.query_map([], |row| row.get(0)).unwrap().map(Result::unwrap).collect();
+    ids
+}
+
+#[test]
+fn a_chat_that_was_not_imported_before_is_listed_once() {
+    const OTHER: &str = "22222222-3333-4444-8555-666666666666";
+    let fixture = fixture();
+    let transcript = fs::read_to_string(fixture.transcript()).unwrap();
+    let other = transcript.replace(SESSION, OTHER).replace("\"u1\"", "\"u8\"").replace("\"a1\"", "\"a8\"");
+    fs::write(fixture.transcript().with_file_name(format!("{OTHER}.jsonl")), other).unwrap();
+
+    let (copy, plan) = fixture.continue_native(OTHER).unwrap();
+    assert_eq!(plan.mode, FORK);
+    assert_eq!(listed(&fixture), vec![fixture.imported.clone(), copy.clone()]);
+    assert_eq!(fixture.continue_native(OTHER).unwrap().0, copy, "its history is still known");
+    assert_eq!(listed(&fixture), vec![fixture.imported.clone(), copy]);
+}
+
+#[test]
+fn a_chat_the_person_imported_stays_listed_and_a_newer_import_of_it_is_not() {
+    let fixture = fixture();
+    let (first, _) = fixture.continue_native(SESSION).unwrap();
+    assert_eq!(listed(&fixture), vec![fixture.imported.clone(), first.clone()]);
+    fixture.say_more();
+    let (second, _) = fixture.continue_native(SESSION).unwrap();
+    assert_eq!(listed(&fixture), vec![fixture.imported.clone(), first, second]);
+}
+
+#[test]
+fn an_agent_turned_off_in_bridge_is_refused_before_anything_is_written() {
+    let fixture = fixture();
+    {
+        let db = fixture.core.db.lock().unwrap();
+        let mut config = crate::agent_config::state(&db).unwrap().harnesses.into_iter().find(|item| item.id == "claude").unwrap();
+        config.enabled = false;
+        crate::agent_config::save_harness(&db, config).unwrap();
+    }
+    let before = listed(&fixture);
+    let error = fixture.continue_native(SESSION).unwrap_err().to_string();
+    assert!(error.contains("Claude Code is turned off in Bridge"), "{error}");
+    assert_eq!(listed(&fixture), before);
+}
+
 #[test]
 fn a_grown_chat_is_copied_again_while_the_first_copy_still_waits() {
     let fixture = fixture();
