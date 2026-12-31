@@ -6,6 +6,8 @@
 use crate::launch::ContinueFrom;
 use serde_json::{json, Value};
 use std::io::Read;
+use std::net::UdpSocket;
+use std::path::Path;
 use std::process::{Command, Stdio};
 
 /// A hook's input carries the whole prompt, so it can be long. Past this the
@@ -96,9 +98,19 @@ fn is_agent_marker(key: &str) -> bool {
     ) || ["CLAUDE_CODE_CHILD_", "CLAUDE_CODE_MESSAGING_", "CODEX_SANDBOX"].iter().any(|prefix| key.starts_with(prefix))
 }
 
-/// Codex marks what it runs in its sandbox, and not what it runs outside it.
-fn is_sandbox(key: &str) -> bool {
-    key.starts_with("CODEX_SANDBOX")
+/// Whether an app started from here would be inside Codex's sandbox. macOS's
+/// sandbox has a mark of its own. The mark for a blocked network also stays on
+/// a command the person let out, so that one only says to try what the app needs.
+fn is_confined(marks: &[String], data_dir: Option<&Path>) -> bool {
+    marks.iter().any(|mark| mark == "CODEX_SANDBOX")
+        || marks.iter().any(|mark| mark.starts_with("CODEX_SANDBOX_"))
+            && (UdpSocket::bind(("127.0.0.1", 0)).is_err() || data_dir.is_some_and(|folder| !can_write(folder)))
+}
+
+fn can_write(folder: &Path) -> bool {
+    let trial = folder.join(format!(".write-check-{}", std::process::id()));
+    let wrote = std::fs::create_dir_all(folder).and_then(|()| std::fs::write(&trial, b"")).is_ok();
+    wrote && std::fs::remove_file(&trial).is_ok()
 }
 
 /// Run the hook; returns the process's exit code. Always 0: any other code is
@@ -120,7 +132,8 @@ pub fn run(harness: &str) -> i32 {
 /// itself, answered in plain words. An app started inside the agent's sandbox
 /// cannot open its window or its data, so that is refused and is an error.
 pub fn run_for(harness: &str, native_session_id: &str) -> i32 {
-    if std::env::vars_os().any(|(key, _)| key.to_str().is_some_and(is_sandbox)) {
+    let marks: Vec<String> = std::env::vars_os().filter_map(|(key, _)| key.into_string().ok()).collect();
+    if is_confined(&marks, crate::default_data_dir().as_deref()) {
         println!("{IN_SANDBOX}");
         return 1;
     }
@@ -237,6 +250,22 @@ mod tests {
     fn the_answer_stops_the_turn() {
         let answer: Value = serde_json::from_str(&answer("why \"quoted\"")).unwrap();
         assert_eq!(answer, json!({ "decision": "block", "reason": "why \"quoted\"" }));
+    }
+
+    #[test]
+    fn a_command_let_out_of_the_codex_sandbox_is_not_confined() {
+        let folder = tempfile::tempdir().unwrap();
+        let marks = |names: &[&str]| names.iter().map(|name| (*name).to_owned()).collect::<Vec<_>>();
+        let blocked_network = marks(&["PATH", "CODEX_SANDBOX_NETWORK_DISABLED"]);
+        assert!(!is_confined(&blocked_network, Some(folder.path())));
+        assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 0, "the check leaves nothing behind");
+
+        let file = folder.path().join("file");
+        std::fs::write(&file, b"").unwrap();
+        let unwritable = file.join("data");
+        assert!(is_confined(&blocked_network, Some(&unwritable)));
+        assert!(is_confined(&marks(&["CODEX_SANDBOX"]), Some(folder.path())));
+        assert!(!is_confined(&marks(&["PATH"]), Some(&unwritable)), "no sandbox, nothing to refuse");
     }
 
     #[test]
