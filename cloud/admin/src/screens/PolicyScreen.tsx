@@ -723,7 +723,7 @@ function PolicyEditor({ api, org }: ScreenProps) {
                 ) : null}
               </div>
             </Row>
-            <Row title="Members can see" sentence="Beyond their own usage, which everyone can always see. Totals cover teams, repositories, outcomes, budgets and insights, and never name anyone else.">
+            <Row title="Members can see" sentence="Beyond their own usage, which everyone can always see. Totals cover teams, repositories, outcomes and budgets, and never name anyone else.">
               <SelectField
                 label="Members can see"
                 className="w-72 max-w-full"
