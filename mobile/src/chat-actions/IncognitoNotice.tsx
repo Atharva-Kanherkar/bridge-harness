@@ -2,7 +2,7 @@
 // IncognitoNotice).
 
 import { INCOGNITO_TEXT, harnessKeepsLine } from '@bridge/shared'
-import { EyeOff } from 'lucide-react-native'
+import { HatGlasses } from 'lucide-react-native'
 import { StyleSheet, View } from 'react-native'
 import { AppText } from '../components/AppText'
 import { TextButton } from '../components/TextButton'
@@ -13,7 +13,7 @@ export function IncognitoNotice(props: { harness: string; busy?: boolean; onEnd:
   const { colors } = useTheme()
   return (
     <View accessibilityRole="summary" style={[styles.notice, { backgroundColor: colors.muted, borderColor: colors.border }]}>
-      <EyeOff size={16} color={colors.mutedForeground} />
+      <HatGlasses size={16} color={colors.mutedForeground} />
       <AppText variant="caption" tone="muted" style={styles.text}>
         {`${t('incognito.notice', INCOGNITO_TEXT.notice)} ${harnessKeepsLine(props.harness)}`}
       </AppText>

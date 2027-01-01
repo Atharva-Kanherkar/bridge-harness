@@ -320,6 +320,46 @@ it("removes a device with one call and drops it from the list", async () => {
   expect(container.textContent).toContain("MacBook Pro");
 });
 
+const signIns = (name: string, platform: string, n: number) => Array.from({ length: n }, (_, i) => ({
+  id: `${name}-${i}`, name, platform, lastSeenAt: new Date(Date.now() - (i + 1) * 86_400_000).toISOString(), current: false,
+}));
+
+it("shows repeated sign-ins as one row, and keeps this Mac apart from others with its name", async () => {
+  const devices = { devices: [DEVICES.devices[0], ...signIns("Admin console", "web", 9), ...signIns("MacBook Pro", "macos", 1)] };
+  await mount(SIGNED_IN, undefined, allOn(), devices);
+  expect(container.textContent?.match(/Admin console/g)).toHaveLength(1);
+  expect(container.textContent).toContain("Browser · 9 sign-ins · Last seen 1d ago");
+  expect(container.textContent?.match(/MacBook Pro/g)).toHaveLength(2);
+  expect(container.querySelectorAll("[aria-label='Remove MacBook Pro']")).toHaveLength(1);
+});
+
+it("removes every sign-in of a group", async () => {
+  const { api } = await mount(SIGNED_IN, undefined, allOn(), { devices: [DEVICES.devices[0], ...signIns("Admin console", "web", 3)] });
+  await act(async () => container.querySelector<HTMLElement>("[aria-label='Remove all 3 Admin console sign-ins']")?.click());
+  expect(api.revokeSyncDevice.mock.calls.map(([id]) => id)).toEqual(["Admin console-0", "Admin console-1", "Admin console-2"]);
+  expect(container.textContent).not.toContain("Admin console");
+});
+
+it("shows what is left when removing a group fails midway", async () => {
+  const { api } = await mount(SIGNED_IN, undefined, allOn(), { devices: [DEVICES.devices[0], ...signIns("Admin console", "web", 3)] });
+  const revoke = api.revokeSyncDevice.getMockImplementation()!;
+  api.revokeSyncDevice.mockImplementationOnce(revoke).mockRejectedValueOnce("Bridge Cloud did not answer.");
+  await act(async () => container.querySelector<HTMLElement>("[aria-label='Remove all 3 Admin console sign-ins']")?.click());
+  expect(api.revokeSyncDevice).toHaveBeenCalledTimes(2);
+  expect(container.querySelector("[aria-label='Remove all 2 Admin console sign-ins']")).toBeTruthy();
+});
+
+it("folds a long device list", async () => {
+  const names = ["A", "B", "C", "D", "E", "F"].map(letter => `Mac ${letter}`);
+  await mount(SIGNED_IN, undefined, allOn(), { devices: [DEVICES.devices[0], ...names.flatMap(name => signIns(name, "macos", 1))] });
+  expect(container.textContent).toContain("Mac D");
+  expect(container.textContent).not.toContain("Mac E");
+  await act(async () => button("Show all 7")?.click());
+  expect(container.textContent).toContain("Mac F");
+  await act(async () => button("Show fewer")?.click());
+  expect(container.textContent).not.toContain("Mac E");
+});
+
 it("keeps the Sync group when the device list cannot be read", async () => {
   const fake = host(SIGNED_IN, allOn());
   fake.api.listSyncDevices.mockRejectedValue("The device list is unavailable.");

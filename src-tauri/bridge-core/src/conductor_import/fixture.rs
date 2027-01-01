@@ -60,8 +60,8 @@ impl Fixture {
     pub fn at(path: &Path, version: i64) -> Self {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         let conn = Connection::open(path).unwrap();
-        conn.execute_batch("PRAGMA journal_mode=WAL;").unwrap();
-        conn.execute_batch(&schema(version)).unwrap();
+        conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=OFF;").unwrap();
+        conn.execute_batch(&format!("BEGIN; {}\nCOMMIT;", schema(version))).unwrap();
         for (number, description) in migrations(version) {
             conn.execute(
                 "INSERT INTO _sqlx_migrations(version,description,installed_on,success,checksum,execution_time) VALUES(?1,?2,'2026-11-20',1,x'00',1)",

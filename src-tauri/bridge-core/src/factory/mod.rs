@@ -511,6 +511,9 @@ impl OutboxSignal {
 /// once their leases run out. Finished rows are pruned about hourly. Stops
 /// when the core's event bus closes or the signal is closed.
 pub fn start_outbox_maintenance(core: Arc<BridgeCore>) {
+    if crate::paused::FACTORY {
+        return;
+    }
     let mut events = core.events.subscribe();
     std::thread::Builder::new()
         .name("bridge-factory-outbox".into())

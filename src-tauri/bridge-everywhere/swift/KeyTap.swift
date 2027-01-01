@@ -11,6 +11,23 @@ final class KeyTap {
 
     static let tabCode: Int64 = 48
     static let escapeCode: Int64 = 53
+    /// Return and the keypad's Enter.
+    static let enterCodes: Set<Int64> = [36, 76]
+    static let spaceCode: Int64 = 49
+    /// Delete, forward delete, the arrows, Home, End and the page keys.
+    static let editCodes: Set<Int64> = [51, 117, 123, 124, 125, 126, 115, 119, 116, 121]
+
+    /// What a pressed key is to the router.
+    static func kind(_ code: Int64) -> KeyStroke.Kind {
+        switch code {
+        case tabCode: return .tab
+        case escapeCode: return .escape
+        case spaceCode: return .space
+        case _ where enterCodes.contains(code): return .enter
+        case _ where editCodes.contains(code): return .edit
+        default: return .other
+        }
+    }
     /// NX_DEVICELALTKEYMASK and NX_DEVICERALTKEYMASK: which Option key is down.
     static let leftOptionBit: UInt64 = 0x20
     static let rightOptionBit: UInt64 = 0x40
@@ -54,24 +71,17 @@ final class KeyTap {
             onClick()
             return Unmanaged.passUnretained(event)
         case .keyDown, .flagsChanged:
-            let stroke = KeyTap.stroke(type: type, code: event.getIntegerValueField(.keyboardEventKeycode), flags: event.flags)
+            let stroke = KeyTap.stroke(
+                type: type, code: event.getIntegerValueField(.keyboardEventKeycode), flags: event.flags,
+                repeated: event.getIntegerValueField(.keyboardEventAutorepeat) != 0)
             return onKey(stroke, event) ? nil : Unmanaged.passUnretained(event)
         default:
             return Unmanaged.passUnretained(event)
         }
     }
 
-    static func stroke(type: CGEventType, code: Int64, flags: CGEventFlags) -> KeyStroke {
-        let kind: KeyStroke.Kind
-        if type == .flagsChanged {
-            kind = .modifiers
-        } else if code == tabCode {
-            kind = .tab
-        } else if code == escapeCode {
-            kind = .escape
-        } else {
-            kind = .other
-        }
+    static func stroke(type: CGEventType, code: Int64, flags: CGEventFlags, repeated: Bool = false) -> KeyStroke {
+        let kind: KeyStroke.Kind = type == .flagsChanged ? .modifiers : KeyTap.kind(code)
         return KeyStroke(
             kind: kind,
             shift: flags.contains(.maskShift),
@@ -79,26 +89,19 @@ final class KeyTap {
             option: flags.contains(.maskAlternate),
             control: flags.contains(.maskControl),
             leftOption: flags.rawValue & leftOptionBit != 0,
-            rightOption: flags.rawValue & rightOptionBit != 0)
+            rightOption: flags.rawValue & rightOptionBit != 0,
+            repeated: repeated)
     }
 
     /// The same reduction for an AppKit event (the practice field's local monitor).
     static func stroke(_ event: NSEvent) -> KeyStroke {
         let flags = event.modifierFlags
-        let kind: KeyStroke.Kind
-        if event.type == .flagsChanged {
-            kind = .modifiers
-        } else if Int64(event.keyCode) == tabCode {
-            kind = .tab
-        } else if Int64(event.keyCode) == escapeCode {
-            kind = .escape
-        } else {
-            kind = .other
-        }
+        let kind: KeyStroke.Kind = event.type == .flagsChanged ? .modifiers : KeyTap.kind(Int64(event.keyCode))
         let raw = UInt64(flags.rawValue)
         return KeyStroke(
             kind: kind, shift: flags.contains(.shift), command: flags.contains(.command), option: flags.contains(.option), control: flags.contains(.control),
-            leftOption: raw & leftOptionBit != 0, rightOption: raw & rightOptionBit != 0)
+            leftOption: raw & leftOptionBit != 0, rightOption: raw & rightOptionBit != 0,
+            repeated: event.type == .keyDown && event.isARepeat)
     }
 }
 

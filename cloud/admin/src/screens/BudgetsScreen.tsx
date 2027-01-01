@@ -8,8 +8,10 @@ import { SelectField } from "@/components/ui/select";
 import { pendingClass, SkeletonRegion, SkeletonRows } from "@/components/ui/skeleton";
 import { cn } from "@/lib/utils";
 import { ApiError, type Api, type BudgetChannel, type BudgetChannelInput, type BudgetList, type BudgetStatus, type BudgetTarget } from "../api";
-import type { ScreenProps } from "../Console";
+import type { OrgView, ScreenProps } from "../Console";
+import { runsOrg, runsUsage } from "../roles";
 import { personHref, teamHref } from "../rollups";
+import { TableFrame } from "../TableFrame";
 import { AppLink, ConfirmDialog, Heading, Notice, Section } from "../ui";
 import { formatCost } from "../usage";
 
@@ -160,8 +162,8 @@ function BudgetDialog({
   const [targetId, setTargetId] = useState(budget?.target_id ?? "");
   const [amount, setAmount] = useState(budget ? microText(budget.month_microusd) : "");
   const [thresholds, setThresholds] = useState((budget?.thresholds ?? [50, 80, 100]).join(", "));
-  const [emailPeople, setEmailPeople] = useState<string[]>(() => [...new Set(budget?.channels.flatMap((channel) => (channel.kind === "email" ? channel.people : [])) ?? [])]);
-  const [kept, setKept] = useState<BudgetChannel[]>(() => budget?.channels.filter((channel) => channel.kind !== "email") ?? []);
+  const [emailPeople, setEmailPeople] = useState<string[]>(() => [...new Set(budget?.channels?.flatMap((channel) => (channel.kind === "email" ? channel.people : [])) ?? [])]);
+  const [kept, setKept] = useState<BudgetChannel[]>(() => budget?.channels?.filter((channel) => channel.kind !== "email") ?? []);
   const [drafts, setDrafts] = useState<Draft[]>([]);
   const [emailPick, setEmailPick] = useState("");
   const [slackUrl, setSlackUrl] = useState("");
@@ -212,7 +214,7 @@ function BudgetDialog({
       const saved = budget
         ? await api.updateBudget(orgId, budget.budget_id, { month_microusd: micro, thresholds: levels, channels })
         : await api.createBudget(orgId, { target_kind: kind, target_id: kind === "org" ? orgId : targetId, month_microusd: micro, thresholds: levels, channels });
-      const hints = new Map(saved.budget.channels.map((channel) => [channel.channel_id, channel.kind === "email" ? "" : channel.hint]));
+      const hints = new Map((saved.budget.channels ?? []).map((channel) => [channel.channel_id, channel.kind === "email" ? "" : channel.hint]));
       onSaved(
         `${budget ? "Changed" : "Set"} the budget for ${saved.budget.target_name}: ${formatCost(saved.budget.month_microusd)} a month.`,
         saved.signing_secrets.map((item) => ({ label: hints.get(item.channel_id) ?? item.channel_id, secret: item.secret })),
@@ -411,13 +413,17 @@ export function SecretsDialog({ secrets, onClose }: { secrets: { label: string; 
   );
 }
 
-function Target({ orgId, budget }: { orgId: string; budget: BudgetStatus }) {
+/** Whether the reader runs this budget's target. One that only covers them comes without its channels. */
+const inFull = (budget: BudgetStatus) => budget.channels !== undefined;
+
+function Target({ org, budget }: { org: OrgView; budget: BudgetStatus }) {
+  const orgId = org.id;
   const name =
-    budget.target_kind === "team" ? (
+    budget.target_kind === "team" && inFull(budget) ? (
       <AppLink href={teamHref(orgId, budget.target_id, "recorded")} className="font-medium">
         {budget.target_name}
       </AppLink>
-    ) : budget.target_kind === "person" ? (
+    ) : budget.target_kind === "person" && runsUsage(org) ? (
       <AppLink href={personHref(orgId, budget.target_id)} className="font-medium">
         {budget.target_name}
       </AppLink>
@@ -442,7 +448,7 @@ export function BudgetsScreen({ api, org }: ScreenProps) {
   const [charted, setCharted] = useState<string | null>(null);
   const [archiving, setArchiving] = useState<{ busy: boolean; error: unknown }>({ busy: false, error: null });
   const seq = useRef(0);
-  const admin = org.role === "org_owner" || org.role === "org_admin";
+  const admin = runsOrg(org);
 
   const load = useCallback(() => {
     seq.current += 1;
@@ -463,6 +469,8 @@ export function BudgetsScreen({ api, org }: ScreenProps) {
     load();
   }, [load]);
 
+  // A member reads where the budgets that cover them stand. Who is alerted, and every change, is for whoever runs them.
+  const runs = runsUsage(org);
   const mayCreate = list !== null && (list.may_create.org || list.may_create.team || list.may_create.person);
   const shown = list?.budgets.find((budget) => budget.budget_id === charted) ?? list?.budgets[0] ?? null;
 
@@ -537,7 +545,7 @@ export function BudgetsScreen({ api, org }: ScreenProps) {
                     <BudgetChart budget={shown} />
                   </Section>
                 ) : null}
-                <div className="overflow-x-auto rounded-card border border-border">
+                <TableFrame label="Budgets">
                   <table aria-label="Budgets" className="w-full text-left text-ui">
                     <thead className="text-meta text-muted-foreground">
                       <tr className="border-b border-border">
@@ -547,24 +555,30 @@ export function BudgetsScreen({ api, org }: ScreenProps) {
                         <th scope="col" className={cn(HEAD, "text-right")}>Used</th>
                         <th scope="col" className={cn(HEAD, "text-right")}>Forecast</th>
                         <th scope="col" className={HEAD}>Alerts</th>
-                        <th scope="col" className={HEAD}>Alerts go to</th>
-                        <th scope="col" className={HEAD}>
-                          <span className="sr-only">Actions</span>
-                        </th>
+                        {runs ? (
+                          <>
+                            <th scope="col" className={HEAD}>Alerts go to</th>
+                            <th scope="col" className={HEAD}>
+                              <span className="sr-only">Actions</span>
+                            </th>
+                          </>
+                        ) : null}
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-border">
                       {list.budgets.map((budget) => (
                         <tr key={budget.budget_id} data-budget={budget.budget_id}>
                           <td className="px-3 py-2 align-top">
-                            <Target orgId={org.id} budget={budget} />
+                            <Target org={org} budget={budget} />
                           </td>
                           <td className={CELL}>{formatCost(budget.month_microusd)}</td>
                           <td className={CELL}>
                             {formatCost(budget.spent.total_microusd)}
-                            <span className="block text-meta text-muted-foreground">
-                              {formatCost(budget.spent.api_key_microusd)} API keys, {formatCost(budget.spent.seats_microusd)} seats
-                            </span>
+                            {budget.spent.api_key_microusd !== undefined && budget.spent.seats_microusd !== undefined ? (
+                              <span className="block text-meta text-muted-foreground">
+                                {formatCost(budget.spent.api_key_microusd)} API keys, {formatCost(budget.spent.seats_microusd)} seats
+                              </span>
+                            ) : null}
                             {budget.spent.unpriced_turns > 0 ? (
                               <span className="block text-meta text-muted-foreground">
                                 {budget.spent.unpriced_turns} unpriced {budget.spent.unpriced_turns === 1 ? "turn" : "turns"} not counted
@@ -586,7 +600,7 @@ export function BudgetsScreen({ api, org }: ScreenProps) {
                               {budget.thresholds.map((threshold) => {
                                 const fired = budget.fired.includes(threshold);
                                 // "Sent" only once a channel took it: with no channel, or a failing one, it was only reached.
-                                const word = budget.sent.includes(threshold) ? " sent" : fired ? " reached" : "";
+                                const word = budget.sent?.includes(threshold) ? " sent" : fired ? " reached" : "";
                                 return (
                                   <li key={threshold}>
                                     <Badge variant={fired ? (threshold >= 100 ? "error" : "warning") : "muted"} size="sm">
@@ -597,56 +611,62 @@ export function BudgetsScreen({ api, org }: ScreenProps) {
                               })}
                             </ul>
                           </td>
-                          <td className="max-w-72 px-3 py-2 align-top">
-                            {budget.channels.length === 0 ? (
-                              <span className="text-muted-foreground">Only here and in Bridge</span>
-                            ) : (
-                              <ul className="flex flex-col gap-0.5">
-                                {budget.channels.map((channel) => (
-                                  <li key={channel.channel_id} className="truncate">
-                                    {channelText(channel, list.people)}
-                                  </li>
-                                ))}
-                              </ul>
-                            )}
-                            {budget.last_failure ? (
-                              <p className="mt-1 text-meta text-destructive" data-failure>
-                                Last alert failed on {budget.last_failure.at.slice(0, 10)}: {budget.last_failure.error}
-                              </p>
-                            ) : null}
-                          </td>
-                          <td className="px-3 py-2 align-top whitespace-nowrap">
-                            {budget.can_edit ? (
-                              <div className="flex justify-end gap-1">
-                                <Button
-                                  variant="ghost"
-                                  aria-label={`Edit the budget for ${budget.target_name}`}
-                                  onClick={() => {
-                                    setMessage(null);
-                                    setDialog({ kind: "edit", budget });
-                                  }}
-                                >
-                                  Edit
-                                </Button>
-                                <Button
-                                  variant="ghost"
-                                  aria-label={`Archive the budget for ${budget.target_name}`}
-                                  onClick={() => {
-                                    setMessage(null);
-                                    setArchiving({ busy: false, error: null });
-                                    setDialog({ kind: "archive", budget });
-                                  }}
-                                >
-                                  Archive
-                                </Button>
-                              </div>
-                            ) : null}
-                          </td>
+                          {runs ? (
+                            <>
+                              <td className="max-w-72 px-3 py-2 align-top">
+                                {!inFull(budget) ? (
+                                  <span className="text-muted-foreground">Shown to those who manage it</span>
+                                ) : !budget.channels?.length ? (
+                                  <span className="text-muted-foreground">Only here and in Bridge</span>
+                                ) : (
+                                  <ul className="flex flex-col gap-0.5">
+                                    {budget.channels.map((channel) => (
+                                      <li key={channel.channel_id} className="truncate">
+                                        {channelText(channel, list.people)}
+                                      </li>
+                                    ))}
+                                  </ul>
+                                )}
+                                {budget.last_failure ? (
+                                  <p className="mt-1 text-meta text-destructive" data-failure>
+                                    Last alert failed on {budget.last_failure.at.slice(0, 10)}: {budget.last_failure.error}
+                                  </p>
+                                ) : null}
+                              </td>
+                              <td className="px-3 py-2 align-top whitespace-nowrap">
+                                {budget.can_edit ? (
+                                  <div className="flex justify-end gap-1">
+                                    <Button
+                                      variant="ghost"
+                                      aria-label={`Edit the budget for ${budget.target_name}`}
+                                      onClick={() => {
+                                        setMessage(null);
+                                        setDialog({ kind: "edit", budget });
+                                      }}
+                                    >
+                                      Edit
+                                    </Button>
+                                    <Button
+                                      variant="ghost"
+                                      aria-label={`Archive the budget for ${budget.target_name}`}
+                                      onClick={() => {
+                                        setMessage(null);
+                                        setArchiving({ busy: false, error: null });
+                                        setDialog({ kind: "archive", budget });
+                                      }}
+                                    >
+                                      Archive
+                                    </Button>
+                                  </div>
+                                ) : null}
+                              </td>
+                            </>
+                          ) : null}
                         </tr>
                       ))}
                     </tbody>
                   </table>
-                </div>
+                </TableFrame>
               </>
             )}
           </>

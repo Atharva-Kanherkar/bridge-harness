@@ -708,16 +708,25 @@ pub const HANDSHAKE_METHOD: &str = "protocol/handshake";
 /// `sessions/discard_queued_input` removes it. Additive: a 1.149 client still
 /// pairs and never sends either; a 1.149 daemon refuses a 1.150 client.
 ///
-/// **1.151 continues another agent's chat by its own id**:
-/// `imports/continue_native_session`. Additive: a 1.150 client still pairs and
-/// never calls it; a 1.150 daemon refuses a 1.151 client.
+/// **1.151 adds picking auto-review's repositories**:
+/// `reviews/list_review_repositories`, and `autoReviewSelectedOnly` and
+/// `autoReviewRepositories` in the review job settings. Additive: a 1.150
+/// client still pairs and sends both fields back as it read them; a 1.150
+/// daemon refuses a 1.151 client, whose choice it would drop.
+///
+/// **1.152 continues another agent's chat by its own id**:
+/// `imports/continue_native_session`. Additive: a 1.151 client still pairs and
+/// never calls it; a 1.151 daemon refuses a 1.152 client.
 pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {
     major: 1,
     minor: CONTINUE_NATIVE_MINOR,
 };
 
 /// The minor that added continuing another agent's chat by its own id.
-pub const CONTINUE_NATIVE_MINOR: u32 = 151;
+pub const CONTINUE_NATIVE_MINOR: u32 = 152;
+
+/// The minor that added picking which repositories auto-review watches.
+pub const REVIEW_REPOSITORIES_MINOR: u32 = 151;
 
 /// The minor that added Send now and Remove for one queued follow-up.
 pub const QUEUED_FOLLOW_UP_MINOR: u32 = 150;
@@ -2607,12 +2616,12 @@ mod tests {
     }
 
     #[test]
-    fn continuing_a_native_session_is_additive_over_1_150() {
-        let before = ProtocolVersion { major: 1, minor: QUEUED_FOLLOW_UP_MINOR };
+    fn continuing_a_native_session_is_additive_over_1_151() {
+        let before = ProtocolVersion { major: 1, minor: REVIEW_REPOSITORIES_MINOR };
         let continues = ProtocolVersion { major: 1, minor: CONTINUE_NATIVE_MINOR };
-        assert_eq!(CONTINUE_NATIVE_MINOR, QUEUED_FOLLOW_UP_MINOR + 1);
-        assert!(continues.accepts(before), "a 1.150 client never names another agent's chat");
-        assert!(!before.accepts(continues), "a 1.151 client calls imports/continue_native_session");
+        assert_eq!(CONTINUE_NATIVE_MINOR, REVIEW_REPOSITORIES_MINOR + 1);
+        assert!(continues.accepts(before), "a 1.151 client never names another agent's chat");
+        assert!(!before.accepts(continues), "a 1.152 client calls imports/continue_native_session");
         assert!(MethodName::parse("imports/continue_native_session").is_some());
     }
 
@@ -2659,5 +2668,15 @@ mod tests {
         for method in ["sync/call_cloud_projects", "sync/sign_in_cloud_agent"] {
             assert!(MethodName::parse(method).is_some(), "{method}");
         }
+    }
+
+    #[test]
+    fn review_repositories_are_additive_over_1_150() {
+        let before = ProtocolVersion { major: 1, minor: QUEUED_FOLLOW_UP_MINOR };
+        let picking = ProtocolVersion { major: 1, minor: REVIEW_REPOSITORIES_MINOR };
+        assert_eq!(REVIEW_REPOSITORIES_MINOR, QUEUED_FOLLOW_UP_MINOR + 1);
+        assert!(picking.accepts(before), "a 1.150 client never lists them");
+        assert!(!before.accepts(picking), "a 1.150 daemon would review repositories left out");
+        assert!(MethodName::parse("reviews/list_review_repositories").is_some());
     }
 }

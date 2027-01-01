@@ -307,7 +307,8 @@ const DEFAULT_POLICY: PolicyView = {
   share_needs_team_admin: false,
   telemetry_level: 0,
   telemetry_scope: { repositories: null },
-  telemetry_member_visibility: "own",
+  // What a new organization starts with; an absent key reads as "own".
+  telemetry_member_visibility: "org_totals",
   telemetry_content_readers: "org_admins",
   telemetry_retention_days: 180,
   telemetry_self_delete: false,

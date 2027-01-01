@@ -10,6 +10,8 @@
 // A test harness: a failed unwrap or expect in a helper is the test failing.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+mod test_agents;
+
 use bridged::{Daemon, DaemonConfig, TOKEN_FILE_NAME};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -34,6 +36,7 @@ fn fake_model() {
         paths.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()));
         std::env::set_var("PATH", std::env::join_paths(paths).unwrap());
         std::env::set_var("BRIDGE_CLAUDE_SIDECAR", fixtures().join("prewarm-e2e/sidecar.mjs"));
+        test_agents::allow_only(&[fixtures().join("workflow-e2e/bin")]);
     });
 }
 

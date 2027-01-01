@@ -23,8 +23,9 @@ fn create(path: &Path, name: &str, head: i64) -> Connection {
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     let conn = Connection::open(path).unwrap();
     // Test rows (canaries) need not point at real rows.
-    conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=OFF;").unwrap();
-    conn.execute_batch(&std::fs::read_to_string(fixtures_dir().join(format!("{name}-{head}.sql"))).unwrap()).unwrap();
+    conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=OFF; PRAGMA foreign_keys=OFF;").unwrap();
+    let schema = std::fs::read_to_string(fixtures_dir().join(format!("{name}-{head}.sql"))).unwrap();
+    conn.execute_batch(&format!("BEGIN; {schema}\nCOMMIT;")).unwrap();
     for when in std::fs::read_to_string(fixtures_dir().join(format!("{name}-{head}.txt"))).unwrap().lines() {
         conn.execute("INSERT INTO __drizzle_migrations(hash, created_at) VALUES('h', ?1)", [when.parse::<i64>().unwrap()]).unwrap();
     }

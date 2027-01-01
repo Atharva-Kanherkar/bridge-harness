@@ -237,7 +237,7 @@ pub struct NativeStatus {
 #[serde(rename_all = "camelCase")]
 pub struct LastTry {
     pub app: String,
-    /// `suggested`, `nothing_to_suggest`, `no_field`, `no_caret`, `not_read` or `error`.
+    /// `suggested`, `nothing_to_suggest`, `no_field`, `no_caret`, `not_read`, `composing` or `error`.
     pub outcome: String,
     /// An error's message.
     #[serde(default)]

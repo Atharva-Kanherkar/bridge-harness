@@ -19,7 +19,7 @@ import { appendFileMention, appendFileMentions, applyFileMention as insertFileMe
 import { useChatChangedFiles } from "./chatChangedFiles";
 import { COMPOSER_MENTION_TRIGGERS, FileMentionMenu } from "./components/FileMentionMenu";
 import { findReferences, insertMention, referenceAlias, removeReferenceToken, type ReferenceChipModel } from "./referenceChip";
-import type { ImportContinuation, ImportJob, ResolveReferenceResult, WorkflowDraft, WorkflowRun } from "./protocol/generated/protocol";
+import type { AccountStatus, ImportContinuation, ImportJob, ResolveReferenceResult, WorkflowDraft, WorkflowRun } from "./protocol/generated/protocol";
 import { workflowNotification } from "./components/workflows/notify";
 import { agentMentionQuery, agentShortcutCandidates, configuredAgentMention, type AgentShortcutCandidate } from "./agentMention";
 import { closestHarnessShortcut, harnessShortcutQuery, parseHarnessShortcut } from "./harnessShortcut";
@@ -62,6 +62,7 @@ import { createLiveReplay } from "./liveReplay";
 import type { AgentDefinition, AgentEvent, ApprovalDecision, AttentionItem, AutoSandboxSetup, BridgeState, Harness, HarnessConfig, ModelSetupState, PermissionPolicy, Session, SessionEntry, SessionForestSnapshot, SessionHistoryPage, SessionStatus, WorkerRepositoryBinding, Workspace, WorkspaceSessionKind } from "./types";
 import { addSession, upsertSession } from "./sessionState";
 import { AgentConversation } from "./components/AgentConversation";
+import { ApprovalSlot } from "./components/ApprovalDock";
 import { appendContinuation, CONTINUATION_TEXT, continuesInComposer } from "./components/InterruptedMarker";
 import { BridgeSidebar, type SidebarTrailGrouping } from "./components/BridgeSidebar";
 import { deriveSidebarSelection } from "./components/sidebarSelection";
@@ -174,6 +175,7 @@ const AgentFleet = lazy(() => import("./components/AgentFleet").then(module => (
 const TrailsScreen = lazy(() => import("./components/TrailsScreen").then(module => ({ default: module.TrailsScreen })));
 const MissionControl = lazy(() => import("./components/MissionControl").then(module => ({ default: module.MissionControl })));
 import { AccessControl, type AccessMode } from "./components/AccessControl";
+import { accessWordsOnScreen, settleAccessNotice } from "./accessNotice";
 import type { Section as SettingsSection } from "./components/SettingsScreen";
 import { overviewUsage } from "./usageOverview";
 import { SteerComposer } from "./components/SteerComposer";
@@ -475,6 +477,7 @@ function AppContent() {
   const [busy, setBusy] = useState(false);
   const [terminalActivity, setTerminalActivity] = useState<TerminalActivity>();
   const [pinnedAgents, togglePinnedAgent] = usePinnedAgents();
+  const [approvalSlot, setApprovalSlot] = useState<HTMLElement | null>(null);
   const [recallOpen, setRecallOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [highlightEntryId, setHighlightEntryId] = useState<string | null>(null);
@@ -812,7 +815,7 @@ function AppContent() {
   // The first message of a just-created chat, tagged with its target session id so
   // the delivery effect can only ever hand it to that chat — never to a session that
   // became active while the create awaited (#350).
-  const pendingWelcomeMessageRef = useRef<{ sessionId: string; text: string; attachments: ComposerAttachment[] } | null>(null);
+  const pendingWelcomeMessageRef = useRef<{ sessionId: string; text: string; attachments: ComposerAttachment[]; sawAccessWords: boolean } | null>(null);
   const forestKeyRef = useRef<ForestPollKeys>(EMPTY_FOREST_KEYS);
   // One entry per session, so switching back to a chat that already loaded its
   // forest shows it immediately instead of flashing to empty while the poll
@@ -1705,7 +1708,7 @@ function AppContent() {
     const noteId = parseNoteLink(url);
     if (!noteId) return routeGithubLink(url);
     // A note named in the chat opens beside it; with Command, in Notes.
-    if (chatOnScreen && click && !click.command && click.anchor.closest("[data-conversation-content]")) {
+    if (chatOnScreen && click && !click.command && click.anchor.closest("[data-conversation-content], [data-approval-dock]")) {
       showChatPage(noteId);
       addDockPane("page");
       dispatchDock({ type: "open-pane", pane: "page" });
@@ -1728,21 +1731,33 @@ function AppContent() {
     return () => { alive = false; unlisten?.(); };
   }, [routeInternalLink]);
 
+  const [bridgeAccount, setBridgeAccount] = useState<AccountStatus>();
   // Which web links are shared Bridge pages depends on this build's pages
   // host, which the account status names. Notes reads them only for someone
   // signed in, so signed out they stay web links: a public link still opens
   // in the browser instead of failing in Notes.
   useEffect(() => {
     let live = true;
+    let stop: (() => void) | undefined;
+    // The latest read wins: a hint can arrive while an older read is in flight.
+    let ticket = 0;
     const read = () => {
+      const mine = ++ticket;
       void bridgeApi.accountStatus().then(
-        status => { if (live) setPagesOrigin(status.state === "signed_in" ? status.pagesOrigin : null); },
+        status => {
+          if (!live || mine !== ticket) return;
+          setBridgeAccount(status);
+          setPagesOrigin(status.state === "signed_in" ? status.pagesOrigin : null);
+        },
         cause => { console.warn("[bridge] accountStatus refresh failed", cause); },
       );
     };
-    read();
-    const unlisten = bridgeApi.onAccountChanged(read);
-    return () => { live = false; void unlisten.then(stop => stop()); };
+    // Read once the hint is wired, so a change between the two is not missed.
+    void bridgeApi.onAccountChanged(read).then(
+      unlisten => { if (live) stop = unlisten; else unlisten(); },
+      () => undefined,
+    ).finally(() => { if (live) read(); });
+    return () => { live = false; stop?.(); };
   }, []);
 
   /** Open a PR of any workspace in the GitHub pane: land in one of that
@@ -1927,6 +1942,14 @@ function AppContent() {
 
   // ── App update notification ────────────────────────────────────────────────
   const [availableUpdate, setAvailableUpdate] = useState<UpdateInfo>();
+  // A dismissed notice leaves the update in the sidebar's last row. One the
+  // person asks for from there is drawn first, where the tray never folds it.
+  const [updateChoice, setUpdateChoice] = useState<{ key: string; notice: "dismissed" | "recalled" }>();
+  const updateNotice = availableUpdate && updateChoice?.key === updateKey(availableUpdate) ? updateChoice.notice : "new";
+  const offerUpdate = useCallback((update: UpdateInfo | undefined) => {
+    setUpdateChoice(undefined);
+    setAvailableUpdate(update);
+  }, []);
   useEffect(() => {
     let active = true;
     const check = () => {
@@ -3067,6 +3090,7 @@ function AppContent() {
       if (!text && initialAttachments.length === 0) return undefined;
       setBusy(true); setError(undefined);
       const latency = beginNewChat();
+      const sawAccessWords = fromDraftSurface && accessWordsOnScreen();
       // The draft's warm harness, if any. The create uses the id only while
       // the host still holds it; the host adopts the process only when the
       // created chat launches exactly as it was warmed.
@@ -3122,7 +3146,7 @@ function AppContent() {
         if (draft.workspaceId) writeLastWorkspaceId(draft.workspaceId);
         // Tag the message with the created session so it can only land there, even if
         // another session became active while the create awaited.
-        if (created) pendingWelcomeMessageRef.current = { sessionId: created.id, text:firstMessage, attachments: initialAttachments };
+        if (created) pendingWelcomeMessageRef.current = { sessionId: created.id, text:firstMessage, attachments: initialAttachments, sawAccessWords };
         const fresh = next;
         if (fromDraftSurface && !draft.incognito) consumeNewChatDraft(text, initialAttachments);
         setState(current => fresh ?? addSession(current, created));
@@ -3685,7 +3709,7 @@ function AppContent() {
     // session happened to become active in the meantime (#350).
     if (!pending || session?.id !== pending.sessionId) return;
     pendingWelcomeMessageRef.current = null;
-    void sendPromptRef.current(pending.text, pending.attachments);
+    void sendPromptRef.current(pending.text, pending.attachments, pending.sawAccessWords);
   }, [session?.id]);
   // Workspace "+": ask whether this orchestrator should get an isolated worktree.
   function requestWorkspaceSession(workspaceId: string) {
@@ -3970,7 +3994,9 @@ function AppContent() {
     await voice.start();
   }
 
-  async function sendPrompt(forcedText?: string, forcedAttachments?: ComposerAttachment[]) {
+  // `sawAccessWords`: the composer this was typed in spelled Full access out.
+  // Only such a send, once it has gone out, settles the access notice.
+  async function sendPrompt(forcedText?: string, forcedAttachments?: ComposerAttachment[], sawAccessWords = forcedText === undefined && accessWordsOnScreen()) {
     if (voice.isActive()) { await voice.stop(); return; }
     const submittedText = (forcedText ?? composer).trim();
     const sentAttachments = forcedAttachments ?? attachments;
@@ -4075,6 +4101,7 @@ function AppContent() {
       setError(undefined);
       try {
         const outcome = await bridgeApi.dispatchAgentShortcut(session.id, agentMention.token, agentMention.objective);
+        if (sawAccessWords) settleAccessNotice();
         const action = outcome.disposition === "awaitingApproval"
           ? "is waiting for write-scope approval"
           : outcome.disposition === "queued"
@@ -4206,6 +4233,7 @@ function AppContent() {
       const outcome = await bridgeApi.submitInput(target.id, promptText, sentAttachments, activeTurnInput);
       markFlight(latency, "submit_input");
       localOnly ||= outcome.handled === true;
+      if (sawAccessWords && !localOnly) settleAccessNotice();
       // A local command, steered or queued input has no first output of its own.
       if (localOnly || outcome.disposition !== "startedNewTurn") abandonFlight(latency);
       if (flight.cancelled) { flight.stopIfCancelled(); return; }
@@ -5022,7 +5050,7 @@ function AppContent() {
       disabled:busy,
       onChoiceChange:setDraftToolSelection,
     } : undefined;
-  const accessControl = <><AccessControl {...accessModeProps} collapseLabel />
+  const accessControl = <><AccessControl {...accessModeProps} />
     <ChatOptionsControl key={session?.id ?? "new-chat"} settings={effectiveSettings} disabled={busy} tools={chatTools} agents={draftAgents} onNewChat={session && workspace ? () => openWorkspaceDraft(workspace.id) : undefined} onInputChange={input => {if(session) void changeChatOptions(effectiveSettings?.access ?? "ask",input);else patchDraft({activeTurnInput:input});}} onOpenDefaults={() => {setSettingsSection("chatDefaults");setView("settings");}} onContinue={session ? () => {
       const source=session.id;const workspaceId=session.workspaceId;
       showNewChat({workspaceId:workspaceId ?? null,carryFromSessionId:source,overrides:effectiveSettings ? defaultsFromSettings(effectiveSettings) : {}});
@@ -5145,6 +5173,14 @@ function AppContent() {
 
   const captureShortcut = formatShortcut({ meta: true, shift: true }, "B");
   const recordShortcut = formatShortcut({ meta: true, shift: true }, "R");
+  const updateToast = availableUpdate && (
+    <UpdateToast
+      key={updateKey(availableUpdate)}
+      update={availableUpdate}
+      onInstall={installUpdateAndRestart}
+      onDismiss={() => setUpdateChoice({ key: updateKey(availableUpdate), notice: "dismissed" })}
+    />
+  );
   const railTrailing = (
     <div className="flex items-center gap-0.5">
       {devCapture.enabled && (
@@ -5192,6 +5228,11 @@ function AppContent() {
       onDeleteProjectGroup={deleteSidebarProjectGroup}
       selection={sidebarSelection}
       accountName={localAccountName(health.database, workspace?.path)}
+      account={bridgeAccount}
+      onOpenAccount={() => { setSettingsSection("account"); setView("settings"); }}
+      onSignOut={() => void bridgeApi.signOutAccount().catch(cause => setError(friendlyError(cause, "Couldn't sign out.")))}
+      updateVersion={updateNotice === "dismissed" ? availableUpdate?.version : undefined}
+      onShowUpdate={() => { if (availableUpdate) setUpdateChoice({ key: updateKey(availableUpdate), notice: "recalled" }); }}
       newChatBusy={busy}
       onOpenNewChat={() => void startChatInCurrentRepo()}
       onOpenIncognitoChat={openIncognitoChat}
@@ -5325,7 +5366,7 @@ function AppContent() {
         projects={state.projects}
         onJumpToFile={jumpFromPulls}
         onAddProject={() => setNewProjectOpen(true)}
-      /> : view === "saved-setups" ? <Suspense fallback={<AppScreenLoading app="agents" />}><AgentsScreen adapters={adapters} onOpenSettings={openAgentSettings} onError={setError} /></Suspense> : settingsView ? <Suspense fallback={<SettingsScreenSkeleton />}><SettingsScreen projects={state.projects} onExit={leaveSettings} adapters={adapters} autoApprovals={autoApprovals} key={view} initialSection={view === "archives" ? "archives" : settingsSection} onModelSetupChange={acceptModelSetup} onSuggestionSettingsChange={setSuggestionSettings} onVoiceChanged={() => { refreshVoiceConfig(); voice.retry(); }} onHealthChange={invalidateHealth} availableUpdate={availableUpdate} onUpdate={setAvailableUpdate} onError={setError} storageCopilot={storageCopilot} onOpenTerminal={openTerminal} onMakeInChat={startAppChat} archiveRead={archiveRead} showRow={settingsRow} /></Suspense> : view === "agent-fleet" ? <Suspense fallback={<AppScreenLoading app="terminals" />}><AgentFleet
+      /> : view === "saved-setups" ? <Suspense fallback={<AppScreenLoading app="agents" />}><AgentsScreen adapters={adapters} onOpenSettings={openAgentSettings} onError={setError} /></Suspense> : settingsView ? <Suspense fallback={<SettingsScreenSkeleton />}><SettingsScreen projects={state.projects} onExit={leaveSettings} adapters={adapters} autoApprovals={autoApprovals} key={view} initialSection={view === "archives" ? "archives" : settingsSection} onModelSetupChange={acceptModelSetup} onSuggestionSettingsChange={setSuggestionSettings} onVoiceChanged={() => { refreshVoiceConfig(); voice.retry(); }} onHealthChange={invalidateHealth} availableUpdate={availableUpdate} onUpdate={offerUpdate} onError={setError} storageCopilot={storageCopilot} onOpenTerminal={openTerminal} onMakeInChat={startAppChat} archiveRead={archiveRead} showRow={settingsRow} /></Suspense> : view === "agent-fleet" ? <Suspense fallback={<AppScreenLoading app="terminals" />}><AgentFleet
         workspaces={state.workspaces}
         initialWorkspaceId={workspace?.id ?? welcomeWorkspaceId}
         focus={fleetFocus}
@@ -5501,6 +5542,7 @@ function AppContent() {
                 <ChatEventsFeed store={liveEvents} sessionId={session.id}>{events => <AgentConversation
                   besideOverview={overviewShown}
                   edgeFade
+                  approvalSlot={approvalSlot}
                   session={session}
                   projectName={projectName}
                   onOpenSession={conversationOpenSession}
@@ -5620,6 +5662,7 @@ function AppContent() {
                     </Button>
                   </div>
                 </div>}
+                <ApprovalSlot slotRef={setApprovalSlot} className="mx-auto max-w-conversation-frame px-4 sm:px-8" />
                 {/* A worker gets a steering composer, not the chat composer: what
                     you type amends the objective its orchestrator gave it, and
                     the orchestrator is told so it does not fight the change. */}
@@ -5986,6 +6029,7 @@ function AppContent() {
         send button. On an app screen and in Settings: a row of the page. */}
     {floatingNotices && <NoticeSlot host={noticeHost} floating />}
     <NoticeTray host={noticeHost}>
+    {updateNotice === "recalled" && updateToast}
     {!floatingNotices && <div className="flex flex-col gap-1.5 px-5 has-data-[slot=alert]:border-b has-data-[slot=alert]:border-foreground/8 has-data-[slot=alert]:py-2">{windowBanners}</div>}
     <AttentionToasts
       toasts={attentionToasts}
@@ -6062,14 +6106,7 @@ function AppContent() {
       onDismissHint={() => setGithubJumpHint(undefined)}
     />
     {/* Last: an update can wait behind anything happening now. */}
-    {availableUpdate && (
-      <UpdateToast
-        key={`${availableUpdate.channel}:${availableUpdate.version}`}
-        update={availableUpdate}
-        onInstall={installUpdateAndRestart}
-        onDismiss={() => setAvailableUpdate(undefined)}
-      />
-    )}
+    {updateNotice === "new" && updateToast}
     </NoticeTray>
 
     {/* Once per agent: Cursor and Antigravity limits are off by default. */}
@@ -6213,6 +6250,10 @@ function AppShellSkeleton() {
       <Skeleton className="h-28 w-full max-w-2xl rounded-card" />
     </div>
   </SkeletonRegion>;
+}
+
+function updateKey(update: UpdateInfo): string {
+  return `${update.channel}:${update.version}`;
 }
 
 function localAccountName(...paths: Array<string | null | undefined>): string {

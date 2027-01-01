@@ -1082,8 +1082,17 @@ pub fn start_workflow_maintenance(core: Arc<BridgeCore>) {
 
 fn maintenance_loop(core: Arc<BridgeCore>) {
     while maintenance_pass(&core, Utc::now()) {
-        std::thread::sleep(StdDuration::from_secs(TICK_SECONDS));
+        std::thread::sleep(tick_interval());
     }
+}
+
+/// How often the loop runs. Overridable for the end-to-end test of a restarted
+/// daemon, which waits for a real loop.
+fn tick_interval() -> StdDuration {
+    std::env::var("BRIDGE_WORKFLOW_TICK_MS")
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .map_or(StdDuration::from_secs(TICK_SECONDS), StdDuration::from_millis)
 }
 
 /// One pass of the loop. False once the core is retired: the directory's

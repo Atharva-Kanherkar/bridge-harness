@@ -182,6 +182,16 @@ impl SessionContextLedger {
             .map(|pending| pending.context.clone())
     }
 
+    /// The frame this session's provider thread already holds, when none is
+    /// owed. A process that resumed the thread never saw it go by.
+    pub fn held(&self, session_id: &str) -> Option<SessionContext> {
+        let entry = self.entries.get(session_id)?;
+        if entry.pending.is_some() {
+            return None;
+        }
+        entry.delivered.as_ref().map(|delivered| delivered.context.clone())
+    }
+
     /// Called once the turn carrying the frame actually reached the provider.
     ///
     /// Acknowledges one specific frame, by digest. A caller reads the pending
@@ -308,8 +318,12 @@ mod tests {
         let context = build(CAPABILITIES, Some("Prefers tabs")).unwrap();
         ledger.arm("chat", "thread-a", Some(context.clone()));
         assert_eq!(ledger.pending("chat").as_ref(), Some(&context));
+        assert!(ledger.held("chat").is_none(), "owed, so not in the thread yet");
         ledger.record_delivered("chat", context.digest());
         assert!(ledger.pending("chat").is_none());
+        assert_eq!(ledger.held("chat"), Some(context));
+        ledger.compacted("chat");
+        assert!(ledger.held("chat").is_none(), "a compaction took it out of the thread");
     }
 
     #[test]

@@ -28,10 +28,11 @@ impl Drop for Mac {
 }
 
 fn mac(handshake_timeout: Duration) -> Mac {
-    mac_on(handshake_timeout, Arc::new(|| vec![IpAddr::V4(Ipv4Addr::LOCALHOST)]))
+    mac_on(handshake_timeout, Arc::new(|| vec![IpAddr::V4(Ipv4Addr::LOCALHOST)]), RECHECK)
 }
 
-fn mac_on(handshake_timeout: Duration, addresses: Addresses) -> Mac {
+fn mac_on(handshake_timeout: Duration, addresses: Addresses, recheck: Duration) -> Mac {
+    crate::test_agents::allow_only(&[]);
     let dir = tempfile::tempdir().unwrap();
     let core = Arc::new(
         BridgeCore::boot(bridge_core::BootConfig {
@@ -47,7 +48,7 @@ fn mac_on(handshake_timeout: Duration, addresses: Addresses) -> Mac {
     phone_link::save_settings(&core, &PhoneLinkSettings { enabled: true, port: 0 }).unwrap();
     let supervisor = {
         let (core, state) = (core.clone(), state.clone());
-        std::thread::spawn(move || supervise(core, state, events, addresses))
+        std::thread::spawn(move || supervise(core, state, events, addresses, recheck))
     };
     let mac = Mac { _dir: dir, core, state, supervisor: Some(supervisor) };
     wait_until(|| mac.port().is_some());
@@ -272,7 +273,7 @@ fn the_listener_follows_the_macs_addresses_on_one_port() {
     let v6 = IpAddr::V6(std::net::Ipv6Addr::LOCALHOST);
     let current = Arc::new(Mutex::new(vec![v4]));
     let source = current.clone();
-    let mac = mac_on(Duration::from_secs(5), Arc::new(move || source.lock().unwrap().clone()));
+    let mac = mac_on(Duration::from_secs(5), Arc::new(move || source.lock().unwrap().clone()), Duration::from_millis(200));
     let port = mac.port().unwrap();
     let answers = |address: IpAddr| TcpStream::connect((address, port)).is_ok();
     assert!(answers(v4));

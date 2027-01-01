@@ -3,6 +3,8 @@
 //! workspace directly nor read `daemon.token` / open a daemon terminal to write
 //! it indirectly.
 
+mod test_agents;
+
 use bridge_core::{
     delegation::{DelegationRequest, Effort, OutputContract, WorkerRole, WriteMode},
     model::CapabilityTier,
@@ -125,6 +127,7 @@ fn read_only_worker_cannot_escape_through_local_daemon() {
     fs::write(protected.join("tracked.txt"), "original\n").unwrap();
 
     seed_data_dir(&data_dir).unwrap();
+    test_agents::allow_only(&[]);
     let (daemon, listener) = Daemon::start(DaemonConfig {
         data_dir: data_dir.clone(),
         socket_path: None,

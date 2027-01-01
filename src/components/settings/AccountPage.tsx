@@ -8,16 +8,12 @@ import { SkeletonRows } from "@/components/ui/skeleton";
 import { friendlyError } from "../../errors";
 import { openInSystemBrowser } from "../../externalLinks";
 import type { AccountStatus } from "../../protocol/generated/protocol";
+import { AccountAvatar } from "../AccountAvatar";
 import { AccountSync, type AccountSyncApi } from "./AccountSync";
 import { GhostButton, PrimaryButton, RowLead, SettingsGroup, SettingsPage, SettingsRow, TextButton } from "./kit";
 import { PAGES } from "./sections";
 
 type AccountApi = Pick<typeof bridgeApi, "accountStatus" | "beginAccountSignIn" | "cancelAccountSignIn" | "signOutAccount" | "onAccountChanged"> & AccountSyncApi;
-
-function initials(name: string): string {
-  const parts = name.trim().split(/\s+/).filter(Boolean);
-  return ((parts[0]?.[0] ?? "") + (parts.length > 1 ? parts[parts.length - 1][0] : "")).toUpperCase() || "?";
-}
 
 export function AccountPage({ api = bridgeApi, openUrl = openInSystemBrowser }: { api?: AccountApi; openUrl?: (url: string) => Promise<void> }) {
   const [status, setStatus] = useState<AccountStatus>();
@@ -79,9 +75,7 @@ export function AccountPage({ api = bridgeApi, openUrl = openInSystemBrowser }: 
 
       {state === "signed_in" && user && <SettingsRow
         anchor="bridge-account"
-        lead={<RowLead>{user.avatarUrl
-          ? <img src={user.avatarUrl} alt="" referrerPolicy="no-referrer" className="size-7 rounded-full object-cover" />
-          : <span aria-hidden="true" className="flex size-7 items-center justify-center rounded-full bg-muted text-meta font-medium text-muted-foreground">{initials(user.name)}</span>}</RowLead>}
+        lead={<RowLead><AccountAvatar name={user.name} url={user.avatarUrl} /></RowLead>}
         label={user.name}
         description={user.email}
         control={<TextButton busy={busy} disabled={busy} onClick={() => void run(() => api.signOutAccount(), "Couldn't sign out.")}>Sign out</TextButton>}

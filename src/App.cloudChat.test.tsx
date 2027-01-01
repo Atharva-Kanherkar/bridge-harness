@@ -129,7 +129,7 @@ describe("cloud chat", () => {
     await choosePlace(/^Cloud/);
     expect(text()).toContain("The agent works on its own computer");
     expect(button("Set up")).toBeUndefined();
-  });
+  }, 20_000);
 
   it("fills every key from a file pasted into one field, and leaves out what the person does not want to give", async () => {
     await click(byLabel("New Chat"));

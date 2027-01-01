@@ -59,6 +59,8 @@ final class EverywhereController {
     private var terminationObserver: NSObjectProtocol?
     private var electron = ElectronAccess()
     private var appshotKeys = AppshotKeys()
+    private var composition = Composition()
+    private var inputSourceWatch: InputSourceWatch?
     /// An appshot is being read, captured or handed to a chat: another press waits for it.
     private var appshotBusy = false
 
@@ -94,6 +96,8 @@ final class EverywhereController {
             guard let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else { return }
             self?.electron.forget(app.processIdentifier)
         }
+        composition.use(.current())
+        inputSourceWatch = InputSourceWatch { [weak self] in self?.composition.use(.current()) }
     }
 
     /// An app in front that hides its text until asked (Electron) is asked,
@@ -276,6 +280,7 @@ final class EverywhereController {
     /// so an event tap never waits on another app.
     @discardableResult
     func route(_ stroke: KeyStroke, source: KeySource, replay: @escaping () -> Void) -> Bool {
+        let stroke = composition.key(stroke) ? stroke.asTyping : stroke
         let result = router.key(stroke, suggestionShowing: current != nil, now: EverywhereMain.clock)
         if result.effects.contains(.holdTab) { lastSource = source }
         let typed = !result.consume && stroke.kind != .modifiers
@@ -338,6 +343,9 @@ final class EverywhereController {
     }
 
     private func clicked() {
+        router.movedOn()
+        // An app can bring its own input source, so read it again.
+        composition.use(.current())
         if let pending, pending.mode != .continue { overlay.hide() }
         pending = nil
         abandon()
@@ -387,6 +395,10 @@ final class EverywhereController {
             noteTry(field.appName, .noField)
             return
         }
+        guard !composing(in: field) else {
+            noteTry(field.appName, .composing)
+            return
+        }
         guard text.selection.length == 0, EverywhereText.caretAtWordEnd(before: text.before, after: text.after) else { return }
         guard field.caretRect() != nil else {
             noteTry(field.appName, .noCaret)
@@ -395,6 +407,17 @@ final class EverywhereController {
         if quietSignature == text.signature { return }
         quietSignature = nil
         request(.continue, field: field, text: text, fullText: nil)
+    }
+
+    /// An input method's text is still unconfirmed. The field is believed when
+    /// it says; otherwise the keys typed so far decide.
+    private func composing(in field: EverywhereField) -> Bool {
+        let method = InputMethod.current()
+        if method != composition.method { composition.use(method) }
+        guard method.composes else { return false }
+        guard let unconfirmed = field.unconfirmed() else { return composition.open }
+        if !unconfirmed { composition.confirmed() }
+        return unconfirmed
     }
 
     private func noteMissingField() {
@@ -480,8 +503,12 @@ final class EverywhereController {
 
     private func showCurrent() {
         guard let current, let caret = current.field.caretRect() else {
-            if let current, current.accepted.isEmpty { noteTry(current.field.appName, .noCaret) }
             overlay.hide()
+            // Never drawn: Tab must not insert it, and it is not one the person ignored.
+            if let unseen = self.current, unseen.accepted.isEmpty {
+                noteTry(unseen.field.appName, .noCaret)
+                self.current = nil
+            }
             return
         }
         let label = EverywhereText.sourceLabel(current.sources.map(\.app))
@@ -501,6 +528,7 @@ final class EverywhereController {
         suggestion.remaining = String(suggestion.remaining.dropFirst(piece.count))
         current = suggestion
         if suggestion.remaining.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            router.suggestionTaken(now: EverywhereMain.clock)
             finish("accepted")
         } else {
             showCurrent()
@@ -546,7 +574,13 @@ final class EverywhereController {
     // MARK: Tab twice
 
     private func tabTwice() {
-        guard pending == nil, active, let field = focusedField(), readable(field), let text = field.read() else {
+        if let pending {
+            // Already writing: these Tabs add nothing.
+            guard pending.mode == .continue else { return }
+            self.pending = nil
+        }
+        abandon()
+        guard active, let field = focusedField(), readable(field), let text = field.read() else {
             giveBackTabs()
             return
         }

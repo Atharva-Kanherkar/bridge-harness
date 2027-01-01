@@ -5,7 +5,7 @@ import { offeredPermissionActions, resolutionCopy, type PermissionAction } from 
 import { Component, createContext, isValidElement, memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { flushSync } from "react-dom";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
-import { AlertTriangle, AppWindow, ArrowDown, ArrowUpRight, BookmarkPlus, Brain, Check, ChevronDown, ChevronRight, Circle, Copy, CornerDownRight, FileText, Gauge, GitFork, Info, Navigation, PanelRight, PenLine, Reply, RotateCcw, ShieldAlert, X } from "lucide-react";
+import { AlertTriangle, AppWindow, ArrowDown, ArrowUpRight, BookmarkPlus, Brain, Check, ChevronDown, ChevronRight, Circle, Copy, CornerDownRight, FileText, Gauge, GitFork, Info, Navigation, PanelRight, PenLine, Reply, RotateCcw, ShieldAlert, ShieldQuestion, X } from "lucide-react";
 import { APP_GLYPHS } from "../apps/registry";
 import { answeredPending, attachedWindowLabels, attachmentUris, compactionInFlight, delegationChildSessionId, deliveryNotes, delegationFacet, followUpQueueId, isToolItem, mergeConversationProjections, projectActiveProcesses, projectSessionConversation, sameItem, sameItems, subagentLabel, subagentSource, toolCallDisplay, type ConversationItem, type DeliveryNote, type PendingMessage, type Rendered } from "../conversation";
 import { isToolLive } from "../transcript/toolCall";
@@ -41,6 +41,8 @@ import { agentSharingApprovalId } from "../transcript/agentArtifactChange";
 import { AgentSharingCard } from "./AgentSharingCard";
 import { OrgChangeCard } from "./OrgChangeCard";
 import { orgChangeApprovalId } from "../transcript/orgChange";
+import { ApprovalDock, DockedApprovals, useWaitingApprovals } from "./ApprovalDock";
+import { WaitingBelow } from "./approvalParts";
 import { isShellRunItem } from "../transcript/shellRun";
 import { ShellRunCard } from "./ShellRunCard";
 import { openExternalUrl } from "../externalLinks";
@@ -977,7 +979,7 @@ const NO_PENDING_ADOPTIONS: WorkerRepositoryBinding[] = [];
 const NO_ANSWER: ResolveQuestion = async () => undefined;
 
 
-export const AgentConversation = memo(function AgentConversation({ session, events = NO_EVENTS, forestEntries, activeProcessEntries, activeLeafId, repositoryDivergence, completion, continuationFidelity, now, onResolve, onAnswerQuestion = NO_ANSWER, onApproveAutoPlan, onLoadAutoSandbox, onRequestAutoPlanChanges, onRetryAutoPlan, onCancelAutoRun, onOpenSession, onWaiveCompletion, onRefreshBase, onRetryWorker, onOpenAgent, workerSessions, workerRuntimes, onStopWorker, onOpenAgents, onRetryCompaction, pendingAdoptions = NO_PENDING_ADOPTIONS, onResolveAdoption, preview, readOnly = false, working, pendingMessages = NO_PENDING_MESSAGES, followUps = EMPTY_FOLLOW_UP_QUEUE, onQueuedFollowUp, highlightEntryId, onRemember, workspaceFiles, onOpenFile, onRunInTerminal, projectName, modelSwitch, onInterrupt, stopping, onAskAside, onCite, onFollowUp, onContinueNow, onContinue, onReply, onRevealEntry, onBackgroundWork, entryWindow, olderPending = false, earlier, historyError, onForkSession, onRewindEntry, onRetryTurn, onEditTurn, onReviewChanges, cutOffReview, onFirstReview, leafEntryIds, density = "comfortable", besideOverview = false, edgeFade = false, leading, trailing, empty }: { session?: Session; projectName?: string; events?: AgentEvent[]; forestEntries?: SessionEntry[]; activeProcessEntries?: SessionEntry[]; activeLeafId?: string | null; repositoryDivergence?: string; completion?: CompletionSummary | null; continuationFidelity?: ContinuationFidelity; now?: number; onResolve: ResolvePermission; onAnswerQuestion?: ResolveQuestion; onApproveAutoPlan?: (planId: string, sandbox?: AutoSandboxSetup) => Promise<void> | void; onLoadAutoSandbox?: LoadSandbox; onRequestAutoPlanChanges?: (planId: string, revision: number) => void; onRetryAutoPlan?: (prompt: string) => Promise<void> | void; onCancelAutoRun?: () => Promise<void> | void; onOpenSession?: (sessionId: string) => void; onWaiveCompletion?: (attemptId: string, checkIds: string[], reason: string) => Promise<void>; onRefreshBase?: () => Promise<void>; onRetryWorker?: (childSessionId: string) => Promise<void>; /** Show a delegated agent in the dock's Agents pane. */ onOpenAgent?: (childSessionId: string) => void; /** Where a fan-out card reads each worker's live state; without them it reads the transcript alone. */ workerSessions?: readonly Session[]; workerRuntimes?: readonly WorkerRuntimeRecord[]; /** Stop one worker, the way every other surface stops one. */ onStopWorker?: (childSessionId: string) => Promise<void>; /** Open the dock's Agents pane on the lineage. */ onOpenAgents?: () => void; onRetryCompaction?: () => Promise<void>; pendingAdoptions?: WorkerRepositoryBinding[]; onResolveAdoption?: (childSessionId: string, decision: "adopt" | "discard") => Promise<void>; preview?: boolean; readOnly?: boolean; working?: boolean; pendingMessages?: readonly PendingMessage[]; /** The session's follow-up queue: what still waits, oldest delivered first, and what was removed. */ followUps?: FollowUpQueue; /** Send one waiting follow-up now, or remove it; without it a queued row only says it waits. */ onQueuedFollowUp?: (queueId: string, action: FollowUpAction) => void; highlightEntryId?: string | null; onRemember?: (text: string) => void; onForkSession?: (sessionId: string, entryId: string) => void; onRewindEntry?: (sessionId: string, entryId: string) => void; /** Send a failed turn's message again, as it was. */ onRetryTurn?: RetryTurn; /** Put a failed turn's message back in the composer. */ onEditTurn?: (prompt: ConversationItem) => void; /** Open the Changes pane from a turn's changes card; without it the card has no Review button. */ onReviewChanges?: () => void; /** The count the Changes action shows, offered beside a cut-off chat's warning. */ cutOffReview?: CutOffReview; /** Mark the Review action of the first turn that changed files, for the first-run guide; pressing it calls this as well. */ onFirstReview?: () => void; leafEntryIds?: string[]; workspaceFiles?: readonly string[]; onOpenFile?: (path: string, line?: number) => void; /** Run a shell block in the chat's own terminal; without it, shell blocks offer Copy alone. */ onRunInTerminal?: RunInTerminal; modelSwitch?: { harness: string; label: string } | null; onInterrupt?: () => void; stopping?: boolean; /** Open a side chat about text selected here. */ onAskAside?: (quoted: string) => void; /** Cite text selected here: the composer answers that passage next. Never sends. */ onCite?: (target: ReplyTarget) => void; /** A follow-up a visual proposes: fills the composer, never sends. */ onFollowUp?: (text: string) => void; /** Continue a chat Bridge closed mid-turn, at once. */ onContinueNow?: () => Promise<void> | void; /** The same, as a draft: puts a note in the composer, never sends. */ onContinue?: () => void; /** Reply on a settled agent message: the composer answers it next. Never sends. */ onReply?: (item: ConversationItem) => void; /** Scroll to an entry and highlight it: a sent reply's card jumps back to what it answered. */ onRevealEntry?: (entryId: string) => void; /** Where the chat reports work its agent left running; the composer shelf and the Work pane read it. The main chat passes the global store, a Mission Control tile its own. */ onBackgroundWork?: (work: BackgroundWork) => void; entryWindow?: SessionEntryWindowSummary; /** The chat opened on its newest page and the rest of its history is still being fetched. */ olderPending?: boolean; /** History past the snapshot window, paged in as the reader nears the top. Without it a windowed chat says how much it is not showing. */ earlier?: EarlierHistoryControl; /** The chat's history could not be read and nothing is on screen: shown instead of the loading skeleton, with a way to try again. */ historyError?: { message: string; retry: () => void }; density?: "comfortable" | "compact"; /** The scroll area runs under the floating overview card to the window edge: keep the rows clear of the card. */ besideOverview?: boolean; /** The scroll area meets a top bar and the composer: it is the host's `peer/transcript`, and over a theme picture its text fades out at both edges. */ edgeFade?: boolean; /** Drawn before the first row, inside the scroll: scrolls away with the head of the chat. */ leading?: ReactNode; /** Drawn after the last row, inside the scroll: a surface's own closing card. */ trailing?: ReactNode; /** Drawn instead of the new-chat greeting when there is nothing to show yet. */ empty?: ReactNode }) {
+export const AgentConversation = memo(function AgentConversation({ session, events = NO_EVENTS, forestEntries, activeProcessEntries, activeLeafId, repositoryDivergence, completion, continuationFidelity, now, onResolve, onAnswerQuestion = NO_ANSWER, onApproveAutoPlan, onLoadAutoSandbox, onRequestAutoPlanChanges, onRetryAutoPlan, onCancelAutoRun, onOpenSession, onWaiveCompletion, onRefreshBase, onRetryWorker, onOpenAgent, workerSessions, workerRuntimes, onStopWorker, onOpenAgents, onRetryCompaction, pendingAdoptions = NO_PENDING_ADOPTIONS, onResolveAdoption, preview, readOnly = false, working, pendingMessages = NO_PENDING_MESSAGES, followUps = EMPTY_FOLLOW_UP_QUEUE, onQueuedFollowUp, highlightEntryId, onRemember, workspaceFiles, onOpenFile, onRunInTerminal, projectName, modelSwitch, onInterrupt, stopping, onAskAside, onCite, onFollowUp, onContinueNow, onContinue, onReply, onRevealEntry, onBackgroundWork, entryWindow, olderPending = false, earlier, historyError, onForkSession, onRewindEntry, onRetryTurn, onEditTurn, onReviewChanges, cutOffReview, onFirstReview, leafEntryIds, density = "comfortable", besideOverview = false, edgeFade = false, leading, trailing, empty, approvalSlot = null }: { session?: Session; projectName?: string; events?: AgentEvent[]; forestEntries?: SessionEntry[]; activeProcessEntries?: SessionEntry[]; activeLeafId?: string | null; repositoryDivergence?: string; completion?: CompletionSummary | null; continuationFidelity?: ContinuationFidelity; now?: number; onResolve: ResolvePermission; onAnswerQuestion?: ResolveQuestion; onApproveAutoPlan?: (planId: string, sandbox?: AutoSandboxSetup) => Promise<void> | void; onLoadAutoSandbox?: LoadSandbox; onRequestAutoPlanChanges?: (planId: string, revision: number) => void; onRetryAutoPlan?: (prompt: string) => Promise<void> | void; onCancelAutoRun?: () => Promise<void> | void; onOpenSession?: (sessionId: string) => void; onWaiveCompletion?: (attemptId: string, checkIds: string[], reason: string) => Promise<void>; onRefreshBase?: () => Promise<void>; onRetryWorker?: (childSessionId: string) => Promise<void>; /** Show a delegated agent in the dock's Agents pane. */ onOpenAgent?: (childSessionId: string) => void; /** Where a fan-out card reads each worker's live state; without them it reads the transcript alone. */ workerSessions?: readonly Session[]; workerRuntimes?: readonly WorkerRuntimeRecord[]; /** Stop one worker, the way every other surface stops one. */ onStopWorker?: (childSessionId: string) => Promise<void>; /** Open the dock's Agents pane on the lineage. */ onOpenAgents?: () => void; onRetryCompaction?: () => Promise<void>; pendingAdoptions?: WorkerRepositoryBinding[]; onResolveAdoption?: (childSessionId: string, decision: "adopt" | "discard") => Promise<void>; preview?: boolean; readOnly?: boolean; working?: boolean; pendingMessages?: readonly PendingMessage[]; /** The session's follow-up queue: what still waits, oldest delivered first, and what was removed. */ followUps?: FollowUpQueue; /** Send one waiting follow-up now, or remove it; without it a queued row only says it waits. */ onQueuedFollowUp?: (queueId: string, action: FollowUpAction) => void; highlightEntryId?: string | null; onRemember?: (text: string) => void; onForkSession?: (sessionId: string, entryId: string) => void; onRewindEntry?: (sessionId: string, entryId: string) => void; /** Send a failed turn's message again, as it was. */ onRetryTurn?: RetryTurn; /** Put a failed turn's message back in the composer. */ onEditTurn?: (prompt: ConversationItem) => void; /** Open the Changes pane from a turn's changes card; without it the card has no Review button. */ onReviewChanges?: () => void; /** The count the Changes action shows, offered beside a cut-off chat's warning. */ cutOffReview?: CutOffReview; /** Mark the Review action of the first turn that changed files, for the first-run guide; pressing it calls this as well. */ onFirstReview?: () => void; leafEntryIds?: string[]; workspaceFiles?: readonly string[]; onOpenFile?: (path: string, line?: number) => void; /** Run a shell block in the chat's own terminal; without it, shell blocks offer Copy alone. */ onRunInTerminal?: RunInTerminal; modelSwitch?: { harness: string; label: string } | null; onInterrupt?: () => void; stopping?: boolean; /** Open a side chat about text selected here. */ onAskAside?: (quoted: string) => void; /** Cite text selected here: the composer answers that passage next. Never sends. */ onCite?: (target: ReplyTarget) => void; /** A follow-up a visual proposes: fills the composer, never sends. */ onFollowUp?: (text: string) => void; /** Continue a chat Bridge closed mid-turn, at once. */ onContinueNow?: () => Promise<void> | void; /** The same, as a draft: puts a note in the composer, never sends. */ onContinue?: () => void; /** Reply on a settled agent message: the composer answers it next. Never sends. */ onReply?: (item: ConversationItem) => void; /** Scroll to an entry and highlight it: a sent reply's card jumps back to what it answered. */ onRevealEntry?: (entryId: string) => void; /** Where the chat reports work its agent left running; the composer shelf and the Work pane read it. The main chat passes the global store, a Mission Control tile its own. */ onBackgroundWork?: (work: BackgroundWork) => void; entryWindow?: SessionEntryWindowSummary; /** The chat opened on its newest page and the rest of its history is still being fetched. */ olderPending?: boolean; /** History past the snapshot window, paged in as the reader nears the top. Without it a windowed chat says how much it is not showing. */ earlier?: EarlierHistoryControl; /** The chat's history could not be read and nothing is on screen: shown instead of the loading skeleton, with a way to try again. */ historyError?: { message: string; retry: () => void }; density?: "comfortable" | "compact"; /** The scroll area runs under the floating overview card to the window edge: keep the rows clear of the card. */ besideOverview?: boolean; /** The scroll area meets a top bar and the composer: it is the host's `peer/transcript`, and over a theme picture its text fades out at both edges. */ edgeFade?: boolean; /** Drawn before the first row, inside the scroll: scrolls away with the head of the chat. */ leading?: ReactNode; /** Drawn after the last row, inside the scroll: a surface's own closing card. */ trailing?: ReactNode; /** Drawn instead of the new-chat greeting when there is nothing to show yet. */ empty?: ReactNode; /** Right above the surface's message box: what waits for the person goes there. Without one, every card stays in the chat. */ approvalSlot?: HTMLElement | null }) {
   const paintFrames = useRef<{ first?: number; second?: number; ids: string[] }>({ ids: [] });
   const chatId = session?.id;
   useEffect(() => () => { if (chatId) trials.leave(chatId); }, [chatId]);
@@ -1021,6 +1023,12 @@ export const AgentConversation = memo(function AgentConversation({ session, even
   const [autoExpandEditActivity] = useAutoExpandEditActivity();
   const turnActive = working ?? ACTIVE_SESSION_STATUSES.has(session?.status ?? "");
   const latestTurn = visibleItems.at(-1)?.turn ?? 0;
+  const waitingApprovals = useWaitingApprovals(visibleItems, {
+    enabled: !!approvalSlot && !readOnly && !preview && !!session,
+    sessionId: session?.id,
+    latestTurn,
+    blocked: session?.status === "waiting",
+  });
   // How much of the agent's work this chat draws. Only the rows come from
   // `drawnItems`; everything else keeps reading the whole list, so hiding a
   // call never hides the process it left running or the files it changed.
@@ -1425,7 +1433,7 @@ export const AgentConversation = memo(function AgentConversation({ session, even
   heldPlacement.current = cut.placed;
   const blocks = keepStableBlocks(heldBlocks, cut.blocks);
   /* oxlint-enable react/refs */
-  return <MarkedReview.Provider value={markedReview}><FanOutContext.Provider value={fanOutView}><TranscriptHarness.Provider value={session?.harness}><ShowThinking.Provider value={showThinking}><RuntimeActive.Provider value={runtimeActive}><ViewStateChat.Provider value={session?.id}><FileLinkContext.Provider value={fileLinks}><ChatRunInTerminal.Provider value={onRunInTerminal ?? null}><FrameActionsContext.Provider value={frameActions}><QueuedFollowUpActions.Provider value={queuedActions}><ScrollFollow sessionKey={transcriptKey} populated={populated} signature={scrollSignature} live={turnActive} sending={optimisticBubbles.length} windowStart={windowStart} total={shownItems.length} headKey={shownItems[0]?.key} compensate={!fullTranscript} onNearTop={nearTop} className={cn("absolute inset-0 overflow-y-auto overscroll-y-none scroll-smooth [overflow-anchor:none]",
+  return <DockedApprovals.Provider value={waitingApprovals.docked}><MarkedReview.Provider value={markedReview}><FanOutContext.Provider value={fanOutView}><TranscriptHarness.Provider value={session?.harness}><ShowThinking.Provider value={showThinking}><RuntimeActive.Provider value={runtimeActive}><ViewStateChat.Provider value={session?.id}><FileLinkContext.Provider value={fileLinks}><ChatRunInTerminal.Provider value={onRunInTerminal ?? null}><FrameActionsContext.Provider value={frameActions}><QueuedFollowUpActions.Provider value={queuedActions}><ScrollFollow sessionKey={transcriptKey} populated={populated} signature={scrollSignature} live={turnActive} sending={optimisticBubbles.length} windowStart={windowStart} total={shownItems.length} headKey={shownItems[0]?.key} compensate={!fullTranscript} onNearTop={nearTop} className={cn("absolute inset-0 overflow-y-auto overscroll-y-none scroll-smooth [overflow-anchor:none]",
     // a tile is narrow at any viewport width, so compact padding cannot key off `sm:`.
     density === "compact" ? "overflow-x-hidden px-3 pb-6 pt-3" : "px-4 py-5 pb-16 sm:px-8 sm:py-6", besideOverview && OVERVIEW_INSET, edgeFade && EDGE_FADE)}>
     {/* `data-rows` and `data-head-key` say what the transcript holds whether or
@@ -1495,7 +1503,9 @@ export const AgentConversation = memo(function AgentConversation({ session, even
       {trailing}
       </div>
       {!readOnly && (onCite || onAskAside) && <SelectionActions key={session?.id} onCite={onCite} onAskAside={onAskAside}/>}
-  </ScrollFollow></QueuedFollowUpActions.Provider></FrameActionsContext.Provider></ChatRunInTerminal.Provider></FileLinkContext.Provider></ViewStateChat.Provider></RuntimeActive.Provider></ShowThinking.Provider></TranscriptHarness.Provider></FanOutContext.Provider></MarkedReview.Provider>;
+  </ScrollFollow></QueuedFollowUpActions.Provider></FrameActionsContext.Provider></ChatRunInTerminal.Provider></FileLinkContext.Provider></ViewStateChat.Provider></RuntimeActive.Provider></ShowThinking.Provider></TranscriptHarness.Provider></FanOutContext.Provider></MarkedReview.Provider>
+    <ApprovalDock slot={approvalSlot} waiting={waitingApprovals} sessionId={session?.id} drawDecision={item => <DecisionCard item={item} framed={false} onResolve={onResolve}/>}/>
+  </DockedApprovals.Provider>;
 });
 
 /// Changes that exist only in a worker's own worktree. The parent session cannot
@@ -2491,16 +2501,15 @@ function CopyReplyButton({ text }: { text: string }) {
 }
 
 const ItemView = memo(function ItemView({ item, sessionId, delivery, latest, readOnly, turnActive, openRun, autoExpandEditActivity, onResolve, onAnswerQuestion, onApproveAutoPlan, onLoadAutoSandbox, onRequestAutoPlanChanges, onRetryAutoPlan, onCancelAutoRun, onOpenSession, onRefreshBase, onRetryWorker, onOpenAgent, onRetryCompaction, onRemember, onReply, onRevealEntry, onForkSession, onRewind, rewindable, errorContext, retryPrompt, onRetryTurn, onEditTurn, turnEnd, onReviewChanges }: { item: ConversationItem; sessionId?: string; delivery?: DeliveryNote; latest?: boolean; readOnly?: boolean; turnActive: boolean; openRun?: boolean; autoExpandEditActivity: boolean; onResolve: ResolvePermission; onAnswerQuestion: ResolveQuestion; onApproveAutoPlan?: (planId: string, sandbox?: AutoSandboxSetup) => Promise<void> | void; onLoadAutoSandbox?: LoadSandbox; onRequestAutoPlanChanges?: (planId: string, revision: number) => void; onRetryAutoPlan?: (prompt: string) => Promise<void> | void; onCancelAutoRun?: () => Promise<void> | void; onOpenSession?: (sessionId: string) => void; onRefreshBase?: () => Promise<void>; onRetryWorker?: (childSessionId: string) => Promise<void>; onOpenAgent?: (childSessionId: string) => void; onRetryCompaction?: () => Promise<void>; onRemember?: (text: string) => void; onReply?: (item: ConversationItem) => void; onRevealEntry?: (entryId: string) => void; onForkSession?: (sessionId: string, entryId: string) => void; onRewind?: (sessionId: string, entryId: string) => void; rewindable?: boolean; errorContext?: ErrorContext; retryPrompt?: ConversationItem; onRetryTurn?: RetryTurn; onEditTurn?: (prompt: ConversationItem) => void; /** What closes the turn when this row is its last; a reply draws it, `TranscriptEntry` draws it after anything else. */ turnEnd?: TurnEnd; onReviewChanges?: () => void }) {
+  const docked = useContext(DockedApprovals);
   if (readOnly) { onResolve = () => undefined; onAnswerQuestion = () => undefined; }
   if (item.type === "message") return <MessageRow item={item} sessionId={sessionId} delivery={delivery} latest={latest} onRemember={onRemember} onReply={onReply} onRevealEntry={onRevealEntry} onForkSession={onForkSession} onRewind={onRewind} rewindable={rewindable} turnEnd={turnEnd} onReviewChanges={onReviewChanges}/>;
   if (item.data.staleBase === true) return <StaleBaseCard item={item} onRefresh={onRefreshBase}/>;
   if (item.type === "reasoning") return <Reasoning item={item}/>;
   if (item.type === "plan") return <PlanCard item={item}/>;
   if (item.type === "auto-plan") return <AutoPlanCard item={item} readOnly={readOnly} onApprove={onApproveAutoPlan} onLoadSandbox={onLoadAutoSandbox} onRequestChanges={onRequestAutoPlanChanges} onRetry={onRetryAutoPlan} onCancel={onCancelAutoRun}/>;
-  const interaction = item.type === "approval" ? (item.data.approvalType === "prompt_mutation"
-    ? <PromptMutationApprovalCard item={item} onResolve={onResolve}/>
-    : <ApprovalCard item={item} onResolve={onResolve}/>)
-    : item.type === "permission" ? <PermissionCard item={item} onResolve={onResolve}/>
+  const interaction = item.type === "approval" || item.type === "permission"
+    ? docked.has(item.key) ? <WaitingBelow icon={ShieldQuestion}>{decisionTitle(item)}</WaitingBelow> : <DecisionCard item={item} onResolve={onResolve}/>
     : item.type === "question" ? <QuestionCard item={item} onResolve={onAnswerQuestion} resolvedCopy={resolutionCopy(item)}/> : null;
   if (interaction) return readOnly
     ? <fieldset disabled className="m-0 min-w-0 border-0 p-0" aria-label="Historical interaction, read-only">{interaction}</fieldset>
@@ -2520,9 +2529,9 @@ const ItemView = memo(function ItemView({ item, sessionId, delivery, latest, rea
   if (isThemeDraftItem(item)) return <ThemeDraftCall item={item} sessionId={sessionId} readOnly={readOnly}/>;
   if (isOutgoingItem(item)) return <OutgoingCard item={item} sessionId={sessionId} readOnly={readOnly}/>;
   const sharingApproval = agentSharingApprovalId(item);
-  if (sharingApproval) return <AgentSharingCard approvalId={sharingApproval} sessionId={sessionId} readOnly={readOnly}/>;
+  if (sharingApproval) return <AgentSharingCard approvalId={sharingApproval} sessionId={sessionId} readOnly={readOnly} place={docked.has(item.key) ? "below" : "chat"}/>;
   const orgApproval = orgChangeApprovalId(item);
-  if (orgApproval) return <OrgChangeCard approvalId={orgApproval} sessionId={sessionId} readOnly={readOnly}/>;
+  if (orgApproval) return <OrgChangeCard approvalId={orgApproval} sessionId={sessionId} readOnly={readOnly} place={docked.has(item.key) ? "below" : "chat"}/>;
   if (isShellRunItem(item)) return <ShellRunCard item={item} onStop={sessionId && !readOnly ? stopShellRun(sessionId) : undefined}/>;
   return <ActivityGroup items={[item]} turnActive={turnActive} openRun={openRun} autoExpandEditActivity={autoExpandEditActivity}/>;
 });
@@ -3403,7 +3412,23 @@ function PlanCard({ item }: { item: ConversationItem }) {
   </div>;
 }
 
-function PermissionCard({ item, onResolve }: { item: ConversationItem; onResolve: ResolvePermission }) {
+/// Any request the running agent is blocked on.
+function DecisionCard({ item, framed, onResolve }: { item: ConversationItem; framed?: boolean; onResolve: ResolvePermission }) {
+  if (item.type === "permission") return <PermissionCard item={item} framed={framed} onResolve={onResolve}/>;
+  return item.data.approvalType === "prompt_mutation"
+    ? <PromptMutationApprovalCard item={item} framed={framed} onResolve={onResolve}/>
+    : <ApprovalCard item={item} framed={framed} onResolve={onResolve}/>;
+}
+
+/// The heading its card carries, for the line that stands in for it.
+function decisionTitle(item: ConversationItem): string {
+  if (item.type === "permission") return item.title || "Permission needed";
+  if (item.data.approvalType === "prompt_mutation") return "Review prompt change";
+  const reason = typeof item.data.reason === "string" ? item.data.reason : "";
+  return reason ? humanizeApprovalReason(reason).title : item.title || "Approval needed";
+}
+
+function PermissionCard({ item, framed = true, onResolve }: { item: ConversationItem; framed?: boolean; onResolve: ResolvePermission }) {
   const actions = offeredPermissionActions(item.data);
   const pending = item.status === "pending";
   const settling = item.status === "settling";
@@ -3419,7 +3444,7 @@ function PermissionCard({ item, onResolve }: { item: ConversationItem; onResolve
   const command = typeof item.data.command === "string" && item.data.command ? item.data.command : undefined;
   // Claude sends the command as the request's text too; the well already shows it.
   const detail = item.text && item.text.trim() !== command?.trim() ? item.text : undefined;
-  return <div role={pending ? "alert" : "status"} className={PANEL}>
+  return <div role={pending ? "alert" : "status"} className={framed ? PANEL : "min-w-0"}>
     <header className="flex flex-wrap items-baseline gap-x-2 gap-y-1 px-3.5 pt-3 sm:px-4">
       <b className="text-ui font-semibold text-foreground">{item.title || "Permission needed"}</b>
       {pending && <small className="text-caption text-warning">waiting for you</small>}
@@ -3451,7 +3476,7 @@ function approvalWriteMode(value: unknown): string {
   return typeof value === "string" && value ? WRITE_MODE_WORDS[value] ?? value : "";
 }
 
-function ApprovalCard({ item, onResolve }: { item: ConversationItem; onResolve: ResolvePermission }) {
+function ApprovalCard({ item, framed = true, onResolve }: { item: ConversationItem; framed?: boolean; onResolve: ResolvePermission }) {
   const enter = useEntrance();
   const transition = useMotionTransition(MOTION_DURATION.tick);
   const [busy, setBusy] = useState<ApprovalDecision | null>(null);
@@ -3478,7 +3503,7 @@ function ApprovalCard({ item, onResolve }: { item: ConversationItem; onResolve: 
   const remediation = typeof item.data.remediation === "string" ? item.data.remediation : "";
   const human = reason ? humanizeApprovalReason(reason) : { title: item.title || "Approval needed", detail: undefined };
   const decisionFailed = (cause: unknown) => setError(friendlyError(cause, "Couldn't send your decision to the agent."));
-  return <div className={PANEL}>
+  return <div className={framed ? PANEL : "min-w-0"}>
     <header className="flex flex-wrap items-baseline gap-x-2 gap-y-1 pt-3 px-3.5 sm:px-4"><b className="text-ui font-semibold text-foreground">{human.title}</b>{pending && <small className="text-warning text-caption">waiting for you</small>}</header>
     {human.detail ? <p className="mt-1.5 px-3.5 text-muted-foreground text-ui leading-relaxed sm:px-4">{human.detail}</p> : null}
     {item.data.objective ? <p className="mt-1.5 px-3.5 text-muted-foreground text-ui leading-relaxed sm:px-4">{String(item.data.objective)}</p> : null}

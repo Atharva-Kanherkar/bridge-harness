@@ -4,6 +4,7 @@
 //! never becomes a model turn. It opens no window itself.
 
 use crate::launch::ContinueFrom;
+use bridge_core::import_continue::is_codex_command;
 use serde_json::{json, Value};
 use std::io::Read;
 use std::net::UdpSocket;
@@ -45,16 +46,6 @@ pub fn decide(harness: &str, input: &str) -> Verdict {
         Some(from) => Verdict::Open(from),
         None => Verdict::Refuse(UNKNOWN_CHAT.into()),
     }
-}
-
-/// `$bridge`, or the link Codex writes when the skill is picked from its menu.
-fn is_codex_command(prompt: &str) -> bool {
-    let prompt = prompt.trim();
-    prompt == "$bridge"
-        || prompt
-            .strip_prefix("[$bridge](")
-            .and_then(|rest| rest.strip_suffix(')'))
-            .is_some_and(|path| !path.contains([')', '\n']))
 }
 
 /// What the agent reads back. Claude Code and Codex share this shape.

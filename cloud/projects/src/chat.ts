@@ -38,6 +38,8 @@ interface RequestRow extends Record<string, SqlStorageValue> {
   kind: "key" | "site";
   name: string;
   why: string;
+  /** 1 when the agent can finish without it. */
+  optional: number;
 }
 
 /** Something the agent has not been told yet: what the person wrote or answered, or how a build went. */
@@ -78,9 +80,11 @@ export class Chat extends DurableObject<Env> {
     this.sql.exec(`
       CREATE TABLE IF NOT EXISTS messages (id TEXT PRIMARY KEY);
       CREATE TABLE IF NOT EXISTS lines (seq INTEGER PRIMARY KEY AUTOINCREMENT, line TEXT NOT NULL);
-      CREATE TABLE IF NOT EXISTS requests (id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, name TEXT NOT NULL, why TEXT NOT NULL, UNIQUE (kind, name));
+      CREATE TABLE IF NOT EXISTS requests (id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, name TEXT NOT NULL, why TEXT NOT NULL, optional INTEGER NOT NULL DEFAULT 0, UNIQUE (kind, name));
       CREATE TABLE IF NOT EXISTS news (id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, text TEXT NOT NULL, turn INTEGER);
     `);
+    // A chat from before requests could be optional.
+    if (!this.sql.exec("SELECT 1 FROM pragma_table_info('requests') WHERE name = 'optional'").toArray().length) this.sql.exec("ALTER TABLE requests ADD COLUMN optional INTEGER NOT NULL DEFAULT 0");
   }
 
   private get step(): Step {
@@ -103,7 +107,11 @@ export class Chat extends DurableObject<Env> {
     return this.kv.get("working") === true;
   }
   private get requests(): RequestRow[] {
-    return this.sql.exec<RequestRow>("SELECT id, kind, name, why FROM requests ORDER BY id").toArray();
+    return this.sql.exec<RequestRow>("SELECT id, kind, name, why, optional FROM requests ORDER BY id").toArray();
+  }
+  /** Whether the agent asked for something that it cannot finish without. */
+  private get blocked(): boolean {
+    return this.requests.some(request => request.optional === 0);
   }
   private count(name: "turns" | "builds" | "failures"): number {
     return this.kv.get<number>(name) ?? 0;
@@ -183,7 +191,7 @@ export class Chat extends DurableObject<Env> {
     }
     if (this.step === "turn") {
       await Promise.all([this.sprites.setNetwork(this.computer.name, await this.rules()), this.computer.giveKeys(keys, null)]).catch(error => this.log("deliver_failed", { error: String(error).slice(0, 80) }));
-    } else if (this.step === "waiting" && this.requests.length === 0) this.go("start");
+    } else if (this.step === "waiting" && !this.blocked) this.go("start");
   }
 
   async destroy(): Promise<void> {
@@ -456,7 +464,7 @@ export class Chat extends DurableObject<Env> {
     const name = request.kind === "key" ? (isKeyName(request.name) ? request.name : null) : parseSite(String(request.name));
     if (!name || (request.kind === "key" ? keys.has(name) : sites.includes(name)) || this.requests.length >= 60) return;
     const why = redact(String(request.why), await this.values()).slice(0, 2_000);
-    this.sql.exec("INSERT INTO requests (kind, name, why) VALUES (?1, ?2, ?3) ON CONFLICT (kind, name) DO UPDATE SET why = ?3", request.kind, name, why);
+    this.sql.exec("INSERT INTO requests (kind, name, why, optional) VALUES (?1, ?2, ?3, ?4) ON CONFLICT (kind, name) DO UPDATE SET why = ?3, optional = ?4", request.kind, name, why, request.optional === true ? 1 : 0);
   }
 
   private async takeSetup(raw: unknown): Promise<{ ok: boolean; message: string }> {
@@ -519,12 +527,14 @@ export class Chat extends DurableObject<Env> {
     if (this.step !== from) return;
     if (this.untold("message").length > 0 || this.untold("build").length > 0) return this.go("start");
     if (this.kv.get("build") !== undefined) return this.go("building");
-    if (this.requests.length > 0) {
+    if (this.blocked) {
       this.kv.delete("awakeAt");
       this.go("waiting");
       return this.sprites.rest(this.computer.name);
     }
     if (this.untold().length > 0) return this.go("start");
+    // What is left was optional, and the agent finished without it.
+    this.sql.exec("DELETE FROM requests");
     this.close(lines.done());
     this.go("idle");
     await this.sprites.stop(this.computer.name);
@@ -587,7 +597,7 @@ export class Chat extends DurableObject<Env> {
       phase: PHASES[this.step],
       working: this.working,
       signIn: this.step === "signin" ? this.harness : null,
-      requests: this.requests,
+      requests: this.requests.map(request => ({ ...request, optional: request.optional === 1 })),
       pr: pr ? { number: pr.number, url: pr.url } : null,
       lines: found,
     };

@@ -1273,14 +1273,22 @@ html[data-kit="next"] {
   --level-hot: #b04e22;
 }
 
-[data-level-tone="codex"] {
-  --level: #3f74f0;
-  --level-hot: #6a3fd0;
+[data-level-tone="opencode"] {
+  --level: var(--harness-opencode);
+  --level-hot: #4f3db8;
 }
 
+/* Midway between the red and the yellow of the Antigravity mark. */
 [data-level-tone="antigravity"] {
-  --level: #b04fd8;
-  --level-hot: #9a35a0;
+  --level: #f3801d;
+  --level-hot: #b4560a;
+}
+
+/* An agent from the ACP Registry: the color read from its logo, made
+   light or dark enough for each appearance by `logoTone`. */
+[data-level-tone="logo"] {
+  --level: var(--logo-light);
+  --level-hot: var(--logo-light-hot);
 }
 
 .dark [data-level-tone="claude"] {
@@ -1288,14 +1296,19 @@ html[data-kit="next"] {
   --level-hot: #f0a070;
 }
 
-.dark [data-level-tone="codex"] {
-  --level: #3f74f0;
-  --level-hot: #b79bff;
+.dark [data-level-tone="opencode"] {
+  --level: var(--harness-opencode);
+  --level-hot: #c6bcff;
 }
 
 .dark [data-level-tone="antigravity"] {
-  --level: #b04fd8;
-  --level-hot: #ee8fe0;
+  --level: #f3801d;
+  --level-hot: #ffb766;
+}
+
+.dark [data-level-tone="logo"] {
+  --level: var(--logo-dark);
+  --level-hot: var(--logo-dark-hot);
 }
 
 @keyframes level-hold {

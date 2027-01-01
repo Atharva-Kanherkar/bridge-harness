@@ -2,6 +2,8 @@
 //! enforced at harness start. One test per process: the deployment is
 //! process-wide state.
 
+mod test_agents;
+
 use bridge_core::credential_policy::{self, CredentialPolicy, DeploymentInfo, ExecutionTopology};
 use bridged::{Daemon, DaemonConfig};
 use serde_json::{json, Value};
@@ -17,6 +19,7 @@ fn a_pinned_deployment_is_reported_and_enforced_at_harness_start() {
         credential_policy: CredentialPolicy::ApiKeyOnly,
     });
     let fixture = tempfile::tempdir().unwrap();
+    test_agents::allow_only(&[]);
     let (daemon, listener) = Daemon::start(DaemonConfig {
         data_dir: fixture.path().to_path_buf(),
         socket_path: None,

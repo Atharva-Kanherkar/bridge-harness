@@ -23,8 +23,8 @@ pub fn schema(name: &str) -> String {
 fn create(path: &Path, name: &str) -> Connection {
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     let conn = Connection::open(path).unwrap();
-    conn.execute_batch("PRAGMA journal_mode=WAL;").unwrap();
-    conn.execute_batch(&schema(name)).unwrap();
+    conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=OFF;").unwrap();
+    conn.execute_batch(&format!("BEGIN; {}\nCOMMIT;", schema(name))).unwrap();
     conn
 }
 

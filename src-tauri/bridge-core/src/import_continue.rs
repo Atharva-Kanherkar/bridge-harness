@@ -348,7 +348,7 @@ fn continue_native_in(
         let imported = imported_from(&db, &key)?
             .ok_or_else(|| BridgeError::Invalid("There is nothing to continue in this chat yet. Send it a message first, then try again.".into()))?;
         let plan = plan_as(&db, &imported, homes, FORK)?;
-        let id = match copy_of(&db, &imported)? {
+        let id = match copy_of(&db, &imported)?.map_or_else(|| copy_before_command(&db, &imported), |copy| Ok(Some(copy)))? {
             Some(existing) => existing,
             None => continue_in(&db, &imported, &plan)?,
         };
@@ -409,6 +409,65 @@ fn copy_of(db: &Connection, imported_id: &str) -> Result<Option<String>, BridgeE
             |row| row.get(0),
         )
         .optional()?)
+}
+
+/// `$bridge`, or the link Codex writes when the skill is picked from its menu.
+pub fn is_codex_command(prompt: &str) -> bool {
+    let prompt = prompt.trim();
+    prompt == "$bridge"
+        || prompt
+            .strip_prefix("[$bridge](")
+            .and_then(|rest| rest.strip_suffix(')'))
+            .is_some_and(|path| !path.contains([')', '\n']))
+}
+
+/// The newest open copy of an earlier import of this Codex chat, when all the
+/// chat did since was run the command. Until its hook is trusted, `$bridge` is
+/// a message like any other, so asking for the copy again makes the chat grow.
+fn copy_before_command(db: &Connection, imported_id: &str) -> Result<Option<String>, BridgeError> {
+    let mut statement = db.prepare(
+        "SELECT s.id, earlier.id FROM sessions s
+         JOIN sessions earlier ON earlier.id=s.fork_parent_session_id AND earlier.kind='imported' AND earlier.harness='codex'
+         JOIN session_heads head ON head.session_id=earlier.id
+         JOIN imported_record_provenance was ON was.bridge_id=earlier.id AND was.destination_kind='session'
+         JOIN imported_record_provenance now ON now.canonical_source_ref=was.canonical_source_ref AND now.destination_kind='session'
+         WHERE now.bridge_id=?1 AND earlier.id<>?1 AND s.kind='direct' AND s.archived_at IS NULL
+            AND s.harness='codex' AND s.fork_parent_entry_id=head.active_entry_id
+         ORDER BY s.rowid DESC",
+    )?;
+    let copies = statement
+        .query_map(params![imported_id], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect::<Result<Vec<(String, String)>, _>>()?;
+    if copies.is_empty() {
+        return Ok(None);
+    }
+    let now = said_in(db, imported_id)?;
+    for (copy, earlier) in copies {
+        if only_ran_command_since(&said_in(db, &earlier)?, &now) {
+            return Ok(Some(copy));
+        }
+    }
+    Ok(None)
+}
+
+/// One entry of an imported chat: the agent's id for it, and the words when
+/// the person wrote it.
+type Said = (Option<String>, Option<String>);
+
+fn said_in(db: &Connection, imported_id: &str) -> Result<Vec<Said>, BridgeError> {
+    let mut statement = db.prepare(
+        "SELECT provider_event_id, CASE WHEN kind='user.message' THEN COALESCE(json_extract(payload,'$.text'),'') END
+         FROM session_entries WHERE session_id=?1 ORDER BY sequence",
+    )?;
+    let said = statement.query_map(params![imported_id], |row| Ok((row.get(0)?, row.get(1)?)))?.collect::<Result<_, _>>()?;
+    Ok(said)
+}
+
+/// Whether `now` is `before` and then only turns that began with the command.
+fn only_ran_command_since(before: &[Said], now: &[Said]) -> bool {
+    let same_start = now.len() >= before.len() && before.iter().zip(now).all(|(before, now)| before == now);
+    let in_command = |at: usize| now[..=at].iter().rev().find_map(|(_, words)| words.as_deref()).is_some_and(is_codex_command);
+    same_start && (before.len()..now.len()).all(in_command)
 }
 
 /// What the next launch of a Claude Code copy has to do.

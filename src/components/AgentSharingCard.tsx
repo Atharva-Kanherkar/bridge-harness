@@ -9,14 +9,13 @@
  * so.
  */
 
-import { useCallback, useEffect, useRef, useState } from "react";
 import { Check, Globe, Share2, X } from "lucide-react";
-import { bridgeApi } from "../api";
-import { friendlyError } from "../errors";
+import { sharingChanges, useApprovalRecord, type ApprovalVerdict } from "../approvalChange";
+import { noteLink } from "../noteLinks";
 import { Button } from "@/components/ui/button";
 import { Skeleton, SkeletonRegion } from "@/components/ui/skeleton";
 import { cn } from "@/lib/utils";
-import type { AgentArtifactChange } from "../types";
+import { ApprovalReceipt, WaitingBelow, approvalFrame, type ApprovalPlace } from "./approvalParts";
 
 const HARNESS_NAMES: Record<string, string> = { claude: "Claude", codex: "Codex", opencode: "OpenCode" };
 
@@ -32,72 +31,23 @@ const SETTLED: Record<string, string> = {
   failed: "Bridge could not share it.",
 };
 
-export function AgentSharingCard({ approvalId, sessionId, readOnly = false }: {
+export function AgentSharingCard({ approvalId, sessionId, readOnly = false, place = "chat", onDecide }: {
   approvalId: string;
   sessionId?: string;
   readOnly?: boolean;
+  /** `box`: inside the card at the message box. `below`: the chat's row while that card holds the request. */
+  place?: ApprovalPlace;
+  onDecide?: () => void;
 }) {
-  const requestKey = `${approvalId}:${sessionId ?? ""}`;
-  const [loaded, setLoaded] = useState<{ key: string; change: AgentArtifactChange | null; gone: string | null }>({
-    key: requestKey,
-    change: null,
-    gone: null,
-  });
-  const [busyDecision, setBusyDecision] = useState<{ key: string; decision: "approve" | "deny" } | null>(null);
-  const [errorState, setErrorState] = useState<{ key: string; message: string } | null>(null);
-  const decidingRef = useRef<string | null>(null);
-
-  const change = loaded.key === requestKey ? loaded.change : null;
-  const gone = loaded.key === requestKey ? loaded.gone : null;
-  const activeDecision = busyDecision?.key === requestKey ? busyDecision.decision : null;
-  const error = errorState?.key === requestKey ? errorState.message : null;
-
-  useEffect(() => {
-    let live = true;
-    bridgeApi.getAgentArtifactChange(approvalId)
-      .then(found => {
-        if (!live) return;
-        // A change is only ever decided from the chat that asked for it.
-        if (sessionId && found.sessionId !== sessionId) {
-          setLoaded({ key: requestKey, change: null, gone: "This request belongs to another chat." });
-        } else {
-          setLoaded({ key: requestKey, change: found, gone: null });
-        }
-      })
-      .catch(cause => {
-        if (live) setLoaded({ key: requestKey, change: null, gone: friendlyError(cause, "This request is no longer available.") });
-      });
-    return () => { live = false; };
-  }, [approvalId, sessionId, requestKey]);
-
-  const decide = useCallback(async (decision: "approve" | "deny") => {
-    if (decidingRef.current === requestKey) return;
-    decidingRef.current = requestKey;
-    setBusyDecision({ key: requestKey, decision });
-    setErrorState(null);
-    try {
-      const next = await bridgeApi.decideAgentArtifactChange(approvalId, decision);
-      setLoaded({ key: requestKey, change: next, gone: null });
-    } catch (cause) {
-      setErrorState({ key: requestKey, message: friendlyError(cause, "Couldn't record that.") });
-      // If the request expired or settled elsewhere while open, refresh so
-      // the settled status replaces the stale buttons.
-      bridgeApi.getAgentArtifactChange(approvalId)
-        .then(fresh => {
-          if (!sessionId || fresh.sessionId === sessionId) {
-            setLoaded({ key: requestKey, change: fresh, gone: null });
-          }
-        })
-        .catch(() => {});
-    } finally {
-      if (decidingRef.current === requestKey) decidingRef.current = null;
-      setBusyDecision(prev => (prev?.key === requestKey ? null : prev));
-    }
-  }, [approvalId, sessionId, requestKey]);
+  const { change, gone, deciding: activeDecision, error } = useApprovalRecord(sharingChanges, approvalId, sessionId);
+  const decide = (verdict: ApprovalVerdict) => {
+    onDecide?.();
+    void sharingChanges.decide(approvalId, verdict);
+  };
 
   if (gone) {
     return (
-      <div data-agent-sharing="gone" className="flex items-center gap-2 text-meta text-muted-foreground">
+      <div data-agent-sharing="gone" className={cn("flex items-center gap-2 text-meta text-muted-foreground", place === "box" && "px-4 py-2.5 sm:px-5")}>
         <Share2 size={13} aria-hidden="true" />
         <span>Sharing request not available: {gone}</span>
       </div>
@@ -118,44 +68,53 @@ export function AgentSharingCard({ approvalId, sessionId, readOnly = false }: {
   const pending = change.status === "pending";
   const busy = activeDecision !== null;
   const who = harnessName(change.harness);
+  const title = change.pageTitle || "this page";
+  const outcome = change.status === "failed" && change.error ? `${SETTLED.failed} ${change.error}` : SETTLED[change.status] ?? change.status;
+  if (pending && place === "below") return <WaitingBelow icon={Share2}>{who} asks to share {title}</WaitingBelow>;
+  if (!pending && place === "box") return <ApprovalReceipt approved={change.status === "approved"} title={title} href={noteLink(change.pageId)}>{outcome}</ApprovalReceipt>;
   const reachesPublic = change.changes.some(line => line.toLowerCase().includes("anyone on the internet"));
+  const box = place === "box";
+  const lines = (
+    <ul className={box ? "text-meta text-foreground/90" : "flex flex-col gap-1 pl-6"}>
+      {change.changes.map((line, index) => (
+        <li key={`${index}:${line}`} className={box ? undefined : "list-disc text-body text-foreground/90"}>{line}</li>
+      ))}
+    </ul>
+  );
   return (
     <section
       data-agent-sharing={change.status}
       aria-label={`${who} asks to share ${change.pageTitle || "a page"}`}
-      className="overflow-hidden rounded-card border border-border-card bg-card shadow-float"
+      className={approvalFrame(place)}
     >
-      <div className="flex flex-col gap-3 px-4 py-3.5 sm:px-5">
-        <header className="flex min-w-0 items-start gap-2">
+      <div className={cn("flex px-4 py-3.5 sm:px-5", box ? "flex-wrap items-center justify-end gap-x-4 gap-y-2.5" : "flex-col gap-3")}>
+        <header className={cn("flex min-w-0 items-start gap-2", box && "flex-1 basis-64")}>
           {reachesPublic
             ? <Globe size={15} className="mt-0.5 shrink-0 text-warning" aria-hidden="true" />
             : <Share2 size={15} className="mt-0.5 shrink-0 text-muted-foreground" aria-hidden="true" />}
           <div className="min-w-0">
             <h3 className="text-body font-medium text-foreground">
-              {who} asks to share <span className="break-words">{change.pageTitle || "this page"}</span>
+              {who} asks to share <span className="break-words">{title}</span>
             </h3>
-            <p className="text-meta text-muted-foreground">
+            {box && lines}
+            {pending && <p className="text-meta text-muted-foreground">
               Nothing changes until you approve. Approve only if you asked for this.
-            </p>
+            </p>}
           </div>
         </header>
-        <ul className="flex flex-col gap-1 pl-6">
-          {change.changes.map((line, index) => (
-            <li key={`${index}:${line}`} className="list-disc text-body text-foreground/90">{line}</li>
-          ))}
-        </ul>
+        {!box && lines}
         {!pending && (
           <p data-agent-sharing-outcome className={cn("text-meta", change.status === "approved" ? "text-foreground/85" : "text-muted-foreground")}>
-            {change.status === "failed" && change.error ? `${SETTLED.failed} ${change.error}` : SETTLED[change.status] ?? change.status}
+            {outcome}
           </p>
         )}
-        {error && <p role="alert" className="text-meta text-destructive">{error}</p>}
+        {error && <p role="alert" className={cn("text-meta text-destructive", box && "basis-full")}>{error}</p>}
         {pending && !readOnly && (
           <div className="flex items-center justify-end gap-2">
-            <Button variant="ghost" loading={activeDecision === "deny"} disabled={busy} onClick={() => void decide("deny")}>
+            <Button variant="ghost" loading={activeDecision === "deny"} disabled={busy} onClick={() => decide("deny")}>
               <X size={13} aria-hidden="true" /> Decline
             </Button>
-            <Button loading={activeDecision === "approve"} disabled={busy} onClick={() => void decide("approve")}>
+            <Button loading={activeDecision === "approve"} disabled={busy} onClick={() => decide("approve")}>
               <Check size={13} aria-hidden="true" /> Approve and share
             </Button>
           </div>

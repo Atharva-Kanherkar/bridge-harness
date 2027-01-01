@@ -9,6 +9,7 @@ import type { OrgView } from "./Console";
 import { FindingSettingsDialog } from "./FindingSettingsDialog";
 import { agoLabel, RULE_LABELS } from "./findings";
 import { draftPlaybook } from "./playbookDraft";
+import { runsOrg, runsUsage } from "./roles";
 import { personHref } from "./rollups";
 import { navigate } from "./router";
 import { TRACK } from "./screens/OverviewScreen";
@@ -63,7 +64,7 @@ function Links({ org, finding, linkPerson, admin }: { org: OrgView; finding: Fin
   if (finding.rule === "limit_days" && admin) links.push({ key: "seats", label: "Seats", href: `/${org.id}/seats` });
   const status = finding.rule === "provider_down" ? STATUS_PAGES[finding.harness ?? ""] : undefined;
   if (status) links.push({ key: "status", label: "Status page", href: status, outside: true });
-  const runs = org.role === "org_owner" || org.role === "org_admin" || org.teamAdmin === true;
+  const runs = runsUsage(org);
   if (links.length === 0 && !runs) return null;
   return (
     <span className="flex flex-wrap gap-x-4 gap-y-1">
@@ -152,7 +153,7 @@ type View = "open" | "all";
  * page, which never offers to acknowledge.
  */
 export function FindingsPanel({ api, org, personId, own = false }: { api: Api; org: OrgView; personId?: string; own?: boolean }) {
-  const admin = org.role === "org_owner" || org.role === "org_admin";
+  const admin = runsOrg(org);
   const [view, setView] = useState<View>("open");
   const [loaded, setLoaded] = useState<{ key: string; list: FindingList; at: number } | null>(null);
   const [error, setError] = useState<unknown>(null);

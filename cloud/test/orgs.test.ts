@@ -275,6 +275,22 @@ describe("organizations and WorkOS secret handling", () => {
 
     expect(await auditActionsForOrg(created.organization.id)).toContain("organization.create");
   });
+
+  it("shares a new organization's totals with its members, and leaves what an existing one shares alone", async () => {
+    const ana = await person("ana");
+    const created = await createOrg(ana, "Acme Corp");
+    const visibility = async () =>
+      (
+        await callJson<{ policy: { telemetry_member_visibility: string } }>(`/v1/organizations/${created.organization.id}/policy`, {
+          token: ana.token,
+          device: ana.device,
+        })
+      ).body.policy.telemetry_member_visibility;
+    expect(await visibility()).toBe("org_totals");
+    // One from before this was stored has no key, which still means a member sees only their own usage.
+    await env.DB.prepare("UPDATE organizations SET policy = '{}' WHERE id = ?1").bind(created.organization.id).run();
+    expect(await visibility()).toBe("own");
+  });
 });
 
 describe("teams: hierarchy, updates, deletion, and role enforcement", () => {

@@ -1750,6 +1750,9 @@ pub fn unmanaged_runtime() -> Option<std::path::PathBuf> {
 /// Resolve its already-installed CLI centrally so account reads and sessions
 /// use the same runtime. Explicit managed/PATH installations retain priority.
 fn bundled_app_runtime() -> Option<PathBuf> {
+    if binary::agent_search::limit("codex").is_some() {
+        return None;
+    }
     #[cfg(target_os = "macos")]
     {
         use std::os::unix::fs::PermissionsExt;

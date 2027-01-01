@@ -59,6 +59,9 @@ export type DeviceView = Omit<Device, "person_id" | "session_id">;
 /** How often `last_seen_at` is refreshed at most. */
 const LAST_SEEN_INTERVAL_MS = 5 * 60 * 1000;
 
+/** How long a browser sign-in nobody uses stays in the person's device list. */
+const IDLE_WEB_DEVICE_MS = 7 * 24 * 60 * 60 * 1000;
+
 /**
  * Rule 3: an owner inside an organization is visible only to a person who is
  * also a member of that organization's own owner. `?1` is the person.
@@ -776,6 +779,14 @@ export async function getOrgAccess(
   };
 }
 
+/**
+ * What an organization starts with, where that is not the default an absent
+ * key reads as: members see its totals, with nobody named. It is stored, not
+ * made the default, so no organization already running starts sharing more
+ * than its admins chose.
+ */
+const NEW_ORG_POLICY: OrgPolicy = { telemetry_member_visibility: "org_totals" };
+
 export async function createOrganization(
   db: D1Database,
   input: { name: string; workosOrganizationId: string },
@@ -787,10 +798,10 @@ export async function createOrganization(
   await db.batch([
     db
       .prepare(
-        `INSERT INTO organizations (id, name, workos_organization_id, created_at)
-         VALUES (?1, ?2, ?3, ?4)`,
+        `INSERT INTO organizations (id, name, workos_organization_id, policy, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5)`,
       )
-      .bind(orgId, input.name, input.workosOrganizationId, now),
+      .bind(orgId, input.name, input.workosOrganizationId, JSON.stringify(NEW_ORG_POLICY), now),
     db
       .prepare(
         `INSERT INTO owners (id, kind, name, org_id, created_at)
@@ -1594,6 +1605,7 @@ export async function registerDevice(
     .bind(input.id, personId, input.name, input.platform, sessionId, now)
     .run();
   if (inserted.meta.changes === 1) {
+    if (input.platform === "web") await forgetIdleWebDevices(db, personId, now);
     const device = await getDevice(db, input.id);
     if (device) return { kind: "created", device };
   }
@@ -1610,6 +1622,23 @@ export async function registerDevice(
   const device = await getDevice(db, input.id);
   if (!device || device.revoked_at !== null) return { kind: "revoked" };
   return { kind: "updated", device };
+}
+
+/**
+ * The web console is a new device in every tab, and a closed tab says nothing,
+ * so a new one clears the person's idle ones. They are deleted, not revoked:
+ * revoking also blocks the WorkOS session, which a newer tab may share. A
+ * revoked row stays, because it is what keeps its session out. A tab still
+ * open after that long registers again when it is reloaded.
+ */
+async function forgetIdleWebDevices(db: D1Database, personId: string, now: string): Promise<void> {
+  await db
+    .prepare(
+      `DELETE FROM devices
+       WHERE person_id = ?1 AND platform = 'web' AND revoked_at IS NULL AND last_seen_at < ?2`,
+    )
+    .bind(personId, new Date(Date.parse(now) - IDLE_WEB_DEVICE_MS).toISOString())
+    .run();
 }
 
 /** Revoke one of the person's devices. Idempotent; null when it is not theirs. */

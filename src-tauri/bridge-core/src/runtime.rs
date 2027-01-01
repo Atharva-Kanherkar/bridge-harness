@@ -1068,7 +1068,10 @@ impl BridgeCore {
         // outside every checkout.
         crate::build_cache::register_root(config.data_dir.join("build-caches"));
         let _ = crate::process_ledger::recover_in_dir(&connection, &ledger_root);
-        let _ = crate::process_ledger::sweep_legacy_opencode_orphans(&connection);
+        // It ends real processes of this Mac, so a test core leaves it alone.
+        if !cfg!(test) {
+            let _ = crate::process_ledger::sweep_legacy_opencode_orphans(&connection);
+        }
         session_supervisor::SessionSupervisor::recover_orphaned_workers(&connection)?;
         // Adoption state must survive restart: a pending row whose worktree is
         // gone would otherwise block its parent forever.
