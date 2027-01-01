@@ -1,6 +1,7 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
-import { Archive, ArrowUpToLine, AtSign, Bot, Check, CheckCheck, ChevronRight, CircleDot, Copy, CornerUpLeft, EyeOff, Folder, FolderPlus, FolderTree, GitFork, MoreHorizontal, PencilLine, Search, Settings2, Square, SquareCheck, SquarePen, type LucideIcon } from "lucide-react";
+import { Archive, ArrowUpToLine, AtSign, Bot, Check, CheckCheck, ChevronRight, CircleDot, Copy, CornerUpLeft, Folder, FolderPlus, FolderTree, GitFork, MoreHorizontal, PencilLine, Search, Settings2, Square, SquareCheck, SquarePen, type LucideIcon } from "lucide-react";
+import { HatGlasses } from "./hatGlassesIcon";
 import { Pin, PinOff, Pinned } from "./pinIcons";
 import { WindowNavButtons } from "./WindowNavButtons";
 import { APP_GLYPHS, APPS_GLYPH, type AppKey, type BadgeText, type LaunchEntry } from "../apps/registry";
@@ -310,7 +311,7 @@ const ChatRow = memo(function ChatRow({
         {unread && <span className="sr-only">Unread: </span>}
         <span className="flex min-w-0 items-center gap-1.5">
           {unread && <span className="size-1.5 shrink-0 rounded-full bg-foreground" aria-hidden="true" />}
-          {chat.incognito && <><EyeOff size={11} strokeWidth={1.7} className="shrink-0 text-muted-foreground" aria-hidden="true" data-sidebar-incognito="" /><span className="sr-only">Incognito: </span></>}
+          {chat.incognito && <><HatGlasses size={13} strokeWidth={1.7} className="shrink-0 text-muted-foreground" aria-hidden="true" data-sidebar-incognito="" /><span className="sr-only">Incognito: </span></>}
           {unsent && <Tip label="Unsent draft"><span className="flex shrink-0 text-muted-foreground" data-sidebar-draft=""><PencilLine size={11} strokeWidth={1.7} aria-hidden="true" /><span className="sr-only">Unsent draft: </span></span></Tip>}
           <FittedTitle
             title={name}
@@ -556,7 +557,7 @@ function ChatRowMenu({
           <>
             <MenuSeparator />
             {chat.incognito
-              ? <MenuItem label="End and erase" ariaLabel={`End and erase ${name}`} onClick={run(onArchive)} leading={<EyeOff size={12} strokeWidth={1.7} className="shrink-0 text-muted-foreground" aria-hidden="true" />} />
+              ? <MenuItem label="End and erase" ariaLabel={`End and erase ${name}`} onClick={run(onArchive)} leading={<HatGlasses size={12} strokeWidth={1.7} className="shrink-0 text-muted-foreground" aria-hidden="true" />} />
               : <MenuItem label="Archive" ariaLabel={`Archive ${name}`} onClick={run(onArchive)} leading={<Archive size={12} strokeWidth={1.7} className="shrink-0 text-muted-foreground" aria-hidden="true" />} />}
           </>
         )}
@@ -1614,7 +1615,7 @@ export function BridgeSidebar({
               aria-pressed={incognitoDraftOpen}
               tooltip={incognitoDraftOpen ? "Leave incognito" : "New incognito chat"}
             >
-              <EyeOff strokeWidth={1.6} aria-hidden="true" />
+              <HatGlasses strokeWidth={1.6} aria-hidden="true" />
             </Button>
           )}
           {!searchOpen && (
