@@ -38,7 +38,7 @@ export const PAGES: Record<PageId, PageInfo> = {
   keys: { label: "API keys", description: "Keys agents can use on the sites you allow, without ever seeing them.", group: "agents" },
   cloud: { label: "Cloud", description: "Projects whose chats work on a computer Bridge runs: GitHub, keys and websites.", group: "agents" },
   import: { label: "Import", description: "Bring your chats and setup over from the tools you already use.", group: "data" },
-  archives: { label: "Archived chats", description: "Search, read and unarchive conversations.", group: "data" },
+  archives: { label: "Archived chats", description: "Search, read and bring back chats, closed terminals and projects.", group: "data" },
   data: { label: "Storage", description: "What is using space on this Mac, and what you can let go of.", group: "data" },
   workers: { label: "Background tasks", description: "Tasks running at once, retries, and how long Bridge waits for an agent.", group: "advanced" },
   prompts: { label: "Bridge instructions", description: "Instructions for Bridge's built-in roles. Permissions still apply.", group: "advanced" },
