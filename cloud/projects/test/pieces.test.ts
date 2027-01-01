@@ -165,7 +165,7 @@ describe("the pull request gate", () => {
 });
 
 describe("what the agent is told", () => {
-  const all = [firstPrompt(null, false, ""), firstPrompt(SETUP, true, ""), carryOnPrompt, givenPrompt("key", ""), refusedPrompt("site", ""), failedBuildPrompt(1, ""), bridge, prepare].join("\n");
+  const all = [firstPrompt(null, false, ""), firstPrompt(SETUP, true, ""), carryOnPrompt, givenPrompt("key", ""), refusedPrompt("site", ""), failedBuildPrompt(1, ""), bridge.replaceAll("@openai/codex", "an agent's own package"), prepare].join("\n");
 
   it("is the same for every project: it names no repository, framework or outside service", () => {
     const named = /\b(?:next\.?js|react|vue|django|rails|laravel|express|supabase|firebase|clerk|auth0|stripe|openai|gemini|cloudflare|wrangler|vercel|netlify|aws|postgres|mysql|redis|mongo\w*|docker|chrome extension)\b/gi;

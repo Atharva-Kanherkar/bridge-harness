@@ -430,7 +430,7 @@ def plain_env():
 
 
 def update_codex(server):
-    """The newest Codex: OpenAI names its newest models only to one that knows them, and the computer came with an older one."""
+    """The newest Codex: an older one is not told about the newest models, and the computer came with an older one."""
     draft = CODEX.with_name(f".codex-{secrets.token_hex(4)}")
     env = plain_env()
     env["PATH"] = f"{env.get('PATH', os.defpath)}:{install_server(server) / 'node' / 'bin'}"

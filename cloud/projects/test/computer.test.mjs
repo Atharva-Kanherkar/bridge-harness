@@ -167,6 +167,7 @@ async function turn(script, ask = {}, { agents = { env: {}, files: {} }, during 
   return { ...seen, lines: seen.lines.map(line => JSON.parse(line)), told, asked: method => told.filter(([kind]) => kind === method).map(([, params]) => params) };
 }
 const DONE = { kind: "turn.completed", status: "completed" };
+const codexTurn = model => turn([DONE], { harness: "codex", model });
 
 describe("a turn", () => {
   beforeEach(async () => {
@@ -242,16 +243,15 @@ describe("a turn", () => {
   test("gets a newer Codex for a model that the one here does not know, and only then", async () => {
     const npm = code => writeFile(path.join(home, "bin/npm"), `#!/bin/sh\necho "$@" >> ${home}/npm\nmkdir -p "$3/node_modules/.bin" "$3/node_modules/@openai/codex"\nprintf gpt-9 > "$3/node_modules/.bin/codex"\necho '{"version":"9.0.0"}' > "$3/node_modules/@openai/codex/package.json"\nexit ${code}\n`, { mode: 0o755 });
     const downloads = async () => (await readFile(path.join(home, "npm"), "utf8").catch(() => "")).split("\n").length - 1;
-    const codex = model => turn([DONE], { harness: "codex", model });
     await npm(1);
-    await codex("gpt-6-luna");
+    await codexTurn("gpt-6-luna");
     assert.equal(await downloads(), 0);
-    const offline = await codex("gpt-9");
+    const offline = await codexTurn("gpt-9");
     assert.deepEqual([offline.exit, offline.stderr, offline.asked("sessions/send_turn").length], [1, "This model needs a newer Codex, which could not be downloaded.\n", 0]);
     await npm(0);
-    const newer = await codex("gpt-9");
+    const newer = await codexTurn("gpt-9");
     assert.deepEqual([newer.exit, newer.asked("env").length, newer.asked("sessions/update_chat_model").map(({ model }) => model)], [0, 1, ["gpt-9"]]);
-    for (const model of ["gpt-9", "gpt-6-luna"]) assert.deepEqual((await codex(model)).asked("env"), []);
+    for (const model of ["gpt-9", "gpt-6-luna"]) assert.deepEqual((await codexTurn(model)).asked("env"), []);
     assert.equal(await downloads(), 2);
     assert.deepEqual((await readdir(home)).filter(name => name.startsWith(".codex-")), [], "no half download stays");
   });
