@@ -56,7 +56,7 @@ describe("everywhere helpers", () => {
     expect(lastTryWords({ app: "Mail", outcome: "nothing_to_suggest", detail: null, atMs: at })).toBe("Mail · nothing to suggest");
     expect(lastTryWords({ app: "Slack", outcome: "error", detail: "rate_limit", atMs: at })).toBe("Slack · error: rate_limit");
     expect(lastTryWords({ app: "Mail", outcome: "something_newer" as EverywhereLastTryOutcome, detail: null, atMs: at })).toBe("Mail · something newer");
-    // The same six outcomes the native layer reports (EverywhereLastTry.Outcome).
+    // The same seven outcomes the native layer reports (EverywhereLastTry.Outcome).
     expect(Object.keys(LAST_TRY_LABEL).sort()).toEqual(["composing", "error", "no_caret", "no_field", "not_read", "nothing_to_suggest", "suggested"]);
   });
 
