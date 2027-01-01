@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import { Check, X, type LucideIcon } from "lucide-react";
+import { Button } from "@/components/ui/button";
 
 /** Where a request is drawn: in the chat, in the card at the message box, or in the chat while that card holds it. */
 export type ApprovalPlace = "chat" | "box" | "below";
@@ -23,6 +24,6 @@ export function ApprovalReceipt({ approved, title, href, children }: { approved:
   return <div role="status" data-approval-receipt="" className="flex min-w-0 items-center gap-2 px-4 py-2.5 text-meta text-muted-foreground sm:px-5">
     <Icon size={13} className="shrink-0" aria-hidden="true" />
     <span className="min-w-0 flex-1 break-words"><span className="text-foreground">{title}</span>: {children}</span>
-    {href && approved && <a href={href} data-note-link="" className="shrink-0 text-foreground underline underline-offset-2">Open page</a>}
+    {href && approved && <Button variant="link" size="inline" render={<a href={href} data-note-link="" />}>Open page</Button>}
   </div>;
 }

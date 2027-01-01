@@ -1700,7 +1700,7 @@ function AppContent() {
     const noteId = parseNoteLink(url);
     if (!noteId) return routeGithubLink(url);
     // A note named in the chat opens beside it; with Command, in Notes.
-    if (chatOnScreen && click && !click.command && click.anchor.closest("[data-conversation-content]")) {
+    if (chatOnScreen && click && !click.command && click.anchor.closest("[data-conversation-content], [data-approval-dock]")) {
       showChatPage(noteId);
       addDockPane("page");
       dispatchDock({ type: "open-pane", pane: "page" });
