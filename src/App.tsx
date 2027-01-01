@@ -171,7 +171,7 @@ const AgentFleet = lazy(() => import("./components/AgentFleet").then(module => (
 const TrailsScreen = lazy(() => import("./components/TrailsScreen").then(module => ({ default: module.TrailsScreen })));
 const MissionControl = lazy(() => import("./components/MissionControl").then(module => ({ default: module.MissionControl })));
 import { AccessControl, type AccessMode } from "./components/AccessControl";
-import { settleAccessNotice } from "./accessNotice";
+import { accessWordsOnScreen, settleAccessNotice } from "./accessNotice";
 import type { Section as SettingsSection } from "./components/SettingsScreen";
 import { overviewUsage } from "./usageOverview";
 import { SteerComposer } from "./components/SteerComposer";
@@ -811,7 +811,7 @@ function AppContent() {
   // The first message of a just-created chat, tagged with its target session id so
   // the delivery effect can only ever hand it to that chat — never to a session that
   // became active while the create awaited (#350).
-  const pendingWelcomeMessageRef = useRef<{ sessionId: string; text: string; attachments: ComposerAttachment[] } | null>(null);
+  const pendingWelcomeMessageRef = useRef<{ sessionId: string; text: string; attachments: ComposerAttachment[]; sawAccessWords: boolean } | null>(null);
   const forestKeyRef = useRef<ForestPollKeys>(EMPTY_FOREST_KEYS);
   // One entry per session, so switching back to a chat that already loaded its
   // forest shows it immediately instead of flashing to empty while the poll
@@ -3061,6 +3061,7 @@ function AppContent() {
       if (!text && initialAttachments.length === 0) return undefined;
       setBusy(true); setError(undefined);
       const latency = beginNewChat();
+      const sawAccessWords = fromDraftSurface && accessWordsOnScreen();
       // The draft's warm harness, if any. The create uses the id only while
       // the host still holds it; the host adopts the process only when the
       // created chat launches exactly as it was warmed.
@@ -3116,10 +3117,9 @@ function AppContent() {
         if (draft.workspaceId) writeLastWorkspaceId(draft.workspaceId);
         // Tag the message with the created session so it can only land there, even if
         // another session became active while the create awaited.
-        if (created) pendingWelcomeMessageRef.current = { sessionId: created.id, text:firstMessage, attachments: initialAttachments };
+        if (created) pendingWelcomeMessageRef.current = { sessionId: created.id, text:firstMessage, attachments: initialAttachments, sawAccessWords };
         const fresh = next;
         if (fromDraftSurface && !draft.incognito) consumeNewChatDraft(text, initialAttachments);
-        if (fromDraftSurface && settings.access === "full") settleAccessNotice();
         setState(current => fresh ?? addSession(current, created));
         setNewChatDraft(null);
         if (created) {
@@ -3680,7 +3680,7 @@ function AppContent() {
     // session happened to become active in the meantime (#350).
     if (!pending || session?.id !== pending.sessionId) return;
     pendingWelcomeMessageRef.current = null;
-    void sendPromptRef.current(pending.text, pending.attachments);
+    void sendPromptRef.current(pending.text, pending.attachments, pending.sawAccessWords);
   }, [session?.id]);
   // Workspace "+": ask whether this orchestrator should get an isolated worktree.
   function requestWorkspaceSession(workspaceId: string) {
@@ -3965,7 +3965,9 @@ function AppContent() {
     await voice.start();
   }
 
-  async function sendPrompt(forcedText?: string, forcedAttachments?: ComposerAttachment[]) {
+  // `sawAccessWords`: the composer this was typed in spelled Full access out.
+  // Only such a send, once it has gone out, settles the access notice.
+  async function sendPrompt(forcedText?: string, forcedAttachments?: ComposerAttachment[], sawAccessWords = forcedText === undefined && accessWordsOnScreen()) {
     if (voice.isActive()) { await voice.stop(); return; }
     const submittedText = (forcedText ?? composer).trim();
     const sentAttachments = forcedAttachments ?? attachments;
@@ -4070,6 +4072,7 @@ function AppContent() {
       setError(undefined);
       try {
         const outcome = await bridgeApi.dispatchAgentShortcut(session.id, agentMention.token, agentMention.objective);
+        if (sawAccessWords) settleAccessNotice();
         const action = outcome.disposition === "awaitingApproval"
           ? "is waiting for write-scope approval"
           : outcome.disposition === "queued"
@@ -4201,7 +4204,7 @@ function AppContent() {
       const outcome = await bridgeApi.submitInput(target.id, promptText, sentAttachments, activeTurnInput);
       markFlight(latency, "submit_input");
       localOnly ||= outcome.handled === true;
-      if (!localOnly && effectiveSettings?.access === "full") settleAccessNotice();
+      if (sawAccessWords && !localOnly) settleAccessNotice();
       // A local command, steered or queued input has no first output of its own.
       if (localOnly || outcome.disposition !== "startedNewTurn") abandonFlight(latency);
       if (flight.cancelled) { flight.stopIfCancelled(); return; }

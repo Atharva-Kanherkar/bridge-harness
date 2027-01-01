@@ -402,6 +402,29 @@ describe("deferred new-chat creation (#350)", () => {
     expect(localStorage.getItem(ACCESS_NOTICE_KEY)).toBe("1");
     expect((await bridgeApi.getChatDefaults(projectId)).project?.defaults.access).toBe("ask");
   });
+  // Contract: testing/feat-access-signal.md.
+  it("keeps the Full access words when the first message fails, and folds them once one goes out", async () => {
+    const words = () => container.querySelector<HTMLElement>("[data-access-words]")?.dataset.accessWords;
+    const settle = () => act(async () => { await new Promise(resolve => setTimeout(resolve, 100)); });
+    await act(async () => byLabel("New Chat")!.click());
+    await settle();
+    expect(words()).toBe("shown");
+    const submit = vi.spyOn(bridgeApi, "submitInput").mockRejectedValueOnce(new Error("sign in first"));
+    await type(composerField()!, "first try");
+    await act(async () => pressEnter(composerField()!));
+    await settle();
+    expect(submit).toHaveBeenCalledTimes(1);
+    expect(localStorage.getItem(ACCESS_NOTICE_KEY)).toBeNull();
+    expect(words()).toBe("shown");
+    const chatField = () => container.querySelector<HTMLTextAreaElement>("[data-composer-frame] textarea")!;
+    expect(chatField().value).toBe("first try");
+    await type(chatField(), "second try");
+    await act(async () => pressEnter(chatField()));
+    await settle();
+    expect(submit).toHaveBeenCalledTimes(2);
+    expect(localStorage.getItem(ACCESS_NOTICE_KEY)).toBe("1");
+    expect(words()).toBe("folded");
+  });
   it("switches inherited project defaults without discarding the typed message",async()=>{
     const state=await bridgeApi.state();const next=await bridgeApi.cloneWorkspaceRepo("owner/project-defaults-test");const other=next.workspaces.find(w=>!state.workspaces.some(old=>old.id===w.id))!;
     const view=await bridgeApi.getChatDefaults(other.projectId);

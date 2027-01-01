@@ -16,14 +16,23 @@ without asking.
 - In a composer under 32rem (512px) there is no room for words, so only the
   shield shows in either mode.
 - The menu opens beside the shield and never covers it.
-- A failed send, a local command, or a send under User approval does not count.
+- Only a message that went out counts, and only when the words were on screen
+  in the composer it was typed in. A failed send, a local command, a send under
+  User approval, a chat started from Notes or a trail, and a send from a
+  composer too narrow for the words do not count.
+- Windows agree: settling or renewing in one reaches the others.
+- While another chat's settings load, the control keeps its last shape,
+  disabled. Only the fold after a send is animated.
 - The accessible name ("Access: Full access") and the tooltip never change.
 - With reduced motion the words disappear without the fold.
 
 ## Tests
 
 - `AccessControl.test.tsx`: shown, folded after a send, folded in a later
-  window, User approval named, words back after choosing Full access.
-- `App.deferNewChat.test.tsx`: the first message of a new chat settles it.
+  window, User approval named, words back after choosing Full access,
+  the last shape kept while settings load, another window's answer, and whether
+  the words count as on screen.
+- `App.deferNewChat.test.tsx`: the first message of a new chat settles it,
+  and a failed one does not.
 - `scripts/check-composer-row.mjs`: no overlap from 320px to 720px with the
   words shown, folded, and naming User approval.

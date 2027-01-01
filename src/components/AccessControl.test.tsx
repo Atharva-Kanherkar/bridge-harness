@@ -5,7 +5,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ACCESS_NOTICE_KEY, resetAccessNoticeForTests, settleAccessNotice } from "../accessNotice";
+import { ACCESS_NOTICE_KEY, accessWordsOnScreen, resetAccessNoticeForTests, settleAccessNotice } from "../accessNotice";
 import { AccessControl, accessModeOf } from "./AccessControl";
 
 let container: HTMLDivElement;
@@ -94,6 +94,46 @@ describe("AccessControl", () => {
     expect(onChange).toHaveBeenCalledWith("full");
     act(() => { root.render(<AccessControl policy={{ autoApproveProviderPermissions: true }} onChange={onChange} />); });
     expect(words().dataset.accessWords).toBe("shown");
+  });
+
+  it("keeps its last shape, disabled, while another chat's settings load, and animates only the fold", () => {
+    const draw = (policy?: { autoApproveProviderPermissions: boolean }) => act(() => { root.render(<AccessControl policy={policy} onChange={() => undefined} />); });
+    draw({ autoApproveProviderPermissions: false });
+    draw(undefined);
+    expect(words().dataset.accessWords).toBe("shown");
+    expect(words().textContent).toBe("User approval");
+    expect(container.querySelector<HTMLButtonElement>("button")!.disabled).toBe(true);
+    expect(container.querySelector("button")!.getAttribute("aria-label")).not.toContain("User approval");
+    draw({ autoApproveProviderPermissions: true });
+    expect(words().textContent).toContain("Full access");
+    expect(words().className).not.toContain("transition-");
+    act(() => settleAccessNotice());
+    expect(words().className).toContain("transition-");
+    draw({ autoApproveProviderPermissions: false });
+    expect(words().className).not.toContain("transition-");
+  });
+
+  it("follows an answer given in another window", () => {
+    act(() => { root.render(<AccessControl policy={{ autoApproveProviderPermissions: true }} onChange={() => undefined} />); });
+    localStorage.setItem(ACCESS_NOTICE_KEY, "1");
+    act(() => { window.dispatchEvent(new StorageEvent("storage", { key: ACCESS_NOTICE_KEY })); });
+    expect(words().dataset.accessWords).toBe("folded");
+    localStorage.removeItem(ACCESS_NOTICE_KEY);
+    act(() => { window.dispatchEvent(new StorageEvent("storage", { key: ACCESS_NOTICE_KEY })); });
+    expect(words().dataset.accessWords).toBe("shown");
+    act(() => settleAccessNotice());
+    expect(localStorage.getItem(ACCESS_NOTICE_KEY)).toBe("1");
+  });
+
+  it("counts the words as on screen only while Full access is spelled out and not hidden by width", () => {
+    expect(accessWordsOnScreen()).toBe(false);
+    act(() => { root.render(<AccessControl policy={{ autoApproveProviderPermissions: true }} onChange={() => undefined} />); });
+    expect(accessWordsOnScreen()).toBe(true);
+    words().style.display = "none";
+    expect(accessWordsOnScreen()).toBe(false);
+    words().style.display = "";
+    act(() => { root.render(<AccessControl policy={{ autoApproveProviderPermissions: false }} onChange={() => undefined} />); });
+    expect(accessWordsOnScreen()).toBe(false);
   });
 
   it("waits, disabled, until the policy has loaded", () => {

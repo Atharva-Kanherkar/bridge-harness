@@ -2,11 +2,13 @@
 // access. It says so until a message is sent under Full access, then the words
 // fold into the shield; choosing Full access again brings them back once.
 
-import { useSyncExternalStore } from "react";
+import { useEffect, useSyncExternalStore, type RefObject } from "react";
 
 export const ACCESS_NOTICE_KEY = "bridge.access.fullNoticed.v1";
 
 const listeners = new Set<() => void>();
+/** The words of every composer that is spelling Full access out. */
+const spelledOut = new Set<HTMLElement>();
 /** Holds the answer for this visit when storage is unavailable. */
 let noticed: boolean | null = null;
 
@@ -27,7 +29,22 @@ function write(next: boolean): void {
   for (const listener of listeners) listener();
 }
 
-/** A message went out under Full access, with the words on screen. */
+/** Whether a composer shows the words now. A narrow one has them in the document but hides them. */
+export function accessWordsOnScreen(): boolean {
+  return [...spelledOut].some(element => element.isConnected && getComputedStyle(element).display !== "none");
+}
+
+/** Counts `ref` as showing the words while `shown` is true. */
+export function useAccessWords(ref: RefObject<HTMLElement>, shown: boolean): void {
+  useEffect(() => {
+    const element = ref.current;
+    if (!shown || !element) return;
+    spelledOut.add(element);
+    return () => { spelledOut.delete(element); };
+  }, [ref, shown]);
+}
+
+/** A message went out, and the words were on screen when it was sent. */
 export function settleAccessNotice(): void {
   write(true);
 }
@@ -40,6 +57,15 @@ export function renewAccessNotice(): void {
 /** Forgets the cached answer, so the next read comes from storage. */
 export function resetAccessNoticeForTests(): void {
   noticed = null;
+}
+
+// Another window settled or renewed the notice: read storage again.
+if (typeof window !== "undefined") {
+  window.addEventListener("storage", event => {
+    if (event.key !== null && event.key !== ACCESS_NOTICE_KEY) return;
+    noticed = null;
+    for (const listener of listeners) listener();
+  });
 }
 
 function subscribe(listener: () => void): () => void {
