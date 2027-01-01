@@ -5,6 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { pointerDown, pointerUp, TEST_WIDTH } from "../ui/levelSliderTestKit";
 import { rememberRegistryAgents, resetRegistryAgents } from "../../acpRegistry";
 import { effortLevelsFrom } from "./effortLevels";
+import { HarnessMark } from "../harnessMarks";
 import { ThinkingSection } from "./ThinkingSection";
 
 let container: HTMLDivElement;
@@ -17,11 +18,11 @@ beforeEach(() => {
 });
 afterEach(() => { act(() => root.unmount()); container.remove(); });
 
-const render = (value: string | null, levels = ["low", "high", "max", "ultracode"], harness = "claude") => act(async () => root.render(<ThinkingSection
+const render = (value: string | null, levels = ["low", "high", "max", "ultracode"], harness = "claude") => act(async () => root.render(<><HarnessMark harness={harness} /><ThinkingSection
   harness={harness} levels={effortLevelsFrom(levels)} value={value} onChange={vi.fn()} disabled={false} loading={false}
   speedTiers={[]} speed={null} speedDisabled={false}
   sliderRef={createRef<HTMLDivElement>()}
-/>));
+/></>));
 const read = () => ["effort-title", "effort-caption"].map(id => container.querySelector(`[data-testid="${id}"]`)!.textContent);
 const slider = () => container.querySelector('[role="slider"]')!;
 
@@ -62,7 +63,7 @@ it("warns about limits only at the top", async () => {
   expect(read()[1]).toBe("Teams of agents, fastest use");
 });
 
-it("turns the color of a registry agent's logo once the logo is read", async () => {
+it("turns the color of a registry agent's one-color logo once it is read, and so does the mark", async () => {
   const pixels = new Uint8ClampedArray(Array.from({ length: 1024 }, () => [20, 120, 255, 255]).flat());
   const context = { drawImage: vi.fn(), getImageData: () => ({ data: pixels }) };
   let loaded = () => {};
@@ -72,10 +73,13 @@ it("turns the color of a registry agent's logo once the logo is read", async () 
     const icon = "data:image/svg+xml;base64,PHN2ZyBpZD0iYmx1ZSIvPg==";
     rememberRegistryAgents({ agents: [{ id: "blue-agent", name: "Blue", version: "1", description: "", authors: [], license: "MIT", distributions: [], delisted: false, icon }] });
     await render("high", undefined, "blue-agent");
+    const inked = () => container.querySelector<SVGElement>('[data-harness="blue-agent"] .text-level');
     expect(slider().getAttribute("data-level-tone")).toBe("neutral");
+    expect(inked()).toBeNull();
     await act(async () => loaded());
     expect(slider().getAttribute("data-level-tone")).toBe("logo");
     expect((slider() as HTMLElement).style.getPropertyValue("--logo-light")).toBe("#1478ff");
+    expect(inked()!.style.getPropertyValue("--logo-light")).toBe("#1478ff");
   } finally {
     canvas.mockRestore();
     vi.unstubAllGlobals();

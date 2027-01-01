@@ -21,7 +21,7 @@
 
 import { useId, useSyncExternalStore } from "react";
 import { cn } from "@/lib/utils";
-import type { LevelTone, LogoTone } from "@/components/ui/level-slider";
+import { levelToneProps, type LevelTone, type LogoTone } from "@/components/ui/level-slider";
 import { BRIDGE_ICON_PATH } from "../brand/bridgeIcon";
 import { useRegistryIcon } from "../acpRegistry";
 import { parseThemeColor, themeOklchToRgb, themeRgbToHexColor } from "../themes/color";
@@ -271,27 +271,29 @@ export function RegistryLogo({ icon, harness, size = 14, className }: { icon?: s
 const DRAWN_MARKS = new Set(["codex", "claude", "opencode", "pi", "grok", "antigravity", "antigravity-acp", "bridge", "cursor"]);
 
 /**
- * A registry agent's own logo, recoloured to the mark's ink.
+ * A registry agent's own logo.
  *
  * The daemon sends the SVG as a `data:` URL, and it is drawn as an image, never
  * inlined, so nothing inside it can run. An image cannot inherit
- * `currentColor`, so the filter floods the current ink into the logo's alpha:
- * the same one-ink look as every built-in mark, in both themes.
+ * `currentColor`, so for a one-color logo the filter floods one ink into the
+ * logo's alpha: its own color as the thinking slider shows it, or the mark's
+ * ink when it is black, white or gray. A logo in several colors (a filled
+ * background, a two-tone mark) would flood into a solid block, so it is drawn
+ * as published.
  */
 function RegistryFigure({ icon, filterId }: { icon: string; filterId: string }) {
-  // Only a one-ink logo is recoloured. A logo that carries its own colours (a
-  // filled background, a two-tone mark) would flood into a solid block, so it
-  // is drawn as published.
-  const { ownColours } = useLogoSample(icon);
-  return <>
-    {!ownColours && <defs>
+  const { ownColours, tone } = useLogoSample(icon);
+  const box = { href: icon, x: 1, y: 1, width: 22, height: 22, preserveAspectRatio: "xMidYMid meet" };
+  if (ownColours) return <image {...box} />;
+  return <g {...(tone && levelToneProps(tone))} className={tone ? "text-level" : undefined}>
+    <defs>
       <filter id={filterId} colorInterpolationFilters="sRGB">
         <feFlood floodColor="currentColor" />
         <feComposite in2="SourceAlpha" operator="in" />
       </filter>
-    </defs>}
-    <image href={icon} x="1" y="1" width="22" height="22" preserveAspectRatio="xMidYMid meet" filter={ownColours ? undefined : `url(#${filterId})`} />
-  </>;
+    </defs>
+    <image {...box} filter={`url(#${filterId})`} />
+  </g>;
 }
 
 /** `ownColours`: it uses more than one. `tone`: its main color, null for a logo
