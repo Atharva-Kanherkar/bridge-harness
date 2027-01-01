@@ -503,8 +503,12 @@ final class EverywhereController {
 
     private func showCurrent() {
         guard let current, let caret = current.field.caretRect() else {
-            if let current, current.accepted.isEmpty { noteTry(current.field.appName, .noCaret) }
             overlay.hide()
+            // Never drawn: Tab must not insert it, and it is not one the person ignored.
+            if let unseen = self.current, unseen.accepted.isEmpty {
+                noteTry(unseen.field.appName, .noCaret)
+                self.current = nil
+            }
             return
         }
         let label = EverywhereText.sourceLabel(current.sources.map(\.app))

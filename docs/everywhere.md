@@ -92,6 +92,9 @@ edge handle pauses, and both the native layer and the dashboard reread.
   text field here, caret position unknown, Everywhere does not read this app,
   waiting for you to confirm the text, or the error. It is kept in memory only
   and holds no draft text.
+- **Today's numbers** count a suggestion only once it was shown. One that
+  arrives after you typed on is dropped, and neither counted nor listed in
+  Recent. Response is the median over every request, late ones included.
 
 ## Privacy
 
