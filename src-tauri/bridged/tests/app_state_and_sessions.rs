@@ -1,6 +1,8 @@
 //! `state/get_app_state`, `state/get_state`, `sessions/get_session`, and
 //! `sessions/list_sessions` over the daemon Unix socket.
 
+mod test_agents;
+
 use bridged::{Daemon, DaemonConfig};
 use serde_json::{json, Value};
 use std::error::Error;
@@ -62,6 +64,7 @@ impl RunningDaemon {
         let data_dir = dir.path().join("data");
         std::fs::create_dir_all(&data_dir)?;
         seed(&data_dir)?;
+        test_agents::allow_only(&[]);
         let (daemon, listener) = Daemon::start(DaemonConfig {
             data_dir,
             socket_path: None,

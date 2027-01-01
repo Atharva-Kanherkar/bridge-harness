@@ -63,7 +63,7 @@ pub const FAST_MODE_SPEED: &str = "fast";
 
 pub fn discover_models() -> Result<Vec<crate::adapters::DiscoveredModel>, BridgeError> {
     #[cfg(test)]
-    if binary::installed_agents::withheld("claude") {
+    if binary::agent_search::limit("claude").is_some() {
         return Err(BridgeError::Adapter("Tests do not ask the real Claude for its models".into()));
     }
     crate::runtime::assert_not_holding_db_for_process("adapter");

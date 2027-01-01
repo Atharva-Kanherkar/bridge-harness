@@ -2305,6 +2305,7 @@ mod tests {
     use serde_json::json;
 
     fn core(data_dir: &std::path::Path) -> Arc<BridgeCore> {
+        crate::test_agents::allow_only(&[]);
         Arc::new(
             BridgeCore::boot(bridge_core::BootConfig {
                 data_dir: data_dir.to_path_buf(),

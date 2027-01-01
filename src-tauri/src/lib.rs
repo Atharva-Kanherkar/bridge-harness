@@ -27,6 +27,9 @@ mod machines;
 mod preview_isolation;
 mod recovery_prompt;
 mod host_start;
+#[cfg(test)]
+#[path = "../bridged/tests/test_agents/mod.rs"]
+mod test_agents;
 
 use bridge_core::api;
 use bridge_core::managed_agents;
@@ -7834,6 +7837,7 @@ mod tests {
 
     #[test]
     fn worker_objective_delivery_failure_is_not_reported_as_launched() {
+        test_agents::allow_only(&[]);
         let scratch = tempfile::tempdir().unwrap();
         let core = Arc::new(
             BridgeCore::boot(BootConfig {

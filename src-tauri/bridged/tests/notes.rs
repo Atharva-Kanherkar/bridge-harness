@@ -1,6 +1,8 @@
 //! `notes/*` over the daemon socket: capture, read, a merged save, update,
 //! list and delete, with a `notes/page_changed` notification per write.
 
+mod test_agents;
+
 use bridged::{Daemon, DaemonConfig};
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Write};
@@ -86,6 +88,7 @@ impl Client {
 fn notes_methods_round_trip_through_the_daemon() {
     let fixture = tempfile::tempdir().unwrap();
     seed(fixture.path());
+    test_agents::allow_only(&[]);
     let (daemon, listener) = Daemon::start(DaemonConfig {
         data_dir: fixture.path().to_path_buf(),
         socket_path: None,
@@ -188,6 +191,7 @@ fn notes_methods_round_trip_through_the_daemon() {
 fn links_search_rename_and_parent_moves_round_trip_through_the_daemon() {
     let fixture = tempfile::tempdir().unwrap();
     seed(fixture.path());
+    test_agents::allow_only(&[]);
     let (daemon, listener) = Daemon::start(DaemonConfig {
         data_dir: fixture.path().to_path_buf(), socket_path: None, health_addr: None,
         browser_extension_path: fixture.path().join("no-extension"), handshake_timeout: Duration::from_millis(400),
@@ -226,6 +230,7 @@ fn links_search_rename_and_parent_moves_round_trip_through_the_daemon() {
 fn databases_round_trip_over_the_socket() {
     let fixture = tempfile::tempdir().unwrap();
     seed(fixture.path());
+    test_agents::allow_only(&[]);
     let (daemon, listener) = Daemon::start(DaemonConfig {
         data_dir: fixture.path().to_path_buf(), socket_path: None, health_addr: None,
         browser_extension_path: fixture.path().join("no-extension"), handshake_timeout: Duration::from_millis(400),

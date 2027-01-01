@@ -10,6 +10,8 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+mod test_agents;
+
 use bridge_protocol::messages::{AttributionSettings, SaveAttributionSettingsParams};
 use bridged::{Daemon, DaemonConfig};
 use serde_json::{json, Value};
@@ -76,6 +78,7 @@ fn what_the_person_taught_bridge_reaches_a_chat_at_the_start_after_a_restart_and
     paths.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()));
     std::env::set_var("PATH", std::env::join_paths(paths).unwrap());
     std::env::set_var("BRIDGE_CLAUDE_SIDECAR", fixtures().join("prewarm-e2e/sidecar.mjs"));
+    test_agents::allow_only(&[fixtures().join("workflow-e2e/bin")]);
     let dir = tempfile::tempdir().unwrap();
     let data_dir = dir.path().join("data");
     std::fs::create_dir_all(&data_dir).unwrap();

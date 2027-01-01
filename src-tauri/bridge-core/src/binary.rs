@@ -200,9 +200,8 @@ pub fn hydrate_command_path(command: &mut Command) {
 /// login-shell PATH: the process `PATH` first, then the known install
 /// directories, and only when neither has it, the person's login-shell `PATH`.
 pub fn resolve(name: &str) -> Option<PathBuf> {
-    #[cfg(test)]
-    if installed_agents::withheld(name) {
-        return None;
+    if let Some(directories) = agent_search::limit(name) {
+        return first_executable(&directories, name);
     }
     if let Ok(path) = which::which(name) {
         return Some(path);
@@ -210,20 +209,34 @@ pub fn resolve(name: &str) -> Option<PathBuf> {
     resolve_in(name, &UserEnvironment::from_process(), || LOGIN_SHELL.get_or_read(read_login_shell))
 }
 
-/// A test core used to find the person's own agents and start each one, with
-/// their sign-ins, on every boot: most of the suite's CPU time, and results that
-/// changed with the Mac. Tests see what CI sees, a machine with none.
-#[cfg(test)]
-pub(crate) mod installed_agents {
+/// Where the agents and `gh` may be found. `BRIDGE_AGENT_PATH`, a list like
+/// `PATH`, limits them to its directories, and an empty one to none.
+///
+/// The tests set it. A test core used to find the person's own agents and start
+/// each one, with their sign-ins, on every boot: most of the suite's CPU time,
+/// and results that changed with the Mac.
+pub mod agent_search {
+    use std::{env, path::PathBuf};
+
+    pub const VARIABLE: &str = "BRIDGE_AGENT_PATH";
+
     const PROGRAMS: [&str; 9] = ["agent", "agy", "claude", "codex", "cursor-agent", "gh", "grok", "opencode", "pi"];
 
-    /// The live tests are ignored by default and need the real programs.
-    pub(crate) fn allowed() -> bool {
-        std::env::args().any(|argument| argument == "--ignored" || argument == "--include-ignored")
+    /// The only directories to search for `name`; `None` when nothing limits it.
+    pub(crate) fn limit(name: &str) -> Option<Vec<PathBuf>> {
+        if !PROGRAMS.contains(&name) {
+            return None;
+        }
+        match env::var_os(VARIABLE) {
+            Some(list) => Some(env::split_paths(&list).filter(|directory| directory.is_absolute()).collect()),
+            None => unit_test().then(Vec::new),
+        }
     }
 
-    pub(crate) fn withheld(name: &str) -> bool {
-        PROGRAMS.contains(&name) && !allowed()
+    /// bridge-core's own tests find none, except the live ones: those are
+    /// ignored by default and need the real programs.
+    fn unit_test() -> bool {
+        cfg!(test) && !env::args().any(|argument| argument == "--ignored" || argument == "--include-ignored")
     }
 }
 
@@ -777,7 +790,7 @@ mod tests {
 
     #[test]
     fn a_test_never_starts_an_agent_installed_on_this_machine() {
-        if installed_agents::allowed() {
+        if agent_search::limit("claude").is_none() {
             return;
         }
         assert_eq!(crate::codex_adapter::unmanaged_runtime(), None);
@@ -785,7 +798,7 @@ mod tests {
         assert_eq!(crate::github_surface::GithubSurface::discover().availability(), crate::github_surface::GithubAvailability::NotInstalled);
         // Claude's own state is about Node and the sidecar, which tests do run.
         for agent in crate::adapters::AdapterRegistry::built_in().unwrap().descriptors() {
-            assert!(agent.id == "claude" || !agent.available, "{} was found; add its program to `installed_agents`", agent.id);
+            assert!(agent.id == "claude" || !agent.available, "{} was found; add its program to `agent_search`", agent.id);
         }
     }
 
