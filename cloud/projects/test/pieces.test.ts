@@ -94,6 +94,14 @@ describe("sites", () => {
     expect(networkRules(null, []).filter(rule => rule.domain === "github.com")).toEqual([{ domain: "github.com", action: "allow", methods: ["GET", "HEAD"] }]);
   });
 
+  it("lets package managers read their registries, and nobody send anything there", () => {
+    const rules = networkRules("octo/shop", []);
+    for (const domain of ["index.crates.io", "repo.maven.apache.org", "rubygems.org", "repo.packagist.org", "api.nuget.org"]) {
+      expect(rules.filter(rule => rule.domain === domain)).toEqual([{ domain, action: "allow", methods: ["GET", "HEAD"] }]);
+    }
+    expect(rules.filter(rule => rule.domain === "storage.googleapis.com")).toEqual([{ domain: "storage.googleapis.com", action: "allow", methods: ["GET", "HEAD"], paths: ["/chrome-for-testing-public/*", "/proxy-golang-org-prod/*"] }]);
+  });
+
   it("lets a computer read GitHub, fetch its own repository and push nowhere", () => {
     const rules = networkRules("octo/shop", ["api.example.com"]).filter(rule => rule.domain === "github.com");
     expect(rules).toEqual([
