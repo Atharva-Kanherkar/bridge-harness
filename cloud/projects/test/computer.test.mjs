@@ -101,11 +101,11 @@ test("a build runs the install with the keys, stops at its first failure and kee
 
 /** Stands in for the Bridge server: writes down what it is asked, and plays `script` as the answer to a message. */
 const SERVER = String.raw`#!/usr/bin/env python3
-import json, os, socket, sys, threading
+import json, os, shutil, socket, sys, threading
 home, data = os.environ["HOME"], sys.argv[2]
 note = lambda kind, value: open(home + "/told", "a").write(json.dumps([kind, value]) + "\n")
 note("env", dict(os.environ))
-state = {"events": [], "status": "ready", "folder": None, "codex": ["cannot_start", "Codex binary is not installed"], "looks": 0}
+state = {"events": [], "status": "ready", "folder": None, "codex": [None, None] if os.path.exists(home + "/installed") else ["cannot_start", "Codex binary is not installed"], "looks": 0, "lists": 0}
 os.makedirs(data, exist_ok=True)
 open(data + "/daemon.token", "w").write("t")
 door = socket.socket(socket.AF_UNIX); door.bind(data + "/bridged.sock"); door.listen()
@@ -118,8 +118,13 @@ def serve(method, params):
         found = {"lastError": None if state["looks"] > 2 else "Claude discovery has not completed"}
         models = [{"id": name} for name in ("claude-opus-5-5", os.environ.get("ANTHROPIC_CUSTOM_MODEL_OPTION")) if name and state["looks"] > 2]
         codex = next((open(at + "/codex").read() for at in os.environ["PATH"].split(":") if os.path.isfile(at + "/codex") and at.startswith(home)), None)
-        return {"adapters": [{"id": "claude", "available": True, "modelCatalog": found, "models": models}, {"id": "codex", "models": [{"id": name} for name in ("gpt-6-luna", codex)], "available": kind is None, "unavailableKind": kind, "unavailableReason": reason}, {"id": "opencode", "available": False, "unavailableKind": "not_ready", "unavailableReason": "OpenCode has no connected provider models selected"}]}
-    if method == "agents/install_managed_agent": state["codex"] = ["not_ready", "Codex has not finished starting"]
+        opencode = {"id": "opencode", "available": False, "unavailableKind": "not_ready", "unavailableReason": "OpenCode has no connected provider models selected"}
+        if os.path.exists(home + "/opencode"): opencode = {"id": "opencode", "available": True, "modelCatalog": {"fetchedAt": state["lists"]}, "models": [{"id": "go/old"}] + [{"id": "go/new"}] * (state["lists"] > 1)}
+        return {"adapters": [{"id": "claude", "available": True, "modelCatalog": found, "models": models}, {"id": "codex", "models": [{"id": name} for name in ("gpt-6-luna", codex)], "available": kind is None, "unavailableKind": kind, "unavailableReason": reason}, opencode]}
+    if method == "health/refresh_model_catalogs": state["lists"] += 1
+    if method == "agents/install_managed_agent":
+        note("installs with", shutil.which("npm"))
+        open(home + "/installed", "w").close()
     if method in ("state/get_state", "workspaces/create_workspace", "workspaces/connect_workspace_folder"):
         state["folder"] = params.get("path", state["folder"])
         return {"workspaces": [{"id": "w1", "path": state["folder"] or ""}]}
@@ -146,12 +151,25 @@ def talk(link):
 while True: threading.Thread(target=talk, args=(door.accept()[0],), daemon=True).start()
 `;
 
+/** Bridge's own npm: brings a Codex that knows gpt-9, unless the computer is offline. */
+const NPM = `#!/bin/sh
+echo "$@" >> "$HOME/downloads"
+mkdir -p "$3/node_modules/.bin" "$3/node_modules/@openai/codex"
+printf gpt-9 > "$3/node_modules/.bin/codex"
+echo '{"version":"9.0.0"}' > "$3/node_modules/@openai/codex/package.json"
+[ ! -e "$HOME/offline" ]
+`;
+const projectTool = (name, text) => writeFile(path.join(home, "bin", name), `#!/bin/sh\n${text}\n`, { mode: 0o755 });
+
 /** Runs one turn against the stand-in server, and gives what Bridge reads and what the server was told. */
 async function turn(script, ask = {}, { agents = { env: {}, files: {} }, during = async () => {} } = {}) {
   const url = "https://example.com/server-";
-  const place = path.join(home, "servers", createHash("sha256").update(url).digest("hex").slice(0, 12), "bin");
-  await mkdir(place, { recursive: true });
-  await writeFile(path.join(place, "bridged"), SERVER, { mode: 0o755 });
+  const place = path.join(home, "servers", createHash("sha256").update(url).digest("hex").slice(0, 12));
+  await mkdir(path.join(place, "bin"), { recursive: true });
+  await writeFile(path.join(place, "bin/bridged"), SERVER, { mode: 0o755 });
+  await mkdir(path.join(place, "node/bin"), { recursive: true });
+  await writeFile(path.join(place, "node/bin/npm"), NPM, { mode: 0o755 });
+  await writeFile(path.join(place, "node/bin/node"), "#!/bin/sh\necho v22.0.0\n", { mode: 0o755 });
   await writeFile(path.join(home, "keys/agents.json"), JSON.stringify(agents));
   await writeFile(path.join(home, "script"), JSON.stringify(script));
   await writeFile(path.join(home, "told"), "");
@@ -241,19 +259,52 @@ describe("a turn", () => {
   });
 
   test("gets a newer Codex for a model that the one here does not know, and only then", async () => {
-    const npm = code => writeFile(path.join(home, "bin/npm"), `#!/bin/sh\necho "$@" >> ${home}/npm\nmkdir -p "$3/node_modules/.bin" "$3/node_modules/@openai/codex"\nprintf gpt-9 > "$3/node_modules/.bin/codex"\necho '{"version":"9.0.0"}' > "$3/node_modules/@openai/codex/package.json"\nexit ${code}\n`, { mode: 0o755 });
-    const downloads = async () => (await readFile(path.join(home, "npm"), "utf8").catch(() => "")).split("\n").length - 1;
-    await npm(1);
+    const downloads = async () => (await readFile(path.join(home, "downloads"), "utf8").catch(() => "")).split("\n").length - 1;
+    await projectTool("npm", "exit 1");
     await codexTurn("gpt-6-luna");
     assert.equal(await downloads(), 0);
+    await writeFile(path.join(home, "offline"), "");
     const offline = await codexTurn("gpt-9");
     assert.deepEqual([offline.exit, offline.stderr, offline.asked("sessions/send_turn").length], [1, "This model needs a newer Codex, which could not be downloaded.\n", 0]);
-    await npm(0);
+    await rm(path.join(home, "offline"));
     const newer = await codexTurn("gpt-9");
     assert.deepEqual([newer.exit, newer.asked("env").length, newer.asked("sessions/update_chat_model").map(({ model }) => model)], [0, 1, ["gpt-9"]]);
     for (const model of ["gpt-9", "gpt-6-luna"]) assert.deepEqual((await codexTurn(model)).asked("env"), []);
     assert.equal(await downloads(), 2);
     assert.deepEqual((await readdir(home)).filter(name => name.startsWith(".codex-")), [], "no half download stays");
+  });
+
+  test("installs agents with its own npm, whatever the project did to its one", async () => {
+    await projectTool("npm", "exit 1");
+    const { exit, asked } = await codexTurn("gpt-6-luna");
+    assert.equal(exit, 0);
+    assert.match(asked("installs with")[0], /\/servers\/\w+\/node\/bin\/npm$/);
+    assert.equal(asked("env").at(-1).PATH.split(":")[1], path.join(home, "bin"), "the project's own tools come first again");
+  });
+
+  for (const [what, node] of [["too old for the agents", "echo v16.20.2"], ["broken", "exit 1"]]) {
+    test(`runs agents on its own Node when the project's is ${what}, and gives the project's to their shells`, async () => {
+      await projectTool("node", node);
+      const { exit, asked } = await turn([DONE]);
+      assert.equal(exit, 0);
+      const env = { ...asked("env")[0], HOME: home };
+      assert.equal((await run("env", ["node", "--version"], { env })).stdout, "v22.0.0\n");
+      const shell = await run("bash", ["-c", "command -v node; echo $SHOP_KEY"], { env });
+      assert.equal(shell.stdout, `${home}/bin/node\nfive\n`);
+      assert.deepEqual((await turn([DONE])).asked("env"), [], "once");
+    });
+  }
+
+  test("waits for today's list of OpenCode's models, and says so when a model is not on it", async () => {
+    await writeFile(path.join(home, "opencode"), "");
+    for (const [model, expected] of [
+      ["go/old", [0, "", 0]],
+      ["go/new", [0, "", 2]],
+      ["other/model", [1, "OpenCode cannot use other/model with its sign-in for the cloud. Pick another model, or sign in to that provider.\n", 3]],
+    ]) {
+      const { exit, stderr, asked } = await turn([DONE], { harness: "opencode", model });
+      assert.deepEqual([exit, stderr, asked("health/refresh_model_catalogs").length], expected);
+    }
   });
 
   test("says why an agent cannot work here", async () => {
