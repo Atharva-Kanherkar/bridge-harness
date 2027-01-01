@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { chooseMenuItem, menuItems, openMenuItem } from "@/testing/controls";
 import { FilterMenu } from "./filter-menu";
 import { ListRow } from "./list-row";
+import { ResultBar } from "./undo-bar";
 import { MoreMenu } from "./more-menu";
 import { SearchReveal } from "./search-reveal";
 
@@ -95,6 +96,18 @@ describe("SearchReveal", () => {
     type(field()!, "a");
     act(() => { named("Clear filters")!.click(); });
     expect(field()).toBeNull();
+  });
+});
+
+describe("ResultBar", () => {
+  it("announces a failure as an alert and anything else as a status, and can be dismissed", () => {
+    const onDismiss = vi.fn();
+    draw(<ResultBar message="Returned to history." onDismiss={onDismiss} />);
+    expect(host.querySelector('[role="status"]')!.textContent).toBe("Returned to history.");
+    act(() => host.querySelector<HTMLButtonElement>('[aria-label="Dismiss"]')!.click());
+    expect(onDismiss).toHaveBeenCalledOnce();
+    draw(<ResultBar failed message="Database unavailable" onDismiss={onDismiss} />);
+    expect(host.querySelector('[role="alert"]')!.textContent).toBe("Database unavailable");
   });
 });
 
