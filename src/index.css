@@ -1272,14 +1272,22 @@ html[data-kit="next"] {
   --level-hot: #b04e22;
 }
 
-[data-level-tone="codex"] {
-  --level: #3f74f0;
-  --level-hot: #6a3fd0;
+[data-level-tone="opencode"] {
+  --level: var(--harness-opencode);
+  --level-hot: #4f3db8;
 }
 
+/* Midway between the red and the yellow of the Antigravity mark. */
 [data-level-tone="antigravity"] {
-  --level: #b04fd8;
-  --level-hot: #9a35a0;
+  --level: #f3801d;
+  --level-hot: #b4560a;
+}
+
+/* An agent from the ACP Registry: the hue read from its logo, at a lightness
+   that shows on this appearance. */
+[data-level-tone="logo"] {
+  --level: hsl(var(--level-hue) var(--level-saturation) 46%);
+  --level-hot: hsl(var(--level-hue) var(--level-saturation) 30%);
 }
 
 .dark [data-level-tone="claude"] {
@@ -1287,14 +1295,19 @@ html[data-kit="next"] {
   --level-hot: #f0a070;
 }
 
-.dark [data-level-tone="codex"] {
-  --level: #3f74f0;
-  --level-hot: #b79bff;
+.dark [data-level-tone="opencode"] {
+  --level: var(--harness-opencode);
+  --level-hot: #c6bcff;
 }
 
 .dark [data-level-tone="antigravity"] {
-  --level: #b04fd8;
-  --level-hot: #ee8fe0;
+  --level: #f3801d;
+  --level-hot: #ffb766;
+}
+
+.dark [data-level-tone="logo"] {
+  --level: hsl(var(--level-hue) var(--level-saturation) 58%);
+  --level-hot: hsl(var(--level-hue) var(--level-saturation) 76%);
 }
 
 @keyframes level-hold {

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach } from "vitest";
-import { HarnessMark, RegistryLogo, countLogoColours, detectLogoOwnColours, harnessChartDot, harnessTintClass } from "./harnessMarks";
+import { HarnessMark, RegistryLogo, countLogoColours, harnessChartDot, harnessTintClass, logoTone, sampleLogo, useHarnessLevelTone } from "./harnessMarks";
 import { rememberRegistryAgents, resetRegistryAgents } from "../acpRegistry";
 import { BRIDGE_ICON_PATH } from "../brand/bridgeIcon";
 
@@ -134,18 +134,46 @@ describe("registry logo colours", () => {
       drawImage: () => undefined,
       getImageData: () => { throw new DOMException("The operation is insecure.", "SecurityError"); },
     };
-    expect(detectLogoOwnColours(tainted, fakeImage)).toBe(false);
+    expect(sampleLogo(tainted, fakeImage)).toEqual({ ownColours: false, tone: null });
 
     const mono = {
       drawImage: () => undefined,
       getImageData: () => ({ data: pixels([0, 0, 0, 255, 400]) }) as ImageData,
     };
-    expect(detectLogoOwnColours(mono, fakeImage)).toBe(false);
+    expect(sampleLogo(mono, fakeImage)).toEqual({ ownColours: false, tone: null });
 
     const twoTone = {
       drawImage: () => undefined,
       getImageData: () => ({ data: pixels([20, 120, 255, 255, 600], [255, 255, 255, 255, 300]) }) as ImageData,
     };
-    expect(detectLogoOwnColours(twoTone, fakeImage)).toBe(true);
+    expect(sampleLogo(twoTone, fakeImage)).toEqual({ ownColours: true, tone: { hue: 214, saturation: 100 } });
+  });
+
+  it("reads the main color of a logo, and none from a black, white or gray one", () => {
+    // A white background outweighs the color but is not one.
+    expect(logoTone(pixels([255, 255, 255, 255, 700], [20, 120, 255, 255, 300]))).toEqual({ hue: 214, saturation: 100 });
+    expect(logoTone(pixels([230, 120, 30, 255, 300], [40, 160, 80, 255, 100]))?.hue).toBe(27);
+    // Reds on both sides of 0 degrees are one color, not two halves of one.
+    expect(logoTone(pixels([230, 20, 40, 255, 200], [230, 40, 20, 255, 200], [20, 120, 255, 255, 250]))?.hue).toBe(0);
+    expect(logoTone(pixels([0, 0, 0, 255, 500], [140, 135, 130, 255, 500]))).toBeNull();
+    // A sliver of color is an edge, not the logo's color.
+    expect(logoTone(pixels([0, 0, 0, 255, 950], [20, 120, 255, 255, 50]))).toBeNull();
+    expect(logoTone(pixels([20, 120, 255, 0, 100]))).toBeNull();
+  });
+});
+
+describe("the thinking slider's color", () => {
+  const Probe = ({ harness }: { harness: string }) => <>{JSON.stringify(useHarnessLevelTone(harness))}</>;
+  const tone = (harness: string) => renderToStaticMarkup(<Probe harness={harness} />).replaceAll("&quot;", "");
+
+  it("follows the mark: a color for a colored one, gray for one in ink", () => {
+    expect(["claude", "opencode", "antigravity", "antigravity-acp"].map(tone)).toEqual(["claude", "opencode", "antigravity", "antigravity"]);
+    for (const harness of ["codex", "cursor", "grok", "pi", "bridge", "some-acp-agent"]) expect(tone(harness), harness).toBe("neutral");
+  });
+
+  it("has a color for every mark with a tint", () => {
+    for (const harness of ["claude", "codex", "opencode", "cursor", "grok", "pi"]) {
+      expect(tone(harness) !== "neutral", harness).toBe(harnessTintClass(harness).startsWith("text-harness-"));
+    }
   });
 });

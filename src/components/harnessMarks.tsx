@@ -21,6 +21,7 @@
 
 import { useId, useSyncExternalStore } from "react";
 import { cn } from "@/lib/utils";
+import type { LevelTone, LogoTone } from "@/components/ui/level-slider";
 import { BRIDGE_ICON_PATH } from "../brand/bridgeIcon";
 import { useRegistryIcon } from "../acpRegistry";
 
@@ -91,6 +92,23 @@ const TINTS: Record<string, string> = {
 /** The tint class for a harness id — muted ink for one Bridge does not know. */
 export function harnessTintClass(harness?: string | null): string {
   return (harness && TINTS[harness]) || "text-muted-foreground";
+}
+
+/** The thinking slider's color for each mark drawn here that has one. A mark in
+ *  page ink or grays is absent, and its slider is gray. */
+const LEVEL_TONES: Record<string, LevelTone> = {
+  claude: "claude",
+  opencode: "opencode",
+  antigravity: "antigravity",
+  "antigravity-acp": "antigravity",
+};
+
+/** The thinking slider's color for a harness: its mark's own, or the main color
+ *  of the logo the ACP Registry publishes for it. */
+export function useHarnessLevelTone(harness: string): LevelTone {
+  const drawn = DRAWN_MARKS.has(harness);
+  const logo = useLogoSample(useRegistryIcon(drawn ? null : harness));
+  return (drawn ? LEVEL_TONES[harness] : logo.tone) ?? "neutral";
 }
 
 // Chart series colours. Distinct from the mark tints above: Codex and Cursor
@@ -263,7 +281,7 @@ function RegistryFigure({ icon, filterId }: { icon: string; filterId: string }) 
   // Only a one-ink logo is recoloured. A logo that carries its own colours (a
   // filled background, a two-tone mark) would flood into a solid block, so it
   // is drawn as published.
-  const ownColours = useLogoHasOwnColours(icon);
+  const { ownColours } = useLogoSample(icon);
   return <>
     {!ownColours && <defs>
       <filter id={filterId} colorInterpolationFilters="sRGB">
@@ -275,8 +293,12 @@ function RegistryFigure({ icon, filterId }: { icon: string; filterId: string }) 
   </>;
 }
 
-/** Per logo: does it use more than one colour? Measured once, on first draw. */
-const logoColours = new Map<string, boolean>();
+/** `ownColours`: it uses more than one. `tone`: its main color, null for a logo
+ *  in black, white or gray. */
+type LogoSample = { ownColours: boolean; tone: LogoTone | null };
+const UNREAD_LOGO: LogoSample = { ownColours: false, tone: null };
+/** Measured once per logo, on first draw. */
+const logoSamples = new Map<string, LogoSample>();
 const logoMeasuring = new Set<string>();
 const logoListeners = new Set<() => void>();
 
@@ -298,20 +320,64 @@ export function countLogoColours(pixels: Uint8ClampedArray): number {
   return [...counts.values()].filter(count => count / opaque >= 0.08).length;
 }
 
+/** Below this spread between its channels, out of 255, a pixel counts as gray. */
+const GRAY_SPREAD = 40;
+const HUE_BINS = 12;
+
 /**
- * Sample a loaded logo onto a 32×32 canvas and report whether it carries its
- * own multi-colour palette. Returns `false` if reading pixels fails (for
- * example when WebKit taints a canvas drawn from an SVG with `<foreignObject>`).
+ * The main color of a logo: of its opaque pixels that are not gray, the hue
+ * family with the most color in it, averaged. Null when such pixels cover less
+ * than the share `countLogoColours` asks of a color.
  */
-export function detectLogoOwnColours(
+export function logoTone(pixels: Uint8ClampedArray): LogoTone | null {
+  const bins = Array.from({ length: HUE_BINS }, () => ({ weight: 0, red: 0, green: 0, blue: 0 }));
+  let opaque = 0;
+  let coloured = 0;
+  for (let index = 0; index + 3 < pixels.length; index += 4) {
+    if (pixels[index + 3] < 128) continue;
+    opaque += 1;
+    const [red, green, blue] = pixels.subarray(index, index + 3);
+    const { hue, spread } = hueOf(red, green, blue);
+    if (spread < GRAY_SPREAD) continue;
+    coloured += 1;
+    // Rounded, so the reds on both sides of 0 degrees share a bin.
+    const bin = bins[Math.round(hue / (360 / HUE_BINS)) % HUE_BINS];
+    bin.weight += spread;
+    bin.red += red * spread;
+    bin.green += green * spread;
+    bin.blue += blue * spread;
+  }
+  if (!coloured || coloured / opaque < 0.08) return null;
+  const main = bins.reduce((best, bin) => (bin.weight > best.weight ? bin : best));
+  const { hue, saturation } = hueOf(main.red / main.weight, main.green / main.weight, main.blue / main.weight);
+  return { hue: Math.round(hue), saturation: Math.round(saturation) };
+}
+
+/** Hue in degrees, HSL saturation in percent, and the spread between channels. */
+function hueOf(red: number, green: number, blue: number) {
+  const max = Math.max(red, green, blue);
+  const min = Math.min(red, green, blue);
+  const spread = max - min;
+  if (spread === 0) return { hue: 0, saturation: 0, spread };
+  const sixth = max === red ? (green - blue) / spread : max === green ? (blue - red) / spread + 2 : (red - green) / spread + 4;
+  return { hue: (sixth * 60 + 360) % 360, saturation: 100 * spread / (255 - Math.abs(max + min - 255)), spread };
+}
+
+/**
+ * Sample a loaded logo on a 32×32 canvas. A logo whose pixels cannot be read
+ * (for example when WebKit taints a canvas drawn from an SVG with
+ * `<foreignObject>`) counts as one-ink and gray.
+ */
+export function sampleLogo(
   context: Pick<CanvasRenderingContext2D, "drawImage" | "getImageData">,
   image: CanvasImageSource,
-): boolean {
+): LogoSample {
   try {
     context.drawImage(image, 0, 0, 32, 32);
-    return countLogoColours(context.getImageData(0, 0, 32, 32).data) >= 2;
+    const pixels = context.getImageData(0, 0, 32, 32).data;
+    return { ownColours: countLogoColours(pixels) >= 2, tone: logoTone(pixels) };
   } catch {
-    return false;
+    return UNREAD_LOGO;
   }
 }
 
@@ -325,20 +391,20 @@ function measureLogo(icon: string) {
     canvas.height = 32;
     const context = canvas.getContext("2d");
     if (!context) return;
-    logoColours.set(icon, detectLogoOwnColours(context, image));
+    logoSamples.set(icon, sampleLogo(context, image));
     for (const listener of logoListeners) listener();
   };
   image.src = icon;
 }
 
-function useLogoHasOwnColours(icon: string): boolean {
+function useLogoSample(icon: string | undefined): LogoSample {
   return useSyncExternalStore(
     listener => {
       logoListeners.add(listener);
-      measureLogo(icon);
+      if (icon) measureLogo(icon);
       return () => logoListeners.delete(listener);
     },
-    () => logoColours.get(icon) ?? false,
-    () => false,
+    () => (icon && logoSamples.get(icon)) || UNREAD_LOGO,
+    () => UNREAD_LOGO,
   );
 }
