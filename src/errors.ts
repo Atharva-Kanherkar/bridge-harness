@@ -689,6 +689,8 @@ const CODED = /(\b[1-5]\d{2}\b|\bE[A-Z]{3,}\b|\berrno\b|\bos error\b|https?:\/\/
 // Git prints its progress to stderr ahead of the reason it stopped.
 const GIT_PROGRESS = /^(?:git(?: error)?\s*:\s*)?Cloning into .*\.\.\.$/i;
 
+const AGENT_STOPPED = /^(?:Claude Code|Codex|OpenCode) stopped$/;
+
 function plainSentence(raw: string): string | undefined {
   const line = raw.split(/\r?\n/).map((part) => part.trim()).find((part) => part && !GIT_PROGRESS.test(part)) ?? "";
   let text = shortenPaths(line)
@@ -701,6 +703,11 @@ function plainSentence(raw: string): string | undefined {
   const colon = text.search(/:\s/);
   if (colon > 0) {
     const head = text.slice(0, colon);
+    // "Claude Code stopped: …" is the exception: the outer clause alone leaves nothing to act on.
+    if (AGENT_STOPPED.test(head)) {
+      const why = plainSentence(text.slice(colon + 1));
+      return why ? `${head}. ${why}` : `${head}.`;
+    }
     const stop = Math.max(head.lastIndexOf(". "), head.lastIndexOf("! "), head.lastIndexOf("? "));
     if (stop > 0) text = head.slice(0, stop + 1);
     else if (head.split(/\s+/).length >= 3) text = head;
