@@ -29,6 +29,10 @@ type ArchiveTab = "chats" | "terminals" | "projects";
 type Outcome = { failed: boolean; message: string };
 const OUTCOME_MS = 6_000;
 
+/** The reader answers nothing. One function for good: the transcript redraws
+ *  every row when this changes. */
+const RESOLVE_NOTHING = () => undefined;
+
 /** A chat the reader can open by ID alone. A search hit carries no archive
  *  date, so the reader never needs one and never invents one. */
 export type ArchivedReadTarget = Pick<ArchivedChat, "id" | "title">;
@@ -71,7 +75,6 @@ export function ArchivedChatsPage({ onOpenTerminal, initialRead, backLabel, onBa
   const needle = query.trim().toLowerCase();
   const shownProjects = needle ? projects.filter(project => project.title.toLowerCase().includes(needle)) : projects;
   const archive = useArchivedChats(query, !selected);
-  const closedTerminals = useClosedTerminals(query);
 
   useEffect(() => {
     if (!outcome || outcome.failed) return;
@@ -174,7 +177,7 @@ export function ArchivedChatsPage({ onOpenTerminal, initialRead, backLabel, onBa
         <div className="relative h-[60dvh] min-h-64">
           {loading && events.length === 0
             ? <SkeletonRegion label="Loading conversation"><div className="flex flex-col gap-5 p-4"><Skeleton className="ml-auto h-10 w-2/5 rounded-card" /><SkeletonText index={1} /><SkeletonText index={2} lines={2} /></div></SkeletonRegion>
-            : <AgentConversation key={viewing?.id} readOnly events={events} onResolve={() => undefined} />}
+            : <AgentConversation key={viewing?.id} readOnly events={events} onResolve={RESOLVE_NOTHING} />}
         </div>
       </SettingsGroup>
       <div className="flex gap-2">
@@ -184,11 +187,7 @@ export function ArchivedChatsPage({ onOpenTerminal, initialRead, backLabel, onBa
     </> : <>
       <div>
         <Field type="search" label="Search archived chats" placeholder="Search chats, terminals and projects" width="w-full" value={query} onChange={setQuery} />
-        <AppTabs<ArchiveTab> label="Archive" value={tab} onChange={setTab} className="mt-3" tabs={[
-          { value: "chats", label: "Chats", count: archive.total },
-          { value: "terminals", label: "Terminals", count: closedTerminals.length },
-          { value: "projects", label: "Projects", count: shownProjects.length },
-        ]} />
+        <ArchiveTabs value={tab} onChange={setTab} query={query} chats={archive.total} projects={shownProjects.length} />
       </div>
       {tab === "chats" && <ChatList archive={archive} busy={busy} onOpen={open} onUnarchive={chat => void unarchive(chat)} />}
       {tab === "terminals" && <ClosedTerminals query={query} onOpenTerminal={onOpenTerminal} />}
@@ -207,6 +206,23 @@ export function ArchivedChatsPage({ onOpenTerminal, initialRead, backLabel, onBa
     {outcome && <ResultBar message={outcome.message} failed={outcome.failed} onDismiss={() => setOutcome(undefined)} />}
     </div>
   </SettingsPage>;
+}
+
+/** The tab strip. It alone counts terminals: their history changes every few
+ *  seconds while one prints, which would redraw the list or the reader. */
+function ArchiveTabs({ value, onChange, query, chats, projects }: {
+  value: ArchiveTab;
+  onChange: (tab: ArchiveTab) => void;
+  query: string;
+  chats?: number | string;
+  projects: number;
+}) {
+  const terminals = useClosedTerminals(query).length;
+  return <AppTabs<ArchiveTab> label="Archive" value={value} onChange={onChange} className="mt-3" tabs={[
+    { value: "chats", label: "Chats", count: chats },
+    { value: "terminals", label: "Terminals", count: terminals },
+    { value: "projects", label: "Projects", count: projects },
+  ]} />;
 }
 
 function ChatList({ archive, busy, onOpen, onUnarchive }: {

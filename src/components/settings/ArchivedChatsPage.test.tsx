@@ -4,9 +4,21 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { bridgeApi } from "../../api";
 import { ArchivedChatsPage } from "./ArchivedChatsPage";
+import { mockResetTerminals, mockSeedTerminal } from "../../terminal/mock";
+import { terminalHistoryChanged } from "../../terminal/history";
 import { MotionGlobalConfig } from "framer-motion";
 import { asWireKind } from "../../transcript/wire";
 import type { AgentEvent } from "../../types";
+
+const draws = vi.hoisted(() => ({ rows: 0, transcript: 0 }));
+vi.mock("@/components/ui/list-row", async importActual => {
+  const actual = await importActual<typeof import("@/components/ui/list-row")>();
+  return { ...actual, ListRow: (props: Parameters<typeof actual.ListRow>[0]) => { draws.rows += 1; return actual.ListRow(props); } };
+});
+vi.mock("../AgentConversation", async importActual => {
+  const actual = await importActual<typeof import("../AgentConversation")>();
+  return { ...actual, AgentConversation: (props: React.ComponentProps<typeof actual.AgentConversation>) => { draws.transcript += 1; return <actual.AgentConversation {...props} />; } };
+});
 
 let host: HTMLDivElement;
 let root: Root;
@@ -343,4 +355,35 @@ it("opens a chat at its top and goes back to the same place in the list", async 
   expect(host.scrollTop).toBe(0);
   await act(async () => { [...host.querySelectorAll("button")].find(button => button.textContent?.includes("All archived chats"))!.click(); });
   expect(host.scrollTop).toBe(640);
+});
+
+it("redraws neither the list nor the reader when a terminal's history changes", async () => {
+  mockResetTerminals();
+  const close = (terminalId: string) => mockSeedTerminal({
+    workspaceId: "w", terminalId, generation: terminalId, title: "Shell", cwd: "/repo", agentId: null, status: "closed",
+    rows: 24, cols: 80, createdAt: "2026-12-01T00:00:00Z", closedAt: "2026-12-02T00:00:00Z", exitCode: null, historyTruncated: false,
+  });
+  const terminalsTab = () => [...host.querySelectorAll('[role="tab"]')].find(tab => tab.textContent?.startsWith("Terminals"))?.textContent;
+  const change = () => act(async () => { terminalHistoryChanged(); await new Promise(resolve => setTimeout(resolve, 0)); });
+  listRoots();
+  vi.spyOn(bridgeApi, "replaySessionEvents").mockResolvedValue([event(1, "message.completed", { role: "assistant", text: "Saved content" })]);
+  const read = vi.spyOn(bridgeApi, "listTerminalHistory");
+  close("one");
+  await act(async () => { root.render(<ArchivedChatsPage />); });
+  await change();
+  expect(terminalsTab()).toBe("Terminals1");
+
+  close("two");
+  const rowsDrawn = draws.rows;
+  await change();
+  expect(terminalsTab()).toBe("Terminals2");
+  expect(draws.rows).toBe(rowsDrawn);
+
+  await act(async () => { [...host.querySelectorAll("button")].find(button => button.textContent === "Original work")!.click(); });
+  expect(host.textContent).toContain("Saved content");
+  const [reads, transcripts] = [read.mock.calls.length, draws.transcript];
+  await change();
+  expect(read).toHaveBeenCalledTimes(reads);
+  expect(draws.transcript).toBe(transcripts);
+  mockResetTerminals();
 });

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { Trash2 } from "lucide-react";
 import { ListRow } from "@/components/ui/list-row";
 import { PaneState } from "@/components/ui/pane";
@@ -22,11 +22,12 @@ const keyOf = (record: TerminalRecord) => `${record.workspaceId}:${record.termin
 
 /** Closed terminals matching `query`, newest first. */
 export function useClosedTerminals(query: string): TerminalRecord[] {
+  const history = useTerminalHistory();
   const needle = query.trim().toLowerCase();
-  return useTerminalHistory()
+  return useMemo(() => history
     .filter(isClosedTerminal)
     .filter(record => !needle || [terminalTitle(record), record.command, record.cwd].some(text => text?.toLowerCase().includes(needle)))
-    .sort((a, b) => closedAt(b) - closedAt(a));
+    .sort((a, b) => closedAt(b) - closedAt(a)), [history, needle]);
 }
 
 export function ClosedTerminals({ query, onOpenTerminal }: { query: string; onOpenTerminal?: (workspaceId: string, terminalId: string) => void }) {
