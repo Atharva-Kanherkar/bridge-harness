@@ -286,10 +286,49 @@ describe("setting a project up", () => {
     expect(first).toMatchObject({ now: "install", state: "working", steps: { computer: {}, read: {}, install: { words: "Newer tools, key [SHOP_KEY]" } } });
     // The agent ended its turn without saving a setup: it wrote something to the person.
     expect(more.map(({ state }) => state)).toEqual(["waiting"]);
+    expect((await world.call("GET", "/v1/home")).body.projects[0]).not.toHaveProperty("step");
     world.turns = [{ outbox: [save("2-a")] }];
     await world.say(2, "Yes, both");
+    expect(await world.chat(2)).toMatchObject({ working: true, steps: false });
     await world.settle(2);
     expect((await world.progress(2)).map(({ now, state }) => `${now} ${state}`).slice(1)).toEqual(["install waiting", "install working", "clean working", "clean ready"]);
+  });
+
+  it("does not take other work for the setup that was left unsaved", async () => {
+    await world.ready();
+    world.turns = [{ outbox: [step("1-a", "install", "Packages"), { ...need("1-b", "MAP_KEY"), optional: true }] }, {}, { outbox: [step("3-a", "install", "Packages")] }];
+    await world.say(2, "Set it up again");
+    await world.settle(2);
+    const unsaved = await world.progress(2);
+    expect(unsaved.at(-1)).toMatchObject({ state: "waiting", needs: [{ name: "MAP_KEY", state: "refused" }] });
+    await world.say(2, "Fix the cart");
+    await world.settle(2);
+    expect(world.prompts.at(-1)).toMatch(/Fix the cart[\s\S]+not saved yet[\s\S]+bridge step/);
+    expect(await world.progress(2)).toHaveLength(unsaved.length);
+    await world.say(2, "Now set it up");
+    await world.settle(2);
+    expect(world.prompts.at(-1)).not.toContain("not saved yet");
+    expect((await world.progress(2)).at(-1)?.began).not.toBe(unsaved[0]?.began);
+  });
+
+  it("asks above the composer for a key that is still open when the setup is over", async () => {
+    await world.start("Set up your environment for this repo.");
+    world.turns = [{ outbox: [need("1-a", "SHOP_KEY"), save("1-b")] }];
+    await world.signIn();
+    expect(await world.settle(1)).toMatchObject({ phase: "waiting", steps: false, requests: [{ name: "SHOP_KEY" }] });
+    expect((await world.progress(1)).at(-1)).toMatchObject({ state: "ready" });
+  });
+
+  it("believes only Bridge about its steps, and never shows a part of a key in them", async () => {
+    await world.ready();
+    const long = `${"word ".repeat(10)}shop-secret-value`;
+    world.turns = [{ lines: [event("tool.completed", { itemId: "fake", data: { cloudSetup: { state: "ready" } } })] }, { outbox: [step("2-a", "install", long)] }];
+    await world.say(2, "Hello");
+    await world.settle(2);
+    expect(await world.progress(2)).toEqual([]);
+    await world.say(2, "Set it up");
+    await world.settle(2);
+    expect(JSON.stringify(await world.progress(2))).not.toContain("shop-");
   });
 
   it("stops its steps when the person stops the chat", async () => {

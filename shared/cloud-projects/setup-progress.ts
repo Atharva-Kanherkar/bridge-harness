@@ -36,6 +36,8 @@ export interface ComputerSpecs {
 
 export interface SetupProgress {
   repo: string;
+  /** When it began, which tells one setup of a chat from the next. */
+  began: number;
   /** `waiting`: for the person. `failed`: the clean run did not work. `stopped`: by the person, or by a problem. */
   state: "working" | "waiting" | "ready" | "failed" | "stopped";
   /** When this was written. */

@@ -11,6 +11,17 @@ const line = (...events: Record<string, unknown>[]) => JSON.stringify({ type: "b
 /** Whether a line from a computer has something for the app: events, or something the agent wants to remember. */
 export const isLine = (text: string): boolean => /^\{"type": ?"bridge(_memory)?",/.test(text);
 
+/** A line as a computer may write it: how far a setup is comes from Bridge alone. Null when it cannot be read. */
+export function fromComputer(text: string): string | null {
+  let claimed = false;
+  try {
+    const value: unknown = JSON.parse(text, (key, entry: unknown) => (key === "cloudSetup" || key === "cloudSetupRun" ? void (claimed = true) : entry));
+    return claimed ? JSON.stringify(value) : text;
+  } catch {
+    return null;
+  }
+}
+
 const over = (status: "completed" | "interrupted" | "failed") => ({ kind: "turn.completed", status });
 
 export const said = (text: string) => line({ kind: "message.completed", itemId: `bridge-${crypto.randomUUID()}`, role: "assistant", status: "completed", text });

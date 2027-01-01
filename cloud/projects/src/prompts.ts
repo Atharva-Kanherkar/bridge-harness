@@ -60,6 +60,9 @@ export const firstPrompt = (setup: Setup | null, built: boolean, news: string): 
 /** After a stop, a sign-in or a restart in the middle of a turn. */
 export const carryOnPrompt = "You were interrupted. Programs you started may have stopped, so look at the state of things first, then carry on from where you were.";
 
+/** Goes with the message after a setup that ended without being saved. */
+export const unsavedPrompt = "(The setup of this repository is not saved yet. If you go on with it now, run `bridge step` again before anything else, so that the person sees the steps move.)";
+
 export const givenPrompt = (kind: "key" | "site", name: string): string => (kind === "key" ? `(${name} is set now, as an environment variable.)` : `(${name} is open now.)`);
 export const refusedPrompt = (kind: "key" | "site", name: string): string => `(The person does not want to ${kind === "key" ? "give" : "open"} ${name}. Do without it, and say what does not work because of it.)`;
 

@@ -11,7 +11,7 @@ import { endToken, GitHubError, repoToken } from "./github";
 import { CLEAN, operator } from "./operator";
 import { begin, moved, type Change } from "./progress";
 import { BUILT, project, type Material } from "./project";
-import { carryOnPrompt, failedBuildPrompt, firstPrompt, givenPrompt, refusedPrompt } from "./prompts";
+import { carryOnPrompt, failedBuildPrompt, firstPrompt, givenPrompt, refusedPrompt, unsavedPrompt } from "./prompts";
 import { checkPullRequest, publish, Refused, type Media, type Published } from "./pull-request";
 import { keyIn, redact } from "./redact";
 import { replyTo, type Reply } from "./reply";
@@ -142,7 +142,7 @@ export class Chat extends DurableObject<Env> {
     return this.kv.get("steps") === true;
   }
   /** Keeps how far the work is. The chat shows it from the moment it is known to be a setup. */
-  private track(change: Change, isSetup = false): void {
+  private track(change: Change, { isSetup = false, idle = false } = {}): void {
     const before = this.progress;
     if (!before) return;
     const next = moved(before, change, Date.now());
@@ -150,15 +150,17 @@ export class Chat extends DurableObject<Env> {
     if (isSetup ? this.steps && next === before : !this.steps || next === before) return;
     this.kv.put("steps", true);
     this.write(lines.setup(next));
-    const step = isOver(next) ? null : SETUP_ORDER.indexOf(next.now) + 1;
+    const step = isOver(next) || idle ? null : SETUP_ORDER.indexOf(next.now) + 1;
     this.ctx.waitUntil(project(this.env, this.who.project).atStep(step).catch(() => this.log("step_not_told")));
   }
-  /** Starts to keep how far new work is. A setup that waited for an answer goes on with it. */
+  /** Starts to keep how far new work is. A setup that was left unsaved goes on, and shows it once the agent says that this is still the setup. */
   private trackNew(text: string, repo: string): void {
-    if (this.steps && this.progress?.state === "waiting") return this.track({ state: "working", signIn: null });
-    this.kv.put("progress", begin(repo, Date.now()));
+    const unsaved = this.steps && this.progress?.state === "waiting" ? this.progress : null;
+    const now = Date.now();
+    this.kv.put("progress", unsaved ? moved(unsaved, { state: "working" }, now) : begin(repo, now));
     this.kv.delete("steps");
-    if (text === SET_UP_MESSAGE) this.track({}, true);
+    if (text === SET_UP_MESSAGE) this.track({}, { isSetup: true });
+    else if (unsaved) this.tell("given", unsavedPrompt);
   }
 
   private log(event: string, fields: Record<string, string | number> = {}): void {
@@ -486,7 +488,10 @@ export class Chat extends DurableObject<Env> {
 
   private async note(look: Look): Promise<void> {
     const values = await this.values();
-    for (const line of look.lines) if (lines.isLine(line)) this.write(redact(line, values));
+    for (const line of look.lines) {
+      const said = lines.isLine(line) ? lines.fromComputer(line) : null;
+      if (said) this.write(redact(said, values));
+    }
     if (look.heard) this.kv.put("heard", true);
     this.kv.put("offset", look.offset);
     if (look.codex) await account(this.env, this.who.owner).renewCodex(look.codex, this.kv.get<number>("codexAt") ?? 0);
@@ -499,7 +504,7 @@ export class Chat extends DurableObject<Env> {
         await this.ask(request);
         return this.computer.answer(request.id);
       case "step":
-        if (request.step === "install" || request.step === "test") this.track({ step: request.step, words: redact(String(request.words), await this.values()).slice(0, 60) }, true);
+        if (request.step === "install" || request.step === "test") this.track({ step: request.step, words: redact(String(request.words), await this.values()).slice(0, 60) }, { isSetup: true });
         return this.computer.answer(request.id);
       case "setup":
         return this.computer.answer(request.id, await this.takeSetup(request.setup));
@@ -526,7 +531,7 @@ export class Chat extends DurableObject<Env> {
     const leaked = keyIn(JSON.stringify(result.setup), await this.values());
     if (leaked) return { ok: false, message: `The setup was not saved: it contains the value of ${leaked}. Use the variable instead.` };
     this.kv.put("build", await project(this.env, this.who.project).takeSetup(result.setup));
-    this.track({}, true);
+    this.track({}, { isSetup: true });
     // The agent has used the keys and websites it got on the way.
     this.sql.exec("DELETE FROM news WHERE turn IS NULL AND kind = 'given'");
     return { ok: true, message: "Saved. Bridge now runs install on a clean computer. End your turn: you hear from it only if that fails." };
@@ -590,7 +595,7 @@ export class Chat extends DurableObject<Env> {
     if (this.untold().length > 0) return this.go("start");
     // What is left was optional, and the agent finished without it.
     this.sql.exec("DELETE FROM requests");
-    this.track({ state: "waiting" });
+    this.track({ state: "waiting", needs: (this.progress?.needs ?? []).map(need => (need.state === "open" ? { ...need, state: "refused" } : need)) }, { idle: true });
     this.close(lines.done());
     this.go("idle");
     await this.sprites.stop(this.computer.name);
@@ -601,10 +606,11 @@ export class Chat extends DurableObject<Env> {
     if (number === undefined) return this.settle("building");
     const card = `build-${this.who.project}-${number}`;
     if (this.kv.get("card") !== card) {
-      this.kv.put("card", card);
-      this.write(lines.buildStarted(card));
       this.forget();
       const { setup } = await this.material();
+      if (this.step !== "building") return;
+      this.kv.put("card", card);
+      this.write(lines.buildStarted(card));
       this.track({ state: "working", step: "clean", words: this.count("builds") > 0 ? "Once more, from the start" : "The install, from scratch", script: setup?.install });
     }
     const result = await project(this.env, this.who.project).buildResult(number);
@@ -660,7 +666,7 @@ export class Chat extends DurableObject<Env> {
     return {
       phase: PHASES[this.step],
       working: this.working,
-      steps: this.steps,
+      steps: this.steps && this.progress !== undefined && !isOver(this.progress),
       signIn: this.step === "signin" ? this.harness : null,
       requests: this.requests.map(request => ({ ...request, optional: request.optional === 1 })),
       pr: pr ? { number: pr.number, url: pr.url } : null,

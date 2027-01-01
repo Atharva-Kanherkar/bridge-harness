@@ -133,7 +133,7 @@ def git(*args, cwd=PROJECT, raw=False):
 def step(args):
     if len(args) != 2 or args[0] not in ("install", "test") or not args[1].strip():
         fail('usage: bridge step install|test "what you do now, in two to four words"')
-    send("step", step=args[0], words=" ".join(args[1].split())[:60])
+    send("step", step=args[0], words=" ".join(args[1].split())[:1000])
 
 
 def save_setup(args):

@@ -4,7 +4,7 @@ import { COMPUTER_PARTS, isOver, type SetupProgress, type SetupStep } from "../.
 export type Change = Partial<Pick<SetupProgress, "state" | "needs" | "signIn" | "specs" | "script">> & { step?: SetupStep; words?: string };
 
 export const begin = (repo: string, at: number): SetupProgress =>
-  ({ repo, state: "working", at, now: "computer", steps: { computer: { ms: 0, words: COMPUTER_PARTS[0] } }, needs: [], signIn: null });
+  ({ repo, began: at, state: "working", at, now: "computer", steps: { computer: { ms: 0, words: COMPUTER_PARTS[0] } }, needs: [], signIn: null });
 
 /** The setup after `change`, or the same object when that says nothing new. A setup that is over stays as it is. */
 export function moved(progress: SetupProgress, { step, words, ...rest }: Change, at: number): SetupProgress {

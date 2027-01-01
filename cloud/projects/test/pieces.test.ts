@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import bridge from "../src/computer/bridge.py.txt";
 import prepare from "../src/computer/prepare.sh.txt";
 import { readState, seal, signState, textToBase64, unseal } from "../src/crypto";
+import { fromComputer } from "../src/chat-lines";
 import { toPkcs8 } from "../src/github";
 import { begin, moved } from "../src/progress";
 import { carryOnPrompt, failedBuildPrompt, firstPrompt, givenPrompt, refusedPrompt } from "../src/prompts";
@@ -171,6 +172,16 @@ describe("the pull request gate", () => {
     expect(text).toContain("**after fix** ([full video](https://github.com/octo/shop/blob/abc/after-fix.mp4?raw=true))");
     expect(text).toContain("![after fix](https://github.com/octo/shop/blob/abc/after-fix.preview.gif?raw=true)");
     expect(mediaSection("octo/shop", "abc", [])).toBe("");
+  });
+});
+
+const claim = (data: string) => `{"type":"bridge","events":[{"kind":"tool.completed","data":${data}}]}`;
+describe("a line from a computer", () => {
+  it("cannot say how far a setup is, however it is written", () => {
+    for (const data of ['{"cloudSetup":{"state":"ready"}}', '{"\\u0063loudSetup":{"state":"ready"}}', '{"cloudSetupRun":{}}']) expect(fromComputer(claim(data))).toBe(claim("{}"));
+    const plain = '{"type": "bridge", "events": [{"kind": "message.completed", "text": "cloudSetup", "id": 12345678901234567890}]}';
+    expect(fromComputer(plain)).toBe(plain);
+    expect(fromComputer('{"type":"bridge",')).toBeNull();
   });
 });
 

@@ -175,7 +175,7 @@ function play(chat: Chat, [scene, ...rest]: Scene[]): void {
 
 /** `ms` is what the step that ran until now took. */
 function show(chat: Chat, step: SetupStep, words: string, ms: number, more: Partial<SetupProgress>): void {
-  const before = chat.progress ?? { repo: chat.project.repo, state: "working", at: 0, now: "computer", steps: { computer: { ms: 0, words: COMPUTER_PARTS[0] } }, needs: [], signIn: null };
+  const before = chat.progress ?? { repo: chat.project.repo, began: Date.now(), state: "working", at: 0, now: "computer", steps: { computer: { ms: 0, words: COMPUTER_PARTS[0] } }, needs: [], signIn: null };
   const ran = before.steps[before.now];
   const steps = { ...before.steps, ...(ran && { [before.now]: { ...ran, ms: ran.ms + ms } }) };
   chat.progress = { ...before, state: "working", signIn: null, ...more, at: Date.now(), now: step, steps: { ...steps, [step]: { ms: steps[step]?.ms ?? 0, words } } };
@@ -241,7 +241,7 @@ function callChat(chat: Chat, action: string | undefined, body: Given): CloudPro
     settle(chat);
   }
   const { phase, requests } = chat;
-  return ok({ phase, working: chat.turn !== null, signIn: phase === "signin" ? chat.agent : null, requests, steps: chat.progress !== null, pr: null, lines: [] } satisfies ChatView);
+  return ok({ phase, working: chat.turn !== null, signIn: phase === "signin" ? chat.agent : null, requests, steps: chat.progress !== null && !isOver(chat.progress), pr: null, lines: [] } satisfies ChatView);
 }
 
 export async function mockCallCloudProjects(verb: CloudProjectsVerb, path: string, given?: unknown): Promise<CloudProjectsAnswer> {
