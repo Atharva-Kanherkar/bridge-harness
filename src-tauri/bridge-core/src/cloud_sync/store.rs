@@ -1417,6 +1417,13 @@ pub(crate) fn clear_refusal(db: &Connection, owner_id: &str, collection: &str, r
     Ok(())
 }
 
+/// Every record of `collection` still refused, for any owner.
+pub(crate) fn refused_records(db: &Connection, collection: &str) -> Result<Vec<String>, BridgeError> {
+    let mut statement = db.prepare("SELECT DISTINCT record_id FROM sync_local_refusals WHERE collection = ?1 ORDER BY record_id")?;
+    let ids = statement.query_map(params![collection], |row| row.get(0))?.collect::<Result<Vec<_>, _>>()?;
+    Ok(ids)
+}
+
 /// Local changes still refused for one person's owners in one collection.
 pub(crate) fn refusal_count(db: &Connection, person_id: &str, collection: &str) -> Result<u32, BridgeError> {
     Ok(db.query_row(
