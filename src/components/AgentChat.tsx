@@ -1,4 +1,4 @@
-import { useCallback, useMemo, type ReactNode } from "react";
+import { useCallback, useMemo, useState, type ReactNode } from "react";
 import { Check, Minus, X } from "lucide-react";
 import { Tip } from "./ui/tooltip";
 import { SkeletonRegion, SkeletonText } from "@/components/ui/skeleton";
@@ -9,6 +9,7 @@ import type { InteractionResolutionResult, QuestionAction } from "../protocol/ge
 import { cn } from "@/lib/utils";
 import { agentName } from "./agentIdentity";
 import { AgentConversation } from "./AgentConversation";
+import { ApprovalSlot } from "./ApprovalDock";
 import { Markdown } from "./Markdown";
 import { SteerComposer } from "./SteerComposer";
 import { WorkerDiagnostics, reportedResult, summarizeChecks, workerDiagnostics, type ReportedResult } from "./WorkerControls";
@@ -41,6 +42,7 @@ export function AgentChat({ session, runtime, liveEvents, reasons = [], onOpenSe
   /** Send guidance into this worker. Omitted where steering is not offered. */
   onSteer?: (sessionId: string, text: string) => Promise<void>;
 }) {
+  const [approvalSlot, setApprovalSlot] = useState<HTMLElement | null>(null);
   const forest = usePolledSessionForest(session.id);
   const events = useMemo(() => liveEvents.filter(event => event.sessionId === session.id), [liveEvents, session.id]);
   const working = session.status === "working" || session.activeTurnId != null;
@@ -92,8 +94,10 @@ export function AgentChat({ session, runtime, liveEvents, reasons = [], onOpenSe
         density="compact"
         trailing={trailing}
         empty={empty}
+        approvalSlot={approvalSlot}
       />
     </div>
+    <ApprovalSlot slotRef={setApprovalSlot} className="shrink-0 px-3" />
     {onSteer && session.kind !== "harness_subagent" && <SteerComposer sessionId={session.id} steerable={steerable} starting={active && !steerable} onSteer={onSteer} className="shrink-0 border-t border-border px-3 py-2.5" />}
   </div>;
 }

@@ -3,6 +3,7 @@ import type { ClipboardEvent, KeyboardEvent, ReactNode } from "react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ArrowUpRight, X } from "lucide-react";
 import { AgentConversation } from "./AgentConversation";
+import { ApprovalSlot } from "./ApprovalDock";
 import type { PendingMessage } from "../conversation";
 import { useActiveTurnInput } from "../activeTurnSettings";
 import { activeTurnAction, EMPTY_FOLLOW_UP_QUEUE, type FollowUpAction, type FollowUpQueue } from "../sessionInput";
@@ -112,6 +113,7 @@ export function AsideChat({ session, adapters, accounts, events, pendingMessages
   const [attachments, setAttachments] = useState<ComposerAttachment[]>([]);
   const appshotTarget = appshotTargetKey({ kind: "aside", sessionId: session.id });
   useAppshotInbox(appshotTarget, arrived => setAttachments(current => [...current, ...arrived]));
+  const [approvalSlot, setApprovalSlot] = useState<HTMLElement | null>(null);
   const [composerError, setComposerError] = useState<string>();
   const [sending, setSending] = useState(false);
   const [changingEffort, setChangingEffort] = useState(false);
@@ -380,6 +382,7 @@ export function AsideChat({ session, adapters, accounts, events, pendingMessages
             onRetryCompaction={onRetryCompaction}
             leading={leading}
             density={docked ? "compact" : "comfortable"}
+            approvalSlot={approvalSlot}
           />
         </div>
 
@@ -394,6 +397,7 @@ export function AsideChat({ session, adapters, accounts, events, pendingMessages
           {followUps.waiting.length > 0 && <p className="mb-2 px-1 text-caption text-muted-foreground" role="status">{followUps.waiting.length} follow-up{followUps.waiting.length === 1 ? "" : "s"} queued; sent when this step finishes</p>}
           {queuedFollowUps.length > 0 && <p className="mb-2 px-1 text-caption text-muted-foreground" role="status">{queuedFollowUps.length} follow-up{queuedFollowUps.length === 1 ? "" : "s"} queued — sent when this send finishes</p>}
           {lifecycle?.error && !composerError && <p className="mb-2 px-1 text-caption text-destructive">{friendlyError(lifecycle.error, "The side chat couldn't start.")} You can retry below.</p>}
+          <ApprovalSlot slotRef={setApprovalSlot} />
           <ComposerSuggestionStatus error={completion.error} onRetry={completion.retry} />
           {composerError && <p className="mb-2 px-1 text-caption text-destructive">{composerError}</p>}
           <ComposerPill

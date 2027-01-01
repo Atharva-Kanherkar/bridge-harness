@@ -60,6 +60,7 @@ import { createLiveReplay } from "./liveReplay";
 import type { AgentDefinition, AgentEvent, ApprovalDecision, AttentionItem, AutoSandboxSetup, BridgeState, Harness, HarnessConfig, ModelSetupState, PermissionPolicy, Session, SessionEntry, SessionForestSnapshot, SessionHistoryPage, SessionStatus, WorkerRepositoryBinding, Workspace, WorkspaceSessionKind } from "./types";
 import { addSession, upsertSession } from "./sessionState";
 import { AgentConversation } from "./components/AgentConversation";
+import { ApprovalSlot } from "./components/ApprovalDock";
 import { appendContinuation, CONTINUATION_TEXT, continuesInComposer } from "./components/InterruptedMarker";
 import { BridgeSidebar, type SidebarTrailGrouping } from "./components/BridgeSidebar";
 import { deriveSidebarSelection } from "./components/sidebarSelection";
@@ -471,6 +472,7 @@ function AppContent() {
   const [busy, setBusy] = useState(false);
   const [terminalActivity, setTerminalActivity] = useState<TerminalActivity>();
   const [pinnedAgents, togglePinnedAgent] = usePinnedAgents();
+  const [approvalSlot, setApprovalSlot] = useState<HTMLElement | null>(null);
   const [recallOpen, setRecallOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [highlightEntryId, setHighlightEntryId] = useState<string | null>(null);
@@ -5470,6 +5472,7 @@ function AppContent() {
               <div className={cn("flex-1 min-h-0 relative", overviewShown && "-mr-75")}>
                 <ChatEventsFeed store={liveEvents} sessionId={session.id}>{events => <AgentConversation
                   besideOverview={overviewShown}
+                  approvalSlot={approvalSlot}
                   edgeFade
                   session={session}
                   projectName={projectName}
@@ -5589,6 +5592,7 @@ function AppContent() {
                     </Button>
                   </div>
                 </div>}
+                <ApprovalSlot slotRef={setApprovalSlot} className="mx-auto max-w-conversation-frame px-4 sm:px-8" />
                 {/* A worker gets a steering composer, not the chat composer: what
                     you type amends the objective its orchestrator gave it, and
                     the orchestrator is told so it does not fight the change. */}
