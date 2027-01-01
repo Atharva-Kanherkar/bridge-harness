@@ -19,7 +19,7 @@ describe("chatMarkdown", () => {
   });
 
   it("writes a reply as its quote, not its hidden marker", () => {
-    const prompt = formatReplyPrompt({ excerpt: "the token expired", cited: true }, "How long does it last?");
+    const prompt = formatReplyPrompt([{ excerpt: "the token expired", cited: true }], "How long does it last?");
     const markdown = chatMarkdown("", [item("1", "message", prompt, "user")]);
     expect(markdown).toBe("# Chat\n\n**You**\n\n> the token expired\n\nHow long does it last?\n");
   });

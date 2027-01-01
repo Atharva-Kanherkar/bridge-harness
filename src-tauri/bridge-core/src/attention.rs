@@ -209,13 +209,17 @@ pub struct SessionFacts {
     pub title: Option<String>,
     pub label: String,
     pub harness: String,
+    /// Agents this session started that are still at it.
+    pub agents_working: i64,
 }
 
 impl SessionFacts {
     fn load(db: &Connection, session_id: &str) -> Result<Option<Self>, BridgeError> {
         Ok(db
             .query_row(
-                "SELECT kind, parent_session_id, title, label, harness FROM sessions WHERE id=?1",
+                "SELECT kind, parent_session_id, title, label, harness,
+                        (SELECT COUNT(*) FROM sessions child WHERE child.parent_session_id=sessions.id AND child.status='working')
+                 FROM sessions WHERE id=?1",
                 params![session_id],
                 |row| {
                     Ok(Self {
@@ -224,6 +228,7 @@ impl SessionFacts {
                         title: row.get(2)?,
                         label: row.get(3)?,
                         harness: row.get(4)?,
+                        agents_working: row.get(5)?,
                     })
                 },
             )
@@ -295,7 +300,12 @@ pub fn copy(kind: AttentionKind, session: &SessionFacts) -> (String, String) {
     match kind {
         AttentionKind::NeedsYou => ("Bridge needs you".into(), format!("{who} is waiting for your input")),
         AttentionKind::Failed => ("Turn failed".into(), format!("{who} ended this turn with an error")),
-        AttentionKind::Finished => ("Turn completed".into(), format!("{who} finished its turn")),
+        // The chat is not done while agents it started still run, so say so.
+        AttentionKind::Finished => ("Turn completed".into(), match session.agents_working {
+            0 => format!("{who} finished its turn"),
+            1 => format!("{who} finished its turn. 1 agent is still working"),
+            count => format!("{who} finished its turn. {count} agents are still working"),
+        }),
         AttentionKind::Escalation => escalation_copy(session, 1),
         // A post carries the agent's own words; this is only a fallback.
         AttentionKind::Posted => ("Your agent asks for you".into(), format!("{who} sent you a message")),
@@ -370,7 +380,13 @@ pub fn record_in_transaction(
             let session = session.expect("classify ignores unknown sessions");
             Ok(open(transaction, session_id, attention, &session, kind, payload, entry_sequence)?.is_some())
         }
-        Effect::Close => Ok(close(transaction, session_id, answered_request(payload))? > 0),
+        Effect::Close => {
+            let closed = close(transaction, session_id, kind, answered_request(payload))? > 0;
+            if closed {
+                raise_still_open(transaction, session_id)?;
+            }
+            Ok(closed)
+        }
     };
     let changed = changed?;
     if changed {
@@ -485,7 +501,7 @@ fn insert_row_as(
     Ok(sequence)
 }
 
-fn close(db: &Connection, session_id: &str, request: Option<i64>) -> Result<usize, BridgeError> {
+fn close(db: &Connection, session_id: &str, forest_kind: &str, request: Option<i64>) -> Result<usize, BridgeError> {
     let at = now();
     let changed = match request {
         Some(request) => db.execute(
@@ -494,8 +510,21 @@ fn close(db: &Connection, session_id: &str, request: Option<i64>) -> Result<usiz
                AND request_event_id=?4",
             params![at, session_id, HUMAN, request],
         )?,
-        // No request id (Claude's `permission.denied`, Cursor's settle):
-        // close whatever this session still has open.
+        // A refusal or a settle that names no request (Claude's
+        // `permission.denied`, Cursor's settle) says nothing about the
+        // requests that are still open, or about a Bridge approval.
+        None if matches!(forest_kind, "permission.denied" | "approval.settled") => {
+            let mut closed = 0;
+            for row in open_rows(db, session_id)? {
+                if !row.still_open(db, session_id)? {
+                    closed += db.execute(
+                        "UPDATE attention_events SET resolved_at=?1 WHERE sequence=?2",
+                        params![at, row.sequence],
+                    )?;
+                }
+            }
+            closed
+        }
         None => db.execute(
             "UPDATE attention_events SET resolved_at=?1
              WHERE session_id=?2 AND audience=?3 AND kind='needs_you' AND resolved_at IS NULL",
@@ -503,6 +532,80 @@ fn close(db: &Connection, session_id: &str, request: Option<i64>) -> Result<usiz
         )?,
     };
     Ok(changed)
+}
+
+/// One unanswered `needs_you` row.
+struct OpenRow {
+    sequence: i64,
+    title: String,
+    body: Option<String>,
+    approval: Option<i64>,
+    request: Option<i64>,
+    seen: bool,
+}
+
+impl OpenRow {
+    /// Whether what it asks for can still be answered.
+    fn still_open(&self, db: &Connection, session_id: &str) -> Result<bool, BridgeError> {
+        let Some(request) = self.request else { return Ok(false) };
+        if crate::pending_requests::open(db, session_id)?.contains(&request) {
+            return Ok(true);
+        }
+        // A Bridge approval outlives its turn, and only its own answer closes it.
+        Ok(db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM session_entries WHERE session_id=?1 AND sequence=?2 AND kind='approval.requested')",
+            params![session_id, request],
+            |row| row.get(0),
+        )?)
+    }
+}
+
+/// Newest first.
+fn open_rows(db: &Connection, session_id: &str) -> Result<Vec<OpenRow>, BridgeError> {
+    let mut statement = db.prepare_cached(
+        "SELECT sequence,title,body,approval_event_id,request_event_id,seen_at IS NOT NULL FROM attention_events
+         WHERE session_id=?1 AND audience=?2 AND kind='needs_you' AND resolved_at IS NULL ORDER BY sequence DESC",
+    )?;
+    let rows = statement.query_map(params![session_id, HUMAN], |row| {
+        Ok(OpenRow {
+            sequence: row.get(0)?,
+            title: row.get(1)?,
+            body: row.get(2)?,
+            approval: row.get(3)?,
+            request: row.get(4)?,
+            seen: row.get(5)?,
+        })
+    })?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
+/// Every reader takes a session's newest row as its state. With two requests
+/// open, answering the newer one would leave an answered row on top, and the
+/// chat would read as waiting on nobody. The older request is raised again as
+/// the newest row, so the mark, the badge and the banner follow it. So is a
+/// newest row the person already saw: a seen row marks nothing.
+fn raise_still_open(db: &Connection, session_id: &str) -> Result<(), BridgeError> {
+    let newest: i64 = db.query_row(
+        "SELECT COALESCE(MAX(sequence),0) FROM attention_events WHERE session_id=?1 AND audience=?2",
+        params![session_id, HUMAN],
+        |row| row.get(0),
+    )?;
+    for row in open_rows(db, session_id)? {
+        if row.sequence == newest && !row.seen {
+            return Ok(());
+        }
+        if row.still_open(db, session_id)? {
+            let raised = insert_row(db, session_id, AttentionKind::NeedsYou, &row.title, row.body.as_deref().unwrap_or_default(), row.approval, row.request)?;
+            // A row the person saw is not superseded by a newer one on its
+            // own, and one request must not be listed twice.
+            db.execute(
+                "UPDATE attention_events SET superseded_by=?1 WHERE sequence=?2",
+                params![raised, row.sequence],
+            )?;
+            return Ok(());
+        }
+    }
+    Ok(())
 }
 
 /// How long queued input may wait for a chat with no live adapter before the
@@ -896,7 +999,8 @@ mod tests {
         db.execute_batch(
             "PRAGMA foreign_keys=ON;
              CREATE TABLE sessions(id TEXT PRIMARY KEY, title TEXT, label TEXT NOT NULL, harness TEXT NOT NULL,
-                kind TEXT, parent_session_id TEXT);",
+                kind TEXT, parent_session_id TEXT, status TEXT NOT NULL DEFAULT 'ready');
+             CREATE TABLE session_entries(session_id TEXT, sequence INTEGER, kind TEXT, payload TEXT);",
         )
         .unwrap();
         let transaction = db.unchecked_transaction().unwrap();
@@ -970,6 +1074,7 @@ mod tests {
             title: None,
             label: "Orchestrator".into(),
             harness: "codex".into(),
+            agents_working: 0,
         };
         let worker = SessionFacts { parent_session_id: Some("parent".into()), ..top.clone() };
         for (kind, status, expected) in cases {
@@ -1070,6 +1175,56 @@ mod tests {
         assert_eq!(resolved, vec![true, true, true]);
     }
 
+    /// Like `record`, with the entry in history too, as the forest append has it.
+    fn append(db: &Connection, session_id: &str, kind: &str, payload: serde_json::Value, sequence: i64) -> bool {
+        db.execute(
+            "INSERT INTO session_entries(session_id,sequence,kind,payload) VALUES(?1,?2,?3,?4)",
+            params![session_id, sequence, kind, payload.to_string()],
+        )
+        .unwrap();
+        record(db, session_id, kind, payload, sequence)
+    }
+
+    #[test]
+    fn answering_one_of_two_requests_keeps_the_chat_needing_you() {
+        for (answered, left) in [(2, 1), (1, 2)] {
+            let db = unread_store();
+            append(&db, "chat", "permission.requested", json!({}), 1);
+            append(&db, "chat", "permission.requested", json!({}), 2);
+            // The person was looking at both cards.
+            mark_seen(&db, "chat").unwrap();
+            append(&db, "chat", "permission.resolved", json!({"data": {"requestEventId": answered}}), 3);
+            let open = open_request(&db, "chat").unwrap().expect("the other request still waits");
+            assert_eq!(open.approval_event_id, Some(left));
+            assert_eq!(unread_summary(&db).unwrap().needs_you(), 1, "it is unread again, so the mark comes back");
+            append(&db, "chat", "permission.resolved", json!({"data": {"requestEventId": left}}), 4);
+            assert!(open_request(&db, "chat").unwrap().is_none());
+            assert!(rows(&db).iter().all(|row| row.3), "one answer closes every row of its request");
+        }
+    }
+
+    #[test]
+    fn a_refusal_that_names_no_request_leaves_open_ones_alone() {
+        let db = store();
+        session(&db, "s", "direct", None, None);
+        append(&db, "s", "permission.requested", json!({}), 1);
+        assert!(!append(&db, "s", "permission.denied", json!({"data": {"tool_name": "Bash"}}), 2));
+        assert!(open_request(&db, "s").unwrap().is_some());
+    }
+
+    #[test]
+    fn a_finished_turn_says_when_its_agents_still_run() {
+        let db = store();
+        session(&db, "s", "direct", None, Some("Fix login"));
+        for child in ["a", "b", "c"] {
+            session(&db, child, "harness_subagent", Some("s"), None);
+        }
+        db.execute("UPDATE sessions SET status='working' WHERE id IN ('a','b')", []).unwrap();
+        record(&db, "s", "turn.completed", json!({"status": "completed"}), 1);
+        let body = list(&db, None, None, false).unwrap().items.remove(0).body.unwrap();
+        assert_eq!(body, "Fix login · Codex finished its turn. 2 agents are still working");
+    }
+
     #[test]
     fn routing_decisions_leave_a_pending_approval_open() {
         let db = store();
@@ -1150,6 +1305,7 @@ mod tests {
             title: Some("Fix login".into()),
             label: "Chat".into(),
             harness: "claude".into(),
+            agents_working: 0,
         };
         let payload = json!({"text": "Which database?\nWhich features?", "data": {"questions": [{"question": "Which database?"}]}});
         assert_eq!(question_copy(&facts, &payload), ("Claude has a question".into(), "Fix login: Which database?".into()));
@@ -1166,6 +1322,7 @@ mod tests {
             title: Some("Fix login".into()),
             label: "Chat".into(),
             harness: "claude".into(),
+            agents_working: 0,
         };
         assert_eq!(copy(AttentionKind::NeedsYou, &facts), ("Bridge needs you".into(), "Fix login · Claude is waiting for your input".into()));
         facts.title = Some("  ".into());
@@ -1595,7 +1752,7 @@ mod tests {
 
     #[test]
     fn escalation_copy_counts_updates() {
-        let facts = SessionFacts { kind: Some("orchestrator".into()), parent_session_id: None, title: Some("Ship it".into()), label: "Orchestrator".into(), harness: "claude".into() };
+        let facts = SessionFacts { kind: Some("orchestrator".into()), parent_session_id: None, title: Some("Ship it".into()), label: "Orchestrator".into(), harness: "claude".into(), agents_working: 0 };
         assert_eq!(escalation_copy(&facts, 1), ("A result is waiting".into(), "Ship it · Claude stopped before it read 1 update".into()));
         assert_eq!(escalation_copy(&facts, 3).1, "Ship it · Claude stopped before it read 3 updates");
     }

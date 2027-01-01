@@ -3758,6 +3758,11 @@ fn spawn_reader_thread(
                 .ok();
             // Workers and chats alike: their provider children ended with them.
             let _ = crate::harness_subagents::interrupt_children(&db, &session_id);
+            for event in crate::pending_requests::close(
+                &db, &session_id, "process_exited", crate::pending_requests::Closing::ProcessGone,
+            ) {
+                core.events.publish(CoreEvent::Agent(event));
+            }
             let mut auto_run_failed = None;
             let mut auto_plan_failed = None;
             if !is_worker {
@@ -4418,9 +4423,10 @@ fn handle_agent_value_timed(
                             params![session_id, turn_id],
                         )
                     } else {
+                        // A start frame does not answer a request still open.
                         db.execute(
-                            "UPDATE sessions SET status='working',active_turn_id=?2 WHERE id=?1",
-                            params![session_id, turn_id],
+                            "UPDATE sessions SET status=CASE WHEN status='waiting' AND ?3 THEN status ELSE 'working' END,active_turn_id=?2 WHERE id=?1",
+                            params![session_id, turn_id, crate::pending_requests::waits_on_person(&db, session_id)],
                         )
                     };
                 }
@@ -4434,9 +4440,33 @@ fn handle_agent_value_timed(
                         .pointer("/turn/id")
                         .or_else(|| event.data.get("turnId"))
                         .and_then(serde_json::Value::as_str);
-                    stale_turn |= named_turn.is_some_and(|named| {
+                    let ends_earlier_turn = named_turn.is_some_and(|named| {
                         observed_turn_id.as_deref().is_some_and(|running| running != named)
                     });
+                    stale_turn |= ends_earlier_turn;
+                    // The provider stopped waiting when its turn ended, so a
+                    // request it left open can no longer be answered.
+                    if !ends_earlier_turn {
+                        let closed = crate::pending_requests::close(
+                            &db, session_id, "turn_ended", crate::pending_requests::Closing::TurnEnded,
+                        );
+                        if !closed.is_empty()
+                            && own_depth > 0
+                            && crate::pending_requests::worker_is_waiting(&db, session_id).unwrap_or(false)
+                            && !crate::pending_requests::waits_on_person(&db, session_id)
+                        {
+                            let _ = session_supervisor::SessionSupervisor::transition(
+                                &db,
+                                session_id,
+                                worker_lifecycle::WorkerLifecycleState::Working,
+                                Some("request_ended_with_turn"),
+                            );
+                            child_left_waiting = Some("cancelled");
+                        }
+                        for event in closed {
+                            state.events.publish(CoreEvent::Agent(event));
+                        }
+                    }
                     // The boundary a steer was waiting for. Its error frames
                     // were relabelled above; a later turn's are real.
                     state.steer_requested.lock().unwrap().remove(session_id);
@@ -4592,13 +4622,17 @@ fn handle_agent_value_timed(
                                 text: None,
                                 data: serde_json::json!({"requestEventId": target_event_id, "decision": "cancel"}),
                             };
-                            let _ = store::session_event(
+                            if let Ok(stored) = store::session_event(
                                 &db,
                                 session_id,
                                 &resolved,
                                 &serde_json::json!({"adapter": adapter_id}),
-                            );
-                            if own_depth > 0 {
+                            ) {
+                                let _ = crate::pending_requests::settle_claim(&db, session_id, target_event_id, "cancelled", stored.sequence);
+                            }
+                            if crate::pending_requests::waits_on_person(&db, session_id) {
+                                // Another request is open: still waiting.
+                            } else if own_depth > 0 {
                                 let _ = session_supervisor::SessionSupervisor::transition(
                                     &db,
                                     session_id,
@@ -4641,7 +4675,13 @@ fn handle_agent_value_timed(
                             session_id,
                             agent::OPENCODE_QUESTION_REQUEST_METHOD,
                             request_id,
-                        ) {
+                        )
+                        // The echo of an answer Bridge is sending right now:
+                        // that send records it, with what was answered.
+                        .filter(|request| {
+                            event.status.as_deref() == Some("rejected")
+                                || !crate::pending_requests::answer_in_flight(&db, session_id, *request)
+                        }) {
                             let decision = event.status.as_deref().unwrap_or("answered");
                             let resolved = agent::NormalizedEvent {
                                 kind: "question.resolved".into(),
@@ -4652,13 +4692,17 @@ fn handle_agent_value_timed(
                                 text: None,
                                 data: serde_json::json!({"requestEventId": target_event_id, "decision": decision}),
                             };
-                            let _ = store::session_event(
+                            if let Ok(stored) = store::session_event(
                                 &db,
                                 session_id,
                                 &resolved,
                                 &serde_json::json!({"adapter": adapter_id}),
-                            );
-                            if own_depth > 0 {
+                            ) {
+                                let _ = crate::pending_requests::settle_claim(&db, session_id, target_event_id, decision, stored.sequence);
+                            }
+                            if crate::pending_requests::waits_on_person(&db, session_id) {
+                                // Another request is open: still waiting.
+                            } else if own_depth > 0 {
                                 let _ = session_supervisor::SessionSupervisor::transition(
                                     &db,
                                     session_id,
@@ -4667,7 +4711,7 @@ fn handle_agent_value_timed(
                                 );
                             } else {
                                 let _ = db.execute(
-                                    "UPDATE sessions SET status='working' WHERE id=?1",
+                                    "UPDATE sessions SET status='working' WHERE id=?1 AND status='waiting'",
                                     params![session_id],
                                 );
                             }
@@ -4696,7 +4740,11 @@ fn handle_agent_value_timed(
                             provider_error.clone_from(&event.text);
                         }
                         *current_turn.lock().unwrap() = None;
-                        void_orphaned_questions(&db, session_id, "provider_error");
+                        for event in crate::pending_requests::close(
+                            &db, session_id, "provider_error", crate::pending_requests::Closing::ProcessGone,
+                        ) {
+                            state.events.publish(CoreEvent::Agent(event));
+                        }
                         // The provider's own words are the only place a usage
                         // limit is ever stated. Read it here, before anything
                         // branches on depth or lifecycle: a rate-limited turn
@@ -13155,7 +13203,7 @@ pub fn persist_submitted_user_turn(
     adapter_id: &str,
     display_text: &str,
 ) -> Result<Option<AgentEvent>, BridgeError> {
-    persist_submitted_user_turn_with_delivery(db, session_id, adapter_id, display_text, "submitted", &[], &[], None)
+    persist_submitted_user_turn_with_delivery(db, session_id, adapter_id, display_text, "submitted", &[], &[], None, None)
 }
 
 /// The same durable user message, stamped with how it reached the provider.
@@ -13178,6 +13226,7 @@ fn persist_submitted_user_turn_with_delivery(
     images: &[wire::TurnImage],
     windows: &[serde_json::Value],
     repository_state: Option<&serde_json::Value>,
+    queue_id: Option<&str>,
 ) -> Result<Option<AgentEvent>, BridgeError> {
     let mut data = if images.is_empty() {
         serde_json::json!({"delivery": delivery})
@@ -13192,6 +13241,11 @@ fn persist_submitted_user_turn_with_delivery(
     };
     if !windows.is_empty() {
         data["windows"] = serde_json::json!(windows);
+    }
+    // Links a held message to its queue row, so Send now and Remove act on
+    // this message and not on whichever row happens to be oldest.
+    if let Some(queue_id) = queue_id {
+        data["queueId"] = serde_json::json!(queue_id);
     }
     let user_event = agent::NormalizedEvent {
         kind: "message.completed".into(),
@@ -13708,9 +13762,7 @@ fn send_prepared_input(
         // fact, not a provider failure, so it must not go down the
         // recoverable-failure path that would mark the session degraded.
         drop(adapters);
-        return Err(BridgeError::Invalid(
-            "This provider does not accept image attachments in this session. Choose a provider with image support, or send the text on its own.".into(),
-        ));
+        return Err(BridgeError::Invalid(IMAGES_UNSUPPORTED.into()));
     }
     // An image-only send still needs a non-empty text block: Anthropic
     // content blocks require text of at least one character. A steer carries
@@ -13869,6 +13921,7 @@ fn persist_delivered_turn(
             &prepared.images,
             &prepared.windows,
             repository_state.as_ref().map(crate::repo_stamp::Prepared::value),
+            None,
         )? {
             state.events.publish(CoreEvent::Agent(event));
         }
@@ -13876,8 +13929,10 @@ fn persist_delivered_turn(
     // The first message of an agent that was started ahead moves the chat in
     // the lists, as an agent started by the message does.
     let _ = db.execute(
-        "UPDATE sessions SET status='working',listed_at=CASE WHEN listed_at<started_at THEN ?2 ELSE listed_at END WHERE id=?1",
-        params![session_id, Utc::now().to_rfc3339()],
+        "UPDATE sessions SET status=CASE WHEN status='waiting' AND ?3 THEN status ELSE 'working' END,
+            listed_at=CASE WHEN listed_at<started_at THEN ?2 ELSE listed_at END WHERE id=?1",
+        // A message typed past an open request does not answer it.
+        params![session_id, Utc::now().to_rfc3339(), crate::pending_requests::waits_on_person(&db, session_id)],
     );
     drop(db);
     state.events.publish(CoreEvent::StateChanged);
@@ -14351,14 +14406,6 @@ fn settle_question_resolution(
     is_worker: bool,
     decision: &str,
 ) -> Result<(), BridgeError> {
-    if is_worker {
-        session_supervisor::SessionSupervisor::transition(
-            &core.db.lock().unwrap(),
-            session_id,
-            worker_lifecycle::WorkerLifecycleState::Working,
-            Some("approval_resolved"),
-        )?;
-    }
     let db = core.db.lock().unwrap();
     let adapter_id: String = db.query_row(
         "SELECT harness FROM sessions WHERE id=?1",
@@ -14374,19 +14421,39 @@ fn settle_question_resolution(
         text: None,
         data: serde_json::json!({"requestEventId": event_id, "decision": decision}),
     };
-    let event = store::session_event(
-        &db,
-        session_id,
-        &resolved,
-        &serde_json::json!({"adapter": adapter_id}),
-    )?;
-    if !is_worker {
-        db.execute(
-            "UPDATE sessions SET status='working' WHERE id=?1",
+    let transaction = db.unchecked_transaction()?;
+    // A Stop or a process exit may have closed the question while the answer
+    // was on its way. History keeps that one outcome.
+    let event = if crate::pending_requests::is_resolved(&transaction, session_id, event_id)? {
+        None
+    } else {
+        let event = store::session_event_in_transaction(
+            &transaction,
+            session_id,
+            &resolved,
+            &serde_json::json!({"adapter": adapter_id}),
+        )?;
+        crate::pending_requests::settle_claim(&transaction, session_id, event_id, decision, event.sequence)?;
+        Some(event)
+    };
+    let mut worker_resumed = false;
+    if crate::pending_requests::waits_on_person(&transaction, session_id) {
+        // Another request is open: still waiting.
+    } else if !is_worker {
+        transaction.execute(
+            "UPDATE sessions SET status='working' WHERE id=?1 AND status='waiting'",
             params![session_id],
         )?;
+    } else if crate::pending_requests::worker_is_waiting(&transaction, session_id)? {
+        session_supervisor::SessionSupervisor::transition_in_transaction(
+            &transaction,
+            session_id,
+            worker_lifecycle::WorkerLifecycleState::Working,
+            Some("approval_resolved"),
+        )?;
+        worker_resumed = true;
     }
-    db.execute(
+    transaction.execute(
         "UPDATE workspaces SET status=CASE
             WHEN EXISTS(SELECT 1 FROM sessions WHERE workspace_id=workspaces.id AND status='waiting') THEN 'waiting'
             WHEN EXISTS(SELECT 1 FROM sessions WHERE workspace_id=workspaces.id AND status='working') THEN 'working'
@@ -14394,67 +14461,16 @@ fn settle_question_resolution(
          WHERE id=(SELECT workspace_id FROM sessions WHERE id=?1)",
         params![session_id],
     )?;
+    transaction.commit()?;
     drop(db);
-    core.events.publish(CoreEvent::Agent(event));
-    if is_worker {
+    if let Some(event) = event {
+        core.events.publish(CoreEvent::Agent(event));
+    }
+    if worker_resumed {
         notify_parent_child_left_waiting(core, session_id, decision);
     }
     core.events.publish(CoreEvent::StateChanged);
     Ok(())
-}
-
-/// Durably resolve every unanswered OpenCode or Claude question for `session_id`
-/// without answering it, tagged with why. Best-effort and silent on error —
-/// callers are teardown paths (session stop, provider error) that must not
-/// fail because a bookkeeping write did not land.
-///
-/// Called wherever a session's adapter goes away, so a later resume — which
-/// gets a fresh provider process and an unrelated request-id namespace —
-/// never finds a row a dead process left open and retries a request id that
-/// can never succeed again (#282: that retry is what leaves a session
-/// permanently unable to accept new input, repeating the same failure).
-fn void_orphaned_questions(db: &Connection, session_id: &str, reason: &str) {
-    let Ok(mut statement) = db.prepare(
-        "SELECT e.sequence, json_extract(e.payload,'$.data.requestMethod') FROM session_entries e
-         WHERE e.session_id=?1 AND e.kind='question.requested'
-           AND json_extract(e.payload,'$.data.requestMethod') IN (?2, ?3)
-           AND NOT EXISTS (
-               SELECT 1 FROM session_entries r
-               WHERE r.session_id=e.session_id AND r.kind='question.resolved'
-                 AND COALESCE(json_extract(r.payload,'$.data.requestEventId'),
-                              json_extract(r.payload,'$.requestEventId')) = e.sequence
-           )",
-    ) else {
-        return;
-    };
-    let Ok(rows) = statement.query_map(
-        params![session_id, agent::OPENCODE_QUESTION_REQUEST_METHOD, agent::CLAUDE_QUESTION_REQUEST_METHOD],
-        |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)),
-    ) else {
-        return;
-    };
-    let Ok(pending) = rows.collect::<Result<Vec<(i64, String)>, _>>() else {
-        return;
-    };
-    drop(statement);
-    for (event_id, method) in pending {
-        let resolved = agent::NormalizedEvent {
-            kind: "question.resolved".into(),
-            item_id: None,
-            role: None,
-            status: Some(reason.into()),
-            title: Some("Question settled".into()),
-            text: None,
-            data: serde_json::json!({"requestEventId": event_id, "decision": reason}),
-        };
-        let adapter = if method == agent::CLAUDE_QUESTION_REQUEST_METHOD { "claude" } else { "opencode" };
-        let _ = store::session_event(
-            db,
-            session_id,
-            &resolved,
-            &serde_json::json!({"adapter": adapter}),
-        );
-    }
 }
 
 /// If `session_id` has exactly one open OpenCode question, deliver `text` as
@@ -14503,6 +14519,9 @@ fn answer_pending_question(
     let _claim = core
         .claim_session_lifecycle(session_id, "question resolution")
         .map_err(|_| BridgeError::Invalid("This question is already being answered".into()))?;
+    // Before the claim below, so that nothing after it can fail and leave the
+    // question claimed with no answer sent.
+    let repository_state = crate::repo_stamp::Prepared::for_session(&core.db, session_id)?;
     let db = core.db.lock().unwrap();
     let Some((event_id, data)) =
         latest_unresolved_approval(&db, session_id, agent::OPENCODE_QUESTION_REQUEST_METHOD)
@@ -14541,13 +14560,27 @@ fn answer_pending_question(
         params![session_id],
         |row| row.get(0),
     )?;
+    // The same claim the question's card takes. It tells the turn's end that
+    // this answer is on its way, and keeps a card from sending a second one.
+    let claimed = crate::api::claim_interaction(
+        &db,
+        session_id,
+        event_id,
+        "question",
+        "answer",
+        None,
+        "human",
+        None,
+        data.get("itemId").and_then(serde_json::Value::as_str),
+    )?
+    .ok_or_else(|| BridgeError::Invalid("This question is already being answered".into()))?;
     drop(db);
-    let repository_state = crate::repo_stamp::Prepared::for_session(&core.db, session_id)?;
+    core.events.publish(CoreEvent::Agent(claimed));
     let adapters = core.adapters.lock().unwrap();
-    let runtime = adapters
-        .get(session_id)
-        .ok_or_else(|| BridgeError::Invalid("Structured adapter session is not running".into()))?;
-    let delivered = runtime.answer_question(request_id, answers);
+    let delivered = match adapters.get(session_id) {
+        Some(runtime) => runtime.answer_question(request_id, answers),
+        None => Err(BridgeError::Invalid("Structured adapter session is not running".into())),
+    };
     drop(adapters);
     if delivered.is_err() {
         // The request id could not be delivered to — most likely the adapter
@@ -14578,6 +14611,7 @@ fn answer_pending_question(
         &[],
         &[],
         Some(repository_state.value()),
+        None,
     )? {
         core.events.publish(CoreEvent::Agent(user_event));
     }
@@ -14709,12 +14743,10 @@ fn submit_input_internal(
         .get(&session_id)
         .is_some_and(|runtime| runtime.supports_active_turn_steering());
     // Legacy callers without a preference stop the turn and run the message as the
-    // next one, on every provider: the text waits at the front of the queue and
-    // the interrupted turn's own boundary delivers it. Images cannot ride the
-    // queue, so a provider that can fold them into the live turn still does.
+    // next one, on every provider: the message waits at the front of the queue
+    // and the interrupted turn's own boundary delivers it.
     let stop_first = (preference.is_none() || (preference == Some(wire::ActiveTurnInput::Steer) && !steering_capable))
-        && session_input::interrupts_active_turn(worker.is_some(), turn_active, checkpointing)
-            && (attachments.is_empty() || !steering_capable);
+        && session_input::interrupts_active_turn(worker.is_some(), turn_active, checkpointing);
     // The legacy `send_turn` entry point forces a new turn, which is the one
     // thing a worker cannot absorb: its turn is the objective, and a second
     // `turn/start` underneath it races the typed result. Workers always route.
@@ -14836,8 +14868,8 @@ fn submit_input_internal(
                 // between routing and delivery, or never acknowledged. Hold the
                 // words at the front and redirect, as for a provider without
                 // native steering. A worker is never interrupted, so its
-                // guidance waits for the boundary. Images cannot be held.
-                Err(BridgeError::Invalid(_)) if prepared.images.is_empty() => {
+                // guidance waits for the boundary.
+                Err(BridgeError::Invalid(_)) => {
                     prepared.provider_text = original_provider_text;
                     let redirect = session_input::interrupts_active_turn(worker.is_some(), turn_active, checkpointing);
                     let queued = hold_input(core, &session_id, &prepared, true, redirect)?;
@@ -14853,15 +14885,6 @@ fn submit_input_internal(
             }
         }
         session_input::InputRoute::Queue => {
-            // The durable queue stores text; there is no byte budget or shape
-            // for images on the boundary row. Holding them would mean either
-            // dropping the image silently or inventing a second queue format —
-            // so an image-carrying input refuses with the reason instead.
-            if !prepared.images.is_empty() {
-                return Err(BridgeError::Invalid(
-                    "Images cannot be held in the queue — wait for the current step to finish, then send again.".into(),
-                ));
-            }
             let queued = hold_input(core, &session_id, &prepared, stop_first, stop_first)?;
             if stop_first {
                 interrupt_for_steer(core, &session_id, &queued.id, interrupted_target);
@@ -14897,6 +14920,8 @@ fn submit_input_internal(
     })
 }
 
+const IMAGES_UNSUPPORTED: &str = "This provider does not accept image attachments in this session. Choose a provider with image support, or send the text on its own.";
+
 /// Persist input that waits for a turn boundary: the queue row and the visible
 /// message. `front` puts guidance ahead of ordinary follow-ups; `steered`
 /// labels it as redirecting the current turn rather than waiting behind it.
@@ -14907,9 +14932,19 @@ fn hold_input(
     front: bool,
     steered: bool,
 ) -> Result<session_input::QueuedInput, BridgeError> {
+    // Refused now, while the person still has the message in hand, rather
+    // than at a boundary nobody is watching.
+    if !prepared.images.is_empty()
+        && core.adapters.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(session_id).is_some_and(|runtime| !runtime.supports_images())
+    {
+        return Err(BridgeError::Invalid(IMAGES_UNSUPPORTED.into()));
+    }
     let repository_state = crate::repo_stamp::Prepared::for_session(&core.db, session_id)?;
     let queued = {
         let (db, repository_state) = repository_state.lock_current(&core.db, session_id)?;
+        if let Some(reason) = session_input::queued_image_room(&db, session_id, &prepared.images)? {
+            return Err(BridgeError::Invalid(reason.into()));
+        }
         let enqueue = if front {
             session_input::enqueue_steer
         } else {
@@ -14921,6 +14956,7 @@ fn hold_input(
             &prepared.provider_text,
             &prepared.display_text,
         )?;
+        session_input::store_images(&db, &queued.id, &prepared.images)?;
         // Persist the message itself, not just the queue row: a
         // reconnect replays the conversation from durable history, and a
         // follow-up the user can no longer see is a follow-up they will
@@ -14939,6 +14975,8 @@ fn hold_input(
             &prepared.images,
             &prepared.windows,
             Some(repository_state.value()),
+            // Only a queued row offers Send now and Remove; a steer is already next.
+            (!steered).then_some(queued.id.as_str()),
         )? {
             core.events.publish(CoreEvent::Agent(event));
         }
@@ -15238,14 +15276,34 @@ fn drain_queued_input_claimed(core: &Arc<BridgeCore>, session_id: &str) -> bool 
     if !claimed {
         return false;
     }
+    let images = session_input::queued_images(&state.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner), &queued.id);
+    let images = match images {
+        Ok(images) => images,
+        Err(error) => {
+            let db = state.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Err(release_error) = session_input::release(&db, &queued.id) {
+                eprintln!("[queue] could not release {} in {session_id}: {release_error}", queued.id);
+            }
+            if let Err(event_error) = store::event(&db, "session", "session.input.delivery_failed", session_id, &error.to_string()) {
+                eprintln!("[queue] could not record a failed delivery in {session_id}: {event_error}");
+            }
+            return false;
+        }
+    };
+    // The chat's provider can change while the message waits. Holding the row
+    // would block every message behind it, so it is given up out loud.
+    if !images.is_empty()
+        && state.adapters.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(session_id).is_some_and(|runtime| !runtime.supports_images())
+    {
+        abandon_for_missing_image_support(core, session_id, &queued);
+        return drain_queued_input_claimed(core, session_id);
+    }
     let mut prepared = PreparedInput {
         display_text: queued.display_text.clone(),
         provider_text: queued.provider_text.clone(),
         // Policy already ran at submission time; the queued row is the result.
         outbound: queued.display_text.clone(),
-        // The queue refuses image-carrying inputs at submission, so a drained
-        // row is always plain text by construction.
-        images: Vec::new(),
+        images,
         windows: Vec::new(),
         interceptions: Vec::new(),
     };
@@ -15297,6 +15355,32 @@ fn drain_queued_input_claimed(core: &Arc<BridgeCore>, session_id: &str) -> bool 
             }
             false
         }
+    }
+}
+
+fn abandon_for_missing_image_support(core: &Arc<BridgeCore>, session_id: &str, queued: &session_input::QueuedInput) {
+    let harness = {
+        let db = core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Err(error) = session_input::abandon_claimed(&db, &queued.id) {
+            eprintln!("[queue] could not give up {} in {session_id}: {error}", queued.id);
+        }
+        if let Err(error) = store::event(&db, "session", "session.input.abandoned", session_id, &queued.id) {
+            eprintln!("[queue] could not record a given-up message in {session_id}: {error}");
+        }
+        db.query_row("SELECT harness FROM sessions WHERE id=?1", params![session_id], |row| row.get::<_, String>(0)).ok()
+    };
+    core.events.publish(CoreEvent::StateChanged);
+    let Some(harness) = harness else { return };
+    if let Err(error) = emit_local_assistant(
+        core,
+        session_id,
+        &harness,
+        &format!(
+            "This queued message was not sent, because the agent now in this chat does not accept images. Its images are still in the message above. Switch to an agent with image support and send it again: “{}”",
+            queued.display_text
+        ),
+    ) {
+        eprintln!("[queue] could not tell {session_id} why a message was given up: {error}");
     }
 }
 
@@ -15425,6 +15509,21 @@ pub enum QueuedDelivery {
     NothingQueued,
     /// The adapter is live and mid-turn; the ordinary boundary drain delivers.
     AfterCurrentTurn,
+    /// The chosen follow-up is at the front and the running turn is being
+    /// stopped; that turn's boundary delivers it.
+    Redirected,
+    /// The chosen follow-up is at the front, and a checkpoint that must not be
+    /// cut short is running; it is delivered when the checkpoint ends.
+    AfterCheckpoint,
+}
+
+/// What removing one follow-up did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QueuedDiscard {
+    /// It left the queue and will never reach the agent.
+    Removed,
+    /// A drain had already taken it, so it was sent or is being sent.
+    AlreadySent,
 }
 
 /// Deliver a chat's queued input now, at the person's request: resume its
@@ -15433,17 +15532,7 @@ pub enum QueuedDelivery {
 /// unattended.
 pub fn deliver_queued_now(core: &Arc<BridgeCore>, session_id: &str) -> Result<QueuedDelivery, BridgeError> {
     ensure_session_not_archived(core, session_id)?;
-    // A worker resumes only through its orchestrator, inside its pool
-    // reservation and with its sandbox and write scope. `resume_for_send` is
-    // the generic chat launcher and would drop all three.
-    let worker: bool = core.db.lock().unwrap().query_row(
-        "SELECT parent_session_id IS NOT NULL OR COALESCE(depth,0)>0 FROM sessions WHERE id=?1",
-        params![session_id],
-        |row| row.get(0),
-    )?;
-    if worker {
-        return Err(BridgeError::Invalid(WORKER_START_REFUSAL.into()));
-    }
+    refuse_worker_delivery(core, session_id)?;
     let queued = session_input::next_queued(&core.db.lock().unwrap(), session_id)?.is_some();
     if !queued {
         return Ok(QueuedDelivery::NothingQueued);
@@ -15471,6 +15560,101 @@ pub fn deliver_queued_now(core: &Arc<BridgeCore>, session_id: &str) -> Result<Qu
     Err(BridgeError::Invalid(
         "Bridge could not hand the waiting input to the agent; it is still queued. Try again.".into(),
     ))
+}
+
+/// A worker resumes only through its orchestrator, inside its pool
+/// reservation and with its sandbox and write scope. `resume_for_send` is the
+/// generic chat launcher and would drop all three, and a worker's turn is
+/// never interrupted from the queue.
+fn refuse_worker_delivery(core: &Arc<BridgeCore>, session_id: &str) -> Result<(), BridgeError> {
+    let worker: bool = core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner).query_row(
+        "SELECT parent_session_id IS NOT NULL OR COALESCE(depth,0)>0 FROM sessions WHERE id=?1",
+        params![session_id],
+        |row| row.get(0),
+    )?;
+    if worker {
+        return Err(BridgeError::Invalid(WORKER_START_REFUSAL.into()));
+    }
+    Ok(())
+}
+
+const NOT_IN_QUEUE: &str = "That follow-up is not waiting in this chat's queue.";
+
+/// Run one queued follow-up next, at the person's request: the Send now
+/// action on a queued message.
+///
+/// The row moves to the front of the queue instead of being queued again, so
+/// it is delivered once. Mid-turn, the running turn is stopped the way a
+/// Steer stops it, and that turn's boundary delivers the row. Between turns
+/// it is delivered as [`deliver_queued_now`] delivers. A checkpoint is never
+/// cut short: the row waits at the front for it to end.
+pub fn send_queued_now(core: &Arc<BridgeCore>, session_id: &str, queue_id: &str) -> Result<QueuedDelivery, BridgeError> {
+    ensure_session_not_archived(core, session_id)?;
+    refuse_worker_delivery(core, session_id)?;
+    let (turn_active, checkpointing) = turn_phase(core, session_id)?;
+    // Taken before the row moves: a turn that ends in between must not be
+    // mistaken for the one to stop.
+    let target = steer_target(&core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner), session_id);
+    let already_at_front = {
+        let db = core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        match session_input::state_of(&db, session_id, queue_id)? {
+            None => return Err(BridgeError::Invalid(NOT_IN_QUEUE.into())),
+            Some(state) if state != session_input::STATE_QUEUED => return Ok(QueuedDelivery::NothingQueued),
+            Some(_) => {}
+        }
+        let at_front = session_input::is_at_front(&db, queue_id)?;
+        if !at_front && !session_input::promote(&db, session_id, queue_id)? {
+            return Ok(QueuedDelivery::NothingQueued);
+        }
+        at_front
+    };
+    core.events.publish(CoreEvent::StateChanged);
+    if checkpointing {
+        return Ok(QueuedDelivery::AfterCheckpoint);
+    }
+    let live = core.adapters.lock().unwrap_or_else(std::sync::PoisonError::into_inner).contains_key(session_id);
+    if turn_active && live {
+        // A second click finds the row already at the front, and the turn
+        // already being stopped.
+        if !already_at_front {
+            interrupt_for_steer(core, session_id, queue_id, target);
+        }
+        return Ok(QueuedDelivery::Redirected);
+    }
+    deliver_queued_now(core, session_id)
+}
+
+/// Take one follow-up out of the queue: the cross on a queued message. The
+/// running turn is not touched.
+///
+/// The removal and a drain race on the same compare-and-swap, so exactly one
+/// wins. History is append-only: the held message stays, marked `hidden`, so
+/// no rebuilt context, compaction or fork hands it to the agent, and the
+/// `session.input.discarded` row tells the client it was never sent.
+pub fn discard_queued_input(core: &Arc<BridgeCore>, session_id: &str, queue_id: &str) -> Result<QueuedDiscard, BridgeError> {
+    let outcome = {
+        let db = core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let transaction = db.unchecked_transaction()?;
+        let outcome = match session_input::state_of(&transaction, session_id, queue_id)?.as_deref() {
+            None => return Err(BridgeError::Invalid(NOT_IN_QUEUE.into())),
+            Some(session_input::STATE_ABANDONED) => QueuedDiscard::Removed,
+            Some(session_input::STATE_QUEUED) if session_input::discard_one(&transaction, session_id, queue_id)? => {
+                transaction.execute(
+                    "UPDATE session_entries SET context_visibility='hidden'
+                     WHERE session_id=?1 AND kind='user.message'
+                       AND json_extract(payload,'$.data.queueId')=?2",
+                    params![session_id, queue_id],
+                )?;
+                store::event(&transaction, "session", "session.input.discarded", session_id, queue_id)?;
+                QueuedDiscard::Removed
+            }
+            Some(_) => QueuedDiscard::AlreadySent,
+        };
+        transaction.commit()?;
+        outcome
+    };
+    core.events.publish(CoreEvent::StateChanged);
+    Ok(outcome)
 }
 
 /// The guarantee behind `attention/changed`. The event bus derives the hint
@@ -15779,10 +15963,12 @@ pub fn resolve_policy_delegation_approval(
             }),
         )
         .map_err(|error| BridgeError::Invalid(error.to_string()))?;
-    db.execute(
-        "UPDATE sessions SET status='working' WHERE id=?1 AND status='waiting'",
-        params![session_id],
-    )?;
+    if !crate::pending_requests::waits_on_person(db, session_id) {
+        db.execute(
+            "UPDATE sessions SET status='working' WHERE id=?1 AND status='waiting'",
+            params![session_id],
+        )?;
+    }
     db.execute(
         "UPDATE workspaces SET status=CASE
             WHEN EXISTS(SELECT 1 FROM sessions WHERE workspace_id=workspaces.id AND status='waiting') THEN 'waiting'
@@ -16089,7 +16275,9 @@ fn stop_turn_claimed(core: &Arc<BridgeCore>, session_id: &str, cause: TurnStop) 
     let runtime = {
         let (db, prepared) = prepared.lock_current(&core.db, session_id)?;
         let transaction = db.unchecked_transaction()?;
-        void_orphaned_questions(&transaction, session_id, "turn_cancelled");
+        let closed = crate::pending_requests::close_in_transaction(
+            &transaction, session_id, "turn_cancelled", crate::pending_requests::Closing::ProcessGone,
+        );
         if cause == TurnStop::User {
             transaction.execute("UPDATE queued_session_input SET state='abandoned' WHERE session_id=?1 AND state='queued'", [session_id])?;
         }
@@ -16115,6 +16303,9 @@ fn stop_turn_claimed(core: &Arc<BridgeCore>, session_id: &str, cause: TurnStop) 
         core.user_stop_requested.lock().unwrap().remove(session_id);
         core.steer_requested.lock().unwrap().remove(session_id);
         let runtime = { core.adapters.lock().unwrap().remove(session_id) };
+        for event in closed {
+            core.events.publish(CoreEvent::Agent(event));
+        }
         core.events.publish(CoreEvent::Agent(stored));
         runtime
     };
@@ -16245,7 +16436,12 @@ pub fn stop_session(
         stop_harness_subagent(core, &session_id)?;
         return store::state(&state.db.lock().unwrap());
     }
-    void_orphaned_questions(&state.db.lock().unwrap(), &session_id, "session_stopped");
+    let closed = crate::pending_requests::close(
+        &state.db.lock().unwrap(), &session_id, "session_stopped", crate::pending_requests::Closing::ProcessGone,
+    );
+    for event in closed {
+        state.events.publish(CoreEvent::Agent(event));
+    }
     state.browser_bridge.revoke_session(&session_id);
     #[cfg(target_os = "macos")]
     state.browser_clone_orchestrator.destroy(&session_id);
@@ -18452,30 +18648,163 @@ mod submit_input_tests {
         assert!(latest_user_message_payload(&core).is_none(), "nothing persisted");
     }
 
+    fn jpeg_image() -> wire::TurnImage {
+        wire::TurnImage { media_type: "image/jpeg".into(), base64_data: "/9j/4AAQ".into() }
+    }
+
+    fn end_turn(core: &Arc<BridgeCore>) {
+        core.db.lock().unwrap().execute("UPDATE sessions SET status='ready',active_turn_id=NULL WHERE id='chat'", []).unwrap();
+    }
+
+    fn stored_queued_images(core: &Arc<BridgeCore>) -> i64 {
+        core.db.lock().unwrap().query_row("SELECT COUNT(*) FROM queued_session_input_image", [], |row| row.get(0)).unwrap()
+    }
+
+    fn images_json(images: &[wire::TurnImage]) -> serde_json::Value {
+        serde_json::json!(images.iter().map(|image| serde_json::json!({"mediaType": image.media_type, "base64Data": image.base64_data})).collect::<Vec<_>>())
+    }
+
     #[test]
-    fn images_are_refused_when_the_turn_would_be_queued() {
+    fn queued_images_reach_the_provider_once_in_order_after_the_turn() {
+        let (_fixture, core, _managed_root) = core_with_chat("working");
+        let handles = attach_images(&core, false);
+
+        let outcome = submit_input_with_preference(
+            &core,
+            "chat".into(),
+            "while it works, look at these".into(),
+            vec![png_image(), jpeg_image()],
+            Some(wire::ActiveTurnInput::Queue),
+        )
+        .unwrap();
+
+        assert_eq!(outcome.disposition, wire::InputDisposition::QueuedForPhaseBoundary);
+        assert!(handles.sent_images.lock().unwrap().is_empty(), "nothing reaches the provider mid-turn");
+        assert_eq!(stored_queued_images(&core), 2);
+        end_turn(&core);
+        assert!(drain_queued_input(&core, "chat"));
+        assert!(!drain_queued_input(&core, "chat"), "delivered exactly once");
+
+        assert_eq!(handles.sent_images.lock().unwrap().as_slice(), [images_json(&[png_image(), jpeg_image()])]);
+        assert_eq!(handles.sent.lock().unwrap().as_slice(), ["while it works, look at these".to_owned()]);
+        assert_eq!(stored_queued_images(&core), 0, "the bytes go once delivered");
+    }
+
+    #[test]
+    fn an_image_queued_without_text_is_delivered() {
+        let (_fixture, core, _managed_root) = core_with_chat("working");
+        let handles = attach_images(&core, false);
+
+        submit_input_with_preference(&core, "chat".into(), String::new(), vec![png_image()], Some(wire::ActiveTurnInput::Queue)).unwrap();
+        end_turn(&core);
+        assert!(drain_queued_input(&core, "chat"));
+
+        assert_eq!(handles.sent_images.lock().unwrap().as_slice(), [images_json(&[png_image()])]);
+    }
+
+    #[test]
+    fn a_steer_with_an_image_on_a_provider_without_native_steering_runs_next() {
+        let (_fixture, core, _managed_root) = core_with_chat("working");
+        let handles = attach_images(&core, false);
+
+        let outcome = submit_input_with_preference(&core, "chat".into(), "use this layout".into(), vec![png_image()], Some(wire::ActiveTurnInput::Steer)).unwrap();
+
+        assert!(outcome.queued_input_id.is_some(), "held at the front, not refused");
+        assert_eq!(handles.interrupts.load(Ordering::SeqCst), 1);
+        end_turn(&core);
+        assert!(drain_queued_input(&core, "chat"));
+        assert_eq!(handles.sent_images.lock().unwrap().as_slice(), [images_json(&[png_image()])]);
+    }
+
+    #[test]
+    fn a_refused_native_steer_holds_its_image_for_the_next_turn() {
+        let (_fixture, core, _managed_root) = core_with_chat("working");
+        let handles = attach_images(&core, true);
+        handles.refuse_steer.store(true, Ordering::SeqCst);
+
+        let outcome = submit_input_with_preference(&core, "chat".into(), "use this layout".into(), vec![png_image()], Some(wire::ActiveTurnInput::Steer)).unwrap();
+
+        assert!(outcome.queued_input_id.is_some());
+        assert!(handles.sent_images.lock().unwrap().is_empty());
+        end_turn(&core);
+        assert!(drain_queued_input(&core, "chat"));
+        assert_eq!(handles.sent_images.lock().unwrap().as_slice(), [images_json(&[png_image()])]);
+    }
+
+    #[test]
+    fn images_are_refused_at_queue_time_for_a_provider_without_image_support() {
         let (_fixture, core, _managed_root) = core_with_chat("working");
         attach_handles(&core, false);
 
-        let error = submit_input_with_attachments(
-            &core,
-            "chat".into(),
-            "while it works, look at this".into(),
-            vec![png_image()],
-        )
-        .unwrap_err();
+        let error = submit_input_with_preference(&core, "chat".into(), "look at this".into(), vec![png_image()], Some(wire::ActiveTurnInput::Queue))
+            .unwrap_err();
 
-        assert!(error.to_string().contains("held in the queue"), "{error}");
-        let db = core.db.lock().unwrap();
-        let queued: i64 = db
-            .query_row(
-                "SELECT COUNT(*) FROM queued_session_input WHERE session_id='chat'",
-                [],
-                |row| row.get(0),
-            )
-            .unwrap_or(0);
-        drop(db);
-        assert_eq!(queued, 0, "the refusal happens before anything is enqueued");
+        assert!(error.to_string().contains("does not accept image attachments"), "{error}");
+        assert_eq!(session_input::pending_count(&core.db.lock().unwrap(), "chat").unwrap(), 0, "nothing is held");
+        assert_eq!(stored_queued_images(&core), 0);
+    }
+
+    #[test]
+    fn images_over_the_queue_budget_are_refused_with_the_reason() {
+        let (_fixture, core, _managed_root) = core_with_chat("working");
+        attach_images(&core, false);
+        let large = wire::TurnImage { media_type: "image/png".into(), base64_data: "A".repeat(session_input::MAX_QUEUED_IMAGE_BYTES + 1) };
+
+        let error = submit_input_with_preference(&core, "chat".into(), "huge".into(), vec![large], Some(wire::ActiveTurnInput::Queue)).unwrap_err();
+
+        assert!(error.to_string().contains("too large"), "{error}");
+        assert_eq!(session_input::pending_count(&core.db.lock().unwrap(), "chat").unwrap(), 0);
+    }
+
+    #[test]
+    fn a_queued_image_survives_a_restart_and_is_delivered_after_resume() {
+        let (_fixture, core, _managed_root) = core_with_chat("working");
+        attach_images(&core, false);
+        submit_input_with_preference(&core, "chat".into(), "after restart".into(), vec![png_image()], Some(wire::ActiveTurnInput::Queue)).unwrap();
+        core.adapters.lock().unwrap().remove("chat");
+        end_turn(&core);
+        assert!(!drain_queued_input(&core, "chat"), "parked until the adapter is back");
+
+        let handles = attach_images(&core, false);
+        assert!(drain_queued_input(&core, "chat"));
+
+        assert_eq!(handles.sent_images.lock().unwrap().as_slice(), [images_json(&[png_image()])]);
+    }
+
+    #[test]
+    fn a_provider_switch_that_loses_image_support_gives_the_message_up_out_loud() {
+        let (_fixture, core, _managed_root) = core_with_chat("working");
+        attach_images(&core, false);
+        let first = submit_input_with_preference(&core, "chat".into(), "see the picture".into(), vec![png_image()], Some(wire::ActiveTurnInput::Queue))
+            .unwrap()
+            .queued_input_id
+            .unwrap();
+        submit_input_with_preference(&core, "chat".into(), "and then this".into(), Vec::new(), Some(wire::ActiveTurnInput::Queue)).unwrap();
+        let handles = attach_handles(&core, false);
+        end_turn(&core);
+
+        assert!(drain_queued_input(&core, "chat"), "the text behind it still goes");
+
+        assert_eq!(queued_state(&core, &first), session_input::STATE_ABANDONED);
+        assert_eq!(handles.sent.lock().unwrap().as_slice(), ["and then this".to_owned()]);
+        assert_eq!(stored_queued_images(&core), 0);
+        let told: i64 = core.db.lock().unwrap().query_row(
+            "SELECT COUNT(*) FROM session_entries WHERE session_id='chat' AND payload LIKE '%does not accept images%'",
+            [],
+            |row| row.get(0),
+        ).unwrap();
+        assert_eq!(told, 1, "the person is told the message was not sent");
+    }
+
+    #[test]
+    fn clearing_the_queue_deletes_its_images() {
+        let (_fixture, core, _managed_root) = core_with_chat("working");
+        attach_images(&core, false);
+        submit_input_with_preference(&core, "chat".into(), "later".into(), vec![png_image()], Some(wire::ActiveTurnInput::Queue)).unwrap();
+
+        session_input::discard_for_session(&core.db.lock().unwrap(), "chat").unwrap();
+
+        assert_eq!(stored_queued_images(&core), 0);
     }
 
     #[test]
@@ -19457,11 +19786,13 @@ mod submit_input_tests {
     /// resume never finds a row from the dead process and retries its (now
     /// meaningless) request id.
     #[test]
-    fn void_orphaned_questions_resolves_pending_rows_so_a_resume_does_not_retarget_them() {
+    fn closing_a_sessions_requests_keeps_a_resume_from_retargeting_them() {
         let (_fixture, core, _managed_root) = core_with_chat("waiting");
         persist_pending_question(&core, one_question());
 
-        void_orphaned_questions(&core.db.lock().unwrap(), "chat", "session_stopped");
+        crate::pending_requests::close(
+            &core.db.lock().unwrap(), "chat", "session_stopped", crate::pending_requests::Closing::ProcessGone,
+        );
 
         assert_eq!(resolved_decision(&core), "session_stopped");
         assert!(
@@ -19473,6 +19804,92 @@ mod submit_input_tests {
             .is_none(),
             "nothing should read this request as still pending afterward"
         );
+    }
+
+    /// Ends the turn, as far as open requests go, before the answer returns.
+    struct AnsweredAsTheTurnEnds {
+        core: std::sync::Weak<BridgeCore>,
+        closing: crate::pending_requests::Closing,
+    }
+
+    impl adapters::AdapterRuntime for AnsweredAsTheTurnEnds {
+        fn process_id(&self) -> u32 { 0 }
+        fn provider_session_id(&self) -> &str { "fake" }
+        fn current_turn(&self) -> Arc<Mutex<Option<String>>> { Arc::new(Mutex::new(None)) }
+        fn send_turn(&self, _: &str) -> Result<(), BridgeError> { Ok(()) }
+        fn interrupt(&self) -> Result<(), BridgeError> { Ok(()) }
+        fn respond(&self, _: serde_json::Value, _: &str) -> Result<(), BridgeError> { Ok(()) }
+        fn answer_question(&self, _: serde_json::Value, _: serde_json::Value) -> Result<(), BridgeError> {
+            let core = self.core.upgrade().unwrap();
+            let db = core.db.lock().unwrap();
+            crate::pending_requests::close(&db, "chat", "turn_ended", self.closing);
+            db.execute("UPDATE sessions SET status='ready',active_turn_id=NULL WHERE id='chat'", []).unwrap();
+            Ok(())
+        }
+        fn stop(&mut self, _: adapters::ShutdownReason) {}
+    }
+
+    /// The outcomes in history and the claim's status, after "rebase" is typed
+    /// as the answer to a question whose requests close while it is sent.
+    fn answer_while_requests_close(closing: crate::pending_requests::Closing) -> (Vec<String>, String, String) {
+        let (_fixture, core, _managed_root) = core_with_chat("waiting");
+        core.db.lock().unwrap().execute("UPDATE sessions SET active_turn_id='turn_1' WHERE id='chat'", []).unwrap();
+        core.adapters.lock().unwrap().insert(
+            "chat".into(),
+            Box::new(AnsweredAsTheTurnEnds { core: Arc::downgrade(&core), closing }),
+        );
+        persist_pending_question(&core, one_question());
+        submit_input(&core, "chat".into(), "rebase".into()).unwrap();
+        let status = session_status(&core);
+        let db = core.db.lock().unwrap();
+        let outcomes = store::session_entries(&db, "chat").unwrap().into_iter()
+            .filter(|entry| entry.kind == "question.resolved")
+            .map(|entry| entry.payload.pointer("/data/decision").and_then(serde_json::Value::as_str).unwrap().to_owned())
+            .collect();
+        let claim = db.query_row("SELECT status FROM interaction_resolutions WHERE session_id='chat'", [], |row| row.get(0)).unwrap();
+        (outcomes, claim, status)
+    }
+
+    #[test]
+    fn a_typed_answer_outlives_the_turn_end_that_overtakes_it() {
+        let (outcomes, claim, status) = answer_while_requests_close(crate::pending_requests::Closing::TurnEnded);
+        assert_eq!(outcomes, ["answered"]);
+        assert_eq!(claim, "answered");
+        assert_eq!(status, "ready", "an answer recorded after its turn does not mark the chat as working");
+    }
+
+    #[test]
+    fn a_question_closed_while_its_answer_is_sent_keeps_one_outcome() {
+        let (outcomes, claim, _) = answer_while_requests_close(crate::pending_requests::Closing::ProcessGone);
+        assert_eq!(outcomes, ["turn_ended"]);
+        assert_eq!(claim, "cancelled");
+    }
+
+    #[test]
+    fn the_providers_echo_of_a_claimed_answer_is_not_a_second_outcome() {
+        let (_fixture, core, _managed_root) = core_with_chat("waiting");
+        core.db.lock().unwrap().execute("UPDATE sessions SET harness='opencode' WHERE id='chat'", []).unwrap();
+        let _handles = attach_handles(&core, false);
+        let question = persist_pending_question(&core, one_question());
+        crate::api::claim_interaction(
+            &core.db.lock().unwrap(), "chat", question, "question", "answer", None, "human", None, None,
+        ).unwrap().unwrap();
+        handle_agent_value(
+            &core,
+            "chat",
+            &Arc::new(Mutex::new(Some("turn-1".to_owned()))),
+            &serde_json::json!({
+                "id": "evt_2",
+                "type": "question.replied",
+                "properties": {"sessionID": "ses_1", "requestID": "req_1", "answers": [["rebase"]]},
+            }),
+        );
+        let settled: i64 = core.db.lock().unwrap()
+            .query_row("SELECT COUNT(*) FROM session_entries WHERE kind='question.resolved'", [], |row| row.get(0)).unwrap();
+        assert_eq!(settled, 0, "the send that holds the claim records it");
+        settle_question_resolution(&core, "chat", question, false, "answered").unwrap();
+        assert_eq!(resolved_decision(&core), "answered");
+        assert_eq!(session_status(&core), "working");
     }
 
     /// #282 review: `question.replied`/`question.rejected` normalized to
@@ -20225,6 +20642,117 @@ mod submit_input_tests {
         assert!(message.contains("could not resume it"), "{message}");
         assert_eq!(session_input::pending_count(&core.db.lock().unwrap(), "ghost").unwrap(), 1);
         assert_eq!(deliver_queued_now(&core, "chat").unwrap(), QueuedDelivery::NothingQueued, "a chat with nothing queued is not resumed");
+    }
+
+    /// Two follow-ups queued behind a running turn on a provider that cannot
+    /// steer, oldest first.
+    fn queue_two_behind_turn_one(core: &Arc<BridgeCore>) -> (FakeHandles, String, String) {
+        core.db.lock().unwrap().execute(
+            "UPDATE sessions SET active_turn_id='turn-1',started_at='launch-1',provider_session_id='p1' WHERE id='chat'", [],
+        ).unwrap();
+        let handles = attach_handles(core, false);
+        let queue = |text: &str| submit_input_with_preference(core, "chat".into(), text.into(), Vec::new(), Some(wire::ActiveTurnInput::Queue))
+            .unwrap()
+            .queued_input_id
+            .expect("a mid-turn Queue is held");
+        let lint = queue("then run lint");
+        let test = queue("then run the tests");
+        assert_eq!(handles.interrupts.load(Ordering::SeqCst), 0);
+        (handles, lint, test)
+    }
+
+    #[test]
+    fn send_now_stops_the_turn_and_runs_that_follow_up_before_the_others() {
+        let (_fixture, core, _managed_root) = core_with_chat("working");
+        let (handles, lint, test) = queue_two_behind_turn_one(&core);
+
+        assert_eq!(send_queued_now(&core, "chat", &test).unwrap(), QueuedDelivery::Redirected);
+        assert_eq!(handles.interrupts.load(Ordering::SeqCst), 1, "the running turn is stopped once");
+        // A second click finds it already at the front and the turn already stopping.
+        assert_eq!(send_queued_now(&core, "chat", &test).unwrap(), QueuedDelivery::Redirected);
+        assert_eq!(handles.interrupts.load(Ordering::SeqCst), 1, "a double click does not stop the next turn too");
+
+        end_turn(&core);
+        assert!(drain_queued_input(&core, "chat"));
+        assert_eq!(handles.sent.lock().unwrap().as_slice(), ["then run the tests".to_owned()]);
+        assert_eq!(queued_state(&core, &test), session_input::STATE_DELIVERED);
+        assert_eq!(queued_state(&core, &lint), session_input::STATE_QUEUED, "the other follow-up keeps its place");
+    }
+
+    #[test]
+    fn send_now_on_an_idle_chat_delivers_that_follow_up_at_once() {
+        let (_fixture, core, _managed_root) = core_with_chat("working");
+        let (handles, lint, test) = queue_two_behind_turn_one(&core);
+        end_turn(&core);
+
+        assert_eq!(send_queued_now(&core, "chat", &test).unwrap(), QueuedDelivery::Delivered);
+        assert_eq!(handles.interrupts.load(Ordering::SeqCst), 0, "nothing was running to stop");
+        assert_eq!(handles.sent.lock().unwrap().as_slice(), ["then run the tests".to_owned()]);
+        assert_eq!(queued_state(&core, &lint), session_input::STATE_QUEUED);
+    }
+
+    #[test]
+    fn send_now_never_cuts_a_checkpoint_short() {
+        let (_fixture, core, _managed_root) = core_with_chat("working");
+        let (handles, lint, test) = queue_two_behind_turn_one(&core);
+        core.db.lock().unwrap().execute("UPDATE sessions SET status='checkpointing' WHERE id='chat'", []).unwrap();
+
+        assert_eq!(send_queued_now(&core, "chat", &test).unwrap(), QueuedDelivery::AfterCheckpoint);
+        assert_eq!(handles.interrupts.load(Ordering::SeqCst), 0);
+
+        end_turn(&core);
+        assert!(drain_queued_input(&core, "chat"));
+        assert_eq!(handles.sent.lock().unwrap().as_slice(), ["then run the tests".to_owned()], "it still runs first");
+        assert_eq!(queued_state(&core, &lint), session_input::STATE_QUEUED);
+    }
+
+    #[test]
+    fn send_now_after_the_boundary_took_the_row_changes_nothing() {
+        let (_fixture, core, _managed_root) = core_with_chat("working");
+        let (handles, lint, _test) = queue_two_behind_turn_one(&core);
+        end_turn(&core);
+        assert!(drain_queued_input(&core, "chat"));
+
+        assert_eq!(send_queued_now(&core, "chat", &lint).unwrap(), QueuedDelivery::NothingQueued);
+        assert_eq!(handles.sent.lock().unwrap().as_slice(), ["then run lint".to_owned()], "delivered once, not twice");
+        let missing = send_queued_now(&core, "chat", "no-such-row").unwrap_err();
+        assert!(matches!(missing, BridgeError::Invalid(_)), "{missing}");
+    }
+
+    #[test]
+    fn removing_a_follow_up_keeps_the_turn_and_hides_the_message_from_context() {
+        let (_fixture, core, _managed_root) = core_with_chat("working");
+        let (handles, lint, test) = queue_two_behind_turn_one(&core);
+
+        assert_eq!(discard_queued_input(&core, "chat", &lint).unwrap(), QueuedDiscard::Removed);
+        assert_eq!(discard_queued_input(&core, "chat", &lint).unwrap(), QueuedDiscard::Removed, "a second click is the same answer");
+        assert_eq!(handles.interrupts.load(Ordering::SeqCst), 0, "the running turn is left alone");
+        {
+            let db = core.db.lock().unwrap();
+            let visibility = |id: &str| -> String {
+                db.query_row(
+                    "SELECT context_visibility FROM session_entries
+                     WHERE session_id='chat' AND kind='user.message' AND json_extract(payload,'$.data.queueId')=?1",
+                    [id],
+                    |row| row.get(0),
+                ).unwrap()
+            };
+            assert_eq!(visibility(&lint), "hidden");
+            assert_eq!(visibility(&test), "eligible");
+            let discarded: i64 = db.query_row(
+                "SELECT COUNT(*) FROM events WHERE kind='session.input.discarded' AND entity_id='chat' AND body=?1",
+                [&lint],
+                |row| row.get(0),
+            ).unwrap();
+            assert_eq!(discarded, 1, "one row, so the client retires exactly this follow-up");
+        }
+
+        end_turn(&core);
+        assert!(drain_queued_input(&core, "chat"));
+        assert_eq!(handles.sent.lock().unwrap().as_slice(), ["then run the tests".to_owned()]);
+        assert_eq!(discard_queued_input(&core, "chat", &test).unwrap(), QueuedDiscard::AlreadySent);
+        let missing = discard_queued_input(&core, "chat", "no-such-row").unwrap_err();
+        assert!(matches!(missing, BridgeError::Invalid(_)), "{missing}");
     }
 
     #[test]
@@ -22354,6 +22882,83 @@ mod permission_policy_tests {
         assert!(handles.responded.lock().unwrap().is_empty());
     }
 
+    /// Something closes the request before the answer it is given returns.
+    struct ClosedWhileAnswered {
+        core: std::sync::Weak<BridgeCore>,
+        close: fn(&rusqlite::Connection),
+    }
+
+    impl adapters::AdapterRuntime for ClosedWhileAnswered {
+        fn process_id(&self) -> u32 { 0 }
+        fn provider_session_id(&self) -> &str { "root" }
+        fn current_turn(&self) -> Arc<Mutex<Option<String>>> { Arc::new(Mutex::new(None)) }
+        fn send_turn(&self, _: &str) -> Result<(), BridgeError> { Ok(()) }
+        fn interrupt(&self) -> Result<(), BridgeError> { Ok(()) }
+        fn respond(&self, _: serde_json::Value, _: &str) -> Result<(), BridgeError> {
+            let core = self.core.upgrade().unwrap();
+            (self.close)(&core.db.lock().unwrap());
+            Ok(())
+        }
+        fn stop(&mut self, _: adapters::ShutdownReason) {}
+    }
+
+    fn attach_closing(core: &Arc<BridgeCore>, close: fn(&rusqlite::Connection)) {
+        core.adapters.lock().unwrap().insert("chat".into(), Box::new(ClosedWhileAnswered { core: Arc::downgrade(core), close }));
+    }
+
+    fn end_subagent(db: &rusqlite::Connection) {
+        let mut done = agent::NormalizedEvent::new("subagent.completed");
+        done.status = Some("interrupted".into());
+        done.data = serde_json::json!({"subagent":{"sessionId":"child"}});
+        crate::harness_subagents::route(db, "chat", &done, &serde_json::json!({})).unwrap();
+    }
+
+    fn lower_access(db: &rusqlite::Connection) {
+        let transaction = db.unchecked_transaction().unwrap();
+        crate::chat_defaults::cancel_permissions(&transaction, "chat").unwrap();
+        transaction.commit().unwrap();
+    }
+
+    #[test]
+    fn a_grant_sent_while_access_is_lowered_is_still_audited() {
+        let (_fixture, core, _managed_root) = core_with_session(true);
+        attach_closing(&core, lower_access);
+        deliver(&core, &approval_frame(42));
+        let claim: String = core.db.lock().unwrap()
+            .query_row("SELECT status FROM interaction_resolutions WHERE session_id='chat'", [], |row| row.get(0)).unwrap();
+        assert_eq!(claim, "declined");
+        assert_eq!(entry_kinds(&core).iter().filter(|kind| *kind == "permission.resolved").count(), 1);
+        assert_eq!(ledger(&core, "approval."), ["approval.auto_allowed"]);
+    }
+
+    #[test]
+    fn a_subagent_that_ends_while_it_is_answered_leaves_no_open_claim() {
+        for by_policy in [false, true] {
+            let (_fixture, core, _managed_root) = core_with_session(by_policy);
+            core.db.lock().unwrap().execute("UPDATE sessions SET provider_session_id='root' WHERE id='chat'", []).unwrap();
+            attach_closing(&core, end_subagent);
+            let mut frame = approval_frame(42);
+            frame["params"]["threadId"] = serde_json::json!("child");
+            deliver(&core, &frame);
+            let (child, request): (String, i64) = core.db.lock().unwrap().query_row(
+                "SELECT session_id,sequence FROM session_entries WHERE kind='permission.requested'", [], |row| Ok((row.get(0)?, row.get(1)?)),
+            ).unwrap();
+            if !by_policy {
+                let result = crate::api::resolve_approval(&core, &child, request, "accept", None).unwrap();
+                assert_eq!(result.status, "cancelled", "the outcome is final");
+                assert!(matches!(result.disposition, wire::InteractionResolutionDisposition::Resolved), "nobody else answered it");
+            }
+            let (claim, outcomes): (String, i64) = core.db.lock().unwrap().query_row(
+                "SELECT status,(SELECT COUNT(*) FROM session_entries WHERE session_id=?1 AND kind='permission.resolved')
+                 FROM interaction_resolutions WHERE session_id=?1 AND request_sequence=?2",
+                params![child, request], |row| Ok((row.get(0)?, row.get(1)?)),
+            ).unwrap();
+            assert_eq!((claim.as_str(), outcomes), ("cancelled", 1));
+            let audited = if by_policy { vec!["approval.auto_allowed".to_owned()] } else { Vec::new() };
+            assert_eq!(ledger(&core, "approval."), audited);
+        }
+    }
+
     #[test]
     fn every_permission_in_a_mixed_frame_is_settled_by_its_own_sequence() {
         struct BatchPermissions(crate::model::AdapterDescriptor);
@@ -22414,6 +23019,108 @@ mod permission_policy_tests {
             .unwrap();
         assert_eq!(status, "waiting");
         assert!(!entry_kinds(&core).contains(&"permission.resolved".to_owned()));
+    }
+
+    fn status_of(core: &Arc<BridgeCore>, session_id: &str) -> String {
+        core.db.lock().unwrap()
+            .query_row("SELECT status FROM sessions WHERE id=?1", params![session_id], |row| row.get(0))
+            .unwrap()
+    }
+
+    fn request_sequences(core: &Arc<BridgeCore>, session_id: &str) -> Vec<i64> {
+        store::session_entries(&core.db.lock().unwrap(), session_id).unwrap().into_iter()
+            .filter(|entry| entry.kind == "permission.requested").map(|entry| entry.sequence).collect()
+    }
+
+    fn needs_you(core: &Arc<BridgeCore>) -> usize {
+        crate::attention::unread_summary(&core.db.lock().unwrap()).unwrap().needs_you()
+    }
+
+    #[test]
+    fn a_chat_with_two_requests_waits_until_both_are_answered() {
+        let (_fixture, core, _managed_root) = core_with_session(false);
+        let _handles = attach(&core, "chat");
+        deliver(&core, &approval_frame(42));
+        deliver(&core, &approval_frame(43));
+        let requests = request_sequences(&core, "chat");
+
+        // The newer one first: the ledger's newest row is then an answered one.
+        crate::api::resolve_approval(&core, "chat", requests[1], "accept", None).unwrap();
+        assert_eq!(status_of(&core, "chat"), "waiting");
+        assert_eq!(needs_you(&core), 1);
+
+        crate::api::resolve_approval(&core, "chat", requests[0], "accept", None).unwrap();
+        assert_eq!(status_of(&core, "chat"), "working");
+        assert_eq!(needs_you(&core), 0);
+    }
+
+    #[test]
+    fn a_worker_with_two_requests_takes_both_answers() {
+        let (_fixture, core, _managed_root) = core_with_worker(false);
+        let _parent = attach(&core, "parent");
+        let handles = attach(&core, "child");
+        deliver_to(&core, "child", &approval_frame(42));
+        deliver_to(&core, "child", &approval_frame(43));
+        let requests = request_sequences(&core, "child");
+
+        crate::api::resolve_approval(&core, "child", requests[0], "accept", None).unwrap();
+        assert_eq!(status_of(&core, "child"), "waiting");
+        // This used to fail on `working -> working` after the agent had the answer.
+        crate::api::resolve_approval(&core, "child", requests[1], "accept", None).unwrap();
+        assert_eq!(status_of(&core, "child"), "working");
+        assert_eq!(handles.responded.lock().unwrap().len(), 2);
+        let settling: i64 = core.db.lock().unwrap()
+            .query_row("SELECT COUNT(*) FROM interaction_resolutions WHERE status='settling'", [], |row| row.get(0)).unwrap();
+        assert_eq!(settling, 0);
+    }
+
+    #[test]
+    fn a_request_its_turn_left_open_stops_asking() {
+        let (_fixture, core, _managed_root) = core_with_session(false);
+        let _handles = attach(&core, "chat");
+        deliver(&core, &approval_frame(42));
+        assert_eq!(needs_you(&core), 1);
+        deliver(&core, &serde_json::json!({"method":"turn/completed","params":{"turn":{"id":"turn-1","status":"interrupted"}}}));
+        assert_eq!(status_of(&core, "chat"), "ready");
+        assert_eq!(needs_you(&core), 0);
+    }
+
+    #[test]
+    fn stopping_a_chat_closes_the_request_it_waited_on() {
+        let (_fixture, core, _managed_root) = core_with_session(false);
+        let _handles = attach(&core, "chat");
+        deliver(&core, &approval_frame(42));
+        cancel_visible_turn(&core, "chat").unwrap();
+        assert_eq!(status_of(&core, "chat"), "stopped");
+        assert_eq!(needs_you(&core), 0);
+        assert!(entry_kinds(&core).contains(&"permission.resolved".to_owned()));
+    }
+
+    #[test]
+    fn a_cancelled_request_never_reaches_the_next_process() {
+        let (_fixture, core, _managed_root) = core_with_session(false);
+        let _handles = attach(&core, "chat");
+        deliver(&core, &approval_frame(42));
+        let request = request_sequences(&core, "chat")[0];
+        cancel_visible_turn(&core, "chat").unwrap();
+        // The next process numbers its requests from the start again.
+        let next = attach(&core, "chat");
+
+        let refused = crate::api::resolve_approval(&core, "chat", request, "accept", None).unwrap_err();
+        assert!(refused.to_string().contains("no longer waits"), "{refused}");
+        assert!(next.responded.lock().unwrap().is_empty());
+        let claims: i64 = core.db.lock().unwrap()
+            .query_row("SELECT COUNT(*) FROM interaction_resolutions", [], |row| row.get(0)).unwrap();
+        assert_eq!(claims, 0, "a refused answer holds no claim");
+    }
+
+    #[test]
+    fn a_new_turn_frame_does_not_answer_an_open_request() {
+        let (_fixture, core, _managed_root) = core_with_session(false);
+        let _handles = attach(&core, "chat");
+        deliver(&core, &approval_frame(42));
+        deliver(&core, &serde_json::json!({"method":"turn/started","params":{"turn":{"id":"turn-1"}}}));
+        assert_eq!(status_of(&core, "chat"), "waiting");
     }
 
     /// The gate that must survive bypass. Write scope is authorization, not

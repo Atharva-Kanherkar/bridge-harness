@@ -53,7 +53,7 @@ describe("skeleton kit", () => {
     // lead + title + meta + trailing
     expect(bars(rows[0])).toHaveLength(4);
     expect(bars(rows[0])[0].className).toContain("size-9");
-    expect(bars(rows[0])[3].className).toContain("rounded-md");
+    expect(bars(rows[0])[3].className).toContain("rounded-control");
 
     const plain = render(<SkeletonRows label="Loading models" rows={2} meta={false} />);
     expect(bars(plain.querySelector("[data-skeleton-row]")!)).toHaveLength(1);

@@ -6,7 +6,7 @@ import { keyRuns, userMessageParts } from "./userMessage";
 
 describe("userMessageParts", () => {
   it("takes the reply marker and quote off the person's words", () => {
-    const prompt = formatReplyPrompt({ entryId: "e1", excerpt: "Try cargo-nextest.", cited: true }, "across machines as in?");
+    const prompt = formatReplyPrompt([{ entryId: "e1", excerpt: "Try cargo-nextest.", cited: true }], "across machines as in?");
     expect(userMessageParts(prompt)).toEqual({
       reply: { entryId: "e1", excerpt: "Try cargo-nextest.", cited: true },
       words: "across machines as in?",
@@ -24,7 +24,7 @@ describe("userMessageParts", () => {
   });
 
   it("folds a page that rides on a reply", () => {
-    const prompt = formatReplyPrompt({ excerpt: "Done." }, withSnapshot("and now?", "Disk: 1 GB free"));
+    const prompt = formatReplyPrompt([{ excerpt: "Done." }], withSnapshot("and now?", "Disk: 1 GB free"));
     const parts = userMessageParts(prompt);
     expect(parts.reply?.excerpt).toBe("Done.");
     expect(parts.words).toBe("and now?");

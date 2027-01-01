@@ -24,4 +24,4 @@ GitHub pane or reviewed before. This branch lets them pick the repositories.
 - `reviews/auto_tests.rs`: not picked, picked, unopened, removed while starting, the picker's list.
 - `reviews/settings.rs`: defaults, normalizing, refusals, picks kept.
 - `ReviewSettings.test.tsx`: the choice, add, remove, a failed list.
-- `handshake.rs`: 1.150 is additive over 1.149.
+- `handshake.rs`: 1.151 is additive over 1.150.

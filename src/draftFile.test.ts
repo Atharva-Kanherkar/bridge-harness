@@ -47,7 +47,7 @@ describe("parseDraftFile", () => {
         drafts.set(id, {
           text: pick(words),
           imageIds: next() < 0.5 ? [] : ["a", "b"],
-          ...(next() < 0.5 ? { replyTo: { excerpt: pick(words), ...(next() < 0.5 ? { entryId: "e" } : {}), ...(next() < 0.5 ? { cited: true } : {}) } } : {}),
+          ...(next() < 0.5 ? { replyTo: [{ excerpt: pick(words), ...(next() < 0.5 ? { entryId: "e" } : {}), ...(next() < 0.5 ? { cited: true } : {}) }] } : {}),
           ...(next() < 0.5 ? { newChat: {
             workspaceId: pick(["w", null]),
             overrides: {
@@ -85,7 +85,7 @@ describe("parseDraftFile", () => {
         kept++;
         expect(typeof draft.text).toBe("string");
         expect(draft.imageIds.every(id => typeof id === "string")).toBe(true);
-        if (draft.replyTo) expect(draft.replyTo.excerpt).toEqual(expect.any(String));
+        if (draft.replyTo) expect(draft.replyTo.every(target => typeof target.excerpt === "string")).toBe(true);
         const { overrides, workspaceId, toolSelection } = draft.newChat ?? { workspaceId: null };
         expect(workspaceId === null || typeof workspaceId === "string").toBe(true);
         if (overrides?.model) expect(typeof overrides.model.harness).toBe("string");

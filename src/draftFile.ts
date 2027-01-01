@@ -17,7 +17,7 @@ export interface NewChatChoices {
 export interface StoredDraft {
   text: string;
   imageIds: string[];
-  replyTo?: ReplyTarget;
+  replyTo?: ReplyTarget[];
   newChat?: NewChatChoices;
 }
 
@@ -30,6 +30,12 @@ const isText = (value: unknown): value is string => typeof value === "string";
 const isTextOrNothing = (value: unknown): value is string | null | undefined => value === undefined || value === null || isText(value);
 const isFlagOrNothing = (value: unknown): value is boolean | null | undefined => value === undefined || value === null || typeof value === "boolean";
 const isTextList = (value: unknown): value is string[] => Array.isArray(value) && value.every(isText);
+
+/** A list of replies; a file saved before passages could be cited together holds one. */
+function parseReplies(value: unknown): ReplyTarget[] | undefined {
+  const targets = (Array.isArray(value) ? value : [value]).map(parseReply).filter((target): target is ReplyTarget => !!target);
+  return targets.length ? targets : undefined;
+}
 
 function parseReply(value: unknown): ReplyTarget | undefined {
   if (!isFields(value) || !isText(value.excerpt) || !value.excerpt) return undefined;
@@ -99,7 +105,7 @@ function parseNewChat(value: unknown): NewChatChoices | undefined {
 function parseDraft(value: unknown): StoredDraft | undefined {
   if (!isFields(value) || !isText(value.text)) return undefined;
   const imageIds = Array.isArray(value.imageIds) ? [...new Set(value.imageIds.filter(isText))] : [];
-  const replyTo = parseReply(value.replyTo);
+  const replyTo = parseReplies(value.replyTo);
   if (!value.text.trim() && imageIds.length === 0 && !replyTo) return undefined;
   const newChat = parseNewChat(value.newChat);
   return { text: value.text, imageIds, ...(replyTo ? { replyTo } : {}), ...(newChat ? { newChat } : {}) };

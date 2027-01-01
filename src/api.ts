@@ -44,7 +44,7 @@ import type { ReviewFindingDecisionInput, ReviewFindingList, ReviewJob, ReviewJo
 import type { AddTasteRuleParams, ChatLearning, PermissionSuggestionList, ExportTasteRulesParams, ExportTasteRulesResult, ImportTasteRulesParams, ImportTasteRulesResult, ListTasteRulesResult, TasteEvidence } from "./protocol/generated/protocol";
 import type { LimitRecoverySettings, LimitRecoveryStatus } from "./protocol/generated/protocol";
 import type { AlwaysAllowToolResult, RunWorkflowResult, ShareWorkflowResult, WorkflowDraftResult, WorkflowImportResult, SaveWorkflowResult, Workflow, WorkflowDefinition, WorkflowEventSample, WorkflowList, WorkflowOptions, WorkflowRun, WorkflowRunList, WorkflowRunSnapshot, WorkflowSettings, WorkflowSettingsSnapshot, WorkflowSnapshot, WorkflowSummary, WorkflowTemplate, WorkflowTemplateList, WorkflowTrigger, WorkflowTriggerPreview } from "./protocol/generated/protocol";
-import type { DeliverQueuedInputResult, ListAttentionParams, ListAttentionResult, MarkAttentionSeenResult, MarkAttentionUnreadResult, ReportPresenceResult, UnreadSummary } from "./protocol/generated/protocol";
+import type { DeliverQueuedInputResult, DiscardQueuedInputResult, ListAttentionParams, ListAttentionResult, MarkAttentionSeenResult, MarkAttentionUnreadResult, ReportPresenceResult, UnreadSummary } from "./protocol/generated/protocol";
 import { mockListAttention, mockMarkAttentionSeen, mockMarkAttentionUnread, mockUnreadSummary, onMockAttentionChanged, pushMockAttention } from "./attentionMock";
 import { harnessLabel } from "./utils";
 import { mockTerminalWorkspace, mockCreateTerminal, mockSnapshot, mockSaveLayout, mockRenameTerminal, mockCloseTerminal, mockTerminalHistory, mockReopenTerminal, mockDeleteTerminalHistory, mockSearchTerminalHistory } from "./terminal/mock";
@@ -192,6 +192,7 @@ import type {
   ConnectorItemResolvedPayload,
 } from "./connectorSurface";
 import { recommendedProfileDrafts } from "./modelProfiles";
+import { queuedFollowUps } from "./sessionInput";
 import { mockDeckForest, mockDeckWorkers } from "./mockWorkerFanOut";
 
 const isTauri = () => typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -5601,9 +5602,8 @@ export const bridgeApi = {
     if (hasBackend()) return call("sessions/submit_input", { sessionId, text, attachments: images.length > 0 ? images : undefined, windows: windows.length > 0 ? windows : undefined, activeTurnInput });
     const session = mockState.sessions.find(item => item.id === sessionId); if (!session) throw new Error("Structured adapter session is not running");
     if (session.activeTurnId && activeTurnInput === "queue") {
-      if (images.length) throw new Error("Images cannot be held in the queue; wait for the current step to finish.");
       const queuedInputId = `mock-queued-${nextEventId}`;
-      appendAgent(sessionId, "message.completed", { itemId: `user-${nextEventId}`, role: "user", status: "completed", text, data: { delivery: "queued" } });
+      appendAgent(sessionId, "message.completed", { itemId: `user-${nextEventId}`, role: "user", status: "completed", text, data: { delivery: "queued", queueId: queuedInputId, ...(images.length > 0 ? { attachments: images.map(image => ({ mediaType: image.mediaType, dataUri: `data:${image.mediaType};base64,${image.base64Data}` })) } : {}) } });
       mockState.events.unshift({ id: nextEventId++, source: "session", kind: "session.input.queued", entityId: sessionId, body: queuedInputId, createdAt: new Date().toISOString() });
       emitState();
       return { disposition: "queuedForPhaseBoundary", queuedInputId, interceptions: [] };
@@ -6225,11 +6225,24 @@ export const bridgeApi = {
     if (!isTauri()) return;
     await shellEmit("bridge-unread-badge", count);
   },
-  /** Deliver a chat's stranded input now, resuming its agent if it stopped. */
-  deliverQueuedInput: async (sessionId: string): Promise<DeliverQueuedInputResult> => {
-    if (hasBackend()) return call("sessions/deliver_queued_input", { sessionId });
-    // The mock has no adapters to strand input behind.
-    return { disposition: "nothingQueued" };
+  /** Deliver a chat's stranded input now, resuming its agent if it stopped.
+   *  With `queueId`, that one follow-up runs next and a running turn stops. */
+  deliverQueuedInput: async (sessionId: string, queueId?: string): Promise<DeliverQueuedInputResult> => {
+    if (hasBackend()) return call("sessions/deliver_queued_input", queueId ? { sessionId, queueId } : { sessionId });
+    // The mock has no adapters to strand input behind, and no turn to stop:
+    // a named follow-up is delivered at once.
+    if (!queueId || !queuedFollowUps(sessionId, mockState.events).includes(queueId)) return { disposition: "nothingQueued" };
+    mockState.events.unshift({ id: nextEventId++, source: "session", kind: "session.input.delivered", entityId: sessionId, body: queueId, createdAt: new Date().toISOString() });
+    emitState();
+    return { disposition: "delivered" };
+  },
+  /** Remove one queued follow-up; the agent never receives it. */
+  discardQueuedInput: async (sessionId: string, queueId: string): Promise<DiscardQueuedInputResult> => {
+    if (hasBackend()) return call("sessions/discard_queued_input", { sessionId, queueId });
+    if (!queuedFollowUps(sessionId, mockState.events).includes(queueId)) return { outcome: "alreadySent" };
+    mockState.events.unshift({ id: nextEventId++, source: "session", kind: "session.input.discarded", entityId: sessionId, body: queueId, createdAt: new Date().toISOString() });
+    emitState();
+    return { outcome: "removed" };
   },
   /** Refetch hint: reread `listAttention` from your cursor. Carries no rows. */
   onAttentionChanged: async (handler: () => void): Promise<UnlistenFn> => {

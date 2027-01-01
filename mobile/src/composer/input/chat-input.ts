@@ -7,9 +7,9 @@ import {
   deliveryNotes,
   failedTurn,
   folderName,
+  followUpQueue,
   formatReplyPrompt,
   parseSideChatCommand,
-  queuedFollowUps,
   shellCommand,
   slashCommandsForHarness,
   withReplyEntry,
@@ -155,8 +155,8 @@ export function useChatInput(input: {
   )
 
   const events = input.state?.events
-  const queued = useMemo(() => queuedFollowUps(sessionId, events ?? []), [sessionId, events])
-  const delivery = useMemo(() => deliveryNotes(chat.items, queued.length, turnActive), [chat.items, queued.length, turnActive])
+  const queue = useMemo(() => followUpQueue(sessionId, events ?? []), [sessionId, events])
+  const delivery = useMemo(() => deliveryNotes(chat.items, queue, turnActive), [chat.items, queue, turnActive])
   const deliver = useCallback(() => api.deliverQueued(sessionId), [api, sessionId])
   // As on the desktop: nothing to retry while a turn runs or a message is still on its way.
   const pending = chat.sent.some((message) => message.status === 'sending' || message.status === 'sent')
@@ -175,7 +175,7 @@ export function useChatInput(input: {
     [api, sessionId, failed, feed, activeTurnInput]
   )
 
-  return { extras, send, queued: queued.length, delivery, deliver, actions, answer: setReply, aside }
+  return { extras, send, queued: queue.waiting.length, delivery, deliver, actions, answer: setReply, aside }
 }
 
 export type SendContext = {
@@ -214,7 +214,7 @@ export async function sendFromChat(context: SendContext, text: string, photos: r
     }
   }
   const reply = slash ? null : context.reply
-  const body = reply ? formatReplyPrompt(withReplyEntry(reply, reply.entryId ? [] : context.items), text) : text
+  const body = reply ? formatReplyPrompt([withReplyEntry(reply, reply.entryId ? [] : context.items)], text) : text
   await context.feed.send(
     body,
     photos.map(({ base64Data, mediaType }) => ({ base64Data, mediaType })),

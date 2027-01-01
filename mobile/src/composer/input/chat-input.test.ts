@@ -41,7 +41,7 @@ it('a reply rides in front of the words, and a `/` command never takes it', asyn
   const { base, calls } = context({ reply })
   expect(await sendFromChat(base, 'and lint?', [])).toBe(reply)
   const sent = calls[0]?.[1] as string
-  expect(parseReplyPrompt(sent)).toEqual({ target: reply, text: 'and lint?' })
+  expect(parseReplyPrompt(sent)).toEqual({ targets: [reply], text: 'and lint?' })
 
   const slash = context({ reply })
   expect(await sendFromChat(slash.base, '/compact', [])).toBeNull()

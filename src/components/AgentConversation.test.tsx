@@ -171,7 +171,7 @@ describe("AgentConversation", () => {
     const chat: Session = { ...session, kind: "chat", status: "idle" };
     const long = (name: string) => Array.from({ length: 12 }, (_, index) => `${name} line ${index + 1}`).join("\n");
     const ask = (id: number, text: string, data = {}) => event(id, "message.completed", { itemId: `u${id}`, role: "user", status: "completed", text, data });
-    const reply = formatReplyPrompt({ entryId: "e1", excerpt: "The answer." }, long("reply"));
+    const reply = formatReplyPrompt([{ entryId: "e1", excerpt: "The answer." }], long("reply"));
     const toggles = () => [...host.querySelectorAll<HTMLButtonElement>("button[aria-expanded]")].filter(button => /^Show (more|less)$/.test(button.textContent ?? ""));
     const folded = () => [...host.querySelectorAll<HTMLElement>(".line-clamp-8")].filter(el => el.hasAttribute("data-clamped")).map(el => el.textContent);
     try {
