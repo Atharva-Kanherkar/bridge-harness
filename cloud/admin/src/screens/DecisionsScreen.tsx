@@ -10,6 +10,7 @@ import { Tabs, TabsList, TabsPanel, TabsTab } from "@/components/ui/tabs";
 import { ApiError, DELETED_PERSON, isDeletedPerson, type Api, type Decision, type DecisionList, type DecisionPeople, type DecisionRunReport, type DecisionSettings, type SkipReason } from "../api";
 import type { ScreenProps } from "../Console";
 import { BILLING_SOURCE_LABELS, dollarsToMicro, microToDollars, OTHER_PLAN, planName, planOptions } from "../seatPlans";
+import { TableFrame } from "../TableFrame";
 import { Heading, Notice } from "../ui";
 import { formatCost, formatCount, harnessName } from "../usage";
 import { TRACK } from "./OverviewScreen";
@@ -548,7 +549,7 @@ type DialogState = { kind: "approve" | "dismiss"; decision: Decision } | { kind:
 
 function DecisionTable({ label, list, history, onAct }: { label: string; list: DecisionList; history: boolean; onAct: (kind: "approve" | "dismiss" | "hold", decision: Decision) => void }) {
   return (
-    <div className="overflow-x-auto rounded-card border border-border">
+    <TableFrame label={label}>
       <table aria-label={label} className="w-full text-left text-ui">
         <thead className="text-meta text-muted-foreground">
           <tr className="border-b border-border">
@@ -614,7 +615,7 @@ function DecisionTable({ label, list, history, onAct }: { label: string; list: D
           })}
         </tbody>
       </table>
-    </div>
+    </TableFrame>
   );
 }
 

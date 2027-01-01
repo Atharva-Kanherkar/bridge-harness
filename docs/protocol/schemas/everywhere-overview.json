@@ -162,7 +162,7 @@
               "type": "null"
             }
           ],
-          "description": "None while the suggestion is still showing or was never reported."
+          "description": "None for an Ask. A suggestion that was never shown is not listed."
         },
         "preview": {
           "description": "The start of the suggestion or answer.",

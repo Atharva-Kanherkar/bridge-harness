@@ -2,6 +2,7 @@ import { type ReactNode, useEffect, useMemo, useState } from "react";
 import { SkeletonRegion, SkeletonRows } from "@/components/ui/skeleton";
 import { ApiError, type TeamUsage, type TelemetryAccess, type UsageTotals } from "../api";
 import type { ScreenProps } from "../Console";
+import { TableFrame } from "../TableFrame";
 import { Figure, Figures, Heading, Notice, Section } from "../ui";
 import { formatCost, formatTokens, type Range, rangeOf, tokenTotal } from "../usage";
 import { PersonUsageView } from "./PersonUsageScreen";
@@ -37,7 +38,7 @@ function TotalsFigures({ totals, label }: { totals: UsageTotals; label: string }
 
 function TeamTable({ rows }: { rows: TeamUsage[] }) {
   return (
-    <div className="overflow-x-auto rounded-card border border-border">
+    <TableFrame label="Team totals">
       <table aria-label="Team totals" className="w-full text-left text-ui">
         <thead className="border-b border-border text-meta text-muted-foreground">
           <tr>
@@ -61,7 +62,7 @@ function TeamTable({ rows }: { rows: TeamUsage[] }) {
           ))}
         </tbody>
       </table>
-    </div>
+    </TableFrame>
   );
 }
 

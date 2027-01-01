@@ -11,7 +11,7 @@ import type { AgentId } from "../../../shared/cloud-projects/agents";
 import type { Setup } from "../../../shared/cloud-projects/view";
 
 export type Request =
-  | { id: string; kind: "key" | "site"; name: string; why: string }
+  | { id: string; kind: "key" | "site"; name: string; why: string; optional?: boolean }
   | { id: string; kind: "setup"; setup: unknown }
   | { id: string; kind: "pr"; title: string; body: string; media: { path: string; name: string; of?: string | null; hidden?: boolean }[] }
   | { id: string; kind: "unreadable" };

@@ -40,7 +40,7 @@ import { mockAcknowledgeManagedNotice, mockAcknowledgeTelemetryNotice, mockDelet
 import { mockExecuteSharedSkillChange, mockListSharedSkills, mockPreviewSharedSkillChange, mockPreviewSharedSkillPublish, mockPublishSharedSkill, mockRemoveSharedSkill } from "./sharedSkillsMock";
 import type { SharedSkill, SharedSkillList, SharedSkillPublishPreview } from "./protocol/generated/protocol";
 import { mockAccountStatus, mockBeginAccountSignIn, mockCancelAccountSignIn, mockSignOutAccount, mockTelemetryStatus, onMockAccountChanged } from "./accountMock";
-import type { ReviewFindingDecisionInput, ReviewFindingList, ReviewJob, ReviewJobDetail, ReviewJobList, ReviewJobResult, ReviewJobSettings, ReviewOverview, ReviewTrigger, ReviewActivityEntry, ReviewActivityList } from "./protocol/generated/protocol";
+import type { ReviewFindingDecisionInput, ReviewFindingList, ReviewJob, ReviewJobDetail, ReviewJobList, ReviewJobResult, ReviewJobSettings, ReviewOverview, ReviewRepositoryList, ReviewTrigger, ReviewActivityEntry, ReviewActivityList } from "./protocol/generated/protocol";
 import type { AddTasteRuleParams, ChatLearning, PermissionSuggestionList, ExportTasteRulesParams, ExportTasteRulesResult, ImportTasteRulesParams, ImportTasteRulesResult, ListTasteRulesResult, TasteEvidence } from "./protocol/generated/protocol";
 import type { LimitRecoverySettings, LimitRecoveryStatus } from "./protocol/generated/protocol";
 import type { AlwaysAllowToolResult, RunWorkflowResult, ShareWorkflowResult, WorkflowDraftResult, WorkflowImportResult, SaveWorkflowResult, Workflow, WorkflowDefinition, WorkflowEventSample, WorkflowList, WorkflowOptions, WorkflowRun, WorkflowRunList, WorkflowRunSnapshot, WorkflowSettings, WorkflowSettingsSnapshot, WorkflowSnapshot, WorkflowSummary, WorkflowTemplate, WorkflowTemplateList, WorkflowTrigger, WorkflowTriggerPreview } from "./protocol/generated/protocol";
@@ -3204,6 +3204,11 @@ export const bridgeApi = {
     if (hasBackend()) return call("reviews/save_review_job_settings", { settings });
     mockReviewJobSettings = { ...mockReviewJobSettings, ...structuredClone(settings) };
     return structuredClone(mockReviewJobSettings);
+  },
+  /** The GitHub repositories auto-review can be limited to. */
+  listReviewRepositories: async (): Promise<ReviewRepositoryList> => {
+    if (hasBackend()) return call("reviews/list_review_repositories");
+    return { repositories: ["animevocab", "bridge-harness"].map(name => ({ host: "github.com", owner: "Atharva-Kanherkar", name })) };
   },
   githubCheckout: (workspaceId: string, number: number): Promise<GithubCheckoutResult> =>
     hasBackend() ? call("github/github_checkout", { workspaceId, number }) : Promise.resolve(mockGithubCheckout(workspaceId, number)),

@@ -2,6 +2,8 @@
 //! Codex, one Claude, and one OpenCode session, plus an imported transcript
 //! that covers the Claude session.
 
+mod test_agents;
+
 use bridged::{Daemon, DaemonConfig};
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Write};
@@ -105,6 +107,7 @@ fn bucket<'a>(summary: &'a Value, harness: &str) -> &'a Value {
 fn usage_summary_reports_totals_cost_and_provenance_per_harness() {
     let fixture = tempfile::tempdir().unwrap();
     seed(fixture.path());
+    test_agents::allow_only(&[]);
     let (daemon, listener) = Daemon::start(DaemonConfig {
         data_dir: fixture.path().to_path_buf(),
         socket_path: None,

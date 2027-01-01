@@ -3,6 +3,9 @@
 //! approval surviving a reconnect, visible second-owner errors, and the exec
 //! one-shot driving a real daemon binary-style flow end to end.
 
+#[path = "../../bridged/tests/test_agents/mod.rs"]
+mod test_agents;
+
 use bridge_client::{ClientError, DaemonClient, Endpoint, SessionEventStream};
 use bridge_protocol::MethodName;
 use serde_json::json;
@@ -67,6 +70,7 @@ struct RunningDaemon {
 
 impl RunningDaemon {
     fn start(data_dir: &Path) -> RunningDaemon {
+        test_agents::allow_only(&[]);
         let (daemon, listener) = bridged::Daemon::start(bridged::DaemonConfig {
             data_dir: data_dir.to_path_buf(),
             socket_path: None,
@@ -461,6 +465,7 @@ fn an_in_flight_turn_is_surfaced_stopped_after_graceful_shutdown() {
 // --- bridge exec ---------------------------------------------------------------
 
 fn run_exec(data_dir: &Path, extra: &[&str]) -> (std::process::ExitStatus, String, String) {
+    test_agents::allow_only(&[]);
     let output = std::process::Command::new(env!("CARGO_BIN_EXE_bridge"))
         .arg("exec")
         .arg("--json")
@@ -708,6 +713,7 @@ fn concurrent_chat_creators_receive_their_own_committed_identity() {
 }
 
 fn run_bridge(data_dir: &Path, args: &[&str]) -> (std::process::ExitStatus, String, String) {
+    test_agents::allow_only(&[]);
     let output = std::process::Command::new(env!("CARGO_BIN_EXE_bridge"))
         .args(args)
         .args(["--data-dir", data_dir.to_str().unwrap()])

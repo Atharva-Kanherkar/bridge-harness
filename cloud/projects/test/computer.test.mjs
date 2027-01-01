@@ -24,7 +24,7 @@ const environment = extra => ({ PATH: `${home}/bin:${process.env.PATH}`, HOME: h
 /** The program, with its memory-only folder moved into the scratch home. */
 async function bridge(args, env = {}) {
   const copy = path.join(home, "bridge.py");
-  await writeFile(copy, (await readFile(program, "utf8")).replaceAll('Path("/run/bridge")', `Path("${home}/keys")`).replace('"/.fly/run/egress/extra-ca.pem"', `"${home}/network.pem"`).replace('"/opt/bridge/servers"', `"${home}/servers"`).replace("time.sleep(0.5)", "time.sleep(0.05)"));
+  await writeFile(copy, (await readFile(program, "utf8")).replaceAll('Path("/run/bridge")', `Path("${home}/keys")`).replace('"/.fly/run/egress/extra-ca.pem"', `"${home}/network.pem"`).replace('"/opt/bridge/servers"', `"${home}/servers"`).replace('"/opt/bridge/codex"', `"${home}/codex"`).replace("time.sleep(0.5)", "time.sleep(0.05)"));
   try {
     const { stdout, stderr } = await run("python3", ["-I", copy, ...args], { env: environment(env), cwd: path.join(home, "project") });
     return { code: 0, stdout, stderr };
@@ -38,10 +38,12 @@ const look = async (offset = 0) => JSON.parse((await bridge(["_poll", String(off
 test("asks reach Bridge once and leave the outbox when handled", async () => {
   assert.equal((await bridge(["need-key", "API_KEY", "to pay"])).code, 0);
   assert.equal((await bridge(["need-site", "api.example.com", "to pay"])).code, 0);
+  assert.match((await bridge(["need-key", "--optional", "MAP_KEY", "to see the map"])).stdout, /does not wait for it/);
   const { outbox } = await look();
   assert.deepEqual(outbox.map(({ id: _id, ...request }) => request), [
     { kind: "key", name: "API_KEY", why: "to pay" },
     { kind: "site", name: "api.example.com", why: "to pay" },
+    { kind: "key", name: "MAP_KEY", why: "to see the map", optional: true },
   ]);
   for (const { id } of outbox) await bridge(["_reply", id]);
   assert.deepEqual((await look()).outbox, []);
@@ -99,11 +101,11 @@ test("a build runs the install with the keys, stops at its first failure and kee
 
 /** Stands in for the Bridge server: writes down what it is asked, and plays `script` as the answer to a message. */
 const SERVER = String.raw`#!/usr/bin/env python3
-import json, os, socket, sys, threading
+import json, os, shutil, socket, sys, threading
 home, data = os.environ["HOME"], sys.argv[2]
 note = lambda kind, value: open(home + "/told", "a").write(json.dumps([kind, value]) + "\n")
 note("env", dict(os.environ))
-state = {"events": [], "status": "ready", "folder": None, "codex": ["cannot_start", "Codex binary is not installed"], "looks": 0}
+state = {"events": [], "status": "ready", "folder": None, "codex": [None, None] if os.path.exists(home + "/installed") else ["cannot_start", "Codex binary is not installed"], "looks": 0, "lists": 0}
 os.makedirs(data, exist_ok=True)
 open(data + "/daemon.token", "w").write("t")
 door = socket.socket(socket.AF_UNIX); door.bind(data + "/bridged.sock"); door.listen()
@@ -114,14 +116,22 @@ def serve(method, params):
         if reason and reason.endswith("starting"): state["codex"] = [None, None]
         state["looks"] += 1
         found = {"lastError": None if state["looks"] > 2 else "Claude discovery has not completed"}
-        return {"adapters": [{"id": "claude", "available": True, "modelCatalog": found}, {"id": "codex", "available": kind is None, "unavailableKind": kind, "unavailableReason": reason}, {"id": "opencode", "available": False, "unavailableKind": "not_ready", "unavailableReason": "OpenCode has no connected provider models selected"}]}
-    if method == "agents/install_managed_agent": state["codex"] = ["not_ready", "Codex has not finished starting"]
+        models = [{"id": name} for name in ("claude-opus-5-5", os.environ.get("ANTHROPIC_CUSTOM_MODEL_OPTION")) if name and state["looks"] > 2]
+        codex = next((open(at + "/codex").read().split()[-1] for at in os.environ["PATH"].split(":") if os.path.isfile(at + "/codex") and at.startswith(home)), None)
+        opencode = {"id": "opencode", "available": False, "unavailableKind": "not_ready", "unavailableReason": "OpenCode has no connected provider models selected"}
+        if os.path.exists(home + "/opencode"): opencode = {"id": "opencode", "available": True, "modelCatalog": {"fetchedAt": 0, "lastError": "no answer" if state["lists"] else None} if os.path.exists(home + "/offline") else {"fetchedAt": state["lists"]}, "models": [{"id": "go/old"}] + [{"id": "go/new"}] * (state["lists"] > 1)}
+        return {"adapters": [{"id": "claude", "available": True, "modelCatalog": found, "models": models}, {"id": "codex", "models": [{"id": name} for name in ("gpt-6-luna", codex)], "available": kind is None, "unavailableKind": kind, "unavailableReason": reason}, opencode]}
+    if method == "health/refresh_model_catalogs": state["lists"] += 1
+    if method == "agents/install_managed_agent":
+        note("installs with", shutil.which("npm"))
+        open(home + "/installed", "w").close()
     if method in ("state/get_state", "workspaces/create_workspace", "workspaces/connect_workspace_folder"):
         state["folder"] = params.get("path", state["folder"])
         return {"workspaces": [{"id": "w1", "path": state["folder"] or ""}]}
     if method in ("sessions/resolve_chat_settings", "sessions/create_configured_chat_session"): assert set(params["overrides"]["effort"]) == {"value"}, "effort is an object"
     if method == "sessions/resolve_chat_settings":
-        assert params["overrides"]["model"]["harness"] != "claude" or state["looks"] > 2, "Selected model is unavailable"
+        model = params["overrides"]["model"]
+        assert model["harness"] != "claude" or state["looks"] > 2 and model["model"] in (None, "claude-opus-5-5", os.environ.get("ANTHROPIC_CUSTOM_MODEL_OPTION")), "Selected model is unavailable"
         return {"revision": 7}
     if method == "sessions/create_configured_chat_session": return {"session": {"id": "s1"}}
     if method == "sessions/get_session": return {"session": {"status": state["status"]}}
@@ -141,12 +151,28 @@ def talk(link):
 while True: threading.Thread(target=talk, args=(door.accept()[0],), daemon=True).start()
 `;
 
+/** Bridge's own npm: brings a Codex that knows gpt-9, unless the computer is offline or that Codex does not start. */
+const NPM = `#!/bin/sh
+newest=$(cat "$HOME/newest" 2>/dev/null || echo 0.9.0)
+if [ "$1" = view ]; then echo "$newest"; exit; fi
+echo "$@" >> "$HOME/downloads"
+mkdir -p "$3/node_modules/.bin" "$3/node_modules/@openai/codex"
+printf '#!/bin/sh\n[ ! -e "$HOME/broken" ] # gpt-9' > "$3/node_modules/.bin/codex"
+chmod +x "$3/node_modules/.bin/codex"
+echo "{\\"version\\":\\"$newest\\"}" > "$3/node_modules/@openai/codex/package.json"
+[ ! -e "$HOME/offline" ]
+`;
+const projectTool = (name, text) => writeFile(path.join(home, "bin", name), `#!/bin/sh\n${text}\n`, { mode: 0o755 });
+
 /** Runs one turn against the stand-in server, and gives what Bridge reads and what the server was told. */
 async function turn(script, ask = {}, { agents = { env: {}, files: {} }, during = async () => {} } = {}) {
   const url = "https://example.com/server-";
-  const place = path.join(home, "servers", createHash("sha256").update(url).digest("hex").slice(0, 12), "bin");
-  await mkdir(place, { recursive: true });
-  await writeFile(path.join(place, "bridged"), SERVER, { mode: 0o755 });
+  const place = path.join(home, "servers", createHash("sha256").update(url).digest("hex").slice(0, 12));
+  await mkdir(path.join(place, "bin"), { recursive: true });
+  await writeFile(path.join(place, "bin/bridged"), SERVER, { mode: 0o755 });
+  await mkdir(path.join(place, "node/bin"), { recursive: true });
+  await writeFile(path.join(place, "node/bin/npm"), NPM, { mode: 0o755 });
+  await writeFile(path.join(place, "node/bin/node"), "#!/bin/sh\necho v22.0.0\n", { mode: 0o755 });
   await writeFile(path.join(home, "keys/agents.json"), JSON.stringify(agents));
   await writeFile(path.join(home, "script"), JSON.stringify(script));
   await writeFile(path.join(home, "told"), "");
@@ -162,6 +188,7 @@ async function turn(script, ask = {}, { agents = { env: {}, files: {} }, during 
   return { ...seen, lines: seen.lines.map(line => JSON.parse(line)), told, asked: method => told.filter(([kind]) => kind === method).map(([, params]) => params) };
 }
 const DONE = { kind: "turn.completed", status: "completed" };
+const codexTurn = model => turn([DONE], { harness: "codex", model });
 
 describe("a turn", () => {
   beforeEach(async () => {
@@ -181,7 +208,7 @@ describe("a turn", () => {
     const [created] = asked("sessions/create_configured_chat_session");
     assert.equal(created.expectedRevision, 7);
     assert.deepEqual([created.overrides.access, created.overrides.createWorktree, created.overrides.model, created.overrides.effort], ["full", false, { harness: "claude", model: "claude-opus-5-6" }, { value: "low" }]);
-    const [env] = asked("env");
+    const env = asked("env").at(-1);
     assert.deepEqual([env.CLAUDE_CODE_OAUTH_TOKEN, env.ANTHROPIC_API_KEY, env.BRIDGE_PUT_0, env.SHOP_KEY], ["the plan", undefined, undefined, undefined]);
     assert.equal((await run("bash", ["-c", "echo $SHOP_KEY"], { env: { ...env, HOME: home } })).stdout, "five\n", "the project's keys are in every shell the agent starts");
     assert.equal(await readFile(path.join(home, ".codex/auth.json"), "utf8"), "{}");
@@ -219,10 +246,90 @@ describe("a turn", () => {
   });
 
   test("waits until the agent named its models, which a server that just started does not have yet", async () => {
-    const { exit, told } = await turn([DONE], { model: "claude-opus-5-6" });
+    const { exit, told } = await turn([DONE], { model: "claude-opus-5-5" });
     const asked = told.map(([kind]) => kind);
     assert.equal(exit, 0);
-    assert.equal(asked.slice(0, asked.indexOf("sessions/resolve_chat_settings")).filter(kind => kind === "health/health").length, 3);
+    assert.equal(asked.slice(0, asked.indexOf("sessions/resolve_chat_settings")).filter(kind => kind === "health/health").length, 4, "three looks until the list is there, and one to read it");
+  });
+
+  test("runs a model the person picked though Claude Code does not list it here, and starts again for that once", async () => {
+    const first = await turn([DONE], { model: "claude-opus-5-5" });
+    assert.deepEqual(first.asked("env").map(env => env.ANTHROPIC_CUSTOM_MODEL_OPTION), [undefined]);
+    assert.deepEqual(first.asked("env").map(env => env.OPENCODE_EXPERIMENTAL_OUTPUT_TOKEN_MAX), ["64000"]);
+    const start = Date.now();
+    const newer = await turn([DONE], { model: "claude-opus-5-6" });
+    assert.ok(Date.now() - start < 10_000, "a server that ended is not waited for");
+    assert.deepEqual([newer.exit, newer.asked("env").map(env => env.ANTHROPIC_CUSTOM_MODEL_OPTION)], [0, ["claude-opus-5-6"]]);
+    assert.deepEqual(newer.asked("sessions/update_chat_model").map(({ model }) => model), ["claude-opus-5-6"]);
+    for (const model of ["claude-opus-5-6", "claude-opus-5-5", "claude-opus-5-6"]) assert.deepEqual((await turn([DONE], { model })).asked("env"), []);
+    const about = path.join(home, "keys/server.json");
+    process.kill(JSON.parse(await readFile(about, "utf8")).pid);
+    await rm(about);
+    const woken = await turn([DONE], { model: "claude-opus-5-6" });
+    assert.deepEqual(woken.asked("env").map(env => env.ANTHROPIC_CUSTOM_MODEL_OPTION), ["claude-opus-5-6"], "once, also after the computer stopped");
+  });
+
+  test("gets a newer Codex for a model that the one here does not know, and only then", async () => {
+    const downloads = async () => (await readFile(path.join(home, "downloads"), "utf8").catch(() => "")).split("\n").length - 1;
+    await projectTool("npm", "exit 1");
+    await codexTurn("gpt-6-luna");
+    assert.equal(await downloads(), 0);
+    for (const trouble of ["offline", "broken"]) {
+      await writeFile(path.join(home, trouble), "");
+      const { exit, stderr, asked } = await codexTurn("gpt-9");
+      assert.deepEqual([exit, stderr, asked("sessions/send_turn").length], [1, "The Codex on this computer does not know this model, and a newer one could not be installed.\n", 0]);
+      await rm(path.join(home, trouble));
+    }
+    await writeFile(path.join(home, "newest"), "1.0.0");
+    await codexTurn("gpt-8");
+    assert.equal(await downloads(), 2, "another major version is another program");
+    await rm(path.join(home, "newest"));
+    const newer = await codexTurn("gpt-9");
+    assert.deepEqual([newer.exit, newer.asked("env").length, newer.asked("sessions/update_chat_model").map(({ model }) => model)], [0, 1, ["gpt-9"]]);
+    for (const model of ["gpt-9", "gpt-6-luna", "gpt-10"]) assert.deepEqual((await codexTurn(model)).asked("env"), []);
+    assert.equal(await downloads(), 3, "the newest is not downloaded again for a model it does not know either");
+    assert.deepEqual((await readdir(home)).filter(name => name.startsWith(".codex-")), [], "no half download stays");
+  });
+
+  test("installs agents with its own npm, whatever the project did to its one", async () => {
+    await projectTool("npm", "exit 1");
+    const { exit, asked } = await codexTurn("gpt-6-luna");
+    assert.equal(exit, 0);
+    assert.match(asked("installs with")[0], /\/servers\/\w+\/node\/bin\/npm$/);
+    assert.equal(asked("env").at(-1).PATH.split(":")[1], path.join(home, "bin"), "the project's own tools come first again");
+  });
+
+  for (const [what, node] of [["too old for the agents", "echo v16.20.2"], ["broken", "exit 1"]]) {
+    test(`runs agents on its own Node when the project's is ${what}, and gives the project's to their shells`, async () => {
+      await projectTool("node", node);
+      const { exit, asked } = await turn([DONE]);
+      assert.equal(exit, 0);
+      const env = { ...asked("env")[0], HOME: home };
+      assert.equal((await run("env", ["node", "--version"], { env })).stdout, "v22.0.0\n");
+      const shell = await run("bash", ["-c", "command -v node; echo $SHOP_KEY"], { env });
+      assert.equal(shell.stdout, `${home}/bin/node\nfive\n`);
+      assert.deepEqual((await turn([DONE])).asked("env"), [], "once");
+    });
+  }
+
+  test("waits for today's list of OpenCode's models, and says so when a model is not on it", async () => {
+    await writeFile(path.join(home, "opencode"), "");
+    for (const [model, expected] of [
+      ["go/old", [0, "", 0]],
+      ["go/new", [0, "", 2]],
+      ["other/model", [1, "OpenCode cannot use other/model with its sign-in for the cloud. Pick another model, or sign in to that provider.\n", 3]],
+    ]) {
+      const { exit, stderr, asked } = await turn([DONE], { harness: "opencode", model });
+      assert.deepEqual([exit, stderr, asked("health/refresh_model_catalogs").length], expected);
+    }
+  });
+
+  test("says at once that OpenCode could not read its list, and does not blame the sign-in", async () => {
+    for (const name of ["opencode", "offline"]) await writeFile(path.join(home, name), "");
+    const start = Date.now();
+    const { exit, stderr } = await turn([DONE], { harness: "opencode", model: "go/new" });
+    assert.deepEqual([exit, stderr], [1, "OpenCode could not read today's list of models: no answer\n"]);
+    assert.ok(Date.now() - start < 10_000);
   });
 
   test("says why an agent cannot work here", async () => {

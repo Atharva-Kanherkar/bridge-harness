@@ -48,7 +48,7 @@ const gallery: Record<Layer, Example[]> = {
     { title: "Overlays", description: "Use a dialog for a decision and a popover for extra context.", terms: "Dialog Popover ImagePreview notification toast TransientAlert", draw: Overlays },
     { title: "Rows that open", description: "Open a row, pick another section, then remove one and take it back.", terms: "DisclosureRow DisclosureChevron Reveal SectionRail UndoBar accordion", draw: Folds },
     { title: "Activity card", description: "Expand the run history to scroll within the card.", terms: "Card DataCell BlockAction ScrollArea calendar", draw: Blocks },
-    { title: "Waiting for approval", description: "Keep the request and its action together.", terms: "ListRow review", draw: Waiting },
+    { title: "Waiting for approval", description: "Keep the request and its action together, then say what happened.", terms: "ListRow ResultBar review", draw: Waiting },
     { title: "Empty and failed panes", description: "Explain what happened and offer a way forward.", terms: "Empty PaneState error retry", draw: PaneExamples },
     { title: "Loading", description: "Match the first load to the shape of the incoming content.", terms: "SkeletonRows SkeletonCards SkeletonPanel SkeletonText SkeletonDot", draw: Loading },
   ],

@@ -6,8 +6,8 @@
 import { chatName, friendlyError, type Session } from '@bridge/shared'
 import {
   Archive,
-  EyeOff,
   GitBranch,
+  HatGlasses,
   Layers3,
   PenLine,
   Pin,
@@ -55,7 +55,7 @@ const LOOK: Record<ChatAction, { icon: LucideIcon; label: () => string; destruct
   router: { icon: Settings2, label: () => t('chatMenu.router', 'Learning router') },
   end: { icon: Square, label: () => t('chatMenu.end', 'End session'), destructive: true },
   archive: { icon: Archive, label: () => t('chatMenu.archive', 'Archive') },
-  erase: { icon: EyeOff, label: () => t('chatMenu.erase', 'End and erase'), destructive: true }
+  erase: { icon: HatGlasses, label: () => t('chatMenu.erase', 'End and erase'), destructive: true }
 }
 
 const fail = (fallback: string) => (error: unknown) => Alert.alert(failureText(error, fallback))

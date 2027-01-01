@@ -2,6 +2,8 @@
 //! was launched with and can write notes. Its own test binary, because the
 //! notes route serves whichever core the process installed.
 
+mod test_agents;
+
 use bridged::{Daemon, DaemonConfig};
 use serde_json::{json, Value};
 use std::io::{Read, Write};
@@ -54,6 +56,7 @@ fn request(url: &str, method: &str, token: &str, body: &Value) -> (u16, Value) {
 fn the_daemon_serves_notes_tools_on_its_own_listener() {
     let fixture = tempfile::tempdir().unwrap();
     seed(fixture.path());
+    test_agents::allow_only(&[]);
     let (daemon, listener) = Daemon::start(DaemonConfig {
         data_dir: fixture.path().to_path_buf(),
         socket_path: None,

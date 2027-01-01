@@ -8,6 +8,7 @@ import { SelectField } from "@/components/ui/select";
 import { pendingClass, SkeletonRegion, SkeletonRows } from "@/components/ui/skeleton";
 import type { ArtifactVisibility, OrgArtifact, OrgArtifactAction, OrgArtifactFilters, OrgReport, PersonRow, ReportStatus } from "../api";
 import type { ScreenProps } from "../Console";
+import { TableFrame } from "../TableFrame";
 import { ConfirmDialog, Heading, Notice } from "../ui";
 
 type Tab = "pages" | "reports";
@@ -276,7 +277,7 @@ function PagesTab({ api, org }: ScreenProps) {
       ) : rows.length === 0 ? (
         <p className="text-ui text-muted-foreground">No pages match these filters.</p>
       ) : (
-        <div className="overflow-x-auto rounded-card border border-border">
+        <TableFrame label="Pages">
           <table className="w-full text-left text-ui">
             <thead className="border-b border-border text-meta text-muted-foreground">
               <tr>
@@ -328,7 +329,7 @@ function PagesTab({ api, org }: ScreenProps) {
               ))}
             </tbody>
           </table>
-        </div>
+        </TableFrame>
       )}
       {next ? (
         <div className="mt-4">
@@ -476,7 +477,7 @@ function ReportsTab({ api, org }: ScreenProps) {
       ) : rows.length === 0 ? (
         <p className="text-ui text-muted-foreground">{status === "open" ? "No open reports." : "No reports here."}</p>
       ) : (
-        <div className="overflow-x-auto rounded-card border border-border">
+        <TableFrame label="Reports">
           <table className="w-full text-left text-ui">
             <thead className="border-b border-border text-meta text-muted-foreground">
               <tr>
@@ -531,7 +532,7 @@ function ReportsTab({ api, org }: ScreenProps) {
               ))}
             </tbody>
           </table>
-        </div>
+        </TableFrame>
       )}
       {next ? (
         <div className="mt-4">

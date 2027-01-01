@@ -33,6 +33,9 @@ const ownModel = ({ model }: Record<string, string>): Record<string, string> => 
 /** Google names its hosts after the region, but for the ones that span several. */
 const vertexHost = (region: string) => (region === "global" ? "aiplatform.googleapis.com" : ["us", "eu"].includes(region) ? `aiplatform.${region}.rep.googleapis.com` : `${region}-aiplatform.googleapis.com`);
 
+/** Where OpenCode reads which models there are. Without it, it offers the ones it was built with. */
+const OPENCODE_LISTS = ["models.opencode.ai", "models.dev"];
+
 const KITS: Record<AgentId, Record<string, (values: Record<string, string>) => Kit>> = {
   claude: {
     plan: ({ token = "" }) => ({ env: { CLAUDE_CODE_OAUTH_TOKEN: token }, sites: ["api.anthropic.com", "platform.claude.com", "claude.ai", "claude.com"] }),
@@ -59,10 +62,10 @@ const KITS: Record<AgentId, Record<string, (values: Record<string, string>) => K
     gateway: values => codexCompany(values.url ?? "", values),
   },
   opencode: {
-    zen: ({ key = "" }) => ({ env: { OPENCODE_API_KEY: key }, sites: ["opencode.ai", "models.dev"] }),
-    openrouter: ({ key = "" }) => ({ env: { OPENROUTER_API_KEY: key }, sites: ["openrouter.ai", "models.dev"] }),
-    openai: ({ key = "" }) => ({ env: { OPENAI_API_KEY: key }, sites: ["api.openai.com", "models.dev"] }),
-    google: ({ key = "" }) => ({ env: { GOOGLE_GENERATIVE_AI_API_KEY: key }, sites: ["generativelanguage.googleapis.com", "models.dev"] }),
+    zen: ({ key = "" }) => ({ env: { OPENCODE_API_KEY: key }, sites: ["opencode.ai", ...OPENCODE_LISTS] }),
+    openrouter: ({ key = "" }) => ({ env: { OPENROUTER_API_KEY: key }, sites: ["openrouter.ai", ...OPENCODE_LISTS] }),
+    openai: ({ key = "" }) => ({ env: { OPENAI_API_KEY: key }, sites: ["api.openai.com", ...OPENCODE_LISTS] }),
+    google: ({ key = "" }) => ({ env: { GOOGLE_GENERATIVE_AI_API_KEY: key }, sites: ["generativelanguage.googleapis.com", ...OPENCODE_LISTS] }),
   },
 };
 

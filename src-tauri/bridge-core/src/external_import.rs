@@ -2156,7 +2156,7 @@ pub(crate) fn install_import_native_identity(
     Ok(())
 }
 
-/// Schema 157: a chat waiting to fork names the session it copies and never
+/// Schema 159: a chat waiting to fork names the session it copies and never
 /// runs it, so that name is not recorded as Bridge's own. The session the
 /// fork makes is, once it is made.
 pub(crate) fn install_pending_fork_identity(transaction: &rusqlite::Transaction<'_>) -> Result<(), BridgeError> {

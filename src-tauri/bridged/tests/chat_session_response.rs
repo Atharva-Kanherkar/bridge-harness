@@ -1,5 +1,7 @@
 //! Lean create and start over the daemon socket (issue #1040).
 
+mod test_agents;
+
 use bridged::{Daemon, DaemonConfig};
 use serde_json::{json, Value};
 use std::error::Error;
@@ -23,6 +25,7 @@ impl RunningDaemon {
         let dir = tempfile::tempdir()?;
         let data_dir = dir.path().join("data");
         std::fs::create_dir_all(&data_dir)?;
+        test_agents::allow_only(&[]);
         let (daemon, listener) = Daemon::start(DaemonConfig {
             data_dir,
             socket_path: None,

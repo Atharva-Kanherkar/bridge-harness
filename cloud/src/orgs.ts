@@ -983,12 +983,26 @@ export async function adminPortalHandler(ctx: Context): Promise<Response> {
   return json(200, { link, expires_in_seconds: 300 });
 }
 
-/** GET /v1/organizations/:org_id/people */
+/**
+ * GET /v1/organizations/:org_id/people: who is in the organization, for any
+ * member: names, emails, roles and teams. How each got here and who manages
+ * them (`source`, `managed`, `directory_managed`, `created_at`) is for the
+ * owners and admins who act on it.
+ */
 export async function listPeopleHandler(ctx: Context): Promise<Response> {
   strictQuery(ctx.url, []);
-  const access = await requireOrgAdminView(ctx);
+  const access = await requireOrgAccess(ctx);
   const people = await listOrgPeople(ctx.env.DB, access.org.id, access.orgOwnerId);
-  return json(200, { people });
+  if (ORG_ADMIN_ROLES.includes(access.role)) return json(200, { people });
+  return json(200, {
+    people: people.map((person) => ({
+      person_id: person.person_id,
+      email: person.email,
+      name: person.name,
+      role: person.role,
+      teams: person.teams.map((team) => ({ owner_id: team.owner_id, name: team.name, role: team.role })),
+    })),
+  });
 }
 
 /**

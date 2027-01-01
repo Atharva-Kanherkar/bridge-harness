@@ -3,7 +3,7 @@
 
 import { Stack, useLocalSearchParams, useRouter } from 'expo-router'
 import { agentOptions } from '@bridge/shared'
-import { EyeOff, Laptop, LayoutGrid, SlidersHorizontal, SquarePen } from 'lucide-react-native'
+import { HatGlasses, Laptop, LayoutGrid, SlidersHorizontal, SquarePen } from 'lucide-react-native'
 import { useMemo, useState } from 'react'
 import { ActivityIndicator, Platform, Pressable, SectionList, StyleSheet, View } from 'react-native'
 import { useChatMenu } from '../../../src/chat-actions/ChatMenu'
@@ -194,7 +194,7 @@ function ChatListRow(props: { chat: ChatRow; onPress: () => void; onLongPress: (
     >
       <View style={styles.text}>
         <View style={styles.titleLine}>
-          {chat.incognito ? <EyeOff size={14} color={colors.mutedForeground} accessibilityLabel={t('chats.incognito', 'Incognito')} /> : null}
+          {chat.incognito ? <HatGlasses size={14} color={colors.mutedForeground} accessibilityLabel={t('chats.incognito', 'Incognito')} /> : null}
           <AppText numberOfLines={1} style={styles.title}>
             {chat.title}
           </AppText>

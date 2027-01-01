@@ -2,6 +2,8 @@
 //! small first page, then its full window, and an old client that sends no
 //! `limit` still gets the full window.
 
+mod test_agents;
+
 use bridged::{Daemon, DaemonConfig};
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Write};
@@ -95,6 +97,7 @@ fn sequences(forest: &Value) -> Vec<i64> {
 fn a_long_chat_pages_its_newest_entries_and_still_serves_the_full_window() {
     let fixture = tempfile::tempdir().unwrap();
     seed(fixture.path());
+    test_agents::allow_only(&[]);
     let (daemon, listener) = Daemon::start(DaemonConfig {
         data_dir: fixture.path().to_path_buf(),
         socket_path: None,
@@ -176,6 +179,7 @@ fn a_long_chat_pages_its_newest_entries_and_still_serves_the_full_window() {
 fn chat_history_pages_whole_turns_over_the_socket_from_newest_to_the_root() {
     let fixture = tempfile::tempdir().unwrap();
     seed(fixture.path());
+    test_agents::allow_only(&[]);
     let (daemon, listener) = Daemon::start(DaemonConfig {
         data_dir: fixture.path().to_path_buf(),
         socket_path: None,

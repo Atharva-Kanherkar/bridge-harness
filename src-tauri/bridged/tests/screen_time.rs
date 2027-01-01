@@ -8,6 +8,8 @@
 // fns but not this file's helpers.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+mod test_agents;
+
 use bridged::{Daemon, DaemonConfig};
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Write};
@@ -89,6 +91,7 @@ impl Client {
 fn screen_time_records_presence_and_backfills_agent_history_over_the_socket() {
     let fixture = tempfile::tempdir().unwrap();
     seed(fixture.path());
+    test_agents::allow_only(&[]);
     let (daemon, listener) = Daemon::start(DaemonConfig {
         data_dir: fixture.path().to_path_buf(),
         socket_path: None,

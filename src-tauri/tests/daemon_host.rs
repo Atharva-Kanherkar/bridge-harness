@@ -3,6 +3,9 @@
 //! reconciliation emits, outage behavior, and error fidelity are all
 //! observable exactly as the frontend would observe them.
 
+#[path = "../bridged/tests/test_agents/mod.rs"]
+mod test_agents;
+
 use bridge_deck_lib::daemon_host::{supervise, DaemonProxy, Launcher};
 use bridge_protocol::MethodName;
 use serde_json::{json, Value};
@@ -18,6 +21,7 @@ struct RunningDaemon {
 
 impl RunningDaemon {
     fn start(data_dir: &Path) -> RunningDaemon {
+        test_agents::allow_only(&[]);
         let (daemon, listener) = bridged::Daemon::start(bridged::DaemonConfig {
             data_dir: data_dir.to_path_buf(),
             socket_path: None,

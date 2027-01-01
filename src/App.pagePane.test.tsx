@@ -8,7 +8,7 @@ import { resetChatPagesCache } from "./chatPages";
 import { resetAddedPanesCache } from "./dockVisibility";
 import { installExternalLinkHandler } from "./externalLinks";
 import { mockCreatePage, mockMarkShared, mockNotesAgentWrite, resetMockNotes } from "./notesMock";
-import type { BridgeState, Session, SessionEntry, SessionForestSnapshot } from "./types";
+import type { AgentArtifactChange, BridgeState, Session, SessionEntry, SessionForestSnapshot } from "./types";
 
 // The note a chat writes, beside it (A15 slice 3): from an agent's write to
 // the open pane, in the real App.
@@ -28,6 +28,9 @@ class WideResizeObserver {
 let container: HTMLDivElement;
 let root: Root;
 let linked: string;
+/** A sharing request for the linked page, left waiting by the chat's reply. */
+let asksToShare = false;
+const SHARE = "achg_0123456789abcdef0123456789abcdef";
 let state: BridgeState;
 
 const chat = (id: string): Session => ({
@@ -41,13 +44,22 @@ function forest(sessionId: string): SessionForestSnapshot {
     id: `${sessionId}-1`, sessionId, parentEntryId: null, sequence: 1, semanticSchemaVersion: 1, kind: "assistant.message",
     payload: { text: `I wrote [the page](bridge://p/${linked}).` }, providerEventId: null, contextVisibility: "eligible", tokenEstimate: null, createdAt: "2026-12-14T00:00:00Z",
   } as SessionEntry;
+  const request = {
+    ...entry, id: `${sessionId}-2`, parentEntryId: entry.id, sequence: 2, semanticSchemaVersion: 2, kind: "tool.completed",
+    payload: {
+      itemId: "share", role: null, status: "completed", title: "notes_publish", text: null,
+      data: { type: "tool_use", id: "share", name: "mcp__bridge__notes_publish", input: {}, content: JSON.stringify({ status: "needs_approval", approvalId: SHARE }) },
+    },
+  } as SessionEntry;
+  const entries = asksToShare ? [entry, request] : [entry];
+  const leaf = entries[entries.length - 1];
   return {
-    sessionId, entries: [entry], activeProcessEntries: [],
-    head: { sessionId, activeEntryId: entry.id, nativeProviderSessionId: null, restorationMode: "fresh", resumeEligibility: "fresh", latestCheckpointEntryId: null, updatedAt: "now" },
-    leaves: [entry], workerLeases: [], workerRuntimes: [], workerQueue: [], usage: [], reasons: [],
+    sessionId, entries, activeProcessEntries: [],
+    head: { sessionId, activeEntryId: leaf.id, nativeProviderSessionId: null, restorationMode: "fresh", resumeEligibility: "fresh", latestCheckpointEntryId: null, updatedAt: "now" },
+    leaves: [leaf], workerLeases: [], workerRuntimes: [], workerQueue: [], usage: [], reasons: [],
     policyLimits: { maxWorkersPerTurn: 3, maxStrongWorkersPerTurn: 1, maxCapabilityUnitsPerTurn: 24 },
     repositoryDivergence: { status: "unknown", selectedState: null, currentState: { status: "unavailable" } },
-    completion: null, entryWindow: { returned: 1, total: 1, trimmedPayloads: 0 },
+    completion: null, entryWindow: { returned: entries.length, total: entries.length, trimmedPayloads: 0 },
   } as SessionForestSnapshot;
 }
 
@@ -106,7 +118,7 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
-beforeEach(() => { width = 1280; });
+beforeEach(() => { width = 1280; asksToShare = false; });
 
 it("opens the note this chat writes, and stays closed for the rest of the turn once closed", { timeout: 20_000 }, async () => {
   await start();
@@ -190,6 +202,26 @@ it("keeps a shared copy's block paused through Open in Notes, its organization u
   expect(container.querySelector("[data-interactive-block]:not([data-paused])")).toBeNull();
   expect(container.querySelector('[role="region"][aria-label="Shared page"]')).not.toBeNull();
   expect([...container.querySelectorAll("button")].some(button => button.textContent?.trim() === "Publish")).toBe(false);
+});
+
+it("opens the page approved at the message box beside the chat", { timeout: 30_000 }, async () => {
+  asksToShare = true;
+  const change: AgentArtifactChange = {
+    id: SHARE, sessionId: "Alpha", pageId: "", pageTitle: "Linked page", artifactId: "art_1", harness: "claude",
+    changes: ["Anyone on the internet with the link can view"], status: "pending", error: null,
+    createdAt: "2026-12-14T00:00:00Z", expiresAt: "2026-12-14T00:30:00Z",
+  };
+  vi.spyOn(bridgeApi, "getAgentArtifactChange").mockImplementation(async () => ({ ...change, pageId: linked }));
+  vi.spyOn(bridgeApi, "decideAgentArtifactChange").mockImplementation(async () => ({ ...change, pageId: linked, status: "approved" }));
+  await start();
+  const dock = () => container.querySelector("[data-approval-dock]");
+  await until(() => dock() !== null);
+  await act(async () => { [...dock()!.querySelectorAll("button")].find(button => button.textContent?.includes("Approve and share"))!.click(); });
+  await until(() => dock()?.querySelector("a") != null);
+  await act(async () => { dock()!.querySelector<HTMLAnchorElement>("a")!.click(); });
+  await until(() => title() === "Linked page");
+  expect(activeTab()).toBe("Page");
+  expect(dock()).not.toBeNull();
 });
 
 it("opens a note link from the chat beside it, and in Notes with Command", { timeout: 30_000 }, async () => {

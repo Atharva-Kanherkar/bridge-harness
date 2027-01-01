@@ -5,6 +5,8 @@
 // A test harness: a failed unwrap or expect in a helper is the test failing.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+mod test_agents;
+
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
@@ -20,6 +22,7 @@ impl Bridged {
         std::fs::remove_file(data_dir.join(bridged::SOCKET_FILE_NAME)).ok();
         std::fs::remove_file(data_dir.join(bridged::TOKEN_FILE_NAME)).ok();
         let log = std::fs::File::create(data_dir.join("daemon-test.stderr")).unwrap();
+        test_agents::allow_only(&[]);
         let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_bridged"))
             .args(["--data-dir", data_dir.to_str().unwrap(), "--health-addr", "none"])
             .env("HOME", data_dir)

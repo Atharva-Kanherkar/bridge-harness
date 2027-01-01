@@ -209,6 +209,14 @@ macro_rules! typed_methods {
     };
 }
 
+/// One type's schema. The drift gates ask for each method in turn, and building
+/// the whole list takes tens of milliseconds, so it is built once.
+fn payload_schema(name: &str) -> &'static Value {
+    static SCHEMAS: std::sync::LazyLock<std::collections::HashMap<&'static str, Value>> =
+        std::sync::LazyLock::new(|| payload_schemas().into_iter().collect());
+    SCHEMAS.get(name).unwrap_or_else(|| panic!("{name} has no schema"))
+}
+
 fn push_payload(schemas: &mut Vec<(&'static str, Value)>, name: &'static str, schema: Value) {
     if let Some((_, existing)) = schemas.iter().find(|(existing, _)| *existing == name) {
         assert_eq!(existing, &schema, "conflicting schemas for {name}");
@@ -869,6 +877,7 @@ typed_methods![
     (PostReview, PostReviewParams, ReviewJobResult),
     (GetReviewJobSettings, _, ReviewJobSettings),
     (SaveReviewJobSettings, SaveReviewJobSettingsParams, ReviewJobSettings),
+    (ListReviewRepositories, _, ReviewRepositoryList),
     // bench
     (BenchCandidates, BenchCandidatesParams, BenchCandidates),
     (BenchEstimate, BenchEstimateParams, BenchEstimate),
@@ -942,10 +951,7 @@ impl TypedMethod {
     /// arguments must accept it as optional.
     pub fn params_required_fields(method: MethodName) -> Option<Vec<String>> {
         let name = TypedMethod::for_method(method).params?;
-        let (_, schema) = payload_schemas()
-            .into_iter()
-            .find(|(candidate, _)| *candidate == name)
-            .unwrap_or_else(|| panic!("{name} has no schema"));
+        let schema = payload_schema(name);
         Some(
             schema
                 .get("required")
@@ -964,10 +970,7 @@ impl TypedMethod {
     pub fn params_schema_fields(method: MethodName) -> Option<Vec<(String, Value)>> {
         let typed = TypedMethod::for_method(method);
         let name = typed.params?;
-        let (_, schema) = payload_schemas()
-            .into_iter()
-            .find(|(candidate, _)| *candidate == name)
-            .unwrap_or_else(|| panic!("{name} has no schema"));
+        let schema = payload_schema(name);
         let properties = schema
             .get("properties")
             .and_then(Value::as_object)

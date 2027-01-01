@@ -10,6 +10,7 @@ import { BrainCircuit, CalendarClock, CircleCheck, Copy, ExternalLink, Play, Rot
 import { bridgeApi } from "../api";
 import { friendlyError } from "../errors";
 import { openExternalUrl } from "../externalLinks";
+import { ROUTING_LEARNING_PAUSED } from "../paused";
 import type { AdapterDescriptor, ExternalLearningTriggerKind, LearningReport, LearningSchedule, LearningState, ModelProfileDraft, ModelSetupState, RouterMode, RouterPreferences } from "../types";
 import { ModelProfileEditor } from "./ModelProfileEditor";
 import { modelProfilesChanged, profileDraftsFromSetup } from "../modelProfiles";
@@ -336,11 +337,12 @@ export function RouterSettingsDialog({
     <DialogPopup showCloseButton={false} aria-labelledby="router-settings-title" className="max-h-[84dvh] max-w-4xl">
       <header className="flex shrink-0 items-start gap-3 border-b border-border px-5 py-4">
         <span className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-tile bg-muted text-foreground"><BrainCircuit size={18} aria-hidden="true" /></span>
-        <div className="min-w-0 flex-1"><h2 id="router-settings-title" className="font-display text-base font-semibold text-foreground">Learning router</h2><p className="mt-1 text-ui leading-relaxed text-muted-foreground">Choose the least expensive route that preserves your measured quality floor.</p><p className="mt-2 text-meta leading-relaxed text-muted-foreground">This panel is the helper picker. It is not Bridge's memory engine. Provider <span className="font-mono text-caption">/memory</span> and <span className="font-mono text-caption">/memories</span> stay on that provider.</p></div>
+        <div className="min-w-0 flex-1"><h2 id="router-settings-title" className="font-display text-base font-semibold text-foreground">{ROUTING_LEARNING_PAUSED ? "Agent selection" : "Learning router"}</h2><p className="mt-1 text-ui leading-relaxed text-muted-foreground">{ROUTING_LEARNING_PAUSED ? "Choose which coding agents and models Bridge may use for background tasks." : "Choose the least expensive route that preserves your measured quality floor."}</p><p className="mt-2 text-meta leading-relaxed text-muted-foreground">This panel is the helper picker. It is not Bridge's memory engine. Provider <span className="font-mono text-caption">/memory</span> and <span className="font-mono text-caption">/memories</span> stay on that provider.</p></div>
         <Button variant="ghost" size="icon" className="shrink-0" disabled={busy} onClick={onClose} aria-label="Close"><X size={16} aria-hidden="true" /></Button>
       </header>
       <div className="min-h-0 flex-1 space-y-5 overflow-y-auto p-5">
         <div className="grid gap-4 sm:grid-cols-2">
+          {!ROUTING_LEARNING_PAUSED && <>
           <form.Field name="mode">{field => (
             <label className="space-y-2 block text-meta font-medium text-muted-foreground">Mode
               <SelectField label="Mode" value={field.state.value} disabled={busy} onChange={value => field.handleChange(value as RouterMode)} options={[{ value: "disabled", label: "Disabled" }, { value: "shadow", label: "Shadow" }, { value: "autonomous", label: "Autonomous" }]} />
@@ -366,6 +368,7 @@ export function RouterSettingsDialog({
               {field.state.meta.errors.length > 0 && <p className={errorClass}>{String(field.state.meta.errors[0])}</p>}
             </label>
           )}</form.Field>
+          </>}
           <form.Field name="pinnedHarness" listeners={{
             onChange: ({ fieldApi }) => fieldApi.form.setFieldValue("pinnedModel", ""),
           }}>{field => (
@@ -387,14 +390,14 @@ export function RouterSettingsDialog({
         <form.Field name="excludedModels">{field => (
           <label className="block space-y-2 block text-meta font-medium text-muted-foreground">Exclude models <span className="normal-case tracking-normal text-muted-foreground">comma-separated IDs</span><Input value={field.state.value} disabled={busy} placeholder="e.g. opus, gpt-5.3-codex" onChange={event => field.handleChange(event.target.value)} /></label>
         )}</form.Field>
-        <div className="flex gap-3 rounded-panel border border-success/20 bg-success/10 p-4"><ShieldCheck className="mt-0.5 shrink-0 text-success" size={17} aria-hidden="true" /><p className="text-meta leading-relaxed text-muted-foreground">Shadow mode measures recommendations without changing execution. Autonomous mode unlocks only after 20 completed shadow outcomes with fewer than 5% manual or no-route decisions. Pins never bypass permissions or budgets.</p></div>
+        <div className="flex gap-3 rounded-panel border border-success/20 bg-success/10 p-4"><ShieldCheck className="mt-0.5 shrink-0 text-success" size={17} aria-hidden="true" /><p className="text-meta leading-relaxed text-muted-foreground">{!ROUTING_LEARNING_PAUSED && "Shadow mode measures recommendations without changing execution. Autonomous mode unlocks only after 20 completed shadow outcomes with fewer than 5% manual or no-route decisions. "}Pins never bypass permissions or budgets.</p></div>
 
         <section className="border-t border-border pt-5">
           <div className="mb-4 flex flex-wrap items-start justify-between gap-3"><div><h3 className="font-display text-base font-semibold text-foreground">Role model profiles</h3><p className="mt-1 text-xs text-muted-foreground">Version {modelSetup?.activeVersion ?? "—"}. Edits create a new immutable version.</p></div><Button variant="ghost" disabled={busy} onClick={() => void resetProfiles()}><RotateCcw size={13} aria-hidden="true" />Reset defaults</Button></div>
           <ModelProfileEditor profiles={profiles} adapters={adapters} disabled={busy} onChange={setProfiles} />
         </section>
 
-        <section className="border-t border-border pt-5">
+        {!ROUTING_LEARNING_PAUSED && <section className="border-t border-border pt-5">
           <div className="flex flex-wrap items-start justify-between gap-4"><div><h3 className="font-display text-base font-semibold text-foreground">Adaptive learning</h3><p className="mt-1 text-xs leading-relaxed text-muted-foreground">One local runner freezes typed evidence, replays held-out outcomes, and manages immutable policy versions. Active policy v{learning?.activePolicyVersion ?? "—"}{learning?.canaryPolicyVersion ? ` · canary v${learning.canaryPolicyVersion}` : ""}.</p></div><Button disabled={running || busy} loading={running} onClick={() => void runNow()}><Play size={14} aria-hidden="true" />Run learning now</Button></div>
           {learning && <LearningRunSummary learning={learning} running={running} onApprove={() => void approveCandidate()} onCancel={() => void cancelCandidate()} onRollback={() => void rollbackPolicy()} />}
 
@@ -429,7 +432,7 @@ export function RouterSettingsDialog({
             <article className="rounded-panel border border-border p-4"><h4 className="text-xs font-medium text-foreground">Claude Desktop schedule <span className="font-normal text-muted-foreground">· optional</span></h4><p className="mt-2 text-caption leading-relaxed text-muted-foreground">Prefer a local Desktop task for local evidence. Cloud Routines remain experimental and require a future Bridge-owned authenticated endpoint; local SQLite is never uploaded.</p><Button variant="link" size="inline" disabled={running} onClick={() => void registerAndCopy("claude")} className="mt-3"><Copy size={12} aria-hidden="true" />Register + copy local task</Button></article>
             <article className="rounded-panel border border-border p-4"><h4 className="text-xs font-medium text-foreground">OpenCode schedule <span className="font-normal text-muted-foreground">· optional</span></h4><p className="mt-2 text-caption leading-relaxed text-muted-foreground">Register a narrow local OpenCode wake-up command. Bridge retains replay, approval, promotion, and rollback authority.</p><Button variant="link" size="inline" disabled={running} onClick={() => void registerAndCopy("open_code")} className="mt-3"><Copy size={12} aria-hidden="true" />Register + copy local task</Button></article>
           </div>
-        </section>
+        </section>}
       </div>
       <footer className="flex shrink-0 flex-wrap justify-end gap-2 border-t border-border px-5 py-4"><Button variant="ghost" disabled={busy} onClick={onClose}>Cancel</Button><form.Subscribe selector={state => state.canSubmit}>{canSubmit => (
         <Button className="min-w-24" loading={busy} disabled={!canSubmit} onClick={() => void form.handleSubmit()}>Save</Button>

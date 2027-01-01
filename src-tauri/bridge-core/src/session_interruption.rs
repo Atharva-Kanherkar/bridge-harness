@@ -236,6 +236,10 @@ fn mark_one(
         }
         Err(error) => return Err(BridgeError::Invalid(error.to_string())),
     }
+    // The process that asked is gone, so nothing can take an answer.
+    crate::pending_requests::close_in_transaction(
+        transaction, session_id, "process_exited", crate::pending_requests::Closing::ProcessGone,
+    );
     transaction.execute(
         "UPDATE sessions SET status='stopped',ended_at=?2,active_turn_id=NULL,stop_reason=?3 WHERE id=?1",
         params![session_id, now, ServedStopReason::Interrupted.as_str()],

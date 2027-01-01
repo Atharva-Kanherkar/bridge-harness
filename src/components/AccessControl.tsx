@@ -1,7 +1,10 @@
-import { Check, ChevronDown, Shield, ShieldCheck } from "lucide-react";
+import { useRef, useState } from "react";
+import { Check, Shield, ShieldCheck } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { MenuItem, MenuPanel, useMenuPanel } from "@/components/ui/menu-panel";
 import type { PermissionPolicy } from "../types";
+import { renewAccessNotice, useAccessNoticePending, useAccessWords } from "../accessNotice";
+import { useResetOnChange } from "../useResetOnChange";
 import { ACCESS_MODES, type AccessMode } from "../composerModes";
 import { Button } from "@/components/ui/button";
 
@@ -15,8 +18,10 @@ import { Button } from "@/components/ui/button";
  * - **User approval** — Bridge asks before an agent acts.
  *
  * Quiet by design. A mode is a setting, not an alarm, so it wears the same
- * ink as the model control next to it. Renders a disabled placeholder until the
- * policy has loaded so the composer row does not jump.
+ * ink as the model control next to it. Full access is the usual mode, so it is
+ * only its shield once the words have been seen (accessNotice.ts); User
+ * approval always shows its name. While another chat's policy loads, the last
+ * mode stays drawn, disabled, so the composer row does not jump.
  */
 export type { AccessMode };
 
@@ -27,33 +32,63 @@ export function accessModeOf(policy: PermissionPolicy | undefined): AccessMode |
 
 const LABELS = ACCESS_MODES;
 
-export function AccessControl({ policy, disabled, onChange, collapseLabel }: {
+type AccessControlProps = {
   policy: PermissionPolicy | undefined;
   disabled?: boolean;
   onChange: (mode: AccessMode) => void;
-  /** In the composer's controls row: a narrow composer shows only the shield,
-   *  and the tooltip names the mode. */
-  collapseLabel?: boolean;
-}) {
-  const menu = useMenuPanel<HTMLButtonElement>({ width: 220, height: 88 });
+};
+
+/** Reads the notice, and keeps no state of its own. React 18 can miss a
+ *  store's next change in a component that also sets state while rendering,
+ *  which the view below does. */
+export function AccessControl(props: AccessControlProps) {
+  return <AccessControlView {...props} noticePending={useAccessNoticePending()} />;
+}
+
+function AccessControlView({ policy, disabled, onChange, noticePending }: AccessControlProps & { noticePending: boolean }) {
+  const menu = useMenuPanel<HTMLButtonElement>({ width: 220, height: 88, beside: true });
   const mode = accessModeOf(policy);
   const current = mode ? LABELS[mode] : { label: "Access", detail: "" };
-  const Icon = mode === "full" ? ShieldCheck : Shield;
+  const [lastMode, setLastMode] = useState(mode);
+  // Only the words being settled folds with motion. A chat in another mode
+  // draws its own state at once.
+  const [folding, setFolding] = useState(false);
+  useResetOnChange([mode], () => { if (mode) { setLastMode(mode); setFolding(false); } });
+  useResetOnChange([noticePending], () => setFolding(!noticePending));
+  const drawn = mode ?? lastMode;
+  const Icon = drawn === "full" ? ShieldCheck : Shield;
+  const spelledOut = drawn === "ask" || (drawn === "full" && noticePending);
+  const words = useRef<HTMLSpanElement>(null);
+  useAccessWords(words, mode === "full" && spelledOut);
   return <>
     <Button
       ref={menu.triggerRef}
       variant="ghost"
+      size="icon"
       disabled={disabled || mode == null}
       onClick={menu.toggle}
       aria-haspopup="menu"
       aria-expanded={menu.open}
       aria-label={`Access: ${current.label}`}
-      tooltip={collapseLabel && current.detail ? `${current.label}. ${current.detail}` : current.detail || undefined}
-      className="min-w-0"
+      tooltip={current.detail ? `${current.label}. ${current.detail}` : undefined}
+      className="w-auto min-w-0"
     >
-      <Icon size={13} aria-hidden="true" className="shrink-0" />
-      <span className={cn("whitespace-nowrap", collapseLabel && "@max-2xl/composer:hidden")}>{current.label}</span>
-      <ChevronDown size={14} className={cn("shrink-0 transition-transform", menu.open && "rotate-180", collapseLabel && "@max-md/composer:hidden")} aria-hidden="true" />
+      <Icon aria-hidden="true" className="mx-2 shrink-0" />
+      <span
+        ref={words}
+        data-access-words={spelledOut ? "shown" : "folded"}
+        className={cn(
+          "grid @max-lg/composer:hidden",
+          folding && "transition-[grid-template-columns,opacity] duration-(--duration-slow) ease-out-bridge motion-reduce:transition-none",
+          spelledOut ? "grid-cols-[1fr] opacity-100" : "grid-cols-[0fr] opacity-0",
+        )}
+      >
+        <span className="min-w-0 overflow-hidden whitespace-nowrap text-ui">
+          <span>{drawn ? LABELS[drawn].label : null}</span>
+          {drawn === "full" && <span className="font-normal text-muted-foreground @max-2xl/composer:hidden"> · agents act without asking</span>}
+          <span aria-hidden="true" className="inline-block w-2" />
+        </span>
+      </span>
     </Button>
     <MenuPanel controller={menu} label="Access mode">
       {(["full", "ask"] as AccessMode[]).map(option => <MenuItem
@@ -63,7 +98,13 @@ export function AccessControl({ policy, disabled, onChange, collapseLabel }: {
         label={LABELS[option].label}
         leading={option === "full" ? <ShieldCheck size={13} aria-hidden="true" /> : <Shield size={13} aria-hidden="true" />}
         trailing={option === mode ? <Check size={13} aria-hidden="true" /> : undefined}
-        onClick={() => { if (option !== mode) onChange(option); menu.close(); }}
+        onClick={() => {
+          if (option !== mode) {
+            if (option === "full") renewAccessNotice();
+            onChange(option);
+          }
+          menu.close();
+        }}
       />)}
     </MenuPanel>
   </>;

@@ -328,6 +328,7 @@ mod tests {
 
     #[test]
     fn the_embedded_host_answers_only_everywhere_methods() {
+        crate::test_agents::allow_only(&[]);
         let data = tempfile::tempdir().unwrap();
         let core = Arc::new(
             bridge_core::BridgeCore::boot(bridge_core::BootConfig {

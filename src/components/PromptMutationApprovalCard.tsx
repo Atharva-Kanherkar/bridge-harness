@@ -4,6 +4,7 @@ import type { ConversationItem } from "../conversation";
 import type { ApprovalDecision } from "../types";
 import type { InteractionResolutionResult } from "../protocol/generated/protocol";
 import { Button } from "@/components/ui/button";
+import { cn } from "@/lib/utils";
 import { friendlyError } from "../errors";
 
 
@@ -23,8 +24,10 @@ function outcomeCopy(status: string): string {
 
 /** Host-authored snapshots are shown literally: rendering either prompt as
  * Markdown would let the proposed instructions disguise the bytes reviewed. */
-export function PromptMutationApprovalCard({ item, onResolve }: {
+export function PromptMutationApprovalCard({ item, framed = true, onResolve }: {
   item: ConversationItem;
+  /** False inside the card at the message box, which has the frame. */
+  framed?: boolean;
   onResolve: (eventId: number, decision: ApprovalDecision, optionId?: string) => Promise<InteractionResolutionResult | void> | void;
 }) {
   const [busy, setBusy] = useState<"accept" | "decline" | null>(null);
@@ -60,7 +63,7 @@ export function PromptMutationApprovalCard({ item, onResolve }: {
     }
   }
 
-  return <section aria-label="Review prompt change" className="min-w-0 overflow-hidden rounded-panel border border-border bg-card">
+  return <section aria-label="Review prompt change" className={cn("min-w-0", framed && "overflow-hidden rounded-panel border border-border bg-card")}>
     <header className="flex flex-wrap items-baseline gap-2 px-3.5 pt-3 sm:px-4">
       <b className="text-ui font-semibold text-foreground">Review prompt change</b>
       {pending && <small className="text-caption text-warning">waiting for you</small>}

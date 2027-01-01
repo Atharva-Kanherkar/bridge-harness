@@ -10,6 +10,8 @@
 // A test harness: a failed unwrap or expect in a helper is the test failing.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+mod test_agents;
+
 use bridged::{Daemon, DaemonConfig, TOKEN_FILE_NAME};
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use serde_json::{json, Value};
@@ -60,6 +62,7 @@ fn fake_model() {
         paths.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()));
         std::env::set_var("PATH", std::env::join_paths(paths).unwrap());
         std::env::set_var("BRIDGE_CLAUDE_SIDECAR", e2e.join("sidecar.mjs"));
+        test_agents::allow_only(&["bin", "gh-bin", "codex-bin"].map(|folder| e2e.join(folder)));
     });
 }
 
@@ -1189,7 +1192,12 @@ fn e12_event_replayed_after_daemon_restart_produces_no_second_run() {
     // then is killed with SIGKILL.
     let (process, mut rpc) = DaemonProcess::spawn(
         &data_dir,
-        &[("BRIDGE_E2E_INGRESS", &files.ingress), ("BRIDGE_E2E_GH_ANSWER", &files.gh_answer), ("BRIDGE_E2E_GH_VIEW", &files.gh_view)],
+        &[
+            ("BRIDGE_E2E_INGRESS", &files.ingress),
+            ("BRIDGE_E2E_GH_ANSWER", &files.gh_answer),
+            ("BRIDGE_E2E_GH_VIEW", &files.gh_view),
+            ("BRIDGE_WORKFLOW_TICK_MS", Path::new("500")),
+        ],
     );
     let model = claude_model(&mut rpc);
     let slack_wf = save_and_approve(&mut rpc, json!({

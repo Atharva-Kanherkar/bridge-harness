@@ -35,6 +35,9 @@ mod phone;
 mod remote;
 mod server;
 mod shutdown;
+#[cfg(test)]
+#[path = "../tests/test_agents/mod.rs"]
+mod test_agents;
 
 use bridge_core::events::EventBus;
 use bridge_core::ownership::{DataDirLease, OwnerKind};

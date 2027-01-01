@@ -8,10 +8,12 @@ import { pendingClass, SkeletonRegion, SkeletonRows } from "@/components/ui/skel
 import { cn } from "@/lib/utils";
 import type { PromptSearch, SessionListRow, SessionSort, SessionsPage, TelemetryLevel } from "../api";
 import type { ScreenProps } from "../Console";
+import { runsOrg, runsUsage } from "../roles";
 import { usePath } from "../router";
 import { durationLabel, sessionHref, startedLabel } from "../sessions";
 import { levelName } from "../telemetry";
 import { OutsideMark } from "../ledgers";
+import { TableFrame } from "../TableFrame";
 import { AppLink, Heading, Notice } from "../ui";
 import { formatCost, formatCount, formatTokens, harnessName, RANGES, type Range, rangeOf } from "../usage";
 import { SessionTimelineScreen } from "./SessionTimelineScreen";
@@ -63,8 +65,8 @@ interface Filters {
 const NO_FILTERS: Filters = { days: 30, person: "", team: "", harness: "", repo: "", text: false, sort: "started" };
 
 function SessionsList({ api, org, selfId }: ScreenProps) {
-  const admin = org.role === "org_owner" || org.role === "org_admin";
-  const names = admin || org.teamAdmin === true;
+  const admin = runsOrg(org);
+  const names = runsUsage(org);
   const [filters, setFilters] = useState<Filters>(NO_FILTERS);
   const [list, setList] = useState<{ key: string; head: SessionsPage; rows: SessionListRow[] } | null>(null);
   const [error, setError] = useState<{ key: string; value: unknown } | null>(null);
@@ -245,9 +247,9 @@ function SessionsList({ api, org, selfId }: ScreenProps) {
           {shown.rows.length === 0 ? (
             <p className="text-ui text-muted-foreground">No session matches these filters in this range.</p>
           ) : (
-            <div className={cn("overflow-x-auto rounded-card border border-border", loading && "opacity-60")} aria-busy={loading}>
+            <TableFrame label="Sessions" busy={loading}>
               <SessionsTable rows={shown.rows} orgId={org.id} names={names} level={shown.head.level} />
-            </div>
+            </TableFrame>
           )}
           <div className="flex flex-wrap items-center gap-3 text-meta text-muted-foreground">
             <span>

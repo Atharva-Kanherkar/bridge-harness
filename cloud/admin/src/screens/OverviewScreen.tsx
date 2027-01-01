@@ -9,6 +9,7 @@ import { AskInBridge } from "../AskInBridge";
 import type { ScreenProps } from "../Console";
 import { FindingsPanel } from "../FindingsPanel";
 import { CostLedgerCards } from "../ledgers";
+import { runsOrg, runsUsage } from "../roles";
 import { navigate } from "../router";
 import { AppLink, Figure, Figures, Heading, Notice, Section } from "../ui";
 import {
@@ -38,7 +39,7 @@ export { harnessName, RANGES, rangeOf };
  * The shared track's inactive labels are 4.48:1 on --muted in dark, under the
  * console's 4.5:1 bar, so the track sits on the page ground in dark.
  */
-export const TRACK = "dark:bg-background";
+export const TRACK = "dark:bg-background @max-[540px]/main:h-auto @max-[540px]/main:flex-wrap @max-[540px]/main:*:h-7";
 
 const METRICS: { value: BoardMetric; label: string }[] = [
   { value: "sessions", label: "Sessions" },
@@ -469,7 +470,7 @@ export function OverviewScreen({ api, org }: ScreenProps) {
   const [teams, setTeams] = useState<{ id: string; name: string }[]>([]);
   const range = useMemo(() => rangeOf(days, Date.now()), [days]);
   const tz = useMemo(() => Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC", []);
-  const admin = org.role === "org_owner" || org.role === "org_admin";
+  const admin = runsOrg(org);
 
   useEffect(() => {
     let live = true;
@@ -577,11 +578,15 @@ export function OverviewScreen({ api, org }: ScreenProps) {
       <Heading
         id="overview-title"
         title="Overview"
-        description="Who is active, on which agents, what it costs, where plan limits pinch, and who is not reporting."
+        description={
+          runsUsage(org)
+            ? "Who is active, on which agents, what it costs, where plan limits pinch, and who is not reporting."
+            : "How much people work with agents, on which ones, what it costs, and where plan limits pinch. Nobody else is named."
+        }
         action={filters}
       />
       {/* What needs attention comes before any figure, and does not wait for them. */}
-      {admin || org.teamAdmin ? <FindingsPanel api={api} org={org} /> : null}
+      {runsUsage(org) ? <FindingsPanel api={api} org={org} /> : null}
       <Notice error={error} />
       {board === null ? (
         error ? null : (
@@ -601,7 +606,7 @@ export function OverviewScreen({ api, org }: ScreenProps) {
               >
                 <Trend board={board} metric={metric} />
               </Section>
-              <div className="grid items-start gap-5 @min-[900px]/main:grid-cols-2">
+              <div className={cn("grid items-start gap-5", named && "@min-[900px]/main:grid-cols-2")}>
                 <Section
                   title="When people work"
                   action={
