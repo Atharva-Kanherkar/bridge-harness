@@ -55,7 +55,8 @@ export function Heading({
       <p className="w-full text-ui text-muted-foreground @min-[640px]/main:order-last">
         <span className="block max-w-4xl text-pretty">{description}</span>
       </p>
-      {action ? <div className="flex max-w-full flex-wrap items-center gap-2 @max-[640px]/main:mt-2">{action}</div> : null}
+      {/* On a narrow page the filters share the whole row; a lone button keeps its own width. */}
+      {action ? <div className="flex max-w-full flex-wrap items-center gap-2 @max-[640px]/main:mt-2 @max-[640px]/main:has-data-[slot=select-trigger]:w-full @max-[640px]/main:has-data-[slot=select-trigger]:*:grow @max-[640px]/main:[&_[data-slot=select-trigger]]:grow">{action}</div> : null}
     </header>
   );
 }
@@ -78,7 +79,7 @@ export function Figures({ label, children }: { label?: string; children: ReactNo
   const count = Children.toArray(children).length;
   const columns = count <= 6 ? count : Math.min(6, Math.ceil(count / 2));
   return (
-    <dl aria-label={label} className={cn("grid grid-cols-2 overflow-hidden rounded-card border border-border", count > 2 && "@min-[540px]/main:grid-cols-3", WIDE_COLUMNS[columns])}>
+    <dl aria-label={label} className={cn("grid grid-cols-2 overflow-hidden rounded-card border border-border @max-[540px]/main:[&>:last-child:nth-child(odd)]:col-span-2", count > 2 && "@min-[540px]/main:grid-cols-3", WIDE_COLUMNS[columns])}>
       {children}
     </dl>
   );
@@ -99,7 +100,7 @@ export function Figure({ label, value, note, tip }: { label: string; value: stri
 /** A part of a screen in its own panel: its name, what acts on it, its content. */
 export function Section({ title, action, children }: { title: string; action?: ReactNode; children: ReactNode }) {
   return (
-    <section aria-label={title} className="flex min-w-0 flex-col gap-4 rounded-card border border-border p-5">
+    <section aria-label={title} className="flex min-w-0 flex-col gap-4 rounded-card border border-border p-4 @min-[540px]/main:p-5">
       <div className="flex min-h-control flex-wrap items-center justify-between gap-3">
         <h2 className="text-sm font-semibold">{title}</h2>
         {action}

@@ -72,45 +72,6 @@ function NameField({ value, onChange, autoFocus }: { value: string; onChange: (n
   );
 }
 
-function listNames(names: string[]): string {
-  if (names.length <= 1) return names[0] ?? "";
-  return `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
-}
-
-/** What a member who runs nothing here sees: that they are in, and where to go. */
-export function MemberPage({
-  email,
-  memberOf,
-  onNewOrganization,
-}: {
-  email: string;
-  /** Organizations this person belongs to without being an admin; at least one. */
-  memberOf: string[];
-  onNewOrganization: () => void;
-}) {
-  const one = memberOf.length === 1;
-  return (
-    <section className="flex flex-col gap-4" aria-labelledby="member-title">
-      <div className="flex flex-col gap-2">
-        <h1 id="member-title" className="text-title font-semibold">
-          You're in {listNames(memberOf)}
-        </h1>
-        <p className="text-ui text-muted-foreground">
-          Open the Bridge app and sign in as {email} to get {one ? "its" : "their"} teams and rules.
-        </p>
-        <p className="text-ui text-muted-foreground">
-          This console is for admins. To manage {one ? "it" : "them"} here, ask an admin there to make you one.
-        </p>
-      </div>
-      <div>
-        <Button variant="outline" onClick={onNewOrganization}>
-          New organization
-        </Button>
-      </div>
-    </section>
-  );
-}
-
 /** What someone in no organization sees: start one. */
 export function CreateOrganizationPage({
   api,

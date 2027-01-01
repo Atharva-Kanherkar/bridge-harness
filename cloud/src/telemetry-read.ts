@@ -25,7 +25,16 @@ import {
 } from "./org-telemetry";
 import type { TelemetryLevel } from "./policy";
 import type { Context } from "./routes";
-import { accessView, inScope, mayReadContent, teamSubtree, telemetryAccess, type TelemetryAccess } from "./telemetry-access";
+import {
+  accessView,
+  inScope,
+  mayReadContent,
+  openTeams,
+  runsTelemetry,
+  teamSubtree,
+  telemetryAccess,
+  type TelemetryAccess,
+} from "./telemetry-access";
 import { checkSelect, QUERY_BUDGET, QUERY_LIMITS, QueryRefused, VIEWS, type DirectoryPerson, type ViewScope } from "./telemetry-query";
 import { ORG_ID, OWNER_ID, queryInt, readJson, strictObject, strictQuery } from "./validate";
 
@@ -153,7 +162,8 @@ function answered<R extends object | null>(result: R): Exclude<R, OtherOrganizat
   return result as Exclude<R, OtherOrganization>;
 }
 
-async function orgStore(ctx: Context) {
+/** The organization's telemetry for anyone it records or who runs it; a 404 for everyone else. */
+export async function orgStore(ctx: Context) {
   const orgId = ctx.params[0] ?? "";
   if (!ORG_ID.test(orgId)) throw notFound();
   const access = await telemetryAccess(ctx.env.DB, ctx.caller.personId, orgId);
@@ -895,16 +905,16 @@ export async function telemetryRepositoriesHandler(ctx: Context): Promise<Respon
 // ------------------------------------------------- outcomes (Team Dashboard 17)
 
 /**
- * What the agent work turned into: the pull requests the caller's people first linked in the range, merged,
+ * What the agent work turned into: the pull requests the people the caller may count first linked in the range, merged,
  * closed and open, with time to merge, cost per merged PR (billed and API-equivalent apart) and review findings.
  * Pull requests are linked at Activity, so below it the answer says so instead of showing zeros.
  */
 export async function outcomesHandler(ctx: Context): Promise<Response> {
   const query = strictQuery(ctx.url, ["from", "to"]);
   const range = parseRange(query, ctx.now);
-  const { access, orgId, store } = await runnerStore(ctx);
+  const { access, orgId, store } = await orgStore(ctx);
   if (access.level < 2) return json(200, { state: "needs_activity", level: access.level, ...range });
-  const counts = answered(await store.pullRequestOutcomes(orgId, range, access.people));
+  const counts = answered(await store.pullRequestOutcomes(orgId, range, access.summed));
   const allowed = access.teams === null ? null : new Set(access.teams);
   const teams = counts.by_team.filter((group) => allowed === null || allowed.has(group.key));
   const names = await teamNames(ctx.env.DB, orgId, teams.map((group) => group.key));
@@ -950,7 +960,14 @@ const isMembersCursor = (key: unknown): key is [string, Attribution, number] =>
  */
 export async function runnerStore(ctx: Context) {
   const opened = await orgStore(ctx);
-  if (opened.access.scope !== "org" && typeof opened.access.scope !== "object") throw notFound();
+  if (!runsTelemetry(opened.access)) throw notFound();
+  return opened;
+}
+
+/** The organization's telemetry for a caller who may open teams: whoever runs it, and a member once totals are shared. */
+async function teamStore(ctx: Context) {
+  const opened = await orgStore(ctx);
+  if (!opened.access.teamsOpen) throw notFound();
   return opened;
 }
 
@@ -1032,7 +1049,7 @@ const nameKey = (row: { name: string | null; email: string | null; person_id: st
 /** What a teams read needs from the directory and the store, for `teams` in that order. */
 async function teamRows(
   ctx: Context,
-  opened: Awaited<ReturnType<typeof runnerStore>>,
+  opened: Awaited<ReturnType<typeof teamStore>>,
   range: DayRange,
   attribution: Attribution,
   shown: LiveTeam[],
@@ -1060,7 +1077,8 @@ async function teamRows(
       name: team.name,
       parent_id: team.parent_id,
       members_now: ask.people.length,
-      not_reporting: notReporting(ask.people),
+      // Who is not reporting is for whoever can ask them about it.
+      ...(runsTelemetry(access) ? { not_reporting: notReporting(ask.people) } : {}),
       ...(seats ? { seats_microusd: ask.people.reduce((sum, id) => sum + (seatOf.get(id) ?? 0), 0) } : {}),
     };
   });
@@ -1078,7 +1096,8 @@ async function teamRows(
 /**
  * `GET .../telemetry/team-usage`: the teams table (#1433). Every live team in
  * the caller's scope in tree order, a page at a time, under the attribution
- * asked for. Org admins also get the organization once.
+ * asked for. Org admins also get the organization once. A member gets their
+ * own teams' totals when the organization shares them.
  */
 export async function telemetryTeamUsageHandler(ctx: Context): Promise<Response> {
   const query = strictQuery(ctx.url, ["from", "to", "attribution", "limit", "cursor"]);
@@ -1087,11 +1106,12 @@ export async function telemetryTeamUsageHandler(ctx: Context): Promise<Response>
   const attribution = parseAttribution(query.get("attribution"));
   const cursor = decodeCursor(query.get("cursor"), "team-usage", isTeamCursor);
   if (cursor && cursor[0] !== attribution) throw badRequest("query.cursor: from another attribution");
-  const opened = await runnerStore(ctx);
+  const opened = await teamStore(ctx);
   const { access } = opened;
   const db = ctx.env.DB;
   const [all, members] = await Promise.all([liveTeams(db, opened.orgId), directMembers(db, opened.orgId)]);
-  const allowed = typeof access.scope === "object" ? new Set(access.scope.teams) : null;
+  const open = openTeams(access);
+  const allowed = open === null ? null : new Set(open);
   const ordered = treeOrder(all.filter((team) => allowed === null || allowed.has(team.id)));
   const offset = cursor?.[1] ?? 0;
   const page = ordered.slice(offset, offset + limit);
@@ -1121,12 +1141,13 @@ export async function telemetryTeamUsageDetailHandler(ctx: Context): Promise<Res
   const teamId = pathId(ctx);
   const cursor = decodeCursor(query.get("cursor"), "team-members", isMembersCursor);
   if (cursor && (cursor[0] !== teamId || cursor[1] !== attribution)) throw badRequest("query.cursor: from another team or attribution");
-  const opened = await runnerStore(ctx);
+  const opened = await teamStore(ctx);
   const { access, orgId, store } = opened;
   if (teamId === null || !OWNER_ID.test(teamId)) throw notFound();
   const db = ctx.env.DB;
   const [all, members] = await Promise.all([liveTeams(db, orgId), directMembers(db, orgId)]);
-  const allowed = typeof access.scope === "object" ? new Set(access.scope.teams) : null;
+  const open = openTeams(access);
+  const allowed = open === null ? null : new Set(open);
   const team = all.find((item) => item.id === teamId);
   if (!team || (allowed !== null && !allowed.has(team.id))) throw notFound();
   const children = treeOrder(all.filter((item) => item.parent_id === team.id && (allowed === null || allowed.has(item.id))));
@@ -1229,8 +1250,9 @@ const pathPair = (ctx: Context): [string | null, string | null] => [decodedSegme
 
 /**
  * `GET .../telemetry/repository-usage`: the repositories table (#1433). One
- * row per repository the caller's people worked in during the range, sorted
- * and paged here. Tool and pull request figures only from Activity.
+ * row per repository the people the caller may count worked in during the
+ * range, sorted and paged here. It names nobody, so a member reads it too.
+ * Tool and pull request figures only from Activity.
  */
 export async function telemetryRepositoryUsageHandler(ctx: Context): Promise<Response> {
   const query = strictQuery(ctx.url, ["from", "to", "sort", "limit", "cursor"]);
@@ -1241,8 +1263,8 @@ export async function telemetryRepositoryUsageHandler(ctx: Context): Promise<Res
   const sort = sortRaw as RepositorySort;
   const cursor = decodeCursor(query.get("cursor"), "repository-usage", isRepositoryCursor);
   if (cursor && cursor[0] !== sort) throw badRequest("query.cursor: from another sort");
-  const { access, orgId, store } = await runnerStore(ctx);
-  const rows = answered(await store.repositoryUsage(orgId, range, access.people, access.level >= 2)).filter((row) => REPO.test(row.repo));
+  const { access, orgId, store } = await orgStore(ctx);
+  const rows = answered(await store.repositoryUsage(orgId, range, access.summed, access.level >= 2)).filter((row) => REPO.test(row.repo));
   const sorted = sortRepositories(rows, sort);
   const offset = cursor?.[1] ?? 0;
   return json(200, {
@@ -1257,8 +1279,9 @@ export async function telemetryRepositoryUsageHandler(ctx: Context): Promise<Res
 
 /**
  * `GET .../telemetry/repository-usage/:owner/:name`: one repository's page
- * (#1433). Its row, harnesses and trend over the caller's people, and a page
- * of those people. Nothing in the range is a row of zeros, not a 404.
+ * (#1433). Its row, harnesses and trend over the people the caller may count,
+ * and a page of those they may name; `unlisted` counts the rest. Nothing in
+ * the range is a row of zeros, not a 404.
  */
 export async function telemetryRepositoryDetailHandler(ctx: Context): Promise<Response> {
   const query = strictQuery(ctx.url, ["from", "to", "limit", "cursor"]);
@@ -1267,13 +1290,14 @@ export async function telemetryRepositoryDetailHandler(ctx: Context): Promise<Re
   const [owner, name] = pathPair(ctx);
   const repo = repositoryName(owner, name);
   const cursor = decodeCursor(query.get("cursor"), "repository-people", isRepositoryPeopleCursor);
-  const { access, orgId, store } = await runnerStore(ctx);
+  const { access, orgId, store } = await orgStore(ctx);
   if (repo === null) throw notFound();
   if (cursor && cursor[0] !== repo) throw badRequest("query.cursor: from another repository");
   const activity = access.level >= 2;
-  const detail = answered(await store.repositoryDetail(orgId, range, repo, access.people, activity));
-  const directory = await directoryOf(ctx.env.DB, orgId, detail.people.map((row) => row.person_id));
-  const people = detail.people
+  const detail = answered(await store.repositoryDetail(orgId, range, repo, access.summed, activity));
+  const nameable = detail.people.filter((row) => inScope(access, row.person_id));
+  const directory = await directoryOf(ctx.env.DB, orgId, nameable.map((row) => row.person_id));
+  const people = nameable
     .map((row) => ({ ...row, name: directory.get(row.person_id)?.name ?? null, email: directory.get(row.person_id)?.email ?? null }))
     .toSorted((a, b) => (b.tokens ?? -1) - (a.tokens ?? -1) || nameKey(a).localeCompare(nameKey(b)) || a.person_id.localeCompare(b.person_id));
   const offset = cursor?.[1] ?? 0;
@@ -1299,6 +1323,7 @@ export async function telemetryRepositoryDetailHandler(ctx: Context): Promise<Re
     trend: detail.trend,
     people: people.slice(offset, offset + limit),
     people_total: people.length,
+    unlisted: detail.people.length - nameable.length,
     next_cursor: offset + limit < people.length ? encodeCursor("repository-people", [repo, offset + limit]) : null,
   });
 }

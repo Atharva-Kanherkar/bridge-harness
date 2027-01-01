@@ -4,6 +4,7 @@ import { Button } from "@/components/ui/button";
 import { pendingClass, SkeletonRegion, SkeletonRows } from "@/components/ui/skeleton";
 import type { CloudRecord } from "../api";
 import type { ScreenProps } from "../Console";
+import { runsOrg } from "../roles";
 import { Heading, Notice } from "../ui";
 
 interface RulePayload {
@@ -24,6 +25,7 @@ export function liveRules(records: CloudRecord[]): CloudRecord[] {
 const KIND_LABELS: Record<string, string> = { prefer: "Prefer", avoid: "Avoid", require: "Require", code_prefer: "Prefer", review_prefer: "Prefer in review", review_avoid: "Avoid in review" };
 
 export function RulesScreen({ api, org }: ScreenProps) {
+  const admin = runsOrg(org);
   const [rules, setRules] = useState<CloudRecord[] | null>(null);
   const [error, setError] = useState<unknown>(null);
   const [busy, setBusy] = useState<string | null>(null);
@@ -87,15 +89,17 @@ export function RulesScreen({ api, org }: ScreenProps) {
                   <p className="mt-1 whitespace-pre-wrap text-ui">{body}</p>
                   {rowError?.id === rule.id ? <Notice error={rowError.error} /> : null}
                 </div>
-                <Button
-                  variant="outline"
-                  disabled={busy !== null}
-                  className={pendingClass(busy === rule.id) || undefined}
-                  aria-label={`${rule.locked ? "Unlock" : "Lock"} rule: ${body.slice(0, 60)}`}
-                  onClick={() => void toggle(rule)}
-                >
-                  {rule.locked ? "Unlock" : "Lock"}
-                </Button>
+                {admin ? (
+                  <Button
+                    variant="outline"
+                    disabled={busy !== null}
+                    className={pendingClass(busy === rule.id) || undefined}
+                    aria-label={`${rule.locked ? "Unlock" : "Lock"} rule: ${body.slice(0, 60)}`}
+                    onClick={() => void toggle(rule)}
+                  >
+                    {rule.locked ? "Unlock" : "Lock"}
+                  </Button>
+                ) : null}
               </li>
             );
           })}

@@ -8,6 +8,7 @@ import type { AuditEvent, AuditFilters, PersonRow, Team } from "../api";
 import { AUDIT_ACTION_LABELS, AUDIT_ACTIONS, dayBound } from "../audit";
 import type { ScreenProps } from "../Console";
 import { saveFile } from "../download";
+import { TableFrame } from "../TableFrame";
 import { Heading, Notice } from "../ui";
 
 const ANY = "";
@@ -193,7 +194,7 @@ export function AuditScreen({ api, org }: ScreenProps) {
       ) : events && events.length === 0 ? (
         <p className="text-ui text-muted-foreground">No rows match these filters.</p>
       ) : (
-        <div className="overflow-x-auto rounded-card border border-border">
+        <TableFrame label="Audit log">
           <table className="w-full text-left text-ui">
             <thead className="border-b border-border text-meta text-muted-foreground">
               <tr>
@@ -224,7 +225,7 @@ export function AuditScreen({ api, org }: ScreenProps) {
               ))}
             </tbody>
           </table>
-        </div>
+        </TableFrame>
       )}
       {next ? (
         <div className="mt-4">

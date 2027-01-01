@@ -2,7 +2,7 @@
 import { act, useState } from "react";
 import { afterEach, describe, expect, it } from "vitest";
 import type { SharedSkill, Team } from "../api";
-import { apiFor, byText, cleanup, click, FakeCloud, inDialog, noReload, ORG, refusal, render, settle } from "../test/harness";
+import { apiFor, byText, cleanup, click, FakeCloud, inDialog, MEMBER, noReload, ORG, refusal, render, settle } from "../test/harness";
 import { SkillsScreen, sizeLabel } from "./SkillsScreen";
 
 const team = (id: string, name: string): Team => ({
@@ -150,5 +150,15 @@ describe("skills", () => {
 
   it("writes a skill's size in KB", () => {
     expect(sizeLabel(512 * 1024)).toBe("512 KB");
+  });
+
+  it("lets a member remove only what they shared, and skips teams they are not in", async () => {
+    const fake = new FakeCloud()
+      .on("GET /v1/organizations/org_1/teams", { teams: [team("own_team_a", "Platform")] })
+      .on("GET /v1/owners/own_org1/skills", { skills: [skill("mine", "own_org1", { author_person_id: "p_self" }), skill("theirs", "own_org1")] })
+      .on("GET /v1/owners/own_team_a/skills", () => refusal(404, "not_found"));
+    const host = await render(<SkillsScreen api={apiFor(fake)} org={MEMBER} selfId="p_self" reload={noReload} />);
+    expect(host.querySelectorAll("li")).toHaveLength(2);
+    expect([...host.querySelectorAll("button")].map((button) => button.getAttribute("aria-label"))).toEqual(["Remove skill Skill mine"]);
   });
 });
