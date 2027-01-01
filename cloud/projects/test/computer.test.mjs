@@ -252,6 +252,7 @@ describe("a turn", () => {
   test("runs a model the person picked though Claude Code does not list it here, and starts again for that once", async () => {
     const first = await turn([DONE], { model: "claude-opus-5-5" });
     assert.deepEqual(first.asked("env").map(env => env.ANTHROPIC_CUSTOM_MODEL_OPTION), [undefined]);
+    assert.deepEqual(first.asked("env").map(env => env.OPENCODE_EXPERIMENTAL_OUTPUT_TOKEN_MAX), ["64000"]);
     const newer = await turn([DONE], { model: "claude-opus-5-6" });
     assert.deepEqual([newer.exit, newer.asked("env").map(env => env.ANTHROPIC_CUSTOM_MODEL_OPTION)], [0, ["claude-opus-5-6"]]);
     assert.deepEqual(newer.asked("sessions/update_chat_model").map(({ model }) => model), ["claude-opus-5-6"]);

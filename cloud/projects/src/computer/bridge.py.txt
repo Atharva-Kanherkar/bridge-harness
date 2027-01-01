@@ -38,6 +38,8 @@ INSTALL_SECONDS = 90 * 60
 START_SECONDS = 300
 SERVERS = Path("/opt/bridge/servers")
 CODEX = Path("/opt/bridge/codex")
+# The most tokens OpenCode lets a model spend on one answer, where the model itself can do as many.
+ANSWER = "64000"
 DATA = STATE / "data"
 # What an agent may be started with besides the sign-in the person gave Bridge: nothing.
 SIGN_IN = ("ANTHROPIC_", "CLAUDE", "OPENAI_", "CODEX_", "AZURE_OPENAI_", "OPENCODE", "OPENROUTER_", "GOOGLE_", "GEMINI_", "AWS_", "CLOUD_ML_")
@@ -470,7 +472,7 @@ def start_server(server, model=None, installs=False):
     # Bridge's Node is last for a project without any.
     env["PATH"] = f"{CODEX / 'node_modules/.bin'}:{env.get('PATH', os.defpath)}:{place / 'node' / 'bin'}"
     own = installs or not runs_agents(env)
-    mark = hashlib.sha256(json.dumps([str(place), fixed, read_json(KEYS / "pack.json"), model, codex_version(), own], sort_keys=True).encode()).hexdigest()
+    mark = hashlib.sha256(json.dumps([str(place), fixed, read_json(KEYS / "pack.json"), model, codex_version(), own, ANSWER], sort_keys=True).encode()).hexdigest()
     if running.get("mark") == mark:
         try:
             return Server(server["protocol"])
@@ -496,6 +498,8 @@ def start_server(server, model=None, installs=False):
     # Every bash an agent starts reads the project's keys. With SHLVL also one that a Node program starts:
     # its input is a socket, and an outermost bash takes that for a remote login and reads .bashrc instead.
     env |= {"SHELL": "/bin/bash", "SHLVL": "1", "BASH_ENV": str(shell), "BRIDGE_CARRIED_PACK": str(KEYS / "pack.json"), "ENABLE_CLAUDEAI_MCP_SERVERS": "false", "DISABLE_AUTOUPDATER": "1"}
+    # OpenCode stops a model at 32,000 tokens an answer, thinking included, and ends the turn there.
+    env["OPENCODE_EXPERIMENTAL_OUTPUT_TOKEN_MAX"] = ANSWER
     env |= agents.get("env", {})
     if model:
         env["ANTHROPIC_CUSTOM_MODEL_OPTION"] = model
