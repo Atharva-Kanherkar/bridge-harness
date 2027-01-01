@@ -1,6 +1,6 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
-import { Archive, ArrowUpToLine, AtSign, Bot, Check, CheckCheck, ChevronRight, CircleDot, Copy, CornerUpLeft, Folder, FolderPlus, FolderTree, GitFork, MoreHorizontal, PencilLine, Search, Settings2, Square, SquareCheck, SquarePen, type LucideIcon } from "lucide-react";
+import { Archive, ArrowUpToLine, AtSign, Bot, Check, CheckCheck, ChevronRight, CircleDot, Copy, CornerUpLeft, Folder, FolderPlus, FolderTree, GitFork, MoreHorizontal, PencilLine, Search, Square, SquareCheck, SquarePen, type LucideIcon } from "lucide-react";
 import { HatGlasses } from "./hatGlassesIcon";
 import { Pin, PinOff, Pinned } from "./pinIcons";
 import { WindowNavButtons } from "./WindowNavButtons";
@@ -8,7 +8,7 @@ import { APP_GLYPHS, APPS_GLYPH, type AppKey, type BadgeText, type LaunchEntry }
 import { HarnessMark } from "./harnessMarks";
 import { FittedTitle } from "./FittedTitle";
 import type { AgentEvent, AttentionKind, Project, Session, SessionStatus, Workspace } from "../types";
-import type { ArrangeChatsParams, ArrangeProjectsParams, ChatSearchHit, CreateProjectGroupParams, ProjectItem, ProjectLayout, ReviewJob, SearchChatsResult, SessionPullRequest, TrailGroupingPreview, TrailSuggestion, TrailSummary } from "../protocol/generated/protocol";
+import type { AccountStatus, ArrangeChatsParams, ArrangeProjectsParams, ChatSearchHit, CreateProjectGroupParams, ProjectItem, ProjectLayout, ReviewJob, SearchChatsResult, SessionPullRequest, TrailGroupingPreview, TrailSuggestion, TrailSummary } from "../protocol/generated/protocol";
 import { EMPTY_PROJECT_LAYOUT } from "../projectLayoutRules";
 import { buildProjectTree, placeNames } from "../projectTree";
 import { ProjectTreeDialogs, SidebarProjectTree, type ProjectTreeActions, type TreeDialog } from "./SidebarProjectTree";
@@ -36,6 +36,7 @@ import { MenuItem, MenuPanel, MenuSeparator, useMenuPanel } from "@/components/u
 import { Button } from "@/components/ui/button";
 import { RowButton } from "@/components/ui/row";
 import { MachineMenu } from "./MachineMenu";
+import { SidebarAccount } from "./SidebarAccount";
 import { Tip } from "@/components/ui/tooltip";
 import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/input-group";
 import { SidebarFilterMenu } from "./SidebarFilterMenu";
@@ -774,7 +775,15 @@ export type BridgeSidebarProps = {
   onDeleteProjectGroup?: (id: string) => void;
   /** The single place the main canvas is showing beside this rail. */
   selection?: SidebarSelection;
+  /** The person's username on this computer, shown while nobody is signed in. */
   accountName: string;
+  /** Who is signed in to Bridge. Absent until it is read. */
+  account?: AccountStatus;
+  onOpenAccount?: () => void;
+  onSignOut?: () => void;
+  /** A version waiting to be installed whose notice was dismissed. */
+  updateVersion?: string;
+  onShowUpdate?: () => void;
   newChatBusy?: boolean;
   /** Drawer state below the sm breakpoint, where the rail is off-canvas. */
   mobileOpen?: boolean;
@@ -806,7 +815,7 @@ export type BridgeSidebarProps = {
   onOpenApp: (key: AppKey) => void;
   /** Absent when the host cannot unpin: the pinned rows then show no Unpin. */
   onUnpinApp?: (key: AppKey) => void;
-  /** Drawn at the end of the bottom rail, after Settings: the usage dot. */
+  /** Drawn in the bottom rail after the name: the usage dot. */
   railTrailing?: React.ReactNode;
   onOpenSettings: () => void;
   onOpenSession: (id: string) => void;
@@ -881,6 +890,11 @@ export function BridgeSidebar({
   onDeleteProjectGroup,
   selection = NO_SIDEBAR_SELECTION,
   accountName,
+  account,
+  onOpenAccount,
+  onSignOut,
+  updateVersion,
+  onShowUpdate,
   newChatBusy = false,
   mobileOpen = false,
   onCloseMobile,
@@ -1815,19 +1829,21 @@ export function BridgeSidebar({
           <Button variant="ghost" size="compact" onClick={() => setBenchPicks(null)}>Cancel</Button>
           <Button size="compact" disabled={benchPicks.size === 0} onClick={() => { onBenchmarkChats?.([...benchPicks]); setBenchPicks(null); }}>Benchmark</Button>
         </div>}
-        {/* A rail pinned to the bottom: the account's settings entry and the
-            usage dot. */}
+        {/* A rail pinned to the bottom: the machine, then who is using Bridge
+            and the usage dot. */}
         <div className="mt-1 shrink-0 border-t border-sidebar-border pt-1.5">
           <MachineMenu />
-          <div className="flex items-center gap-0.5">
-          <RowButton tone="selection" shape="card" active={settingsActive} onClick={onOpenSettings} aria-label={`Open settings for ${accountName}`} aria-current={settingsActive ? "page" : undefined} className="flex-1">
-            <Settings2 size={16} strokeWidth={1.6} className={cn(!settingsActive && "text-muted-foreground")} aria-hidden="true" />
-            <span className={cn("truncate text-meta", !settingsActive && "text-muted-foreground")}>Settings</span>
-          </RowButton>
-          {/* The usage dot: a quick look at account quota, with the Usage app
-              for the full screen. */}
-          {railTrailing}
-          </div>
+          <SidebarAccount
+            localName={accountName}
+            account={account}
+            settingsActive={settingsActive}
+            onOpenSettings={onOpenSettings}
+            onOpenAccount={onOpenAccount}
+            onSignOut={onSignOut}
+            updateVersion={updateVersion}
+            onShowUpdate={onShowUpdate}
+            trailing={railTrailing}
+          />
         </div>
       </div>
       </div>
