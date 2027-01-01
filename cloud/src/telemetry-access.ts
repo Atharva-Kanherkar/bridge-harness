@@ -9,8 +9,8 @@ import { publicPolicy, type PublicPolicy, type TelemetryLevel } from "./policy";
  * Roles decide, with two policy switches (#1425): org owners and admins see
  * the whole organization; a team admin sees their teams and every team inside
  * them; a member the organization manages sees themselves, and the totals
- * `telemetry_member_visibility` allows. A guest sees nothing. A person always
- * sees their own data, content included.
+ * `telemetry_member_visibility` allows, with nobody else named. A guest sees
+ * nothing. A person always sees their own data, content included.
  */
 
 export type TotalsVisibility = PublicPolicy["telemetry_member_visibility"];
@@ -27,7 +27,7 @@ export interface TelemetryAccess {
   totals: TotalsVisibility;
   /** People whose rows may be listed or opened by id; `null` is everyone. */
   people: string[] | null;
-  /** People whose rows the overview may add up; `null` is everyone. */
+  /** People whose work a figure that names nobody may add up; `null` is everyone. Never fewer than `people`. */
   summed: string[] | null;
   /** Teams whose totals may be read; `null` is every team, `[]` none. */
   teams: string[] | null;
@@ -81,6 +81,27 @@ function ownTeams(db: D1Database, orgId: string, personId: string): Promise<stri
         `SELECT o.id FROM owners o JOIN memberships m ON m.owner_id = o.id
          WHERE o.org_id = ?1 AND o.kind = 'team' AND o.deleted_at IS NULL AND m.person_id = ?2
          ORDER BY o.id`,
+      )
+      .bind(orgId, personId),
+  );
+}
+
+/**
+ * The teams whose people include this person: their own, and every team those
+ * sit in, for a team counts everyone in the teams inside it (`teamSubtree`).
+ */
+export function teamsAround(db: D1Database, orgId: string, personId: string): Promise<string[]> {
+  return ids(
+    db
+      .prepare(
+        `WITH RECURSIVE up(id, parent) AS (
+           SELECT o.id, o.parent_owner_id FROM owners o JOIN memberships m ON m.owner_id = o.id
+           WHERE o.org_id = ?1 AND o.kind = 'team' AND o.deleted_at IS NULL AND m.person_id = ?2
+           UNION
+           SELECT outer_team.id, outer_team.parent_owner_id FROM owners outer_team JOIN up ON outer_team.id = up.parent
+           WHERE outer_team.org_id = ?1 AND outer_team.kind = 'team' AND outer_team.deleted_at IS NULL
+         )
+         SELECT id FROM up ORDER BY id`,
       )
       .bind(orgId, personId),
   );
@@ -207,6 +228,13 @@ export function mayReadContent(access: TelemetryAccess, personId: string): boole
 export function inScope(access: TelemetryAccess, personId: string): boolean {
   return access.people === null || access.people.includes(personId);
 }
+
+/** Whether the caller runs telemetry here and so sees people by name: an org owner or admin, or a team admin. */
+export const runsTelemetry = (access: TelemetryAccess): boolean => access.scope === "org" || typeof access.scope === "object";
+
+/** The teams whose rows the caller may open; `null` is every one. A member's are their own, once totals are shared. */
+export const openTeams = (access: TelemetryAccess): string[] | null =>
+  access.scope === "org" ? null : typeof access.scope === "object" ? access.scope.teams : (access.teams ?? []);
 
 /** The access as the console reads it. */
 export function accessView(access: TelemetryAccess) {

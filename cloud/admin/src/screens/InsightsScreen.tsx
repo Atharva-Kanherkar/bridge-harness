@@ -9,6 +9,7 @@ import { pendingClass, SkeletonRegion, SkeletonRows } from "@/components/ui/skel
 import type { Api, BudgetChannel, BudgetChannelInput, BudgetList, Insight, InsightList, InsightSettingsView, InsightTone } from "../api";
 import type { ScreenProps } from "../Console";
 
+import { runsOrg } from "../roles";
 import { AppLink, Heading, Notice, Section } from "../ui";
 import { channelText, SecretsDialog } from "./BudgetsScreen";
 
@@ -372,7 +373,7 @@ function withScopes(current: Map<string, string>, insights: Insight[]): Map<stri
 type Dialogs = { kind: "channels" } | { kind: "secrets"; secrets: { label: string; secret: string }[] } | null;
 
 export function InsightsScreen({ api, org }: ScreenProps) {
-  const admin = org.role === "org_owner" || org.role === "org_admin";
+  const admin = runsOrg(org);
   const [list, setList] = useState<InsightList | null>(null);
   const [error, setError] = useState<unknown>(null);
   const [filter, setFilter] = useState(ALL);

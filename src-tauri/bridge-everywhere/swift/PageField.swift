@@ -228,6 +228,8 @@ final class PageField: EverywhereField {
         AXUIElementSetAttributeValue(element, "AXSelectedTextMarkerRange" as CFString, AXTextMarkerRangeCreate(nil, start, end))
     }
 
+    func unconfirmed() -> Bool? { AX.unconfirmed(element) }
+
     func isSame(as other: EverywhereField) -> Bool {
         guard let other = other as? PageField else { return false }
         return CFEqual(element, other.element)

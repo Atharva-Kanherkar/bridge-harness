@@ -4,7 +4,7 @@
 //! saving either never touches the other.
 
 use crate::cached_sql::CachedSql;
-use bridge_protocol::messages::{ReviewJobSettings, MAX_CONCURRENT_REVIEWS_RANGE, MAX_REVIEW_WORKTREES_RANGE};
+use bridge_protocol::messages::{GithubRepository, ReviewJobSettings, MAX_CONCURRENT_REVIEWS_RANGE, MAX_REVIEW_WORKTREES_RANGE};
 use rusqlite::{params, Connection, OptionalExtension};
 
 use crate::BridgeError;
@@ -62,6 +62,7 @@ pub fn save(db: &Connection, settings: &ReviewJobSettings) -> Result<ReviewJobSe
     let normalized = ReviewJobSettings {
         default_harnesses,
         fallback_harnesses: harnesses(&settings.fallback_harnesses, "fallback reviewer")?,
+        auto_review_repositories: repositories(&settings.auto_review_repositories)?,
         ..settings.clone()
     };
     db.execute(
@@ -75,6 +76,31 @@ pub fn save(db: &Connection, settings: &ReviewJobSettings) -> Result<ReviewJobSe
         ],
     )?;
     load(db)
+}
+
+/// The repositories picked for auto-review, trimmed and without repeats
+/// (GitHub names ignore case).
+fn repositories(picked: &[GithubRepository]) -> Result<Vec<GithubRepository>, BridgeError> {
+    let mut kept: Vec<GithubRepository> = Vec::new();
+    for repository in picked {
+        let part = |text: &str| {
+            let text = text.trim();
+            let valid = !text.is_empty() && !text.contains(|character: char| character == '/' || character.is_whitespace());
+            valid.then(|| text.to_owned())
+        };
+        let (Some(host), Some(owner), Some(name)) = (part(&repository.host), part(&repository.owner), part(&repository.name)) else {
+            return Err(BridgeError::Invalid(format!(
+                "`{}/{}/{}` is not a GitHub repository",
+                repository.host, repository.owner, repository.name
+            )));
+        };
+        let repository = GithubRepository { host, owner, name };
+        let key = super::auto::wire_key(&repository);
+        if !kept.iter().any(|other| super::auto::wire_key(other) == key) {
+            kept.push(repository);
+        }
+    }
+    Ok(kept)
 }
 
 /// A list of harnesses a review job may run on, canonicalized and without
@@ -203,6 +229,34 @@ mod tests {
     }
 
     #[test]
+    fn auto_review_repositories_default_to_all_and_keep_each_pick_once() {
+        let (_scratch, db) = db();
+        let repository = |host: &str, owner: &str, name: &str| wire::GithubRepository { host: host.into(), owner: owner.into(), name: name.into() };
+        let defaults = load(&db).unwrap();
+        assert!(!defaults.auto_review_selected_only, "an update changes nothing");
+        assert!(defaults.auto_review_repositories.is_empty());
+        let picked = ReviewJobSettings {
+            auto_review_selected_only: true,
+            auto_review_repositories: vec![
+                repository("github.com", " Acme ", "app"),
+                repository("GitHub.com", "acme", "App"),
+                repository("ghe.example.com", "acme", "app"),
+            ],
+            ..Default::default()
+        };
+        let saved = save(&db, &picked).unwrap();
+        assert_eq!(saved.auto_review_repositories, [repository("github.com", "Acme", "app"), repository("ghe.example.com", "acme", "app")]);
+        // Back to every repository: the picks stay for next time.
+        let all = save(&db, &ReviewJobSettings { auto_review_selected_only: false, ..saved.clone() }).unwrap();
+        assert_eq!(all.auto_review_repositories, saved.auto_review_repositories);
+        for bad in [repository("github.com", "", "app"), repository("github.com", "acme/app", "x"), repository("github.com", "acme", "a b")] {
+            let refused = ReviewJobSettings { auto_review_repositories: vec![bad], ..Default::default() };
+            assert!(save(&db, &refused).unwrap_err().to_string().contains("not a GitHub repository"));
+        }
+        assert_eq!(load(&db).unwrap(), all, "a refused save stores nothing");
+    }
+
+    #[test]
     fn max_review_worktrees_defaults_to_eight_and_is_bounded() {
         let (_scratch, db) = db();
         assert_eq!(load(&db).unwrap().max_review_worktrees, 8);
@@ -233,6 +287,8 @@ mod tests {
                 max_review_worktrees: 3,
                 second_opinion: false,
                 auto_review: wire::ReviewAutoMode::Mine,
+                auto_review_selected_only: true,
+                auto_review_repositories: vec![wire::GithubRepository { host: "github.com".into(), owner: "o".into(), name: "r".into() }],
                 skip_draft_prs: false,
                 incremental: true,
                 handoff: wire::ReviewHandoff::Posted,

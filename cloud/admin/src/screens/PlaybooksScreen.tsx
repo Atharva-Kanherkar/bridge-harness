@@ -11,6 +11,7 @@ import type { Api, Playbook, PlaybookInput, PlaybookKind, PlaybookMetric, Playbo
 import type { OrgView, ScreenProps } from "../Console";
 import { takeDraft, type PlaybookDraft } from "../playbookDraft";
 import { bytesOf, renderBody, teamLine, verbOf } from "../playbookLine";
+import { runsOrg, runsUsage } from "../roles";
 import { SEAT_HARNESSES } from "../seatPlans";
 import { Heading, Notice } from "../ui";
 import { formatCost, formatCount, harnessName } from "../usage";
@@ -99,16 +100,13 @@ interface Target {
   name: string;
 }
 
-const isAdmin = (org: OrgView) => org.role === "org_owner" || org.role === "org_admin";
-const runs = (org: OrgView) => isAdmin(org) || org.teamAdmin === true;
-
 /** The targets the person may write for (admins) or propose to (everyone). */
 async function targetsFor(api: Api, org: OrgView): Promise<{ write: Target[]; propose: Target[] }> {
   const me = await api.me();
   const whole = { id: org.ownerId, name: `${org.name} (whole organization)` };
   const teams = me.owners.filter((owner) => owner.kind === "team" && owner.org_id === org.id);
   const propose = [whole, ...teams.map((team) => ({ id: team.id, name: team.name }))];
-  if (isAdmin(org)) {
+  if (runsOrg(org)) {
     const all = await api.teams(org.id);
     return { write: [whole, ...all.map((team) => ({ id: team.id, name: team.name }))], propose };
   }
@@ -885,7 +883,7 @@ export function PlaybooksScreen({ api, org }: ScreenProps) {
   const [composer, setComposer] = useState<{ draft: PlaybookDraft | null } | null>(null);
   const [done, setDone] = useState<string | null>(null);
   const [refresh, setRefresh] = useState(0);
-  const admin = runs(org);
+  const admin = runsUsage(org);
 
   useEffect(() => {
     targetsFor(api, org).then(

@@ -38,10 +38,12 @@ const look = async (offset = 0) => JSON.parse((await bridge(["_poll", String(off
 test("asks reach Bridge once and leave the outbox when handled", async () => {
   assert.equal((await bridge(["need-key", "API_KEY", "to pay"])).code, 0);
   assert.equal((await bridge(["need-site", "api.example.com", "to pay"])).code, 0);
+  assert.match((await bridge(["need-key", "--optional", "MAP_KEY", "to see the map"])).stdout, /does not wait for it/);
   const { outbox } = await look();
   assert.deepEqual(outbox.map(({ id: _id, ...request }) => request), [
     { kind: "key", name: "API_KEY", why: "to pay" },
     { kind: "site", name: "api.example.com", why: "to pay" },
+    { kind: "key", name: "MAP_KEY", why: "to see the map", optional: true },
   ]);
   for (const { id } of outbox) await bridge(["_reply", id]);
   assert.deepEqual((await look()).outbox, []);

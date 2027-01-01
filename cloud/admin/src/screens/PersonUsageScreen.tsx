@@ -5,10 +5,12 @@ import { SelectField } from "@/components/ui/select";
 import { pendingClass, SkeletonRegion, SkeletonRows } from "@/components/ui/skeleton";
 import type { HarnessPressure, PersonFigures, PersonUsage, PlanReading, SessionRow, ToolUsage } from "../api";
 import type { ScreenProps } from "../Console";
+import { runsOrg } from "../roles";
 import { sessionHref } from "../sessions";
 import { levelName } from "../telemetry";
 import { FindingsPanel } from "../FindingsPanel";
 import { CostLedgerCards, OutsideMark } from "../ledgers";
+import { TableFrame } from "../TableFrame";
 import { AppLink, Figure, Figures, Heading, Notice, Section } from "../ui";
 import {
   compareNullable,
@@ -87,7 +89,7 @@ function byHarness(trend: PersonUsage["trend"]) {
 
 function Table({ label, head, children }: { label: string; head: string[]; children: ReactNode }) {
   return (
-    <div className="overflow-x-auto">
+    <TableFrame label={label} bare>
       <table aria-label={label} className="w-full text-left text-ui">
         <thead className="text-meta text-muted-foreground">
           <tr>
@@ -100,7 +102,7 @@ function Table({ label, head, children }: { label: string; head: string[]; child
         </thead>
         <tbody>{children}</tbody>
       </table>
-    </div>
+    </TableFrame>
   );
 }
 
@@ -206,7 +208,7 @@ function Tools({ usage, orgName }: { usage: PersonUsage; orgName: string }) {
             : "No tool calls in this range."}
         </p>
       ) : (
-        <div className="overflow-x-auto">
+        <TableFrame label="Tools" bare>
           <table aria-label="Tools" className="w-full text-left text-ui">
             <thead className="text-meta text-muted-foreground">
               <tr>
@@ -242,7 +244,7 @@ function Tools({ usage, orgName }: { usage: PersonUsage; orgName: string }) {
               </tbody>
             ))}
           </table>
-        </div>
+        </TableFrame>
       )}
     </Section>
   );
@@ -576,7 +578,7 @@ export function PersonUsageView({
 
 /** `/{org_id}/people/{person_id}`: someone in the caller's scope, opened from the People list. */
 export function PersonUsageScreen({ api, org, personId, selfId }: ScreenProps & { personId: string }) {
-  const admin = org.role === "org_owner" || org.role === "org_admin";
+  const admin = runsOrg(org);
   const [version, setVersion] = useState(0);
   const back = (
     <span className="flex flex-wrap gap-4">

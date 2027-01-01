@@ -140,7 +140,10 @@ export async function choose(label: string, text: string): Promise<void> {
 /** A screen's `reload` when the test does not watch it. */
 export const noReload = async () => {};
 
-export const ORG = { id: "org_1", ownerId: "own_org1", name: "Acme", role: "org_owner" as const };
+export const ORG = { id: "org_1", ownerId: "own_org1", name: "Acme", role: "org_owner" as const, managed: true };
+
+/** The same organization, as a plain member it manages opens it. */
+export const MEMBER = { ...ORG, role: "member" as const };
 
 /** A button inside the open dialog. */
 export function inDialog(text: string): HTMLButtonElement {

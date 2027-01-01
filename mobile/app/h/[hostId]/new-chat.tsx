@@ -3,7 +3,7 @@
 
 import { INCOGNITO_TEXT, harnessKeepsLine } from '@bridge/shared'
 import { Stack, useLocalSearchParams, useRouter } from 'expo-router'
-import { Eye, EyeOff } from 'lucide-react-native'
+import { HatGlasses } from 'lucide-react-native'
 import { useState } from 'react'
 import { StyleSheet, View } from 'react-native'
 import { AppText } from '../../../src/components/AppText'
@@ -108,7 +108,8 @@ function NewChat(props: { host: HostEntry; workspaceId: string | null }) {
           title: incognito ? t('incognito.title', INCOGNITO_TEXT.title) : t('chats.new', 'New chat'),
           headerRight: () => (
             <HeaderButton
-              icon={incognito ? Eye : EyeOff}
+              icon={HatGlasses}
+              on={incognito}
               label={incognito ? t('incognito.leave', INCOGNITO_TEXT.leave) : t('incognito.start', 'Incognito chat')}
               onPress={() => setIncognito((on) => !on)}
             />
@@ -123,7 +124,7 @@ function NewChat(props: { host: HostEntry; workspaceId: string | null }) {
         {incognito ? (
           <View style={styles.intro}>
             <View style={[styles.mark, { borderColor: colors.border, backgroundColor: colors.muted }]}>
-              <EyeOff size={20} color={colors.foreground} />
+              <HatGlasses size={20} color={colors.foreground} />
             </View>
             <AppText variant="heading" style={styles.center}>
               {t('incognito.title', INCOGNITO_TEXT.title)}

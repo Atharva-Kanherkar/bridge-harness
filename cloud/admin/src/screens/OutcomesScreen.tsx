@@ -4,6 +4,8 @@ import { SkeletonRegion, SkeletonRows } from "@/components/ui/skeleton";
 import { cn } from "@/lib/utils";
 import type { OutcomeFigures, Outcomes } from "../api";
 import type { ScreenProps } from "../Console";
+import { runsOrg } from "../roles";
+import { TableFrame } from "../TableFrame";
 import { AppLink, Figure, Figures, Heading, Notice } from "../ui";
 import { formatCost, formatCount, harnessName, RANGES, type Range, rangeOf } from "../usage";
 
@@ -20,7 +22,7 @@ export function OutcomesScreen({ api, org }: ScreenProps) {
   const key = JSON.stringify({ org: org.id, ...range });
   const [shown, setShown] = useState<{ key: string; value: Outcomes } | null>(null);
   const [error, setError] = useState<{ key: string; value: unknown } | null>(null);
-  const admin = org.role === "org_owner" || org.role === "org_admin";
+  const admin = runsOrg(org);
 
   useEffect(() => {
     let live = true;
@@ -141,7 +143,7 @@ function Table({ label, first, rows, empty }: { label: string; first: string; ro
       {rows.length === 0 ? (
         <p className="text-ui text-muted-foreground">{empty}</p>
       ) : (
-        <div className="overflow-x-auto rounded-card border border-border">
+        <TableFrame label={label}>
           <table aria-label={label} className="w-full text-left text-ui">
             <thead className="text-meta text-muted-foreground">
               <tr className="border-b border-border">
@@ -170,7 +172,7 @@ function Table({ label, first, rows, empty }: { label: string; first: string; ro
               ))}
             </tbody>
           </table>
-        </div>
+        </TableFrame>
       )}
     </div>
   );

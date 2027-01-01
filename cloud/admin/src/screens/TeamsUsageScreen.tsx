@@ -5,6 +5,7 @@ import { pendingClass, SkeletonRegion, SkeletonRows } from "@/components/ui/skel
 import { cn } from "@/lib/utils";
 import type { Attribution, TeamUsageList, TeamUsageRow } from "../api";
 import type { ScreenProps } from "../Console";
+import { runsOrg, runsUsage } from "../roles";
 import { usePath } from "../router";
 import { AttributionSwitch, attributionOf, PERSON_COUNTS_NOTE, rememberAttribution, TeamTable } from "../rollups";
 import { AppLink, Heading, Notice } from "../ui";
@@ -38,7 +39,7 @@ function TeamsUsageList({ api, org }: ScreenProps) {
   const [busy, setBusy] = useState<string | null>(null);
   const seq = useRef(0);
   const range = useMemo(() => rangeOf(days, Date.now()), [days]);
-  const admin = org.role === "org_owner" || org.role === "org_admin";
+  const admin = runsOrg(org);
   const key = JSON.stringify({ org: org.id, ...range, attribution });
 
   useEffect(() => {
@@ -62,6 +63,7 @@ function TeamsUsageList({ api, org }: ScreenProps) {
     rememberAttribution(next);
   };
 
+  const whose = runsUsage(org) ? "Every team's" : "Your teams'";
   const shown = list;
   const stale = shown !== null && shown.key !== key;
   const activeError = error?.key === key ? error.value : null;
@@ -101,8 +103,8 @@ function TeamsUsageList({ api, org }: ScreenProps) {
         title="Team usage"
         description={
           attribution === "current"
-            ? "Every team's agent work counted by who is in it today, for planning a reorg."
-            : "Every team's agent work, people, spend and plan pressure, counted for the team each person was in at the time."
+            ? `${whose} agent work counted by who is in it today, for planning a reorg.`
+            : `${whose} agent work, people, spend and plan pressure, counted for the team each person was in at the time.`
         }
         action={filters}
       />
@@ -123,7 +125,8 @@ function TeamsUsageList({ api, org }: ScreenProps) {
           ) : null}
           {shown.rows.length === 0 ? (
             <p className="text-ui text-muted-foreground">
-              No teams yet. {admin ? <AppLink href={`/${org.id}/teams`}>Create a team</AppLink> : null}
+              {runsUsage(org) ? "No teams yet. " : "You are in no team yet."}
+              {admin ? <AppLink href={`/${org.id}/teams`}>Create a team</AppLink> : null}
             </p>
           ) : (
             <div className={cn(stale && "opacity-60")} aria-busy={stale}>

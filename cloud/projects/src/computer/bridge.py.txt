@@ -3,6 +3,7 @@
 
   bridge need-key NAME "why, and where to get it"   ask the person for a secret value
   bridge need-site DOMAIN "why"                     ask to open a website this computer cannot reach
+                                                    (--optional on either: the chat does not wait for it)
   bridge save-setup FILE.json                       save how computers for this project are prepared
   bridge pr --title T --body FILE [--media FILE]... open the pull request, or update the one this chat opened
 
@@ -83,23 +84,32 @@ def send_and_wait(kind, seconds, **fields):
 
 
 LATER = "Work on whatever does not need it. When nothing is left, end your turn: this conversation continues when the person has answered."
+NO_WAIT = "This conversation does not wait for it: finish without it, and say what you could not do or check."
+
+
+def optional(args):
+    """Takes --optional out of the arguments: what is left, and how the request says it."""
+    rest = [arg for arg in args if arg != "--optional"]
+    return rest, {"optional": True} if len(rest) < len(args) else {}
 
 
 def need_key(args):
+    args, extra = optional(args)
     if len(args) != 2 or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,99}", args[0]) or not args[1].strip():
-        fail('usage: bridge need-key NAME "why, and where to get it"')
+        fail('usage: bridge need-key NAME "why, and where to get it" [--optional]')
     if args[0] in key_names():
         print(f"{args[0]} is already in {KEYS}/keys.sh.")
         return
-    send("key", name=args[0], why=args[1][:1000])
-    print(f"Asked. Once given, {args[0]} appears in {KEYS}/keys.sh. {LATER}")
+    send("key", name=args[0], why=args[1][:1000], **extra)
+    print(f"Asked. Once given, {args[0]} appears in {KEYS}/keys.sh. {NO_WAIT if extra else LATER}")
 
 
 def need_site(args):
+    args, extra = optional(args)
     if len(args) != 2 or not re.fullmatch(r"(\*\.)?([A-Za-z0-9-]+\.)+[A-Za-z][A-Za-z0-9-]+", args[0]) or not args[1].strip():
-        fail('usage: bridge need-site DOMAIN "why"')
-    send("site", name=args[0][:260], why=args[1][:1000])
-    print(f"Asked. The site opens here as soon as the person allows it. {LATER}")
+        fail('usage: bridge need-site DOMAIN "why" [--optional]')
+    send("site", name=args[0][:260], why=args[1][:1000], **extra)
+    print(f"Asked. The site opens here as soon as the person allows it. {NO_WAIT if extra else LATER}")
 
 
 def key_names():

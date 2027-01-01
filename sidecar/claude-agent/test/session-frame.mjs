@@ -19,6 +19,16 @@ test("a compaction puts the frame back, and the copy Bridge sends next is droppe
   assert.deepEqual(frame.observe([text(FRAME), text("later")]), [text(FRAME), text("later")]);
 });
 
+test("a process that resumed the conversation puts back the frame it was told of", async () => {
+  const frame = createSessionFrame();
+  frame.hold(FRAME);
+  assert.deepEqual(frame.observe([text("go")]), [text("go")]);
+  assert.equal(context(await frame.hook({ source: "compact" })), FRAME);
+  frame.hold("no frame");
+  frame.hold(undefined);
+  assert.equal(context(await frame.hook({ source: "compact" })), FRAME);
+});
+
 test("every compaction puts it back, also with no message between them", async () => {
   const frame = createSessionFrame();
   frame.observe([text(FRAME), text("go")]);

@@ -217,6 +217,24 @@ describe("who reads reports (C7, C8)", () => {
     expect((await callJson(`/v1/organizations/${org.id}/insights/${orgReport.insight_id}`, as(org.owner))).status).toBe(200);
   });
 
+  it("keeps team and organization reports from a member, whatever totals are shared, with or without a person in them", async () => {
+    const { org, ada } = await world();
+    await patchPolicy(org, { telemetry_member_visibility: "org_totals" });
+    const ids: string[] = [];
+    for (const [scope, summary] of [
+      ["org", "People in A are not reporting."],
+      ["org", "Team B billed the most."],
+      [`team:${org.teamA}`, "Work was steady."],
+    ] as const) {
+      const posted = await post(org, org.owner, (await context(org, org.owner, scope)).body.context_id, report(summary));
+      expect(posted.status, JSON.stringify(posted.body)).toBe(201);
+      ids.push(posted.body.insight?.insight_id ?? "");
+      expect((await callJson(`/v1/organizations/${org.id}/insights/${ids.at(-1)}`, as(ada))).status).toBe(404);
+    }
+    expect((await list(org, ada)).body.insights).toEqual([]);
+    for (const scope of ["org", `team:${org.teamA}`]) expect((await list(org, ada, `?scope=${scope}`)).status).toBe(404);
+  });
+
   it("pages newest period first", async () => {
     const { org } = await world();
     for (const day of ["2026-11-01", "2026-11-02", "2026-11-03"]) {
