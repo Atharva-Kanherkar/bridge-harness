@@ -164,10 +164,13 @@ function Chat(props: { host: HostEntry; sessionId: string; archived: boolean }) 
     },
     onEdit: (prompt: { text: string; data: Record<string, unknown> }) => {
       // A failed reply comes back as its words and its target, not the raw quote.
+      // The phone answers one passage at a time, so a message that cites several,
+      // sent from the Mac, keeps its raw text and loses none of them.
       const reply = parseReplyPrompt(prompt.text.trim())
-      composerRef.current?.edit(reply ? reply.text : prompt.text.trim(), attachmentUris(prompt.data))
-      if (reply) {
-        answer(reply.target)
+      const target = reply?.targets.length === 1 ? reply.targets[0] : undefined
+      composerRef.current?.edit(reply && target ? reply.text : prompt.text.trim(), attachmentUris(prompt.data))
+      if (target) {
+        answer(target)
       }
     },
     // A worker is steered, not forked: the desktop leaves the action off its rows too.

@@ -58,7 +58,7 @@ describe("saving words", () => {
     drafts.put(NEW_CHAT_DRAFT, { ...words("new"), newChat: { workspaceId: "w", autoMode: true, cloud: true } });
     drafts.flush();
     const restarted = new ComposerDrafts({});
-    expect(restarted.peek("a").replyTo).toEqual({ entryId: "e", excerpt: "Earlier" });
+    expect(restarted.peek("a").replyTo).toEqual([{ entryId: "e", excerpt: "Earlier" }]);
     expect(restarted.peek(NEW_CHAT_DRAFT).newChat).toEqual({ workspaceId: "w", autoMode: true, cloud: true });
   });
 
