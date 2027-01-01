@@ -2179,6 +2179,7 @@ pub fn dispatch(
             reply(api::post_review(core, &p))
         }
         MethodName::GetReviewJobSettings => reply(api::get_review_job_settings(core)),
+        MethodName::ListReviewRepositories => reply(api::list_review_repositories(core)),
         MethodName::SaveReviewJobSettings => {
             let p: wire::SaveReviewJobSettingsParams = decode(method, params)?;
             reply(api::save_review_job_settings(core, &p))
