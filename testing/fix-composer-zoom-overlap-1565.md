@@ -27,9 +27,9 @@ row's text gives way in this order, each tier keeping the ones above it:
 
 | Composer width | What collapses |
 |---|---|
-| under 42rem (672px) | "Set up voice" / "Retry voice" becomes an icon button; the row's access chip shows only its shield and chevron |
-| under 32rem (512px) | "Tools" hides (was 28rem) |
-| under 28rem (448px) | the picker's harness word hides (as today); the context ring's percentage hides; the row's access and Tools chevrons hide |
+| under 42rem (672px) | "Set up voice" / "Retry voice" becomes an icon button; the "agents act without asking" half of the access words hides |
+| under 32rem (512px) | "Tools" hides (was 28rem); the access words ("Full access", "User approval") hide |
+| under 28rem (448px) | the picker's harness word hides (as today); the context ring's percentage hides; the Tools chevron hides |
 | under 24rem (384px) | the picker chip's effort and chevron hide; the voice recovery button hides (the mic stays, and its tooltip says why it is off) |
 
 - Accessible names never change: "Access: Full access" / "Access: User
@@ -37,14 +37,14 @@ row's text gives way in this order, each tier keeping the ones above it:
   used", the model chip's full name with effort. Collapsed controls keep a
   tooltip that names them (the access chip's tooltip names the mode).
 - Amended with the slider model picker: every composer shows the access mode in
-  its row, so the picker's popover no longer has a footer copy of it. The
-  collapse stays opt-in (`collapseLabel`).
+  its row, so the picker's popover no longer has a footer copy of it.
+- Amended with the access signal (`feat-access-signal.md`): the access control
+  has no chevron, and Full access is only its shield once its words were seen.
 - Attach, the mic, Send/Stop, the access mode, Tools, chat settings and the
   context gauge are never hidden.
 
 ### Wide composers are unchanged
-- At 42rem (672px) and wider, every label shows as it does today: "Full
-  access", "Tools", "Set up voice", the context percentage, the effort, the
+- At 42rem (672px) and wider, every label shows as it does today: "Tools", "Set up voice", the context percentage, the effort, the
   harness word in the picker.
 
 ### Required no-overlap range
@@ -70,12 +70,7 @@ Vitest + jsdom (class and DOM contract only; jsdom does no layout).
     box (`min-w-0`, `truncate`).
   - the existing "keeps attach, mic and Send on the model chip's row" test is
     kept, updated only where this change alters the asserted classes.
-- `AccessControl.test.tsx`
-  - with `collapseLabel`, the visible label carries `@max-2xl/composer:hidden`
-    and the chevron `@max-md/composer:hidden`, the accessible name is
-    unchanged, and the tooltip names the mode;
-  - without it, neither carries a container-query class (the popover footer
-    case).
+- `AccessControl.test.tsx`: see `feat-access-signal.md`.
 - `ComposerPill.test.tsx` voice recovery tests
   - the recovery button keeps text "Set up voice" / "Retry voice", its action
     and its accessible name; its text hides under `@max-2xl/composer` with an
@@ -92,7 +87,7 @@ Vitest + jsdom (class and DOM contract only; jsdom does no layout).
 ## Integration / Functional Tests
 
 - `App.tsx` passes `ComposerHarnessLabel` for the no-picker branch and an
-  access control with `collapseLabel` in the row of every composer. Covered by the type check and the
+  access control in the row of every composer. Covered by the type check and the
   unit tests above; full `vitest run` stays green.
 
 ## Smoke Tests
