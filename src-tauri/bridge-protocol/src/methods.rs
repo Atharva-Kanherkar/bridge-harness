@@ -302,6 +302,7 @@ methods![
     // Delivering a chat's queued input on request is a session operation the
     // attention escalation offers; it lives beside its caller for reading.
     (DeliverQueuedInput, "sessions", "deliver_queued_input"),
+    (DiscardQueuedInput, "sessions", "discard_queued_input"),
     // auth — provider sign-in
     (StartProviderLogin, "auth", "start_provider_login"),
     (CancelProviderLogin, "auth", "cancel_provider_login"),
@@ -693,6 +694,7 @@ methods![
     (PostReview, "reviews", "post_review"),
     (GetReviewJobSettings, "reviews", "get_review_job_settings"),
     (SaveReviewJobSettings, "reviews", "save_review_job_settings"),
+    (ListReviewRepositories, "reviews", "list_review_repositories"),
     // bench: the person's own chats replayed against a model and graded
     (BenchCandidates, "bench", "bench_candidates"),
     (BenchEstimate, "bench", "bench_estimate"),

@@ -19,6 +19,19 @@ flowchart LR
   L -- clean --> M[Merge]
 ```
 
+## The proposed kit
+
+`?preview=design-system-next` draws the same gallery with a proposed set of
+buttons, heights and corners, and a switch to compare it with the shipped set.
+No app screen uses it. It lives in `button-next.ts`, `WindowKit` in `look.tsx`
+and the `html[data-kit="next"]` block in `src/index.css`.
+
+Parts that share a line must agree. Take a control's line and chosen
+fill from the `--color-kit-*` values in that block. The "Used together"
+example puts every such part on one line. `bun run test:design` fails if one of
+them differs in height, corner, text size, border, icon stroke or centre, or if
+two parts fade by different amounts when disabled.
+
 ## Gallery and checks
 
 The gallery runs only in development. Search works across all four sections.

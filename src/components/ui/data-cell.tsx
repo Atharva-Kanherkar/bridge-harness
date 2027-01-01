@@ -8,7 +8,7 @@ import { cn } from "@/lib/utils";
  * inside it.
  */
 export const dataCellVariants = cva(
-  "group relative flex select-none flex-col overflow-hidden rounded-lg text-left outline-none transition-[background-color,box-shadow] focus-visible:ring-2 focus-visible:ring-ring aria-pressed:shadow-[inset_0_0_0_1.5px_var(--color-ring)]",
+  "group relative flex select-none flex-col overflow-hidden rounded-card text-left outline-none transition-[background-color,box-shadow] focus-visible:ring-2 focus-visible:ring-ring aria-pressed:shadow-[inset_0_0_0_1.5px_var(--color-ring)]",
   {
     defaultVariants: { size: "default", filled: false },
     variants: {

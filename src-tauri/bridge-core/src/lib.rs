@@ -209,6 +209,7 @@ pub mod model_profiles;
 pub mod opencode_adapter;
 mod opencode_v2;
 pub mod paused;
+mod pending_requests;
 pub mod pi_adapter;
 pub mod orchestrator;
 pub mod orchestrator_wait;

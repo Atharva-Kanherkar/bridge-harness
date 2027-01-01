@@ -23,7 +23,7 @@ export interface UserMessageParts {
 export function userMessageParts(prompt: string): UserMessageParts {
   const parsed = parseReplyPrompt(prompt);
   const text = parsed ? parsed.text : prompt;
-  const reply = parsed ? parsed.target : null;
+  const reply = parsed?.targets[0] ?? null;
   const storage = splitSnapshot(text);
   if (storage.snapshot !== null) return { reply, words: storage.text, page: { kind: "storage", body: storage.snapshot } };
   const notes = splitNotesContext(text);

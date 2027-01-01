@@ -74,11 +74,14 @@ export type ComposerPillProps = {
   onRemoveAttachment?: (id: string) => void;
   /// Which composer this is, for an appshot taken in another app: see `appshotTargetKey`.
   appshotTarget?: string;
-  /// The earlier agent reply the next message answers, drawn as a banner
-  /// above the input. ✕ calls `onCancelReply`; the preview calls `onRevealReply`.
-  replyTo?: ReplyTarget;
-  onCancelReply?: () => void;
-  onRevealReply?: () => void;
+  /// The replies and cited passages the next message answers, drawn as a
+  /// banner above the input, one row each. A row's ✕ calls `onCancelReply` with
+  /// its index; its preview calls `onRevealReply` with its entry.
+  replyTo?: readonly ReplyTarget[];
+  /// Why the last Cite text added nothing, shown in the banner.
+  replyNotice?: string;
+  onCancelReply?: (index: number) => void;
+  onRevealReply?: (entryId: string) => void;
   placeholder?: string;
   disabled?: boolean;
   working?: boolean;
@@ -185,6 +188,7 @@ export function ComposerPill(props: ComposerPillProps) {
   onPickFiles,
   onRemoveAttachment,
   replyTo,
+  replyNotice,
   onCancelReply,
   onRevealReply,
   placeholder = "Ask Bridge…",
@@ -359,10 +363,10 @@ export function ComposerPill(props: ComposerPillProps) {
     </>
   ) : undefined;
 
-  const frameHeader = (header || replyTo) ? (
+  const frameHeader = (header || replyTo?.length) ? (
     <>
       {header}
-      {replyTo && <ComposerReplyBanner target={replyTo} onCancel={onCancelReply} onReveal={onRevealReply} />}
+      {!!replyTo?.length && <ComposerReplyBanner targets={replyTo} notice={replyNotice} onCancel={onCancelReply} onReveal={onRevealReply} />}
     </>
   ) : undefined;
 

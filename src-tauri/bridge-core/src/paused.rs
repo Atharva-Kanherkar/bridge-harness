@@ -1,5 +1,5 @@
-//! Features that are kept but do not run for now. Set one to `false` to bring
-//! it back; its code, its data and its tests stay as they are.
+//! Paused features: kept, but they do not run. Set one to `false` to bring it
+//! back; its code, its data and its tests stay as they are.
 
 /// Taste rules proposed from pull request reviews. Rules from the person's own
 /// corrections in chats go on, and so do the rules reviews already gave.
