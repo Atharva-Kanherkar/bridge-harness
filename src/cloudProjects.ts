@@ -5,8 +5,7 @@ import { bridgeApi } from "./api";
 export type { ChatView, HomeView, Phase, ProjectView, Setup };
 export type CloudRequest = ChatView["requests"][number];
 
-/** What the "Set up" button of a new cloud chat sends. */
-export const SET_UP_MESSAGE = "Set up your environment for this repo.";
+export { SET_UP_MESSAGE } from "../shared/cloud-projects/setup-progress";
 
 /** What the server's refusals mean, in words that say what to do. */
 const REFUSALS: Readonly<Record<string, string>> = {

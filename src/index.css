@@ -61,6 +61,9 @@
     --animate-menu-out: menu-in 110ms cubic-bezier(0.4, 0, 1, 1) reverse both;
     --animate-row-rise: row-rise 360ms cubic-bezier(0.22, 1, 0.36, 1) both;
     --animate-drain: drain 5s linear both;
+    /* A cloud setup: its dots while it works, and the step that needs the person. */
+    --animate-setup-wave: setup-wave 1.5s ease-in-out infinite;
+    --animate-setup-nudge: setup-nudge 1.8s cubic-bezier(0.22, 1, 0.36, 1) infinite;
     /* Shared desktop hierarchy: reading, controls, metadata, and page titles. */
     --container-conversation: 50rem;
     --container-conversation-frame: 54rem;
@@ -1501,6 +1504,27 @@ html[data-kit="next"] {
 @keyframes row-rise {
   from { opacity: 0; transform: translateY(4px); }
   to { opacity: 1; transform: none; }
+}
+
+@keyframes setup-wave {
+  0%, 60%, 100% { opacity: 0.28; }
+  25% { opacity: 1; }
+}
+@keyframes setup-nudge {
+  0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--color-foreground) 50%, transparent); }
+  70%, 100% { box-shadow: 0 0 0 8px transparent; }
+}
+/* The pill of a setup step, cut round where its mark lies over it. */
+@utility setup-pill-cut {
+  mask-image: radial-gradient(circle at 32px 11px, transparent 12.6px, #000 13.3px);
+}
+/* A digit that rolls fades at the top and the bottom of its window. */
+@utility setup-digit {
+  mask-image: linear-gradient(transparent, #000 18%, #000 82%, transparent);
+}
+/* Lines that leave a setup's window at the top. */
+@utility setup-roll {
+  mask-image: linear-gradient(transparent, #000 2.5rem);
 }
 
 @keyframes drain {
