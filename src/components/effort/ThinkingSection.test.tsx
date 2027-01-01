@@ -75,7 +75,7 @@ it("turns the color of a registry agent's logo once the logo is read", async () 
     expect(slider().getAttribute("data-level-tone")).toBe("neutral");
     await act(async () => loaded());
     expect(slider().getAttribute("data-level-tone")).toBe("logo");
-    expect((slider() as HTMLElement).style.getPropertyValue("--level-hue")).toBe("214");
+    expect((slider() as HTMLElement).style.getPropertyValue("--logo-light")).toBe("#1478ff");
   } finally {
     canvas.mockRestore();
     vi.unstubAllGlobals();

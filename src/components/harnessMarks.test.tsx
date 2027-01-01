@@ -4,6 +4,8 @@ import { afterEach } from "vitest";
 import { HarnessMark, RegistryLogo, countLogoColours, harnessChartDot, harnessTintClass, logoTone, sampleLogo, useHarnessLevelTone } from "./harnessMarks";
 import { rememberRegistryAgents, resetRegistryAgents } from "../acpRegistry";
 import { BRIDGE_ICON_PATH } from "../brand/bridgeIcon";
+import { parseThemeColor } from "../themes/color";
+import { contrast, rgb } from "../themes/measure";
 
 const markup = (harness?: string | null, live = false) =>
   renderToStaticMarkup(<HarnessMark harness={harness} live={live} />);
@@ -146,19 +148,33 @@ describe("registry logo colours", () => {
       drawImage: () => undefined,
       getImageData: () => ({ data: pixels([20, 120, 255, 255, 600], [255, 255, 255, 255, 300]) }) as ImageData,
     };
-    expect(sampleLogo(twoTone, fakeImage)).toEqual({ ownColours: true, tone: { hue: 214, saturation: 100, lightness: 54 } });
+    expect(sampleLogo(twoTone, fakeImage)).toMatchObject({ ownColours: true, tone: { light: "#1478ff" } });
   });
 
   it("reads the main color of a logo, and none from a black, white or gray one", () => {
+    const main = (...colours: Parameters<typeof pixels>) => logoTone(pixels(...colours))?.light;
     // A white background outweighs the color but is not one.
-    expect(logoTone(pixels([255, 255, 255, 255, 700], [20, 120, 255, 255, 300]))).toEqual({ hue: 214, saturation: 100, lightness: 54 });
-    expect(logoTone(pixels([230, 120, 30, 255, 300], [40, 160, 80, 255, 100]))?.hue).toBe(27);
+    expect(main([255, 255, 255, 255, 700], [20, 120, 255, 255, 300])).toBe("#1478ff");
+    expect(main([190, 90, 20, 255, 300], [40, 160, 80, 255, 100])).toBe("#be5a14");
     // Reds on both sides of 0 degrees are one color, not two halves of one.
-    expect(logoTone(pixels([230, 20, 40, 255, 200], [230, 40, 20, 255, 200], [20, 120, 255, 255, 250]))?.hue).toBe(0);
+    expect(main([230, 20, 40, 255, 200], [230, 40, 20, 255, 200], [20, 120, 255, 255, 250])).toBe("#e61e1e");
     expect(logoTone(pixels([0, 0, 0, 255, 500], [140, 135, 130, 255, 500]))).toBeNull();
     // A sliver of color is an edge, not the logo's color.
     expect(logoTone(pixels([0, 0, 0, 255, 950], [20, 120, 255, 255, 50]))).toBeNull();
     expect(logoTone(pixels([20, 120, 255, 0, 100]))).toBeNull();
+  });
+
+  it("shows any logo color on both appearances, as dots and as the level's name", () => {
+    const [paper, graphite] = [rgb("#ffffff"), rgb("#1a1a1a")];
+    for (const logo of ["#ff0000", "#ffff00", "#00ff00", "#00ffff", "#0000ff", "#000080", "#ff00ff", "#0b7f86", "#ffd0d0"]) {
+      const [red, green, blue] = rgb(logo);
+      const tone = logoTone(pixels([red, green, blue, 255, 100]))!;
+      expect(contrast(rgb(tone.light), paper), `${logo} on paper`).toBeGreaterThanOrEqual(2.95);
+      expect(contrast(rgb(tone.dark), graphite), `${logo} on graphite`).toBeGreaterThanOrEqual(3);
+      expect(contrast(rgb(tone.lightHot), paper), `${logo} name on paper`).toBeGreaterThanOrEqual(4.5);
+      expect(contrast(rgb(tone.darkHot), graphite), `${logo} name on graphite`).toBeGreaterThanOrEqual(4.5);
+      for (const made of Object.values(tone)) expect(Math.abs(parseThemeColor(made)!.color.h - parseThemeColor(logo)!.color.h), `${logo} hue`).toBeLessThan(3);
+    }
   });
 });
 

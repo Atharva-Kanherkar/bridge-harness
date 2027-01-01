@@ -24,6 +24,7 @@ import { cn } from "@/lib/utils";
 import type { LevelTone, LogoTone } from "@/components/ui/level-slider";
 import { BRIDGE_ICON_PATH } from "../brand/bridgeIcon";
 import { useRegistryIcon } from "../acpRegistry";
+import { parseThemeColor, themeOklchToRgb, themeRgbToHexColor } from "../themes/color";
 
 /** OpenAI's mark, worn by Codex. Foreground ink, never a tint. */
 const OPENAI_PATH = "M22.2819 9.8211a5.9847 5.9847 0 0 0-.5157-4.9108 6.0462 6.0462 0 0 0-6.5098-2.9A6.0651 6.0651 0 0 0 4.9807 4.1818a5.9847 5.9847 0 0 0-3.9977 2.9 6.0462 6.0462 0 0 0 .7427 7.0966 5.98 5.98 0 0 0 .511 4.9107 6.051 6.051 0 0 0 6.5146 2.9001A5.9847 5.9847 0 0 0 13.2599 24a6.0557 6.0557 0 0 0 5.7718-4.2058 5.9894 5.9894 0 0 0 3.9977-2.9001 6.0557 6.0557 0 0 0-.7475-7.0729zm-9.022 12.6081a4.4755 4.4755 0 0 1-2.8764-1.0408l.1419-.0804 4.7783-2.7582a.7948.7948 0 0 0 .3927-.6813v-6.7369l2.02 1.1686a.071.071 0 0 1 .038.052v5.5826a4.504 4.504 0 0 1-4.4945 4.4944zm-9.6607-4.1254a4.4708 4.4708 0 0 1-.5346-3.0137l.142.0852 4.783 2.7582a.7712.7712 0 0 0 .7806 0l5.8428-3.3685v2.3324a.0804.0804 0 0 1-.0332.0615L9.74 19.9502a4.4992 4.4992 0 0 1-6.1408-1.6464zM2.3408 7.8956a4.485 4.485 0 0 1 2.3655-1.9728V11.6a.7664.7664 0 0 0 .3879.6765l5.8144 3.3543-2.0201 1.1685a.0757.0757 0 0 1-.071 0l-4.8303-2.7865A4.504 4.504 0 0 1 2.3408 7.872zm16.5963 3.8558L13.1038 8.364 15.1192 7.2a.0757.0757 0 0 1 .071 0l4.8303 2.7913a4.4944 4.4944 0 0 1-.6765 8.1042v-5.6772a.79.79 0 0 0-.407-.667zm2.0107-3.0231l-.142-.0852-4.7735-2.7818a.7759.7759 0 0 0-.7854 0L9.409 9.2297V6.8974a.0662.0662 0 0 1 .0284-.0615l4.8303-2.7866a4.4992 4.4992 0 0 1 6.6802 4.66zM8.3065 12.863l-2.02-1.1638a.0804.0804 0 0 1-.038-.0567V6.0742a4.4992 4.4992 0 0 1 7.3757-3.4537l-.142.0805L8.704 5.459a.7948.7948 0 0 0-.3927.6813zm1.0976-2.3654l2.602-1.4998 2.6069 1.4998v2.9994l-2.5974 1.4997-2.6067-1.4997Z";
@@ -326,8 +327,9 @@ const HUE_BINS = 12;
 
 /**
  * The main color of a logo: of its opaque pixels that are not gray, the hue
- * family with the most color in it, averaged. Null when such pixels cover less
- * than the share `countLogoColours` asks of a color.
+ * family with the most color in it, averaged, then held to a perceived
+ * lightness (OKLCH) that shows on each appearance's popover. Null when such
+ * pixels cover less than the share `countLogoColours` asks of a color.
  */
 export function logoTone(pixels: Uint8ClampedArray): LogoTone | null {
   const bins = Array.from({ length: HUE_BINS }, () => ({ weight: 0, red: 0, green: 0, blue: 0 }));
@@ -337,7 +339,7 @@ export function logoTone(pixels: Uint8ClampedArray): LogoTone | null {
     if (pixels[index + 3] < 128) continue;
     opaque += 1;
     const [red, green, blue] = pixels.subarray(index, index + 3);
-    const { hue, spread } = hslOf(red, green, blue);
+    const { hue, spread } = hueOf(red, green, blue);
     if (spread < GRAY_SPREAD) continue;
     coloured += 1;
     // Rounded, so the reds on both sides of 0 degrees share a bin.
@@ -349,19 +351,18 @@ export function logoTone(pixels: Uint8ClampedArray): LogoTone | null {
   }
   if (!coloured || coloured / opaque < 0.08) return null;
   const main = bins.reduce((best, bin) => (bin.weight > best.weight ? bin : best));
-  const { hue, saturation, lightness } = hslOf(main.red / main.weight, main.green / main.weight, main.blue / main.weight);
-  return { hue: Math.round(hue), saturation: Math.round(saturation), lightness: Math.round(lightness) };
+  const mean = parseThemeColor(`rgb(${main.red / main.weight} ${main.green / main.weight} ${main.blue / main.weight})`)!.color;
+  const at = (least: number, most: number) => themeRgbToHexColor(themeOklchToRgb({ ...mean, L: Math.min(most, Math.max(least, mean.L)) }));
+  return { light: at(0.45, 0.65), lightHot: at(0.38, 0.48), dark: at(0.62, 0.82), darkHot: at(0.8, 0.88) };
 }
 
-/** HSL in degrees and percents, and the spread between channels. */
-function hslOf(red: number, green: number, blue: number) {
+/** Hue in degrees, and the spread between channels. */
+function hueOf(red: number, green: number, blue: number) {
   const max = Math.max(red, green, blue);
-  const min = Math.min(red, green, blue);
-  const spread = max - min;
-  const lightness = 100 * (max + min) / 510;
-  if (spread === 0) return { hue: 0, saturation: 0, lightness, spread };
+  const spread = max - Math.min(red, green, blue);
+  if (spread === 0) return { hue: 0, spread };
   const sixth = max === red ? (green - blue) / spread : max === green ? (blue - red) / spread + 2 : (red - green) / spread + 4;
-  return { hue: (sixth * 60 + 360) % 360, saturation: 100 * spread / (255 - Math.abs(max + min - 255)), lightness, spread };
+  return { hue: (sixth * 60 + 360) % 360, spread };
 }
 
 /**
