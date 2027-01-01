@@ -17,7 +17,7 @@ export const nextButtonVariants = cva(
         compact: "h-control-sm gap-1 rounded-chip px-2.5 text-meta has-[>svg:first-child]:pl-2 has-[>kbd:last-child]:gap-1.5 has-[>kbd:last-child]:pr-1 [&_svg:not([class*='size-'])]:size-3.5",
         icon: "h-control w-8 [&_svg:not([class*='size-'])]:size-4",
         "icon-compact": "size-control-sm rounded-chip [&_svg:not([class*='size-'])]:size-3.5",
-        inline: "h-auto gap-1 rounded-sm p-0 font-normal text-[length:inherit] [&_svg:not([class*='size-'])]:size-[1em]",
+        inline: "h-auto gap-1 rounded-control p-0 font-normal text-[length:inherit] [&_svg:not([class*='size-'])]:size-[1em]",
       },
       variant: {
         default: "bg-foreground text-background hover:bg-foreground/88 active:bg-foreground/80 data-pressed:bg-foreground/80",

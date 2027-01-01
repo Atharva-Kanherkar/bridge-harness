@@ -26,9 +26,12 @@ const selectors = {
   skeleton: '[data-skeleton-row]',
   tooltip: '[data-slot="tooltip-popup"]',
 };
+// Modules that draw nothing of their own, so there is no example to look for.
+const drawsNothing = new Set(["kit"]);
 const families = (await readdir("src/components/ui", { recursive: true }))
   .filter(file => file.endsWith(".tsx") && !/\.(test|spec)\./.test(file))
-  .map(file => file.slice(0, -4));
+  .map(file => file.slice(0, -4))
+  .filter(family => !drawsNothing.has(family));
 const shots = process.env.BRIDGE_DESIGN_SHOTS;
 if (shots) await mkdir(shots, { recursive: true });
 const server = await createServer({
