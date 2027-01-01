@@ -24,7 +24,7 @@ import { orgChangeApprovalId } from "./orgChange";
 import { isPersonalAppItem } from "./personalApp";
 import { isThemeDraftItem } from "./themeDraft";
 import { isShellRunItem } from "./shellRun";
-import { cloudSetupRun } from "./cloudSetup";
+import { isCloudSetupItem } from "./cloudSetupItem";
 
 /** One top-level entry of the transcript. */
 export type Rendered =
@@ -248,7 +248,7 @@ function walkGroups(items: ConversationItem[], from: number, out: Rendered[], us
       isPersonalAppItem(item) ||
       isThemeDraftItem(item) ||
       isShellRunItem(item) ||
-      cloudSetupRun(item) !== undefined ||
+      isCloudSetupItem(item) ||
       agentSharingApprovalId(item) !== undefined ||
       orgChangeApprovalId(item) !== undefined
     ) {

@@ -45,6 +45,7 @@ import { ApprovalDock, DockedApprovals, useWaitingApprovals } from "./ApprovalDo
 import { WaitingBelow } from "./approvalParts";
 import { isShellRunItem } from "../transcript/shellRun";
 import { cloudSetupRun, foldCloudSetup } from "../transcript/cloudSetup";
+import { isCloudSetupItem } from "../transcript/cloudSetupItem";
 import { isOver } from "../../shared/cloud-projects/setup-progress";
 import { SetupCard } from "./cloud/setup/SetupCard";
 import { ShellRunCard } from "./ShellRunCard";
@@ -1395,7 +1396,7 @@ export const AgentConversation = memo(function AgentConversation({ session, even
       if (entry.kind === "group") { openActivityKey = entry.key; break; }
       if (entry.kind === "item") {
         if (entry.item.type === "reasoning" || entry.item.type === "plan") continue;
-        if (isToolItem(entry.item) && !isHtmlRenderItem(entry.item) && !isPersonalAppItem(entry.item) && !isThemeDraftItem(entry.item) && !isOutgoingItem(entry.item) && !agentSharingApprovalId(entry.item) && !orgChangeApprovalId(entry.item) && !isShellRunItem(entry.item) && !cloudSetupRun(entry.item)) {
+        if (isToolItem(entry.item) && !isHtmlRenderItem(entry.item) && !isPersonalAppItem(entry.item) && !isThemeDraftItem(entry.item) && !isOutgoingItem(entry.item) && !agentSharingApprovalId(entry.item) && !orgChangeApprovalId(entry.item) && !isShellRunItem(entry.item) && !isCloudSetupItem(entry.item)) {
           openActivityKey = entry.key;
         }
         break;

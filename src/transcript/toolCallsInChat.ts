@@ -22,7 +22,7 @@ import { isOutgoingItem } from "./outgoing";
 import { isPersonalAppItem } from "./personalApp";
 import { isThemeDraftItem } from "./themeDraft";
 import { isShellRunItem } from "./shellRun";
-import { cloudSetupRun } from "./cloudSetup";
+import { isCloudSetupItem } from "./cloudSetupItem";
 
 /// Whether a call is one the reader is being asked to look at: the status the
 /// provider gave it, a nonzero exit, or a check whose output reports failures.
@@ -63,7 +63,7 @@ function alwaysDrawn(item: ConversationItem): boolean {
       return delegationNeedsTheReader(item);
     default:
       return item.data.staleBase === true || isHtmlRenderItem(item) || isOutgoingItem(item) || isPersonalAppItem(item) || isThemeDraftItem(item)
-        || isShellRunItem(item) || cloudSetupRun(item) !== undefined || agentSharingApprovalId(item) !== undefined || orgChangeApprovalId(item) !== undefined;
+        || isShellRunItem(item) || isCloudSetupItem(item) || agentSharingApprovalId(item) !== undefined || orgChangeApprovalId(item) !== undefined;
   }
 }
 
