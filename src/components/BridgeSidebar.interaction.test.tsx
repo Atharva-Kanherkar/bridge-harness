@@ -261,7 +261,7 @@ describe("BridgeSidebar apps", () => {
     const workflows = container.querySelector('button[aria-label="Workflows"]')!;
     expect(container.querySelector('button[aria-label="Apps"] svg')?.getAttribute("class")).toContain("lucide-grid2x2");
     expect(workflows.querySelector("svg")?.getAttribute("class")).toContain("lucide-waypoints");
-    expect(workflows.className).toContain("rounded-lg");
+    expect(workflows.className).toContain("rounded-card");
     expect(workflows.className).not.toContain("rounded-app");
     expect(workflows.querySelector("svg")?.getAttribute("width")).toBe("16");
   });

@@ -32,6 +32,11 @@ if (import.meta.env.DEV && preview === "harness-subagents") {
     mount(<DesignSystemPreview />);
     dismissBootSplash();
   });
+} else if (import.meta.env.DEV && preview === "design-system-next") {
+  void import("./previews/DesignSystemPreview").then(({ DesignSystemPreview }) => {
+    mount(<DesignSystemPreview kit="next" />);
+    dismissBootSplash();
+  });
 } else if (import.meta.env.DEV && preview === "composer-row") {
   void import("./previews/ComposerRowPreview").then(({ ComposerRowPreview }) => {
     mount(<ComposerRowPreview />);

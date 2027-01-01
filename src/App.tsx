@@ -49,7 +49,7 @@ import { scrollBehavior } from "./motion";
 import { ComposerDrafts, EMPTY_DRAFT, isEmptyDraft, NEW_CHAT_DRAFT, mergeFailedAttachments, mergeFailedReply, mergeFailedSend, mergeFailedText, restoreFailedTurnAttachments, restoreFailedTurnText, withoutSent, withoutSentAttachments, withoutSentReply, withoutSentText, type ComposerDraft } from "./composerDrafts";
 import type { NewChatChoices } from "./draftFile";
 import { indexedDbDraftImages } from "./draftImages";
-import { formatReplyPrompt, parseReplyPrompt, replyTargetFor, withReplyEntry, type ReplyTarget } from "./replyTo";
+import { addReplyTarget, formatReplyPrompt, parseReplyPrompt, REPLY_TOTAL_LIMIT, replyTargetFits, replyTargetFor, withReplyEntry, type ReplyTarget } from "./replyTo";
 import { openExternalUrl, openInSystemBrowser, setInternalLinkRouter, type LinkClick } from "./externalLinks";
 import { parseNoteLink } from "./noteLinks";
 import { parseArtifactLink, setPagesOrigin } from "./artifactLinks";
@@ -177,7 +177,7 @@ import { ComposerHarnessLabel, ComposerPill, useCaretRequest } from "./component
 import { AutoModeToggle, AutoRunStatePill, SessionModeToggle, chatRunModeDescription, sessionModeDescription } from "./components/SessionModeToggle";
 import { IncognitoBadge, IncognitoIntro, IncognitoNotice } from "./components/IncognitoChat";
 import { useActiveTurnInput } from "./activeTurnSettings";
-import { activeTurnAction, queuedFollowUps } from "./sessionInput";
+import { activeTurnAction, EMPTY_FOLLOW_UP_QUEUE, followUpQueue, type FollowUpAction } from "./sessionInput";
 import { OrchestratorCreateDialog } from "./components/OrchestratorCreateDialog";
 import { ForkDialog } from "./components/ForkDialog";
 import { RouterSettingsDialog } from "./components/RouterSettingsDialog";
@@ -517,9 +517,13 @@ function AppContent() {
   /** Changes when the new-chat composer must start over from the saved draft. */
   const [welcomeRun, setWelcomeRun] = useState(0);
   const [attachments, setAttachments] = useState<ComposerAttachment[]>([]);
-  // The earlier agent reply the next message answers. Part of the chat's
-  // draft, so it waits with that chat's words when another chat is opened.
-  const [replyTo, setReplyTo] = useState<ReplyTarget | undefined>();
+  // The replies and cited passages the next message answers, in the order
+  // they were chosen. Part of the chat's draft, so they wait with that chat's
+  // words when another chat is opened. Never an empty list.
+  const [replyTo, setReplyTo] = useState<ReplyTarget[] | undefined>();
+  // Why the last Cite text added nothing. It goes with the next change to the list.
+  const [replyNotice, setReplyNotice] = useState<string>();
+  useEffect(() => { setReplyNotice(undefined); }, [replyTo]);
   // Draft context belongs to its task. It is intentionally not persisted: a
   // reloaded page must be selected again instead of reusing stale DOM evidence.
   const [browserSelections, setBrowserSelections] = useState<BrowserSelectionContext[]>([]);
@@ -557,6 +561,7 @@ function AppContent() {
     setComposer(next.text);
     setAttachments(next.attachments);
     setReplyTo(next.replyTo);
+    setReplyNotice(undefined);
     setComposerSelection(undefined);
     refreshReferences(next.text);
     // `refreshReferences` is new on every render and must not run the swap.
@@ -1484,14 +1489,18 @@ function AppContent() {
   const replyToComposer = useCallback((item: ConversationItem) => {
     const target = replyTargetFor(item);
     if (!target) return;
-    setReplyTo(target);
+    setReplyTo(current => addReplyTarget(current ?? [], target));
     composerRef.current?.focus();
   }, []);
-  // Text selected in the transcript takes the same one slot as Reply.
+  // Text selected in the transcript joins the list after what is there. Past
+  // the total limit it adds nothing and says so; the earlier ones stay.
+  const replyToRef = useLatest(replyTo);
   const citeToComposer = useCallback((target: ReplyTarget) => {
-    setReplyTo(target);
+    const current = replyToRef.current ?? [];
+    if (replyTargetFits(current, target)) setReplyTo(addReplyTarget(current, target));
+    else setReplyNotice(`One message can quote up to ${REPLY_TOTAL_LIMIT.toLocaleString("en-US")} characters. Remove a passage to cite another.`);
     composerRef.current?.focus();
-  }, []);
+  }, [replyToRef]);
   // Stable for the transcript's memoized rows: a reply card in a user bubble
   // jumps back to the message it answers through this.
   const revealEntryRef = useRef<(entryId: string) => void>(() => {});
@@ -2391,9 +2400,23 @@ function AppContent() {
   });
   // Folded from the durable event feed, so a reconnect reports the same waiting
   // follow-ups the composer showed before it.
-  const queuedFollowUpCount = useMemo(
-    () => (session ? queuedFollowUps(session.id, state.events).length : 0),
+  const followUps = useMemo(
+    () => (session ? followUpQueue(session.id, state.events) : EMPTY_FOLLOW_UP_QUEUE),
     [session, state.events],
+  );
+  const queuedFollowUpCount = followUps.waiting.length;
+  // Send now stops the running step and runs this follow-up next; Remove takes
+  // it out of the queue. The event feed retires the row either way, so only a
+  // failure needs saying.
+  const actOnQueuedFollowUp = useCallback((sessionId: string, queueId: string, action: FollowUpAction) => {
+    const request = action === "send"
+      ? bridgeApi.deliverQueuedInput(sessionId, queueId)
+      : bridgeApi.discardQueuedInput(sessionId, queueId);
+    void request.catch(value => setError(errorMessage(value)));
+  }, []);
+  const actOnOwnQueuedFollowUp = useCallback(
+    (queueId: string, action: FollowUpAction) => { if (session) actOnQueuedFollowUp(session.id, queueId, action); },
+    [session, actOnQueuedFollowUp],
   );
   const slashToken = composerSlashToken(composer, composerSelection?.[0] ?? composer.length, composerSelection?.[1] ?? composer.length);
   const slashQuery = slashToken?.query;
@@ -3232,7 +3255,8 @@ function AppContent() {
         accounts={providerAccounts}
         events={events}
         pendingMessages={storagePending}
-        queuedFollowUpCount={queuedFollowUps(storageSession.id, state.events).length}
+        followUps={followUpQueue(storageSession.id, state.events)}
+        onQueuedFollowUp={(queueId, action) => actOnQueuedFollowUp(storageSession.id, queueId, action)}
         working={storageWorking}
         suggestionSettings={suggestionSettings}
         modelSwitch={modelSwitch?.sessionId === storageSession.id ? modelSwitch : null}
@@ -3296,7 +3320,8 @@ function AppContent() {
         adapters={adapters}
         events={events}
         pendingMessages={pending.filter(item => item.sessionId === chatSession.id)}
-        queuedFollowUpCount={queuedFollowUps(chatSession.id, state.events).length}
+        followUps={followUpQueue(chatSession.id, state.events)}
+        onQueuedFollowUp={(queueId, action) => actOnQueuedFollowUp(chatSession.id, queueId, action)}
         working={!!chatSession.activeTurnId || chatSession.status === "working"}
         suggestionSettings={suggestionSettings}
         modelSwitch={modelSwitch?.sessionId === chatSession.id ? modelSwitch : null}
@@ -4057,19 +4082,19 @@ function AppContent() {
       await reload().catch(value => setError(errorMessage(value)));
       return;
     }
-    // A reply rides in front of the user's words. Only a composer send takes
-    // the chat's reply target, and never a command: `/compact` answers no one.
+    // Replies ride in front of the user's words. Only a composer send takes
+    // the chat's reply targets, and never a command: `/compact` answers no one.
     // A resend (Retry, the sign-in retry) already carries its reply in its text.
     const fromComposer = forcedText === undefined && forcedAttachments === undefined;
     const sentReply = fromComposer && !submittedText.startsWith("/") ? replyTo : undefined;
     const resentReply = fromComposer ? null : parseReplyPrompt(submittedText);
-    const promptBody = sentReply ? formatReplyPrompt(withReplyEntry(sentReply, sentReply.entryId ? [] : durableConversation(session.id)), submittedText) : submittedText;
+    const promptBody = sentReply ? formatReplyPrompt(sentReply.map(target => withReplyEntry(target, target.entryId ? [] : durableConversation(session.id))), submittedText) : submittedText;
     // What a send that does not land hands back: the user's own words and the
     // reply target, never the raw quote.
     const failedDraft = (sent: string): ComposerDraft => {
       const parsed = sentReply || resentReply ? parseReplyPrompt(sent) : null;
       return parsed
-        ? { text: parsed.text, attachments: sentAttachments, replyTo: sentReply ?? parsed.target }
+        ? { text: parsed.text, attachments: sentAttachments, replyTo: sentReply ?? parsed.targets }
         : { text: sent, attachments: sentAttachments };
     };
     const key = crypto.randomUUID();
@@ -4107,7 +4132,7 @@ function AppContent() {
       // composer. Take that copy out, and leave anything typed since.
       setComposer(current => withoutSentText(current, resentReply?.text ?? submittedText));
       setAttachments(current => withoutSentAttachments(current, sentAttachments));
-      if (resentReply) setReplyTo(current => withoutSentReply(current, resentReply.target));
+      if (resentReply) setReplyTo(current => withoutSentReply(current, resentReply.targets));
     }
     setSlashIndex(0);
     // The optimistic row lands synchronously, before the first round-trip: the
@@ -4240,7 +4265,7 @@ function AppContent() {
     const reply = parseReplyPrompt(failed.text);
     setComposer(current => restoreFailedTurnText(current, reply ? reply.text : failed.text));
     setAttachments(current => restoreFailedTurnAttachments(current, failed.attachments));
-    if (reply) setReplyTo(current => mergeFailedReply(current, reply.target));
+    if (reply) setReplyTo(current => mergeFailedReply(current, reply.targets));
     composerRef.current?.focus();
   }, [setComposer]);
   // Rethrow without also raising the global corner alert: the approval/question
@@ -4479,8 +4504,8 @@ function AppContent() {
       if (e.key === "Escape") { e.preventDefault(); setSlashDismissed(true); return; }
       if ((e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) || (e.key === "Tab" && !e.shiftKey)) { e.preventDefault(); void applySlash(slashMatches[Math.min(slashIndex, slashMatches.length - 1)]); return; }
     }
-    // Esc in an empty composer lets go of the reply, as the banner's ✕ does.
-    // The reply is the nearest layer, so the window's Escape (an expanded
+    // Esc in an empty composer lets go of every reply and cited passage.
+    // They are the nearest layer, so the window's Escape (an expanded
     // dock, fullscreen) waits for the next press.
     if (e.key === "Escape" && replyTo && !composer.trim()) { e.preventDefault(); e.stopPropagation(); setReplyTo(undefined); return; }
     if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); void sendPrompt(); }
@@ -5363,7 +5388,8 @@ function AppContent() {
             accounts={providerAccounts}
             events={events}
             pendingMessages={asidePending}
-            queuedFollowUpCount={queuedFollowUps(asideSession.id, state.events).length}
+            followUps={followUpQueue(asideSession.id, state.events)}
+        onQueuedFollowUp={(queueId, action) => actOnQueuedFollowUp(asideSession.id, queueId, action)}
             working={!!asideSession.activeTurnId || asideSession.status === "working"}
             workspaceFiles={asideFiles}
             onMentionStart={freshenAsideFiles}
@@ -5444,6 +5470,7 @@ function AppContent() {
               <div className={cn("flex-1 min-h-0 relative", overviewShown && "-mr-75")}>
                 <ChatEventsFeed store={liveEvents} sessionId={session.id}>{events => <AgentConversation
                   besideOverview={overviewShown}
+                  edgeFade
                   session={session}
                   projectName={projectName}
                   onOpenSession={conversationOpenSession}
@@ -5472,7 +5499,8 @@ function AppContent() {
                   working={turnActive}
                   modelSwitch={modelSwitch?.sessionId === session?.id ? modelSwitch : null}
                    pendingMessages={pendingForSession}
-                   queuedFollowUps={queuedFollowUpCount}
+                   followUps={followUps}
+                   onQueuedFollowUp={actOnOwnQueuedFollowUp}
                    onResolve={resolveApproval}
                    onAnswerQuestion={resolveQuestion}
                    onApproveAutoPlan={session.autoMode ? handleApproveAutoPlan : undefined}
@@ -5505,10 +5533,12 @@ function AppContent() {
                   leading={memoryUsedChip}
                   onBackgroundWork={backgroundWork.publish}
                 />}</ChatEventsFeed>
-                {/* Soft bottom fade into the composer without a CSS mask-image
-                    on the scroller ancestor, which triggers WKWebView backing-
-                    store flashes when streaming lines grow the scroll height. */}
-                <div aria-hidden="true" className="pointer-events-none absolute inset-x-0 bottom-0 h-8 bg-gradient-to-t from-background to-transparent picture:hidden" />
+                {/* Soft fades into the top bar and the composer without a CSS
+                    mask-image on the scroller ancestor, which triggers WKWebView
+                    backing-store flashes when streaming lines grow the scroll
+                    height. The top one waits until something is scrolled above. */}
+                <div aria-hidden="true" data-edge-fade="top" className="pointer-events-none absolute inset-x-0 top-0 h-8 bg-gradient-to-b from-background to-transparent opacity-0 transition-opacity peer-data-[scrolled-from-top]/transcript:opacity-100 picture:hidden" />
+                <div aria-hidden="true" data-edge-fade="bottom" className="pointer-events-none absolute inset-x-0 bottom-0 h-8 bg-gradient-to-t from-background to-transparent picture:hidden" />
               </div>
               <div className="relative z-10 flex-none safe-bottom">
                 {/* A follow-up the provider cannot take mid-turn is held, not
@@ -5518,6 +5548,8 @@ function AppContent() {
                   <div className="u-glass-soft inline-flex items-center gap-2 h-[30px] px-3.5 rounded-full text-muted-foreground text-xs" role="status">
                     <Clock3 size={12} aria-hidden="true" />
                     <span>{`${queuedFollowUpCount} follow-up${queuedFollowUpCount === 1 ? "" : "s"} queued — sent when this step finishes`}</span>
+                    <Button variant="ghost" size="compact" onClick={() => actOnOwnQueuedFollowUp(followUps.waiting[0], "send")}>{queuedFollowUpCount === 1 ? "Send now" : "Send next now"}</Button>
+                    <Button variant="ghost" size="icon-compact" aria-label={queuedFollowUpCount === 1 ? "Remove the queued follow-up" : "Remove the next queued follow-up"} tooltip="Remove from the queue" onClick={() => actOnOwnQueuedFollowUp(followUps.waiting[0], "remove")}><X aria-hidden="true" /></Button>
                   </div>
                 </div>}
                 {!isWorkerView && <LimitRecoveryBanner sessionId={session.id} sessionStatus={session.status} adapters={adapters} onError={message => setError(message)} />}
@@ -5631,8 +5663,9 @@ function AppContent() {
                     onRemoveBrowserSelection={id => setBrowserSelections(current => current.filter(context => context.id !== id))}
                     onRemoveAttachment={id => setAttachments(current => current.filter(attachment => attachment.id !== id))}
                     replyTo={replyTo}
-                    onCancelReply={() => { setReplyTo(undefined); composerRef.current?.focus(); }}
-                    onRevealReply={replyTo?.entryId ? () => revealConversationEntry(replyTo.entryId!) : undefined}
+                    replyNotice={replyNotice}
+                    onCancelReply={index => { setReplyTo(current => withoutSentReply(current, current?.slice(index, index + 1))); composerRef.current?.focus(); }}
+                    onRevealReply={revealConversationEntry}
                     autocomplete={slashOpen ? {
                       controls: "slash-listbox", activeDescendant: `slash-option-${Math.min(slashIndex, slashMatches.length - 1)}`,
                     } : agentShortcutOpen ? {

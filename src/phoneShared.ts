@@ -92,7 +92,7 @@ export type { MarkedSegment, MentionMatch, MentionPathParts } from "./fileMentio
 export { formatReplyPrompt, parseReplyPrompt, replyTargetFor, withReplyEntry } from "./replyTo";
 export { folderName, isShellRunItem, shellCommand, shellDuration, shellRunView } from "./transcript/shellRun";
 export type { ShellRunView } from "./transcript/shellRun";
-export { queuedFollowUps } from "./sessionInput";
+export { followUpQueue } from "./sessionInput";
 export type { InputDelivery } from "./sessionInput";
 export { deliveryNotes } from "./conversation";
 export type { DeliveryNote } from "./conversation";
