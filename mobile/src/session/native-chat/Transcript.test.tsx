@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { composeTranscript, groupItems, reduceConversation, type AgentEvent } from '@bridge/shared'
+import { composeTranscript, deliveryNotes, followUpQueue, groupItems, reduceConversation, type AgentEvent, type BridgeEvent } from '@bridge/shared'
 import { expect, it, vi } from 'vitest'
 import { render } from '../../testing/render'
 import { SentRow, TranscriptRow } from './Rows'
@@ -160,4 +160,31 @@ it('folds a long message until asked', async () => {
   await view.press('Show more')
   expect(view.has('Show less')).toBe(true)
   await view.close()
+})
+
+it('says a follow-up was queued, then that it was removed without being sent', async () => {
+  const rows = [
+    event('message.completed', { itemId: 'u', role: 'user', text: 'also rename it', data: { delivery: 'queued', queueId: 'q-1' } })
+  ]
+  const waiting = [event('session.input.queued', { entityId: 's', body: 'q-1' })] as unknown as BridgeEvent[]
+  const gone = [...waiting, event('session.input.discarded', { entityId: 's', body: 'q-1' }) as unknown as BridgeEvent]
+  const caption = async (queue: BridgeEvent[]) => {
+    const items = composeTranscript([], reduceConversation(rows))
+    const notes = deliveryNotes(items, followUpQueue('s', queue), false)
+    const view = await render(
+      groupItems(items).map((row) => (
+        <TranscriptRow
+          key={row.key}
+          row={row}
+          turnActive={false}
+          delivery={row.kind === 'item' ? notes.get(row.item.key) : undefined}
+        />
+      ))
+    )
+    const text = view.text()
+    await view.close()
+    return text
+  }
+  expect(await caption(waiting)).toContain('Queued · sent when this step finishes')
+  expect(await caption(gone)).toContain('Removed · not sent')
 })

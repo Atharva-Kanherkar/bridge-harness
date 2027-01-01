@@ -163,11 +163,12 @@ function Chat(props: { host: HostEntry; sessionId: string; archived: boolean }) 
       composerRef.current?.focus()
     },
     onEdit: (prompt: { text: string; data: Record<string, unknown> }) => {
-      // A failed reply comes back as its words and its target, not the raw quote.
+      // A failed reply comes back as its words and the passages it answered, not
+      // the raw quotes. This composer holds one passage, so it restores the first.
       const reply = parseReplyPrompt(prompt.text.trim())
       composerRef.current?.edit(reply ? reply.text : prompt.text.trim(), attachmentUris(prompt.data))
       if (reply) {
-        answer(reply.target)
+        answer(reply.targets[0] ?? null)
       }
     },
     // A worker is steered, not forked: the desktop leaves the action off its rows too.
