@@ -67,7 +67,9 @@ pub fn start_consolidation_maintenance(core: Arc<BridgeCore>) {
         if let Ok(Some(run)) = schedule_and_claim(&core, now) {
             execute(&core, run);
         }
-        learn_taste_if_due(&core);
+        if !crate::paused::LEARNING_FROM_REVIEWS {
+            learn_taste_if_due(&core);
+        }
         rescore_taste_hourly(&core);
     });
 }

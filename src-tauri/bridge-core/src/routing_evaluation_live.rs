@@ -41,6 +41,9 @@ const POLL_SECONDS: u64 = 60;
 /// The cadence loop, started once per host beside the other maintenance
 /// threads. Every due run funnels through the same lease.
 pub fn start_evaluation_maintenance(core: Arc<BridgeCore>) {
+    if crate::paused::ROUTING_LEARNING {
+        return;
+    }
     std::thread::spawn(move || loop {
         std::thread::sleep(StdDuration::from_secs(POLL_SECONDS));
         // Drain everything due before sleeping again: a learning run queues one
