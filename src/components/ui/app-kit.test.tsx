@@ -110,6 +110,13 @@ describe("ListRow", () => {
     expect(onOpen).toHaveBeenCalledOnce();
   });
 
+  it("puts the detail beside the title when compact", () => {
+    draw(<ListRow density="compact" title="Nightly check" description="Codex" />);
+    const title = host.querySelector('[data-slot="list-row-title"]')!;
+    expect(title.parentElement!.parentElement!.className).toContain("flex");
+    expect(title.parentElement!.nextElementSibling!.textContent).toBe("Codex");
+  });
+
   it("draws no button and no chevron when there is nothing to open", () => {
     draw(<ListRow title="Nightly check" />);
     expect(host.querySelector("button, svg")).toBeNull();
