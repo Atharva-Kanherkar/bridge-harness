@@ -111,6 +111,9 @@ export function screensFor(org: OrgView, access?: TelemetryAccess | null): reado
 /** Where opening `org` lands: Overview for those who run it, My usage for a member it records, Teams for anyone else. */
 export const homeOf = (org: OrgView) => (runsUsage(org) ? "overview" : org.managed ? "me" : "teams");
 
+/** The organization an address that names none opens: the first they run, else the one that manages them, else any. */
+export const firstOrg = (orgs: readonly OrgView[]): OrgView | undefined => orgs.find(runsUsage) ?? orgs.find((org) => org.managed) ?? orgs[0];
+
 /** Every organization this person belongs to. What each opens depends on their place in it. */
 export function consoleOrgs(me: Me): OrgView[] {
   return me.owners
@@ -198,7 +201,7 @@ export function Console({
   const screen = org ? screensFor(org, orgAccess).find((item) => item.slug === slug) : undefined;
 
   useEffect(() => {
-    const first = orgs[0];
+    const first = firstOrg(orgs);
     if (!first || (org && screen)) return;
     // A page of totals waits for what a member may read before sending them away.
     if (org && needsAccess && orgAccess === undefined && SCREENS.some((item) => item.slug === slug && item.audience === "totals")) return;

@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { AREAS } from "./areas";
-import { Console, SCREENS, screensFor } from "./Console";
+import type { Me } from "./api";
+import { Console, consoleOrgs, firstOrg, SCREENS, screensFor } from "./Console";
 import { emptyBoard, peopleList, personUsage } from "./test/boards";
 import { apiFor, byText, cleanup, click, FakeCloud, inDialog, refusal, render, type } from "./test/harness";
 
@@ -282,6 +283,20 @@ describe("console shell", () => {
     await click(menuItems()[1]!);
     expect(window.location.pathname).toBe("/org_2/overview");
     expect(switcher().textContent).toBe("Globex");
+  });
+
+  it("opens an organization this person runs before one they only read, and the one that manages them before any other", async () => {
+    const older = org("org_1", "Acme", "member");
+    await render(<Console api={apiFor(cloudWith([older, org("org_2", "Globex", "org_owner")]))} email="ada@acme.test" onSignOut={() => {}} />);
+    expect(window.location.pathname).toBe("/org_2/overview");
+
+    const opens = (owners: ReturnType<typeof org>[], managedBy: string | null) =>
+      firstOrg(consoleOrgs({ person: { ...person, managed_org_id: managedBy }, owners } as unknown as Me))?.id;
+    const member = org("org_2", "Globex", "member");
+    expect(opens([older, member], "org_2")).toBe("org_2");
+    expect(opens([older, member], null)).toBe("org_1");
+    expect(opens([older, { ...org("own_t", "Platform", "team_admin"), kind: "team", org_id: "org_2" }, member], "org_1")).toBe("org_2");
+    expect(opens([], null)).toBeUndefined();
   });
 
   it("offers New organization to an admin, and Cancel sends nothing", async () => {
