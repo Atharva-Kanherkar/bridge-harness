@@ -1,4 +1,5 @@
 import AppKit
+import Carbon
 
 /// Bridge Everywhere on the Mac: watches typing in other apps (or the
 /// practice field), asks the host for a suggestion when the person pauses,
@@ -59,6 +60,8 @@ final class EverywhereController {
     private var terminationObserver: NSObjectProtocol?
     private var electron = ElectronAccess()
     private var appshotKeys = AppshotKeys()
+    private var composition = Composition()
+    private var inputSourceObserver: NSObjectProtocol?
     /// An appshot is being read, captured or handed to a chat: another press waits for it.
     private var appshotBusy = false
 
@@ -93,6 +96,11 @@ final class EverywhereController {
         terminationObserver = workspace.addObserver(forName: NSWorkspace.didTerminateApplicationNotification, object: nil, queue: .main) { [weak self] note in
             guard let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else { return }
             self?.electron.forget(app.processIdentifier)
+        }
+        composition.use(.current())
+        let sourceChanged = Notification.Name(kTISNotifySelectedKeyboardInputSourceChanged as String)
+        inputSourceObserver = DistributedNotificationCenter.default().addObserver(forName: sourceChanged, object: nil, queue: .main) { [weak self] _ in
+            self?.composition.use(.current())
         }
     }
 
@@ -276,6 +284,7 @@ final class EverywhereController {
     /// so an event tap never waits on another app.
     @discardableResult
     func route(_ stroke: KeyStroke, source: KeySource, replay: @escaping () -> Void) -> Bool {
+        let stroke = composition.key(stroke) ? stroke.asTyping : stroke
         let result = router.key(stroke, suggestionShowing: current != nil, now: EverywhereMain.clock)
         if result.effects.contains(.holdTab) { lastSource = source }
         let typed = !result.consume && stroke.kind != .modifiers
@@ -339,6 +348,7 @@ final class EverywhereController {
 
     private func clicked() {
         router.movedOn()
+        composition.confirmed()
         if let pending, pending.mode != .continue { overlay.hide() }
         pending = nil
         abandon()
@@ -388,6 +398,10 @@ final class EverywhereController {
             noteTry(field.appName, .noField)
             return
         }
+        guard !composing(in: field) else {
+            noteTry(field.appName, .composing)
+            return
+        }
         guard text.selection.length == 0, EverywhereText.caretAtWordEnd(before: text.before, after: text.after) else { return }
         guard field.caretRect() != nil else {
             noteTry(field.appName, .noCaret)
@@ -396,6 +410,15 @@ final class EverywhereController {
         if quietSignature == text.signature { return }
         quietSignature = nil
         request(.continue, field: field, text: text, fullText: nil)
+    }
+
+    /// An input method's text is still unconfirmed. The field is believed when
+    /// it says; otherwise the keys typed so far decide.
+    private func composing(in field: EverywhereField) -> Bool {
+        guard composition.method.composes else { return false }
+        guard let unconfirmed = field.unconfirmed() else { return composition.open }
+        if !unconfirmed { composition.confirmed() }
+        return unconfirmed
     }
 
     private func noteMissingField() {

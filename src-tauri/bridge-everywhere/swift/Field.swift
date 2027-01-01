@@ -55,6 +55,8 @@ protocol EverywhereField: AnyObject {
     /// Replace one range, after checking it still holds `expected`.
     func replace(_ range: NSRange, expected: String?, with text: String) -> Bool
     func select(_ range: NSRange)
+    /// Whether an input method's text here is unconfirmed; nil when the app does not say.
+    func unconfirmed() -> Bool?
     func isSame(as other: EverywhereField) -> Bool
 }
 
@@ -319,6 +321,8 @@ final class AXField: EverywhereField {
         }
     }
 
+    func unconfirmed() -> Bool? { AX.unconfirmed(element) }
+
     func isSame(as other: EverywhereField) -> Bool {
         guard let other = other as? AXField else { return false }
         return CFEqual(element, other.element)
@@ -362,6 +366,16 @@ enum AX {
         var range = CFRange()
         guard AXValueGetValue(raw as! AXValue, .cfRange, &range) else { return nil }
         return NSRange(location: range.location, length: range.length)
+    }
+
+    /// Whether the element holds an input method's unconfirmed text. An app that
+    /// does not list the attribute cannot say.
+    static func unconfirmed(_ element: AXUIElement) -> Bool? {
+        let attribute = "AXTextInputMarkedRange"
+        if let marked = range(element, attribute) { return marked.location != NSNotFound && marked.length > 0 }
+        var names: CFArray?
+        guard AXUIElementCopyAttributeNames(element, &names) == .success, (names as? [String])?.contains(attribute) == true else { return nil }
+        return false
     }
 
     static func point(_ element: AXUIElement, _ attribute: String) -> CGPoint? {
