@@ -386,6 +386,7 @@ export function AsideChat({ session, adapters, accounts, events, pendingMessages
           />
         </div>
 
+        <ApprovalSlot slotRef={setApprovalSlot} className="max-h-1/2 px-3 not-empty:pt-2" />
         <footer className="shrink-0 border-t border-border p-3">
           {lifecycle?.handoffStatus && <p className="mb-2 px-1 text-caption text-muted-foreground">
             {lifecycle.handoffStatus === "forked"
@@ -397,7 +398,6 @@ export function AsideChat({ session, adapters, accounts, events, pendingMessages
           {followUps.waiting.length > 0 && <p className="mb-2 px-1 text-caption text-muted-foreground" role="status">{followUps.waiting.length} follow-up{followUps.waiting.length === 1 ? "" : "s"} queued; sent when this step finishes</p>}
           {queuedFollowUps.length > 0 && <p className="mb-2 px-1 text-caption text-muted-foreground" role="status">{queuedFollowUps.length} follow-up{queuedFollowUps.length === 1 ? "" : "s"} queued — sent when this send finishes</p>}
           {lifecycle?.error && !composerError && <p className="mb-2 px-1 text-caption text-destructive">{friendlyError(lifecycle.error, "The side chat couldn't start.")} You can retry below.</p>}
-          <ApprovalSlot slotRef={setApprovalSlot} />
           <ComposerSuggestionStatus error={completion.error} onRetry={completion.retry} />
           {composerError && <p className="mb-2 px-1 text-caption text-destructive">{composerError}</p>}
           <ComposerPill

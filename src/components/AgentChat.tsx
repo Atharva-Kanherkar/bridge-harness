@@ -97,7 +97,7 @@ export function AgentChat({ session, runtime, liveEvents, reasons = [], onOpenSe
         approvalSlot={approvalSlot}
       />
     </div>
-    <ApprovalSlot slotRef={setApprovalSlot} className="shrink-0 px-3" />
+    <ApprovalSlot slotRef={setApprovalSlot} className="max-h-1/2 px-3" />
     {onSteer && session.kind !== "harness_subagent" && <SteerComposer sessionId={session.id} steerable={steerable} starting={active && !steerable} onSteer={onSteer} className="shrink-0 border-t border-border px-3 py-2.5" />}
   </div>;
 }

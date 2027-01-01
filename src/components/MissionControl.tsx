@@ -280,8 +280,8 @@ function Tile({ id, actions }: { id: string; actions: TileActions }) {
         approvalSlot={approvalSlot}
       />
     </div>
+    <ApprovalSlot slotRef={setApprovalSlot} className="max-h-1/2 px-2 not-empty:pt-2" />
     <div className="shrink-0 border-t border-border">
-      <ApprovalSlot slotRef={setApprovalSlot} className="px-2 not-empty:pt-2" />
       {error && <p role="alert" className="px-3 pt-2 text-caption text-destructive">{error}</p>}
       <ComposerPill layout="inline" value={draft} onChange={setDraft} onSubmit={() => { void submit(); }} onKeyDown={onKeyDown}
         placeholder={working ? "Steer this chat…" : "Reply…"} working={working} activeAction="steer" disabled={sending} onStop={() => { void interrupt(); }} stopping={stopping}
