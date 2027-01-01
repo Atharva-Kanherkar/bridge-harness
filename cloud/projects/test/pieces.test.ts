@@ -4,6 +4,7 @@ import bridge from "../src/computer/bridge.py.txt";
 import prepare from "../src/computer/prepare.sh.txt";
 import { readState, seal, signState, textToBase64, unseal } from "../src/crypto";
 import { toPkcs8 } from "../src/github";
+import { begin, moved } from "../src/progress";
 import { carryOnPrompt, failedBuildPrompt, firstPrompt, givenPrompt, refusedPrompt } from "../src/prompts";
 import { checkPullRequest, mediaSection, type PullRequest } from "../src/pull-request";
 import { keyIn, redact } from "../src/redact";
@@ -173,6 +174,26 @@ describe("the pull request gate", () => {
   });
 });
 
+describe("how far a setup is", () => {
+  it("counts the time of each step, without the time it waits for the person", () => {
+    let setup = begin("octo/shop", 0);
+    setup = moved(setup, { step: "install", words: "Packages" }, 5_000);
+    setup = moved(setup, { state: "waiting" }, 7_000);
+    setup = moved(setup, { state: "working" }, 90_000);
+    setup = moved(setup, { step: "test", words: "Starting" }, 91_000);
+    setup = moved(setup, { step: "install", words: "Packages" }, 92_000);
+    setup = moved(setup, { state: "ready" }, 96_000);
+    expect(setup.steps).toEqual({ computer: { ms: 5_000, words: "Starting the computer" }, install: { ms: 7_000, words: "Packages" }, test: { ms: 1_000, words: "Starting" } });
+  });
+
+  it("stays as it is when nothing is new, and once it is over", () => {
+    const setup = begin("octo/shop", 0);
+    expect(moved(setup, { state: "working", signIn: null, words: "Starting the computer" }, 5_000)).toBe(setup);
+    const over = moved(setup, { state: "stopped" }, 1_000);
+    expect(moved(over, { state: "working", step: "install" }, 2_000)).toBe(over);
+  });
+});
+
 describe("what the agent is told", () => {
   const all = [firstPrompt(null, false, ""), firstPrompt(SETUP, true, ""), carryOnPrompt, givenPrompt("key", ""), refusedPrompt("site", ""), failedBuildPrompt(1, ""), bridge.replaceAll("@openai/codex", "an agent's own package"), prepare].join("\n");
 
@@ -182,7 +203,7 @@ describe("what the agent is told", () => {
   });
 
   it("offers every command the computer has", () => {
-    for (const command of ["need-key", "need-site", "save-setup", "pr"]) {
+    for (const command of ["need-key", "need-site", "step", "save-setup", "pr"]) {
       expect(all).toContain(`bridge ${command}`);
       expect(bridge).toContain(`"${command}":`);
     }

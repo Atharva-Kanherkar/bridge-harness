@@ -68,6 +68,8 @@ const MAX_FAILURES = 8;
 const BUILD_MS = 100 * 60_000;
 const DAY_MS = 24 * 60 * 60_000;
 const IN_USE_MS = 7 * DAY_MS;
+/** How long a project says that it is being set up, without news from the chat that does it. */
+const STEP_MS = 3 * 60 * 60_000;
 const MAX_KEY_BYTES = 40_000;
 
 export class Project extends DurableObject<Env> {
@@ -148,7 +150,17 @@ export class Project extends DurableObject<Env> {
 
   brief(): HomeView["projects"][number] | null {
     const identity = this.kv.get<Identity>("identity");
-    return identity ? { id: identity.id, repo: identity.repo.name, setUp: this.setup !== null, build: this.buildView()?.state ?? null } : null;
+    return identity ? { id: identity.id, repo: identity.repo.name, setUp: this.setup !== null, build: this.buildView()?.state ?? null, ...this.settingUp() } : null;
+  }
+
+  /** The step a chat is at that sets this project up, or null when it is over. */
+  atStep(step: number | null): void {
+    if (step === null) this.kv.delete("step");
+    else this.kv.put("step", { step, at: Date.now() });
+  }
+  private settingUp(): { step?: number } {
+    const found = this.kv.get<{ step: number; at: number }>("step");
+    return found && Date.now() - found.at < STEP_MS ? { step: found.step } : {};
   }
 
   /** Keeps a setup and builds it. The number names the build that shows whether it works. */

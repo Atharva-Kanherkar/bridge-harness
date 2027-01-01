@@ -8,6 +8,7 @@ import type { ChangedFile } from "../src/pull-request";
 import type { Agents } from "../src/agents";
 import type { Built, TurnOptions } from "../src/computer";
 import type { NetworkRule } from "../src/sites";
+import type { SetupProgress } from "../../../shared/cloud-projects/setup-progress";
 import type { ChatView, HomeView, ProjectView, Setup } from "../../../shared/cloud-projects/view";
 
 const CLIENT = "client_projects_test";
@@ -167,6 +168,7 @@ export class World {
     const state = this.state.get(name);
     if (!state) return { code: 1 };
     if (command.startsWith("cat ~/.bridge/prepared")) return { out: "0\n--\n" };
+    if (command.includes("/etc/os-release")) return { out: "Ubuntu 26.04|8|16|99\n" };
     if (command.includes("git fetch")) machine.checkouts.push(given.BR ?? "");
     if (command === "bridge _keys") {
       Object.assign(machine, JSON.parse(decode(given)));
@@ -276,12 +278,20 @@ export class World {
   /** What a chat shows, in short: texts, commands with how they ended, and how each turn ended. */
   async shown(chat: number): Promise<string[]> {
     return (await this.chat(chat)).lines.flatMap(({ line }) => {
-      const { events = [] } = JSON.parse(line) as { events?: { kind: string; status: string; text: string; title: string }[] };
-      return events.map(({ kind, status, text, title }) => {
+      const { events = [] } = JSON.parse(line) as { events?: { kind: string; status: string; text: string; title: string; data?: { cloudSetup?: SetupProgress } }[] };
+      return events.filter(({ data }) => !data?.cloudSetup).map(({ kind, status, text, title }) => {
         if (kind === "turn.completed") return `= ${status}`;
         if (kind === "error") return `! ${text}`;
         return kind === "command.started" ? `$ ${title}` : kind === "command.completed" ? `> ${status === "failed" ? "failed: " : ""}${text}` : text;
       });
+    });
+  }
+
+  /** How a chat shows its setup, one entry for each time it changed. */
+  async progress(chat: number): Promise<SetupProgress[]> {
+    return (await this.chat(chat)).lines.flatMap(({ line }) => {
+      const { events = [] } = JSON.parse(line) as { events?: { data?: { cloudSetup?: SetupProgress } }[] };
+      return events.flatMap(({ data }) => data?.cloudSetup ?? []);
     });
   }
 

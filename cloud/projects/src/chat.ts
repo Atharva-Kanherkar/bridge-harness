@@ -9,6 +9,7 @@ import { randomHex } from "./crypto";
 import type { Env } from "./env";
 import { endToken, GitHubError, repoToken } from "./github";
 import { CLEAN, operator } from "./operator";
+import { begin, moved, type Change } from "./progress";
 import { BUILT, project, type Material } from "./project";
 import { carryOnPrompt, failedBuildPrompt, firstPrompt, givenPrompt, refusedPrompt } from "./prompts";
 import { checkPullRequest, publish, Refused, type Media, type Published } from "./pull-request";
@@ -18,6 +19,7 @@ import { isKeyName, parseSetup } from "./setup";
 import { networkRules, parseSite, type NetworkRule } from "./sites";
 import { AWAKE_MS, ComputerError, GONE, Sprites, UNPAID } from "./sprites";
 import { CLOUD_AGENTS, type AgentId } from "../../../shared/cloud-projects/agents";
+import { COMPUTER_PARTS, isOver, SET_UP_MESSAGE, SETUP_ORDER, type SetupProgress } from "../../../shared/cloud-projects/setup-progress";
 import type { ChatView, Phase } from "../../../shared/cloud-projects/view";
 
 export const chat = (env: Env, person: string, id: string) => env.CHAT.getByName(`${person}/${id}`);
@@ -132,6 +134,33 @@ export class Chat extends DurableObject<Env> {
     this.sql.exec("DELETE FROM lines WHERE seq <= (SELECT MAX(seq) FROM lines) - ?", MAX_LINES);
   }
 
+  private get progress(): SetupProgress | undefined {
+    return this.kv.get<SetupProgress>("progress");
+  }
+  /** Whether the chat shows its work as the steps of a setup. */
+  private get steps(): boolean {
+    return this.kv.get("steps") === true;
+  }
+  /** Keeps how far the work is. The chat shows it from the moment it is known to be a setup. */
+  private track(change: Change, isSetup = false): void {
+    const before = this.progress;
+    if (!before) return;
+    const next = moved(before, change, Date.now());
+    if (next !== before) this.kv.put("progress", next);
+    if (isSetup ? this.steps && next === before : !this.steps || next === before) return;
+    this.kv.put("steps", true);
+    this.write(lines.setup(next));
+    const step = isOver(next) ? null : SETUP_ORDER.indexOf(next.now) + 1;
+    this.ctx.waitUntil(project(this.env, this.who.project).atStep(step).catch(() => this.log("step_not_told")));
+  }
+  /** Starts to keep how far new work is. A setup that waited for an answer goes on with it. */
+  private trackNew(text: string, repo: string): void {
+    if (this.steps && this.progress?.state === "waiting") return this.track({ state: "working", signIn: null });
+    this.kv.put("progress", begin(repo, Date.now()));
+    this.kv.delete("steps");
+    if (text === SET_UP_MESSAGE) this.track({}, true);
+  }
+
   private log(event: string, fields: Record<string, string | number> = {}): void {
     const identity = this.kv.get<Identity>("identity");
     console.log(JSON.stringify({ event, project: identity?.project ?? "", chat: identity?.id ?? "", ...fields }));
@@ -188,10 +217,15 @@ export class Chat extends DurableObject<Env> {
       if (kind === "key" ? !keys.has(name) : !sites.includes(name)) continue;
       this.sql.exec("DELETE FROM requests WHERE id = ?", id);
       this.tell("given", givenPrompt(kind, name));
+      this.answered(name, "given");
     }
     if (this.step === "turn") {
       await Promise.all([this.sprites.setNetwork(this.computer.name, await this.rules()), this.computer.giveKeys(keys, null)]).catch(error => this.log("deliver_failed", { error: String(error).slice(0, 80) }));
     } else if (this.step === "waiting" && !this.blocked) this.go("start");
+  }
+
+  private answered(name: string, state: "given" | "refused"): void {
+    this.track({ needs: (this.progress?.needs ?? []).map(need => (need.name === name ? { ...need, state } : need)) });
   }
 
   async destroy(): Promise<void> {
@@ -214,9 +248,10 @@ export class Chat extends DurableObject<Env> {
   }
 
   send(caller: string, message: Message): Promise<Reply> {
-    return this.reply(caller, () => {
+    return this.reply(caller, async () => {
       const text = message.text.trim();
       if (!text || text.length > 20_000) throw new HttpError(400, "bad_request", "text");
+      const { identity } = await this.material();
       if (this.sql.exec("SELECT 1 FROM messages WHERE id = ?", message.id).toArray().length > 0) return;
       const from = this.working ? undefined : (this.sql.exec<{ seq: number | null }>("SELECT MAX(seq) AS seq FROM lines").one().seq ?? 0);
       this.sql.exec("INSERT INTO messages (id) VALUES (?)", message.id);
@@ -228,6 +263,7 @@ export class Chat extends DurableObject<Env> {
         this.kv.put("branch", `bridge/${words}-${randomHex(4)}`);
       }
       if (from !== undefined) for (const name of ["turns", "builds", "failures", "build", "card"]) this.kv.delete(name);
+      if (from !== undefined) this.trackNew(text, identity.repo.name);
       if (["idle", "waiting", "building"].includes(this.step)) this.goOn();
       return { ...this.view(null), from } satisfies ChatView;
     });
@@ -258,6 +294,7 @@ export class Chat extends DurableObject<Env> {
       } else {
         this.sql.exec("DELETE FROM requests WHERE id = ?", id);
         this.tell("refused", refusedPrompt(request.kind, request.name));
+        this.answered(request.name, "refused");
       }
       await this.changed();
     });
@@ -300,11 +337,14 @@ export class Chat extends DurableObject<Env> {
       case "make":
         return this.make();
       case "checkout": {
+        this.onComputer(1);
         await this.upToDate();
         const { identity } = await this.material();
         const base = await checkout(this.env, this.computer, identity.repo, this.kv.get<string>("branch") ?? "bridge/change");
         if (this.step !== step) return;
         this.kv.put("base", base);
+        if (this.steps) this.track({ specs: (await this.computer.specs().catch(() => null)) ?? undefined });
+        if (this.step !== step) return;
         return this.go("start");
       }
       case "start":
@@ -358,6 +398,11 @@ export class Chat extends DurableObject<Env> {
     this.next("make", "checkout");
   }
 
+  private onComputer(part: number): void {
+    if (this.progress?.now === "computer") this.track({ state: "working", signIn: null, words: COMPUTER_PARTS[part] });
+    else this.track({ state: "working", signIn: null });
+  }
+
   private async upToDate(): Promise<void> {
     if (this.kv.get("program") === PROGRAM) return;
     await this.computer.install();
@@ -375,10 +420,12 @@ export class Chat extends DurableObject<Env> {
     if (turn > MAX_TURNS) throw new Problem("The agent went back and forth too many times. Tell it how to go on.");
     this.forget();
     this.kv.delete("awakeAt");
+    this.onComputer(2);
     const { harness } = this;
     const { agents, at, ownModel } = await this.signed();
     if (at[harness] === undefined) {
       this.kv.put("signInSince", Date.now());
+      this.track({ state: "waiting", signIn: harness });
       this.next("start", "signin", LOOK_EVERY_MS);
       return this.sprites.rest(this.computer.name);
     }
@@ -404,6 +451,7 @@ export class Chat extends DurableObject<Env> {
     this.kv.put("codexAt", agents.codexAt);
     this.kv.put("offset", 0);
     for (const name of ["gone", "interrupted"]) this.kv.delete(name);
+    if (this.progress?.now === "computer") this.track({ step: "read", words: "How it installs and runs" });
     this.go("turn", LOOK_EVERY_MS);
   }
 
@@ -450,6 +498,9 @@ export class Chat extends DurableObject<Env> {
       case "site":
         await this.ask(request);
         return this.computer.answer(request.id);
+      case "step":
+        if (request.step === "install" || request.step === "test") this.track({ step: request.step, words: redact(String(request.words), await this.values()).slice(0, 60) }, true);
+        return this.computer.answer(request.id);
       case "setup":
         return this.computer.answer(request.id, await this.takeSetup(request.setup));
       case "pr":
@@ -465,6 +516,8 @@ export class Chat extends DurableObject<Env> {
     if (!name || (request.kind === "key" ? keys.has(name) : sites.includes(name)) || this.requests.length >= 60) return;
     const why = redact(String(request.why), await this.values()).slice(0, 2_000);
     this.sql.exec("INSERT INTO requests (kind, name, why, optional) VALUES (?1, ?2, ?3, ?4) ON CONFLICT (kind, name) DO UPDATE SET why = ?3, optional = ?4", request.kind, name, why, request.optional === true ? 1 : 0);
+    const asked = { kind: request.kind, name, optional: request.optional === true, state: "open" } as const;
+    this.track({ needs: [...(this.progress?.needs ?? []).filter(need => need.name !== name), asked] });
   }
 
   private async takeSetup(raw: unknown): Promise<{ ok: boolean; message: string }> {
@@ -473,6 +526,7 @@ export class Chat extends DurableObject<Env> {
     const leaked = keyIn(JSON.stringify(result.setup), await this.values());
     if (leaked) return { ok: false, message: `The setup was not saved: it contains the value of ${leaked}. Use the variable instead.` };
     this.kv.put("build", await project(this.env, this.who.project).takeSetup(result.setup));
+    this.track({}, true);
     // The agent has used the keys and websites it got on the way.
     this.sql.exec("DELETE FROM news WHERE turn IS NULL AND kind = 'given'");
     return { ok: true, message: "Saved. Bridge now runs install on a clean computer. End your turn: you hear from it only if that fails." };
@@ -529,12 +583,14 @@ export class Chat extends DurableObject<Env> {
     if (this.kv.get("build") !== undefined) return this.go("building");
     if (this.blocked) {
       this.kv.delete("awakeAt");
+      this.track({ state: "waiting" });
       this.go("waiting");
       return this.sprites.rest(this.computer.name);
     }
     if (this.untold().length > 0) return this.go("start");
     // What is left was optional, and the agent finished without it.
     this.sql.exec("DELETE FROM requests");
+    this.track({ state: "waiting" });
     this.close(lines.done());
     this.go("idle");
     await this.sprites.stop(this.computer.name);
@@ -547,17 +603,24 @@ export class Chat extends DurableObject<Env> {
     if (this.kv.get("card") !== card) {
       this.kv.put("card", card);
       this.write(lines.buildStarted(card));
+      this.forget();
+      const { setup } = await this.material();
+      this.track({ state: "working", step: "clean", words: this.count("builds") > 0 ? "Once more, from the start" : "The install, from scratch", script: setup?.install });
     }
     const result = await project(this.env, this.who.project).buildResult(number);
     if (this.step !== "building") return;
     if (!result) return this.go("building", LOOK_EVERY_MS);
     this.kv.delete("build");
     this.write(lines.buildEnded(card, result));
-    if (result.ok) this.write(lines.said("The setup is saved. New chats start on a computer that has it."));
+    if (result.ok) this.track({ state: "ready", words: "New chats start on it" });
     else if (result.code !== null && this.count("builds") + 1 < MAX_BUILDS) {
       this.kv.put("builds", this.count("builds") + 1);
       this.tell("build", failedBuildPrompt(result.code, result.tail));
-    } else this.write(lines.said("The setup is saved, but its install script did not work on a clean computer. Chats still start, without it. Tell me to try again, or change it in Settings."));
+      this.track({ words: "It failed, and the agent fixes it" });
+    } else {
+      this.track({ state: "failed", words: "The install script fails there" });
+      this.write(lines.said("The setup is saved, but its install script did not work on a clean computer. Chats still start, without it. Tell me to try again, or change it in Settings."));
+    }
     await this.settle("building");
   }
 
@@ -571,6 +634,7 @@ export class Chat extends DurableObject<Env> {
   /** Stops the work: for a problem, or because the person said so. */
   private halt(problem: string | null): void {
     if (this.step === "building") this.write(lines.buildEnded(this.kv.get<string>("card") ?? "", { number: 0, ok: false, code: null, seconds: 0, tail: "Stopped waiting for it. The build goes on." }));
+    this.track({ state: "stopped", signIn: null });
     if (this.working) this.close(problem === null ? lines.stopped() : lines.failed(problem));
     this.sql.exec("DELETE FROM requests");
     // After a problem, what the agent never heard goes along with the person's next message.
@@ -596,6 +660,7 @@ export class Chat extends DurableObject<Env> {
     return {
       phase: PHASES[this.step],
       working: this.working,
+      steps: this.steps,
       signIn: this.step === "signin" ? this.harness : null,
       requests: this.requests.map(request => ({ ...request, optional: request.optional === 1 })),
       pr: pr ? { number: pr.number, url: pr.url } : null,

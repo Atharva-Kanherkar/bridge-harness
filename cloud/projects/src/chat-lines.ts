@@ -1,3 +1,4 @@
+import { isOver, SETUP_STEPS, type SetupProgress } from "../../../shared/cloud-projects/setup-progress";
 import type { BuildResult } from "./project";
 
 /**
@@ -16,6 +17,17 @@ export const said = (text: string) => line({ kind: "message.completed", itemId: 
 export const done = () => line(over("completed"));
 export const stopped = () => line(over("interrupted"));
 export const failed = (problem: string) => line(over("failed"), { kind: "error", status: "failed", text: problem });
+
+/** How far a setup is. An app that does not know it shows the step as a tool that ran. */
+export const setup = (progress: SetupProgress) =>
+  line({
+    kind: "tool.completed",
+    itemId: `bridge-${crypto.randomUUID()}`,
+    status: "completed",
+    title: isOver(progress) ? `Setup ${progress.state}` : SETUP_STEPS[progress.now],
+    text: progress.steps[progress.now]?.words ?? "",
+    data: { cloudSetup: progress },
+  });
 
 /** The build of a setup, shown as a command: once when it starts, once when it ends. */
 const build = { title: "bridge build", data: { command: "bridge build", description: "Run the install script on a clean computer" } };
