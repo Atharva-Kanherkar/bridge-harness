@@ -5472,8 +5472,8 @@ function AppContent() {
               <div className={cn("flex-1 min-h-0 relative", overviewShown && "-mr-75")}>
                 <ChatEventsFeed store={liveEvents} sessionId={session.id}>{events => <AgentConversation
                   besideOverview={overviewShown}
-                  approvalSlot={approvalSlot}
                   edgeFade
+                  approvalSlot={approvalSlot}
                   session={session}
                   projectName={projectName}
                   onOpenSession={conversationOpenSession}
