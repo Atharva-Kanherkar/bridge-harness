@@ -150,6 +150,9 @@ struct ChatView {
 struct Request {
     kind: String,
     name: String,
+    /// The agent finishes without it, so the chat does not wait for it.
+    #[serde(default)]
+    optional: bool,
 }
 
 impl ChatView {
@@ -158,7 +161,7 @@ impl ChatView {
         match self.phase.as_str() {
             "signin" => Some("needs you to sign in".into()),
             "waiting" => {
-                let named = |kind: &str| self.requests.iter().filter(|request| request.kind == kind).map(|request| request.name.as_str()).collect::<Vec<_>>();
+                let named = |kind: &str| self.requests.iter().filter(|request| request.kind == kind && !request.optional).map(|request| request.name.as_str()).collect::<Vec<_>>();
                 let wants = [("the key", "keys", named("key")), ("the website", "websites", named("site"))].into_iter().filter_map(|(one, many, names)| match names[..] {
                     [] => None,
                     [name] => Some(format!("{one} {name}")),
@@ -382,6 +385,8 @@ impl<C: Cloud, N: Note> Follower<C, N> {
                     self.post("/stop", None).ok();
                     if let Some(done) = done {
                         done.send(()).ok();
+                        // After the answer: whoever waits for it may hold the store.
+                        self.note.waiting(None);
                         return;
                     }
                     self.look().unwrap_or(true)

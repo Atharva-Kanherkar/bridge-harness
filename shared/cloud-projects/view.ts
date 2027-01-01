@@ -43,7 +43,7 @@ export interface ChatView {
   working: boolean;
   /** The agent that has to be signed in before the chat can go on. */
   signIn: AgentId | null;
-  requests: { id: number; kind: "key" | "site"; name: string; why: string }[];
+  requests: { id: number; kind: "key" | "site"; name: string; why: string; optional: boolean }[];
   pr: { number: number; url: string } | null;
   /** What happened in the chat: `{"type":"bridge","events":[…]}` in Bridge's own events, or `{"type":"bridge_memory",…}` for something to remember. */
   lines: { seq: number; line: string }[];

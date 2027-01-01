@@ -38,6 +38,8 @@ interface RequestRow extends Record<string, SqlStorageValue> {
   kind: "key" | "site";
   name: string;
   why: string;
+  /** 1 when the agent can finish without it. */
+  optional: number;
 }
 
 /** Something the agent has not been told yet: what the person wrote or answered, or how a build went. */
@@ -105,11 +107,11 @@ export class Chat extends DurableObject<Env> {
     return this.kv.get("working") === true;
   }
   private get requests(): RequestRow[] {
-    return this.sql.exec<RequestRow>("SELECT id, kind, name, why FROM requests ORDER BY id").toArray();
+    return this.sql.exec<RequestRow>("SELECT id, kind, name, why, optional FROM requests ORDER BY id").toArray();
   }
   /** Whether the agent asked for something that it cannot finish without. */
   private get blocked(): boolean {
-    return this.sql.exec("SELECT 1 FROM requests WHERE optional = 0 LIMIT 1").toArray().length > 0;
+    return this.requests.some(request => request.optional === 0);
   }
   private count(name: "turns" | "builds" | "failures"): number {
     return this.kv.get<number>(name) ?? 0;
@@ -595,7 +597,7 @@ export class Chat extends DurableObject<Env> {
       phase: PHASES[this.step],
       working: this.working,
       signIn: this.step === "signin" ? this.harness : null,
-      requests: this.requests,
+      requests: this.requests.map(request => ({ ...request, optional: request.optional === 1 })),
       pr: pr ? { number: pr.number, url: pr.url } : null,
       lines: found,
     };

@@ -130,8 +130,10 @@ fn a_chat_never_stays_busy_after_its_work_ended() {
 fn a_chat_that_waits_for_the_person_says_so() {
     let waits = |phase: &str, requests: Value| Ok((200, json!({"phase": phase, "working": phase != "ready", "lines": [], "requests": requests})));
     let (key, site) = (json!({"id": 1, "kind": "key", "name": "MAIL_KEY", "why": "To send"}), json!({"id": 2, "kind": "site", "name": "example.com", "why": "Docs"}));
+    let optional = json!({"id": 3, "kind": "key", "name": "MAP_KEY", "why": "To look", "optional": true});
     let looks = [
         (waits("waiting", json!([key])), Some("needs the key MAIL_KEY")),
+        (waits("waiting", json!([optional, key])), Some("needs the key MAIL_KEY")),
         (waits("waiting", json!([key, site, key])), Some("needs 2 keys and the website example.com")),
         (waits("waiting", json!([])), Some("is waiting for your input")),
         (waits("signin", json!([])), Some("needs you to sign in")),
@@ -165,6 +167,9 @@ fn a_wait_notifies_the_person_once_and_is_closed_by_the_answer_or_the_end() {
     assert_eq!(open(), notice("Fix the shop · Claude needs the key MAIL_KEY"));
     crate::attention::mark_seen(&db, "chat").unwrap();
     assert_eq!(set_waiting(&db, "chat", key).unwrap(), (false, false), "every look finds the same wait, and the person knows");
+    db.execute("UPDATE sessions SET title='Mend the shop' WHERE id='chat'", []).unwrap();
+    assert_eq!(set_waiting(&db, "chat", key).unwrap(), (false, false), "a new name is no new need");
+    db.execute("UPDATE sessions SET title='Fix the shop' WHERE id='chat'", []).unwrap();
     assert_eq!(set_waiting(&db, "chat", Some("needs you to sign in")).unwrap(), (false, true), "another need is another notice");
     assert_eq!(open(), notice("Fix the shop · Claude needs you to sign in"));
     assert_eq!(set_waiting(&db, "chat", None).unwrap(), (true, true));
@@ -212,6 +217,8 @@ fn only_a_stop_by_the_person_reaches_the_agent() {
         running.join().unwrap();
         assert_eq!(kinds(&reader.lines().map(|line| serde_json::from_str(&line.unwrap()).unwrap()).collect::<Vec<_>>()), ["turn.started"]);
         assert_eq!(fake.paths().iter().any(|path| path == "/v1/chats/chat/stop"), told, "{reason:?}");
+        let closed = fake.0.lock().unwrap().waiting.last() == Some(&None);
+        assert_eq!(closed, told, "a Stop closes the notice, and closing Bridge keeps it: {reason:?}");
     }
 }
 

@@ -550,7 +550,7 @@ describe("a chat", () => {
     world.turns = [{ outbox: [{ ...optional, id: "8-a" }, need("8-b", "OTHER_KEY")] }, { lines: [says("Went on")] }];
     await world.say(2, "Two");
     const waits = await world.settle(2);
-    expect(waits).toMatchObject({ phase: "waiting", requests: [{ name: "MAP_KEY" }, { name: "OTHER_KEY" }] });
+    expect(waits).toMatchObject({ phase: "waiting", requests: [{ name: "MAP_KEY", optional: true }, { name: "OTHER_KEY", optional: false }] });
     await world.act(2, "answer", { request: waits.requests[1]?.id, allow: false });
     expect(await world.settle(2)).toMatchObject({ phase: "ready", requests: [] });
     expect((await world.shown(2)).slice(-2)).toEqual(["Went on", "= completed"]);

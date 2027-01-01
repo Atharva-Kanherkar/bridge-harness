@@ -624,7 +624,9 @@ pub fn waits_elsewhere(transaction: &Transaction<'_>, session_id: &str, need: Op
             |row| row.get(0),
         )
         .optional()?;
-    if told == body {
+    // A chat renamed while it waits still waits for the same thing.
+    let same_need = || Some(told.as_ref()?.ends_with(&format!(" · {} {}", harness_label(&session.harness), need?)));
+    if told == body || same_need() == Some(true) {
         return Ok(false);
     }
     transaction.execute(
