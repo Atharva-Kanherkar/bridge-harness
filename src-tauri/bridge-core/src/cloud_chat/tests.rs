@@ -9,7 +9,7 @@ struct Script {
     asked: Vec<(String, Option<Value>)>,
     answers: VecDeque<Answer>,
     seen: Vec<i64>,
-    waiting: Vec<bool>,
+    waiting: Vec<Option<String>>,
     remembered: Vec<Value>,
 }
 
@@ -44,8 +44,8 @@ impl Note for Fake {
     fn seen(&self, seq: i64) {
         self.0.lock().unwrap().seen.push(seq);
     }
-    fn waiting(&self, waiting: bool) {
-        self.0.lock().unwrap().waiting.push(waiting);
+    fn waiting(&self, need: Option<&str>) {
+        self.0.lock().unwrap().waiting.push(need.map(str::to_owned));
     }
 }
 
@@ -128,13 +128,53 @@ fn a_chat_never_stays_busy_after_its_work_ended() {
 
 #[test]
 fn a_chat_that_waits_for_the_person_says_so() {
-    let waits = |phase: &str| Ok((200, json!({"phase": phase, "working": true, "lines": []})));
-    let fake = Fake::default().then([waits("waiting"), waits("signin"), waits("working"), waits("building")]);
+    let waits = |phase: &str, requests: Value| Ok((200, json!({"phase": phase, "working": phase != "ready", "lines": [], "requests": requests})));
+    let (key, site) = (json!({"id": 1, "kind": "key", "name": "MAIL_KEY", "why": "To send"}), json!({"id": 2, "kind": "site", "name": "example.com", "why": "Docs"}));
+    let looks = [
+        (waits("waiting", json!([key])), Some("needs the key MAIL_KEY")),
+        (waits("waiting", json!([key, site, key])), Some("needs 2 keys and the website example.com")),
+        (waits("waiting", json!([])), Some("is waiting for your input")),
+        (waits("signin", json!([])), Some("needs you to sign in")),
+        // It asked, and carries on with what does not need the answer.
+        (waits("working", json!([key])), None),
+        (waits("building", json!([])), None),
+        (waits("ready", json!([])), None),
+    ];
+    let (answers, needs): (Vec<_>, Vec<_>) = looks.into_iter().unzip();
+    let fake = Fake::default().then(answers);
     let (mut follower, _reader) = follower(&fake);
-    for _ in 0..4 {
+    for _ in 0..needs.len() {
         follower.look().unwrap();
     }
-    assert_eq!(fake.0.lock().unwrap().waiting, [true, true, false, false]);
+    assert_eq!(fake.0.lock().unwrap().waiting.iter().map(Option::as_deref).collect::<Vec<_>>(), needs);
+}
+
+#[test]
+fn a_wait_notifies_the_person_once_and_is_closed_by_the_answer_or_the_end() {
+    let folder = tempfile::tempdir().unwrap();
+    let db = crate::store::open(&folder.path().join("bridge.db")).unwrap();
+    db.execute("INSERT INTO sessions(id,harness,label,title,status,metric_source,cloud_seen) VALUES('chat','claude','Chat','Fix the shop','working','estimated',0)", []).unwrap();
+    let open = || {
+        let rows = crate::attention::list(&db, None, None, false).unwrap().items;
+        rows.into_iter().filter(|row| row.resolved_at.is_none()).map(|row| (row.title, row.body.unwrap())).collect::<Vec<_>>()
+    };
+    let notice = |body: &str| vec![("Bridge needs you".to_owned(), body.to_owned())];
+    let key = Some("needs the key MAIL_KEY");
+    assert_eq!(set_waiting(&db, "chat", None).unwrap(), (false, false), "nothing to say while it works");
+    assert_eq!(set_waiting(&db, "chat", key).unwrap(), (true, true));
+    assert_eq!(open(), notice("Fix the shop · Claude needs the key MAIL_KEY"));
+    crate::attention::mark_seen(&db, "chat").unwrap();
+    assert_eq!(set_waiting(&db, "chat", key).unwrap(), (false, false), "every look finds the same wait, and the person knows");
+    assert_eq!(set_waiting(&db, "chat", Some("needs you to sign in")).unwrap(), (false, true), "another need is another notice");
+    assert_eq!(open(), notice("Fix the shop · Claude needs you to sign in"));
+    assert_eq!(set_waiting(&db, "chat", None).unwrap(), (true, true));
+    assert_eq!(open(), []);
+
+    // A person's Stop moves the chat on before the follower hears of it.
+    set_waiting(&db, "chat", key).unwrap();
+    db.execute("UPDATE sessions SET status='idle' WHERE id='chat'", []).unwrap();
+    assert_eq!(set_waiting(&db, "chat", None).unwrap(), (false, true));
+    assert_eq!(open(), []);
 }
 
 #[test]
@@ -156,7 +196,7 @@ fn a_chat_that_hears_nothing_says_why_once_and_catches_up() {
     let texts: Vec<&str> = events.iter().filter_map(|line| line["events"][0]["text"].as_str()).collect();
     assert_eq!(texts, [SIGNED_OUT, "Done", OUT_OF_REACH]);
     assert_eq!(kinds(&events).last(), Some(&"turn.completed"));
-    assert_eq!(fake.0.lock().unwrap().waiting[..2], [true, true], "the person has something to do");
+    assert_eq!(fake.0.lock().unwrap().waiting[..2], [Some(CANNOT_HEAR.to_owned()), Some(CANNOT_HEAR.to_owned())], "the person has something to do");
 }
 
 #[test]

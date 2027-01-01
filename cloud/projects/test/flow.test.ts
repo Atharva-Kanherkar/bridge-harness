@@ -539,6 +539,23 @@ describe("a chat", () => {
     expect(world.prompts.at(-1)).toBe("Use the small plan");
   });
 
+  it("does not wait for what the agent can finish without", async () => {
+    await world.ready();
+    const optional = { ...need("7-a", "MAP_KEY"), optional: true };
+    world.turns = [{ lines: [says("Done, without the map")], outbox: [optional] }];
+    await world.say(2, "One");
+    expect(await world.settle(2)).toMatchObject({ phase: "ready", requests: [], working: false });
+    expect(await world.shown(2)).toEqual(["Done, without the map", "= completed"]);
+
+    world.turns = [{ outbox: [{ ...optional, id: "8-a" }, need("8-b", "OTHER_KEY")] }, { lines: [says("Went on")] }];
+    await world.say(2, "Two");
+    const waits = await world.settle(2);
+    expect(waits).toMatchObject({ phase: "waiting", requests: [{ name: "MAP_KEY" }, { name: "OTHER_KEY" }] });
+    await world.act(2, "answer", { request: waits.requests[1]?.id, allow: false });
+    expect(await world.settle(2)).toMatchObject({ phase: "ready", requests: [] });
+    expect((await world.shown(2)).slice(-2)).toEqual(["Went on", "= completed"]);
+  });
+
   it("can be stopped, hears no more of what it asked for, and goes on with the next message", async () => {
     await world.ready();
     world.turns = [{ outbox: [need("7-a", "OTHER_KEY")] }];

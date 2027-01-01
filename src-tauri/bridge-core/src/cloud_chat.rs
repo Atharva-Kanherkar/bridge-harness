@@ -89,6 +89,7 @@ const SEND_TRIES: u32 = 3;
 /// Failed looks in a row before the chat says so: about a minute.
 const QUIET_FAILURES: u32 = 6;
 const SIGNED_OUT: &str = "You are signed out of Bridge, so this chat cannot hear from its cloud computer. The agent works on without this app. Sign in under Settings, Account, and the chat catches up by itself.";
+const CANNOT_HEAR: &str = "cannot be followed until you sign in to Bridge";
 const OUT_OF_REACH: &str = "Bridge cannot reach the cloud right now. The agent works on without this app, and the chat catches up by itself.";
 
 pub(crate) fn install(connection: &mut Connection) -> Result<(), BridgeError> {
@@ -141,6 +142,34 @@ struct ChatView {
     lines: Vec<ChatLine>,
     /// The last line written before a message started new work.
     from: Option<i64>,
+    requests: Vec<Request>,
+}
+
+/// A key or a website the agent asked for.
+#[derive(Debug, Deserialize)]
+struct Request {
+    kind: String,
+    name: String,
+}
+
+impl ChatView {
+    /// What the agent waits for, as the end of a sentence about it.
+    fn need(&self) -> Option<String> {
+        match self.phase.as_str() {
+            "signin" => Some("needs you to sign in".into()),
+            "waiting" => {
+                let named = |kind: &str| self.requests.iter().filter(|request| request.kind == kind).map(|request| request.name.as_str()).collect::<Vec<_>>();
+                let wants = [("the key", "keys", named("key")), ("the website", "websites", named("site"))].into_iter().filter_map(|(one, many, names)| match names[..] {
+                    [] => None,
+                    [name] => Some(format!("{one} {name}")),
+                    _ => Some(format!("{} {many}", names.len())),
+                });
+                let wants = wants.collect::<Vec<_>>().join(" and ");
+                Some(if wants.is_empty() { "is waiting for your input".into() } else { format!("needs {wants}") })
+            }
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -270,7 +299,8 @@ trait Note: Send {
     fn pack(&self) -> Value;
     fn remember(&self, proposal: &Value);
     fn seen(&self, seq: i64);
-    fn waiting(&self, waiting: bool);
+    /// What the agent waits for the person to do, if anything.
+    fn waiting(&self, need: Option<&str>);
 }
 
 struct CoreNote(Arc<BridgeCore>, String);
@@ -292,16 +322,31 @@ impl Note for CoreNote {
             db.execute("UPDATE sessions SET cloud_seen=?2 WHERE id=?1 AND cloud_seen<?2", params![self.1, seq]).ok();
         }
     }
-    /// The agent waits for the person, so the chat says so in every list.
-    fn waiting(&self, waiting: bool) {
-        let (from, to) = if waiting { ("working", "waiting") } else { ("waiting", "working") };
-        let changed = self.0.db.lock().is_ok_and(|db| {
-            db.execute("UPDATE sessions SET status=?3 WHERE id=?1 AND status=?2", params![self.1, from, to]).is_ok_and(|rows| rows > 0)
-        });
-        if changed {
-            self.0.events.publish(CoreEvent::StateChanged);
+    fn waiting(&self, need: Option<&str>) {
+        let changed = self.0.db.lock().map_err(|_| BridgeError::Invalid("the store lock was poisoned".into())).and_then(|db| set_waiting(&db, &self.1, need));
+        match changed {
+            Ok((status, notice)) => {
+                if status {
+                    self.0.events.publish(CoreEvent::StateChanged);
+                }
+                if notice {
+                    self.0.events.publish(CoreEvent::AttentionChanged);
+                }
+            }
+            Err(error) => eprintln!("[cloud-chat] could not say what {} waits for: {error}", self.1),
         }
     }
+}
+
+/// The agent waits for the person, so the chat says so in every list and the
+/// person gets a notice. Returns whether the status and the notices changed.
+fn set_waiting(db: &Connection, session_id: &str, need: Option<&str>) -> Result<(bool, bool), BridgeError> {
+    let (from, to) = if need.is_some() { ("working", "waiting") } else { ("waiting", "working") };
+    let transaction = db.unchecked_transaction()?;
+    let status = transaction.execute("UPDATE sessions SET status=?3 WHERE id=?1 AND status=?2", params![session_id, from, to])? > 0;
+    let notice = crate::attention::waits_elsewhere(&transaction, session_id, need)?;
+    transaction.commit()?;
+    Ok((status, notice))
 }
 
 struct Follower<C, N> {
@@ -373,7 +418,7 @@ impl<C: Cloud, N: Note> Follower<C, N> {
         self.failures += 1;
         let signed_out = problem == crate::cloud_sync::projects::SIGN_IN;
         if signed_out {
-            self.note.waiting(true);
+            self.note.waiting(Some(CANNOT_HEAR));
         }
         if self.told || !(signed_out || self.failures >= QUIET_FAILURES) {
             return true;
@@ -392,6 +437,7 @@ impl<C: Cloud, N: Note> Follower<C, N> {
     fn fail(&mut self, problem: &str) -> bool {
         self.working = false;
         self.ended = true;
+        self.note.waiting(None);
         self.hand_on(&line_of(json!([{"kind": "turn.completed", "status": "failed"}, {"kind": "error", "status": "failed", "text": problem}])))
     }
 
@@ -454,12 +500,10 @@ impl<C: Cloud, N: Note> Follower<C, N> {
                 continue;
             }
             self.working = view.working;
+            self.note.waiting(view.need().filter(|_| view.working).as_deref());
             if !view.working && !self.ended {
                 self.ended = true;
                 return Ok(self.hand_on(&line_of(json!([{"kind": "turn.completed", "status": "completed"}]))));
-            }
-            if view.working {
-                self.note.waiting(matches!(view.phase.as_str(), "signin" | "waiting"));
             }
             return Ok(true);
         }
