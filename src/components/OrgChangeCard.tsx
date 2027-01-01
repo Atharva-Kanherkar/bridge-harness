@@ -8,14 +8,12 @@
  * stored; if the value moved meanwhile Bridge sends nothing and says so.
  */
 
-import { useCallback, useEffect, useRef, useState } from "react";
 import { Building2, Check, X } from "lucide-react";
-import { bridgeApi } from "../api";
-import { friendlyError } from "../errors";
+import { orgChanges, useApprovalRecord, type ApprovalVerdict } from "../approvalChange";
 import { Button } from "@/components/ui/button";
 import { Skeleton, SkeletonRegion } from "@/components/ui/skeleton";
 import { cn } from "@/lib/utils";
-import type { OrgChange } from "../types";
+import { ApprovalReceipt, WaitingBelow, approvalFrame, type ApprovalPlace } from "./approvalParts";
 import { harnessName } from "./AgentSharingCard";
 
 const SETTLED: Record<string, string> = {
@@ -26,78 +24,23 @@ const SETTLED: Record<string, string> = {
   failed: "Bridge could not make the change.",
 };
 
-export function OrgChangeCard({ approvalId, sessionId, readOnly = false }: {
+export function OrgChangeCard({ approvalId, sessionId, readOnly = false, place = "chat", onDecide }: {
   approvalId: string;
   sessionId?: string;
   readOnly?: boolean;
+  /** `box`: inside the card at the message box. `below`: the chat's row while that card holds the request. */
+  place?: ApprovalPlace;
+  onDecide?: () => void;
 }) {
-  const requestKey = `${approvalId}:${sessionId ?? ""}`;
-  const [loaded, setLoaded] = useState<{ key: string; change: OrgChange | null; gone: string | null }>({ key: requestKey, change: null, gone: null });
-  const [busyDecision, setBusyDecision] = useState<{ key: string; decision: "approve" | "deny" } | null>(null);
-  const [errorState, setErrorState] = useState<{ key: string; message: string } | null>(null);
-  const decidingRef = useRef<string | null>(null);
-  const mountedRef = useRef(true);
-  const activeKeyRef = useRef(requestKey);
-
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => { mountedRef.current = false; };
-  }, []);
-
-  const change = loaded.key === requestKey ? loaded.change : null;
-  const gone = loaded.key === requestKey ? loaded.gone : null;
-  const activeDecision = busyDecision?.key === requestKey ? busyDecision.decision : null;
-  const error = errorState?.key === requestKey ? errorState.message : null;
-
-  useEffect(() => {
-    activeKeyRef.current = requestKey;
-    let live = true;
-    bridgeApi.getOrgChange(approvalId)
-      .then(found => {
-        if (!live) return;
-        // A change is only ever decided from the chat that asked for it.
-        if (sessionId && found.sessionId !== sessionId) {
-          setLoaded({ key: requestKey, change: null, gone: "This request belongs to another chat." });
-        } else {
-          setLoaded({ key: requestKey, change: found, gone: null });
-        }
-      })
-      .catch(cause => {
-        if (live) setLoaded({ key: requestKey, change: null, gone: friendlyError(cause, "This request is no longer available.") });
-      });
-    return () => { live = false; };
-  }, [approvalId, sessionId, requestKey]);
-
-  const decide = useCallback(async (decision: "approve" | "deny") => {
-    if (decidingRef.current === requestKey) return;
-    decidingRef.current = requestKey;
-    setBusyDecision({ key: requestKey, decision });
-    setErrorState(null);
-    try {
-      const next = await bridgeApi.decideOrgChange(approvalId, decision);
-      if (mountedRef.current && activeKeyRef.current === requestKey) {
-        setLoaded({ key: requestKey, change: next, gone: null });
-      }
-    } catch (cause) {
-      if (!mountedRef.current || activeKeyRef.current !== requestKey) return;
-      setErrorState({ key: requestKey, message: friendlyError(cause, "Couldn't record that.") });
-      try {
-        const fresh = await bridgeApi.getOrgChange(approvalId);
-        if (!mountedRef.current || activeKeyRef.current !== requestKey) return;
-        if (!sessionId || fresh.sessionId === sessionId) setLoaded({ key: requestKey, change: fresh, gone: null });
-      } catch (refreshCause) {
-        if (!mountedRef.current || activeKeyRef.current !== requestKey) return;
-        setLoaded({ key: requestKey, change: null, gone: friendlyError(refreshCause, "This request is no longer available.") });
-      }
-    } finally {
-      if (decidingRef.current === requestKey) decidingRef.current = null;
-      if (mountedRef.current) setBusyDecision(prev => (prev?.key === requestKey ? null : prev));
-    }
-  }, [approvalId, sessionId, requestKey]);
+  const { change, gone, deciding: activeDecision, error } = useApprovalRecord(orgChanges, approvalId, sessionId);
+  const decide = (verdict: ApprovalVerdict) => {
+    onDecide?.();
+    void orgChanges.decide(approvalId, verdict);
+  };
 
   if (gone) {
     return (
-      <div data-org-change="gone" className="flex items-center gap-2 text-meta text-muted-foreground">
+      <div data-org-change="gone" className={cn("flex items-center gap-2 text-meta text-muted-foreground", place === "box" && "px-4 py-2.5 sm:px-5")}>
         <Building2 size={13} aria-hidden="true" />
         <span>Organization change not available: {gone}</span>
       </div>
@@ -118,11 +61,18 @@ export function OrgChangeCard({ approvalId, sessionId, readOnly = false }: {
   const pending = change.status === "pending";
   const busy = activeDecision !== null;
   const who = harnessName(change.harness);
+  const outcome = change.status === "failed" && change.error
+    ? `${SETTLED.failed} ${change.error}`
+    : change.status === "expired" && change.error
+      ? change.error
+      : SETTLED[change.status] ?? change.status;
+  if (pending && place === "below") return <WaitingBelow icon={Building2}>{who} asks to change {change.orgName}</WaitingBelow>;
+  if (!pending && place === "box") return <ApprovalReceipt approved={change.status === "approved"} title={change.title}>{outcome}</ApprovalReceipt>;
   return (
     <section
       data-org-change={change.status}
       aria-label={`${who} asks to change ${change.orgName}`}
-      className="overflow-hidden rounded-card border border-border-card bg-card shadow-float"
+      className={approvalFrame(place)}
     >
       <div className="flex flex-col gap-3 px-4 py-3.5 sm:px-5">
         <header className="flex min-w-0 items-start gap-2">
@@ -132,7 +82,7 @@ export function OrgChangeCard({ approvalId, sessionId, readOnly = false }: {
               {who} asks to change <span className="break-words">{change.orgName}</span>
             </h3>
             <p className="text-meta text-muted-foreground">
-              {change.title}. Nothing changes until you approve. Approve only if you asked for this.
+              {change.title}.{pending && " Nothing changes until you approve. Approve only if you asked for this."}
             </p>
           </div>
         </header>
@@ -156,20 +106,16 @@ export function OrgChangeCard({ approvalId, sessionId, readOnly = false }: {
         </table>
         {!pending && (
           <p data-org-change-outcome className={cn("text-meta", change.status === "approved" ? "text-foreground/85" : "text-muted-foreground")}>
-            {change.status === "failed" && change.error
-              ? `${SETTLED.failed} ${change.error}`
-              : change.status === "expired" && change.error
-                ? change.error
-                : SETTLED[change.status] ?? change.status}
+            {outcome}
           </p>
         )}
         {error && <p role="alert" className="text-meta text-destructive">{error}</p>}
         {pending && !readOnly && Boolean(sessionId) && (
           <div className="flex items-center justify-end gap-2">
-            <Button variant="ghost" loading={activeDecision === "deny"} disabled={busy} onClick={() => void decide("deny")}>
+            <Button variant="ghost" loading={activeDecision === "deny"} disabled={busy} onClick={() => decide("deny")}>
               <X size={13} aria-hidden="true" /> Decline
             </Button>
-            <Button loading={activeDecision === "approve"} disabled={busy} onClick={() => void decide("approve")}>
+            <Button loading={activeDecision === "approve"} disabled={busy} onClick={() => decide("approve")}>
               <Check size={13} aria-hidden="true" /> Approve
             </Button>
           </div>

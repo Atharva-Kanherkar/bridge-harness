@@ -22,6 +22,7 @@ import type { AgentEvent, Project, Session, SessionForestSnapshot, Workspace, Wo
 import type { ApprovalDecision, InteractionResolutionResult, QuestionAction } from "../protocol/generated/protocol";
 import { formatElapsed, harnessLabel } from "../utils";
 import { AgentConversation } from "./AgentConversation";
+import { ApprovalSlot } from "./ApprovalDock";
 import { ComposerPill } from "./ComposerPill";
 import { HarnessMark } from "./harnessMarks";
 import { workerStatus, type WorkerStatus, type WorkerTone } from "./workerStatus";
@@ -142,6 +143,7 @@ function Tile({ id, actions }: { id: string; actions: TileActions }) {
   const [stopping, setStopping] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [drop, setDrop] = useState<DropPlace>();
+  const [approvalSlot, setApprovalSlot] = useState<HTMLElement | null>(null);
   useEffect(() => {
     const clear = () => setDrop(undefined);
     window.addEventListener("dragend", clear);
@@ -275,8 +277,10 @@ function Tile({ id, actions }: { id: string; actions: TileActions }) {
         preview={false}
         density="compact"
         onBackgroundWork={work.publish}
+        approvalSlot={approvalSlot}
       />
     </div>
+    <ApprovalSlot slotRef={setApprovalSlot} className="max-h-1/2 px-2 not-empty:pt-2" />
     <div className="shrink-0 border-t border-border">
       {error && <p role="alert" className="px-3 pt-2 text-caption text-destructive">{error}</p>}
       <ComposerPill layout="inline" value={draft} onChange={setDraft} onSubmit={() => { void submit(); }} onKeyDown={onKeyDown}
