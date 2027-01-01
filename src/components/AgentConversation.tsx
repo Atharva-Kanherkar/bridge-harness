@@ -1039,7 +1039,7 @@ export const AgentConversation = memo(function AgentConversation({ session, even
   const [toolCallsInChat] = useToolCallsInChat();
   const settledAnswer = useSettledAnswer(visibleItems, turnActive);
   const folded = useMemo(() => foldCloudSetup(visibleItems), [visibleItems]);
-  const settingUp = folded !== visibleItems && folded.some(item => { const run = cloudSetupRun(item); return !!run && !isOver(run.progress); });
+  const settingUp = folded !== visibleItems && folded.some(item => { const run = cloudSetupRun(item); return !!run && !run.left && !isOver(run.progress); });
   const drawn = useMemo(
     () => drawnItems(folded, toolCallsInChat, { liveTurn: turnActive ? latestTurn : null, settledAnswer, keepEntryId: highlightEntryId }),
     [folded, toolCallsInChat, turnActive, latestTurn, settledAnswer, highlightEntryId],

@@ -83,10 +83,10 @@ export function ComputerView({ progress }: { progress: SetupProgress }) {
 }
 
 const ANSWERS: Record<SetupNeed["state"], string> = { open: "Waiting for you", given: "Given", refused: "Skipped" };
-export function NeedsView({ needs }: { needs: readonly SetupNeed[] }) {
+export function NeedsView({ needs, over }: { needs: readonly SetupNeed[]; over: boolean }) {
   return <Scrolled>
     {needs.length === 0 && <p className="pt-3 text-ui text-foreground/65">This project needs no keys and no websites.</p>}
-    {needs.map(need => <ListRow key={`${need.kind}-${need.name}`} density="compact" icon={need.kind === "key" ? KeyRound : Globe} title={<span className="font-mono">{need.name}</span>} end={ANSWERS[need.state]} />)}
+    {needs.map(need => <ListRow key={`${need.kind}-${need.name}`} density="compact" icon={need.kind === "key" ? KeyRound : Globe} title={<span className="font-mono">{need.name}</span>} end={over && need.state === "open" ? "Not given" : ANSWERS[need.state]} />)}
   </Scrolled>;
 }
 

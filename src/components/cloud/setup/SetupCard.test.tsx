@@ -23,11 +23,11 @@ afterEach(() => {
 
 const step = (ms: number, words = "") => ({ ms, words });
 const progress = (more: Partial<SetupProgress>): SetupProgress => ({
-  repo: "acme/storefront", state: "ready", at: Date.now(), now: "clean", needs: [], signIn: null,
+  repo: "acme/storefront", began: 0, state: "ready", at: Date.now(), now: "clean", needs: [], signIn: null,
   steps: { computer: step(16_000), read: step(30_000), install: step(190_000, "System packages"), test: step(60_000), clean: step(164_000) },
   ...more,
 });
-const show = (given: SetupProgress) => act(() => root.render(<SetupCard run={{ progress: given, calls: {} }} />));
+const show = (given: SetupProgress, left = false) => act(() => root.render(<SetupCard run={{ progress: given, calls: {}, left }} />));
 const button = (start: string) => container.querySelector<HTMLButtonElement>(`button[aria-label^="${start}"]`);
 
 describe("SetupCard", () => {
@@ -47,6 +47,20 @@ describe("SetupCard", () => {
     expect(button("Show the steps")).toBeNull();
     act(() => vi.advanceTimersByTime(3_000));
     expect(button("Show the steps")).not.toBeNull();
+  });
+
+  it("asks for nothing once the chat has gone on with something else", () => {
+    const unsaved = progress({ state: "waiting", now: "test" });
+    show(unsaved);
+    expect(container.textContent).toContain("Needs you");
+    show(unsaved, true);
+    expect(container.textContent).not.toContain("Needs you");
+    expect(container.textContent).not.toContain("Setting up");
+  });
+
+  it("does not call a key skipped that nobody was asked about before the end", () => {
+    show(progress({ needs: [{ kind: "key", name: "MAIL_API_KEY", optional: false, state: "open" }] }));
+    expect(button("Keys and websites")?.getAttribute("aria-label")).toBe("Keys and websites, done, Not given");
   });
 
   it("counts while it works, and stands still once it was stopped", () => {

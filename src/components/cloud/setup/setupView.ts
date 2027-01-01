@@ -41,7 +41,7 @@ function needsRow(progress: SetupProgress): Omit<SetupRowView, "step"> {
     if (signIn) return { mark: "needed", words: `Sign in to ${CLOUD_AGENTS[signIn].name}`, note: "" };
     if (open.length > 0) return { mark: "needed", words: asked(open), note: open.some(need => !need.optional) ? "" : "Optional" };
   }
-  if (needs.length > 0) return { mark: "done", words: asked(needs), note: needs.every(need => need.state === "given") ? "Given" : needs.some(need => need.state === "given") ? "Partly" : "Skipped" };
+  if (needs.length > 0) return { mark: "done", words: asked(needs), note: needs.every(need => need.state === "given") ? "Given" : needs.some(need => need.state === "given") ? "Partly" : needs.every(need => need.state === "refused") ? "Skipped" : "Not given" };
   const later = SETUP_ORDER.indexOf(progress.now) > SETUP_ORDER.indexOf("needs");
   return { mark: later ? "done" : "idle", words: "", note: later ? "None" : "" };
 }
@@ -153,7 +153,7 @@ export interface RanRow { key: string; text: string; note: string; failed: boole
 export function ran(calls: readonly ConversationItem[]): RanRow[] {
   return calls.flatMap(call => {
     const { intent, status, durationMs } = toolCallDisplay(call);
-    const text = isBuild(call) ? "Run the install script on a new computer" : command(call) && (intent ?? filled(command(call))[0]);
+    const text = isBuild(call) ? "Run the install script on a new computer" : call.type === "delegation" ? call.title : command(call) && (intent ?? filled(command(call))[0]);
     return text ? [{ key: call.key, text, note: durationMs === undefined ? "" : durationMs < 1_000 ? "under 1 sec" : time(durationMs), failed: status === "failed" }] : [];
   });
 }

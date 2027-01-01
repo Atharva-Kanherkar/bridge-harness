@@ -24,7 +24,7 @@ const SAYS: Record<Mark, string> = { idle: "not started", running: "running", pa
 
 /** The setup of a cloud project: how far it is, and a window on what happens right now. */
 export function SetupCard({ run, sessionId, readOnly = false }: { run: SetupRun; sessionId?: string; readOnly?: boolean }) {
-  const { progress, calls } = run;
+  const { progress, calls, left } = run;
   const over = isOver(progress);
   const ready = progress.state === "ready";
   const working = progress.state === "working" && !readOnly;
@@ -45,7 +45,7 @@ export function SetupCard({ run, sessionId, readOnly = false }: { run: SetupRun;
   const rows = setupRows(progress, since);
   const current = shownStep(progress);
   const step = picked ?? current;
-  const word = headline(progress);
+  const word = left ? null : headline(progress);
   const project = progress.repo.split("/").pop();
   const total = spell(spent(progress, since));
   const speaks = ({ step: of, mark, words }: SetupRowView) => words !== "" && (of === picked || (mark !== "done" && mark !== "idle"));
@@ -61,7 +61,7 @@ export function SetupCard({ run, sessionId, readOnly = false }: { run: SetupRun;
     switch (step) {
       case "computer": return <SetupWindow key={step} title="Cloud computer"><ComputerView progress={progress} /></SetupWindow>;
       case "needs": return <SetupWindow key={step} title={progress.signIn ? "Sign in" : SETUP_STEPS.needs}>
-        {sessionId && !readOnly && !over && hasNeeds(chat) ? <Scrolled><ChatNeeds sessionId={sessionId} chat={chat} onChange={take} /></Scrolled> : <NeedsView needs={progress.needs} />}
+        {sessionId && !readOnly && !over && hasNeeds(chat) ? <Scrolled><ChatNeeds sessionId={sessionId} chat={chat} onChange={take} /></Scrolled> : <NeedsView needs={progress.needs} over={over} />}
       </SetupWindow>;
       default:
         if (picked && picked !== current) return <SetupWindow key={`ran-${step}`} title="What it ran"><RanView calls={own} /></SetupWindow>;
@@ -76,7 +76,7 @@ export function SetupCard({ run, sessionId, readOnly = false }: { run: SetupRun;
     <div ref={card} data-closed={closed || undefined} className={clsx("relative overflow-clip rounded-composer border border-foreground/14 bg-background picture:bg-background/60 transition-[height] duration-700 ease-out-bridge", closed ? "h-[436px] delay-500 @min-[600px]/setup:h-[324px]" : "h-[660px] @min-[600px]/setup:h-[388px]")}>
       {([0, 1] as const).map(which => <div key={which} {...(which !== desk ? { inert: "" } : {})} className={clsx("absolute inset-0 transition-transform duration-1000 ease-in-out", which < desk && "-translate-x-full", which > desk && "translate-x-full")}>
         <div className="absolute inset-x-0 top-0 h-[400px] max-[600px]:mask-b-from-75% @min-[600px]/setup:h-[388px]">
-          <SetupLight which={which} level={level} moving={working || (!over && !readOnly)} />
+          <SetupLight which={which} level={level} moving={!over && !readOnly && !left} />
           <div aria-hidden="true" className="absolute inset-0" style={grain()} />
         </div>
         <div className="absolute inset-x-4 top-32 h-[240px] @min-[600px]/setup:bottom-0 @min-[600px]/setup:left-[268px] @min-[600px]/setup:right-6 @min-[600px]/setup:top-[58px] @min-[600px]/setup:h-auto">
@@ -86,10 +86,10 @@ export function SetupCard({ run, sessionId, readOnly = false }: { run: SetupRun;
       <div aria-hidden="true" className="pointer-events-none absolute inset-y-0 left-0 hidden w-[268px] bg-linear-to-r from-background/55 via-background/40 to-transparent @min-[600px]/setup:block" />
 
       <div className="absolute inset-x-6 top-4.5 flex h-6 items-center justify-between">
-        <h3 className="min-w-0 truncate text-message leading-6 font-medium text-foreground">{ready ? project : `Setting up ${project}`}</h3>
+        <h3 className="min-w-0 truncate text-message leading-6 font-medium text-foreground">{ready || left ? project : `Setting up ${project}`}</h3>
         {ready && settled && !closed
           ? <Button variant="ghost" size="icon" tooltip="Show less" onClick={() => { setReopened(false); setPicked(null); }}><ChevronUp aria-hidden="true" /></Button>
-          : <Dots moving={working && !word} dim={over && !ready} />}
+          : <Dots moving={working && !word} dim={left || (over && !ready)} />}
       </div>
       <div className="absolute left-6 top-13 h-11 font-display text-4xl leading-9 font-semibold tracking-tight tabular-nums text-foreground" aria-live="polite">
         <div className={clsx("absolute left-0 top-1 whitespace-nowrap transition-[opacity,filter,transform] duration-500 ease-out-bridge", word && "translate-y-2 opacity-0 blur-sm")} aria-hidden={word !== null}><SetupClock ms={spent(progress, since)} /></div>

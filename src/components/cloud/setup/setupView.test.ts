@@ -5,7 +5,7 @@ import { computerParts, headline, madeOf, ran, readFiles, setupRows, shownStep, 
 
 const SECOND = 1_000;
 const progress = (more: Partial<SetupProgress> = {}): SetupProgress => ({
-  repo: "acme/storefront", state: "working", at: 0, now: "install", needs: [], signIn: null,
+  repo: "acme/storefront", began: 0, state: "working", at: 0, now: "install", needs: [], signIn: null,
   steps: { computer: { ms: 16 * SECOND, words: "Starting the agent" }, read: { ms: 30 * SECOND, words: "How it installs and runs" }, install: { ms: 50 * SECOND, words: "System packages" } },
   ...more,
 });
