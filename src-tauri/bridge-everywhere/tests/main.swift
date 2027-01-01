@@ -86,6 +86,21 @@ check(KeyTap.kind(51) == .edit && KeyTap.kind(123) == .edit && KeyTap.kind(0) ==
 check(KeyTap.kind(48) == .tab && KeyTap.kind(53) == .escape, "Tab and Esc")
 
 do {
+    // Bridge is in the background while someone types in another app, and
+    // AppKit then suspends this center.
+    let name = "dev.bridge.everywhere.test.\(getpid())"
+    let center = DistributedNotificationCenter.default()
+    var heard = 0
+    let watch = InputSourceWatch(name: name) { heard += 1 }
+    center.suspended = true
+    center.postNotificationName(Notification.Name(name), object: nil, userInfo: nil, deliverImmediately: false)
+    let limit = Date().addingTimeInterval(5)
+    while heard == 0 && Date() < limit { _ = RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.05)) }
+    center.suspended = false
+    withExtendedLifetime(watch) { check(heard == 1, "a change of input source is heard in the background") }
+}
+
+do {
     var word = Composition()
     _ = word.key(KeyStroke(kind: .other))
     check(!word.open, "on a plain layout nothing is ever unconfirmed")

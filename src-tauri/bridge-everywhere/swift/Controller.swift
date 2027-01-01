@@ -1,5 +1,4 @@
 import AppKit
-import Carbon
 
 /// Bridge Everywhere on the Mac: watches typing in other apps (or the
 /// practice field), asks the host for a suggestion when the person pauses,
@@ -61,7 +60,7 @@ final class EverywhereController {
     private var electron = ElectronAccess()
     private var appshotKeys = AppshotKeys()
     private var composition = Composition()
-    private var inputSourceObserver: NSObjectProtocol?
+    private var inputSourceWatch: InputSourceWatch?
     /// An appshot is being read, captured or handed to a chat: another press waits for it.
     private var appshotBusy = false
 
@@ -98,10 +97,7 @@ final class EverywhereController {
             self?.electron.forget(app.processIdentifier)
         }
         composition.use(.current())
-        let sourceChanged = Notification.Name(kTISNotifySelectedKeyboardInputSourceChanged as String)
-        inputSourceObserver = DistributedNotificationCenter.default().addObserver(forName: sourceChanged, object: nil, queue: .main) { [weak self] _ in
-            self?.composition.use(.current())
-        }
+        inputSourceWatch = InputSourceWatch { [weak self] in self?.composition.use(.current()) }
     }
 
     /// An app in front that hides its text until asked (Electron) is asked,
@@ -348,7 +344,8 @@ final class EverywhereController {
 
     private func clicked() {
         router.movedOn()
-        composition.confirmed()
+        // An app can bring its own input source, so read it again.
+        composition.use(.current())
         if let pending, pending.mode != .continue { overlay.hide() }
         pending = nil
         abandon()
@@ -415,7 +412,9 @@ final class EverywhereController {
     /// An input method's text is still unconfirmed. The field is believed when
     /// it says; otherwise the keys typed so far decide.
     private func composing(in field: EverywhereField) -> Bool {
-        guard composition.method.composes else { return false }
+        let method = InputMethod.current()
+        if method != composition.method { composition.use(method) }
+        guard method.composes else { return false }
         guard let unconfirmed = field.unconfirmed() else { return composition.open }
         if !unconfirmed { composition.confirmed() }
         return unconfirmed

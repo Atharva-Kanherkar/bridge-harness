@@ -90,7 +90,8 @@ edge handle pauses, and both the native layer and the dashboard reread.
 - **Why nothing appeared:** Settings → Everywhere → Last try names the app and
   what happened the last time you paused: suggested, nothing to suggest, no
   text field here, caret position unknown, Everywhere does not read this app,
-  text not confirmed yet, or the error. It is kept in memory only and holds no draft text.
+  waiting for you to confirm the text, or the error. It is kept in memory only
+  and holds no draft text.
 
 ## Privacy
 

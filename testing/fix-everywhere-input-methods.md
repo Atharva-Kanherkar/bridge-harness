@@ -19,6 +19,10 @@ part in that.
 - **When unsure, stay quiet.** Chinese confirmed with Space in Slack or Chrome
   gets no suggestion until Return, a click or a switch.
 
+- **In the background.** A change of input source is heard while another app is
+  in front, where AppKit holds ordinary notices back. It is read again at every
+  app switch, click and pause.
+
 ## Tests
 
 - `src-tauri/bridge-everywhere/tests/main.swift`: the installed input sources,

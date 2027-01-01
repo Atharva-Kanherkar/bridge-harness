@@ -42,6 +42,27 @@ struct InputMethod: Equatable {
     }
 }
 
+/// Calls back when the person changes the input source. AppKit holds such
+/// notices back while an app is in the background, which is where Bridge is
+/// when someone types in another app, so this asks for them at once.
+final class InputSourceWatch: NSObject {
+    private let changed: () -> Void
+
+    init(name: String = kTISNotifySelectedKeyboardInputSourceChanged as String, changed: @escaping () -> Void) {
+        self.changed = changed
+        super.init()
+        DistributedNotificationCenter.default().addObserver(
+            self, selector: #selector(sourceChanged(_:)), name: Notification.Name(name), object: nil,
+            suspensionBehavior: .deliverImmediately)
+    }
+
+    deinit {
+        DistributedNotificationCenter.default().removeObserver(self)
+    }
+
+    @objc private func sourceChanged(_ note: Notification) { changed() }
+}
+
 /// Whether a word is still unconfirmed, judged from the keys alone: Chromium
 /// apps such as Slack do not say. When unsure it stays open, because a key
 /// taken in the middle of a word breaks it.
