@@ -63,7 +63,7 @@ used for access.
 | Route | Does |
 | --- | --- |
 | `GET /v1/me` | Person, their owners (a personal owner is created on the first call), their devices. Applies invitations sent to the caller's WorkOS-verified address that WorkOS says they accepted, when the webhook has not already; a caller nobody invited makes no WorkOS call |
-| `POST /v1/devices` | Register `{id, name, platform}`; idempotent on `id` |
+| `POST /v1/devices` | Register `{id, name, platform}`; idempotent on `id`. A new `web` device also deletes the person's `web` devices last seen over 7 days ago, except revoked ones |
 | `GET /v1/devices` | List; revoked devices carry `revoked_at` |
 | `DELETE /v1/devices/{id}` | Revoke; the device gets 401 from then on |
 | `POST /v1/owners/{owner_id}/records:push` | `{device_id, changes:[{collection, id, scope_key, schema_version, payload, base_rev, deleted}]}`; each change answers `applied`, `stale` or `refused` |

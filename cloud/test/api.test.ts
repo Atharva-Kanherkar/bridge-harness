@@ -336,6 +336,58 @@ describe("devices", () => {
     expect((await call("/v1/me", { token: again, device: device() })).status).toBe(401);
   });
 
+  it("forgets the person's idle browser sign-ins when a new one registers, and nothing else", async () => {
+    const who = await signIn(key, person(), device());
+    const ben = await signIn(key, person(), device());
+    const sub = (await callJson<MeBody>("/v1/me", { token: who.token, device: who.device })).body.person.id;
+    const register = async (from: SignedIn, platform: string) => {
+      const id = device();
+      const response = await call("/v1/devices", {
+        method: "POST",
+        token: from.token,
+        device: id,
+        body: { id, name: "Admin console", platform },
+      });
+      expect(response.status).toBe(201);
+      return id;
+    };
+    const day = 24 * 60 * 60 * 1000;
+    const seen = (id: string, days: number) =>
+      env.DB.prepare("UPDATE devices SET last_seen_at = ?2 WHERE id = ?1")
+        .bind(id, new Date(Date.now() - days * day).toISOString())
+        .run();
+
+    const idle = await register(who, "web");
+    const recent = await register(who, "web");
+    const oldMac = await register(who, "macos");
+    const bens = await register(ben, "web");
+    await env.DB.prepare(
+      `INSERT INTO devices (id, person_id, name, platform, session_id, last_seen_at, revoked_at)
+       VALUES (?1, ?2, 'Admin console', 'web', 'session_revoked_tab', ?3, ?3)`,
+    )
+      .bind("web_revoked_tab", sub, new Date(Date.now() - 30 * day).toISOString())
+      .run();
+    await seen(idle, 8);
+    await seen(recent, 6);
+    await seen(oldMac, 30);
+    await seen(bens, 30);
+
+    // A Mac registering clears nothing.
+    await register(who, "macos");
+    expect(await count("devices", "id = ?1", idle)).toBe(1);
+
+    const fresh = await register(who, "web");
+    expect(await count("devices", "id = ?1", idle)).toBe(0);
+    for (const kept of [recent, oldMac, bens, "web_revoked_tab", fresh]) {
+      expect(await count("devices", "id = ?1", kept)).toBe(1);
+    }
+    // The sign-in itself still works: the idle entry was forgotten, not revoked.
+    expect((await call("/v1/me", { token: who.token, device: fresh })).status).toBe(200);
+    // The revoked tab's session is still refused.
+    const back = await mintToken({ key, sub, sid: "session_revoked_tab" });
+    expect((await call("/v1/me", { token: back, device: device() })).status).toBe(401);
+  });
+
   it("registers only the calling device", async () => {
     const token = await mintToken({ key, sub: person() });
     const header = device();
