@@ -1,18 +1,33 @@
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Skeleton, SkeletonRegion, SkeletonRows, SkeletonText } from "@/components/ui/skeleton";
-import { Archive, ArrowLeft, ArchiveRestore } from "lucide-react";
+import { Archive, ArrowLeft, ArchiveRestore, X } from "lucide-react";
 import { bridgeApi } from "../../api";
 import { friendlyError } from "../../errors";
 import type { ArchivedChat, ArchivedProject } from "../../protocol/generated/protocol";
 import { unarchiveProjectNote } from "../../projectArchive";
 import { shortPath } from "../ProjectsScreen";
 import type { AgentEvent } from "../../types";
+import { harnessLabel } from "../../utils";
 import { Field, GhostButton, SettingsGroup, SettingsPage, TextButton } from "./kit";
 import { PAGES } from "./sections";
 import { AgentConversation } from "../AgentConversation";
-import { RowButton } from "@/components/ui/row";
+import { HarnessMark } from "../harnessMarks";
+import { scrollParent } from "../useInViewport";
+import { AppTabs } from "@/components/ui/app-tabs";
+import { Button } from "@/components/ui/button";
+import { ListRow } from "@/components/ui/list-row";
+import { PaneState } from "@/components/ui/pane";
 import { useResetOnChange } from "../../useResetOnChange";
-import { ClosedTerminals } from "./ClosedTerminals";
+import { APP_GLYPHS } from "../../apps/registry";
+import { DayGroups, RevealMore, RowAction } from "./ArchiveList";
+import { ClosedTerminals, useClosedTerminals } from "./ClosedTerminals";
+import { useArchivedChats } from "./useArchivedChats";
+
+type ArchiveTab = "chats" | "terminals" | "projects";
+
+/** What the last action did. A success leaves by itself. */
+type Outcome = { failed: boolean; message: string };
+const OUTCOME_MS = 6_000;
 
 /** A chat the reader can open by ID alone. A search hit carries no archive
  *  date, so the reader never needs one and never invents one. */
@@ -29,9 +44,7 @@ export function ArchivedChatsPage({ onOpenTerminal, initialRead, backLabel, onBa
   onBack?: () => void;
 } = {}) {
   const [query, setQuery] = useState("");
-  const [offset, setOffset] = useState(0);
-  const [chats, setChats] = useState<ArchivedChat[]>([]);
-  const [hasMore, setHasMore] = useState(false);
+  const [tab, setTab] = useState<ArchiveTab>("chats");
   const [selected, setSelected] = useState<ArchivedReadTarget | undefined>(initialRead);
   const [conversation, setConversation] = useState<ArchivedReadTarget>();
   const [children, setChildren] = useState<ArchivedChat[]>([]);
@@ -42,7 +55,7 @@ export function ArchivedChatsPage({ onOpenTerminal, initialRead, backLabel, onBa
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
-  const [note, setNote] = useState<string>();
+  const [outcome, setOutcome] = useState<Outcome>();
   const [revision, setRevision] = useState(0);
   const [sequence, setSequence] = useState(0);
   const [moreContent, setMoreContent] = useState(false);
@@ -57,28 +70,47 @@ export function ArchivedChatsPage({ onOpenTerminal, initialRead, backLabel, onBa
   }, [revision]);
   const needle = query.trim().toLowerCase();
   const shownProjects = needle ? projects.filter(project => project.title.toLowerCase().includes(needle)) : projects;
+  const archive = useArchivedChats(query, !selected);
+  const closedTerminals = useClosedTerminals(query);
 
-  useResetOnChange([query, offset, viewing, revision, sequence], () => { setLoading(true); setError(undefined); });
   useEffect(() => {
+    if (!outcome || outcome.failed) return;
+    const timer = window.setTimeout(() => setOutcome(undefined), OUTCOME_MS);
+    return () => window.clearTimeout(timer);
+  }, [outcome]);
+
+  // The list and the reader share one scroller: a chat opens at its top, and
+  // going back lands where the list was left.
+  const page = useRef<HTMLDivElement>(null);
+  const listPlace = useRef(0);
+  const reading = Boolean(selected);
+  useLayoutEffect(() => {
+    const scroller = page.current && scrollParent(page.current);
+    if (scroller) scroller.scrollTop = reading ? 0 : listPlace.current;
+  }, [reading]);
+
+  const open = (chat: ArchivedChat) => {
+    listPlace.current = (page.current && scrollParent(page.current)?.scrollTop) ?? 0;
+    setOutcome(undefined); setSelected(chat); readConversation();
+    setChildrenOffset(0); setChildren([]); setMoreChildren(false);
+  };
+
+  useResetOnChange([viewing, revision, sequence], () => { setLoading(true); setError(undefined); });
+  useEffect(() => {
+    if (!viewing) return;
     let active = true;
-    const request = viewing
-      ? bridgeApi.replaySessionEvents(viewing.id, sequence, 200).then(page => {
-          if (!active) return;
-          setEvents(current => {
-            if (sequence === 0) return page;
-            const seen = new Set(current.map(event => event.sequence));
-            return [...current, ...page.filter(event => !seen.has(event.sequence))];
-          });
-          setMoreContent(page.length === 200);
-        })
-      : bridgeApi.listArchivedChats(query, offset).then(page => {
-          if (!active) return;
-          setChats(page.chats); setHasMore(page.hasMore);
-        });
-    void request.catch(cause => { if (active) setError(friendlyError(cause, viewing ? "Couldn't load this conversation." : "Couldn't load your archived chats.")); })
+    void bridgeApi.replaySessionEvents(viewing.id, sequence, 200).then(events => {
+      if (!active) return;
+      setEvents(current => {
+        if (sequence === 0) return events;
+        const seen = new Set(current.map(event => event.sequence));
+        return [...current, ...events.filter(event => !seen.has(event.sequence))];
+      });
+      setMoreContent(events.length === 200);
+    }).catch(cause => { if (active) setError(friendlyError(cause, "Couldn't load this conversation.")); })
       .finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
-  }, [query, offset, viewing, revision, sequence]);
+  }, [viewing, revision, sequence]);
 
   useResetOnChange([selected, childrenOffset, revision], () => { if (selected) setChildrenLoading(true); });
   useEffect(() => {
@@ -96,28 +128,30 @@ export function ArchivedChatsPage({ onOpenTerminal, initialRead, backLabel, onBa
   };
 
   const unarchive = async (chat: ArchivedReadTarget) => {
-    setBusy(true); setError(undefined);
+    setBusy(true); setOutcome(undefined);
     try {
       await bridgeApi.unarchiveChat(chat.id);
-      setNote(`"${chat.title}" returned to chat history. Its checkout was not restored.`);
-      setSelected(undefined); setConversation(undefined); setOffset(0); setRevision(value => value + 1);
-    } catch (cause) { setError(friendlyError(cause, `Couldn't unarchive "${chat.title}".`)); }
+      setOutcome({ failed: false, message: `"${chat.title}" returned to chat history. Its checkout was not restored.` });
+      // Another archived chat or project can surface once this one leaves.
+      setRevision(value => value + 1); archive.refresh();
+      setSelected(undefined); setConversation(undefined);
+    } catch (cause) { setOutcome({ failed: true, message: friendlyError(cause, `Couldn't unarchive "${chat.title}".`) }); }
     finally { setBusy(false); }
   };
 
   const restoreProject = async (project: ArchivedProject) => {
-    setBusy(true); setError(undefined);
+    setBusy(true); setOutcome(undefined);
     try {
       const result = await bridgeApi.unarchiveProject(project.id);
-      setNote(unarchiveProjectNote(project.title, result));
-      setOffset(0); setRevision(value => value + 1);
-    } catch (cause) { setError(friendlyError(cause, `Couldn't restore "${project.title}".`)); }
+      setOutcome({ failed: false, message: unarchiveProjectNote(project.title, result) });
+      setRevision(value => value + 1); archive.refresh();
+    } catch (cause) { setOutcome({ failed: true, message: friendlyError(cause, `Couldn't restore "${project.title}".`) }); }
     finally { setBusy(false); }
   };
 
-  return <SettingsPage title={PAGES.archives.label} description="Your projects and conversations, kept for reference. Unarchive returns a chat to history without restoring its worktree or starting a model.">
+  return <SettingsPage title={PAGES.archives.label} description="Unarchive returns a chat to your history. Its worktree is not restored and no model starts.">
+    <div ref={page} className="space-y-9">
     {error && <p role="alert" className="flex flex-wrap items-center gap-2 text-ui text-destructive">{error} <TextButton onClick={() => setRevision(value => value + 1)}>Retry</TextButton></p>}
-    {note && <p role="status" className="text-ui text-muted-foreground">{note}</p>}
     {selected ? <>
       <div className="flex flex-wrap items-center justify-between gap-3">
         {onBack && backLabel && selected.id === initialRead?.id
@@ -148,34 +182,55 @@ export function ArchivedChatsPage({ onOpenTerminal, initialRead, backLabel, onBa
         {moreContent && <GhostButton busy={loading} disabled={loading} onClick={() => setSequence(events[events.length - 1]?.sequence ?? sequence)}>Load more history</GhostButton>}
       </div>
     </> : <>
-      <Field type="search" label="Search archived chats" placeholder="Search by chat or project name" width="w-full" value={query} onChange={next => { setQuery(next); setOffset(0); }} />
-      {shownProjects.length > 0 && <SettingsGroup label="Projects" note="Restoring a project brings back the chats archived with it. Worktrees are not restored and no model starts.">
-        <ul className="divide-y divide-border">
-          {shownProjects.map(project => <li key={project.id} className="flex flex-wrap items-center gap-3 p-4">
-            <span className="min-w-0 flex-1">
-              <span className="block truncate text-ui font-medium text-foreground">{project.title}</span>
-              <span className="mt-1 block truncate text-meta text-muted-foreground">{project.chats} {project.chats === 1 ? "chat" : "chats"} · {project.path ? shortPath(project.path) : "No folder"} · {new Date(project.archivedAt).toLocaleDateString()}</span>
-            </span>
-            <GhostButton disabled={busy} ariaLabel={`Restore project ${project.title}`} onClick={() => void restoreProject(project)}><ArchiveRestore size={14} />Restore</GhostButton>
-          </li>)}
-        </ul>
-      </SettingsGroup>}
-      {loading ? <SkeletonRows label="Loading archived chats" rows={4} trailing /> : <SettingsGroup label="Conversations">
-        {chats.length === 0 ? <div className="p-8 text-center text-muted-foreground"><Archive size={24} className="mx-auto mb-3" /><p className="text-ui">{query ? "No archived chats match your search." : "No archived chats yet."}</p></div> : <ul className="divide-y divide-border">
-          {chats.map(chat => <li key={chat.id} className="flex flex-wrap items-center gap-3 p-4">
-            <RowButton size="bare" tone="default" shape="card" onClick={() => { setSelected(chat); readConversation(); setChildrenOffset(0); setChildren([]); setMoreChildren(false); }}><span className="min-w-0 flex-1">
-              <span className="block truncate text-ui font-medium text-foreground">{chat.title}</span>
-              <span className="mt-1 block text-meta text-muted-foreground">{chat.workspaceTitle ?? "Direct chat"} · {chat.harness} · {new Date(chat.archivedAt).toLocaleDateString()}</span>
-            </span></RowButton>
-            <GhostButton disabled={busy} ariaLabel={`Unarchive ${chat.title}`} onClick={() => void unarchive(chat)}><ArchiveRestore size={14} />Unarchive</GhostButton>
-          </li>)}
-        </ul>}
-      </SettingsGroup>}
-      <div className="flex items-center gap-3">
-        {offset > 0 && <GhostButton disabled={loading} onClick={() => setOffset(value => Math.max(0, value - 50))}>Previous</GhostButton>}
-        {hasMore && <GhostButton disabled={loading} onClick={() => setOffset(value => value + 50)}>Next page</GhostButton>}
+      <div>
+        <Field type="search" label="Search archived chats" placeholder="Search chats, terminals and projects" width="w-full" value={query} onChange={setQuery} />
+        <AppTabs<ArchiveTab> label="Archive" value={tab} onChange={setTab} className="mt-3" tabs={[
+          { value: "chats", label: "Chats", count: archive.total },
+          { value: "terminals", label: "Terminals", count: closedTerminals.length },
+          { value: "projects", label: "Projects", count: shownProjects.length },
+        ]} />
       </div>
-      <ClosedTerminals query={query} onOpenTerminal={onOpenTerminal} />
+      {tab === "chats" && <ChatList archive={archive} busy={busy} onOpen={open} onUnarchive={chat => void unarchive(chat)} />}
+      {tab === "terminals" && <ClosedTerminals query={query} onOpenTerminal={onOpenTerminal} />}
+      {tab === "projects" && (shownProjects.length === 0
+        ? <PaneState plain icon={APP_GLYPHS.projects} title={needle ? "No archived projects match your search." : "No archived projects."} />
+        : <SettingsGroup note="Restore brings back the chats archived with a project.">
+          <ul className="divide-y divide-foreground/8">
+            {shownProjects.map(project => <li key={project.id}>
+              <ListRow density="compact" rule="none" icon={APP_GLYPHS.projects} title={project.title}
+                description={`${project.chats} ${project.chats === 1 ? "chat" : "chats"} · ${project.path ? shortPath(project.path) : "No folder"} · ${new Date(project.archivedAt).toLocaleDateString()}`}
+                end={<Button variant="ghost" size="compact" disabled={busy} aria-label={`Restore project ${project.title}`} onClick={() => void restoreProject(project)}><ArchiveRestore aria-hidden="true" />Restore</Button>} />
+            </li>)}
+          </ul>
+        </SettingsGroup>)}
     </>}
+    {outcome && <div role={outcome.failed ? "alert" : "status"} className="sticky bottom-5 z-20 mx-auto flex w-fit max-w-full items-center gap-3 rounded-float border border-border bg-popover py-1.5 pr-1.5 pl-4 text-ui text-foreground shadow-lg/5">
+      <span className="min-w-0 wrap-anywhere">{outcome.message}</span>
+      <Button variant="ghost" size="icon-compact" aria-label="Dismiss" onClick={() => setOutcome(undefined)}><X aria-hidden="true" /></Button>
+    </div>}
+    </div>
   </SettingsPage>;
+}
+
+function ChatList({ archive, busy, onOpen, onUnarchive }: {
+  archive: ReturnType<typeof useArchivedChats>;
+  busy: boolean;
+  onOpen: (chat: ArchivedChat) => void;
+  onUnarchive: (chat: ArchivedChat) => void;
+}) {
+  const { chats, error, more } = archive;
+  const failure = error && <p role="alert" className="flex flex-wrap items-center gap-2 text-ui text-destructive">{error} <TextButton onClick={archive.retry}>Retry</TextButton></p>;
+  if (archive.answered === undefined) return failure || <SkeletonRows label="Loading archived chats" rows={8} meta={false} density="flush" framed={false} />;
+  return <div className="space-y-6">
+    {chats.length === 0 && !more && !error && <PaneState plain icon={Archive} title={archive.answered.trim() ? "No archived chats match your search." : "No archived chats yet."} />}
+    <DayGroups items={chats} at={chat => Date.parse(chat.archivedAt)} itemKey={chat => chat.id}>
+      {chat => <ListRow density="compact" rule="none" chevron={false}
+        lead={<HarnessMark harness={chat.harness} size={14} />}
+        title={chat.title}
+        description={`${chat.workspaceTitle ?? "Direct chat"} · ${harnessLabel(chat.harness)}`}
+        onOpen={() => onOpen(chat)}
+        end={<RowAction><Button variant="ghost" size="compact" disabled={busy} aria-label={`Unarchive ${chat.title}`} onClick={() => onUnarchive(chat)}><ArchiveRestore aria-hidden="true" />Unarchive</Button></RowAction>} />}
+    </DayGroups>
+    {failure || (more && <RevealMore key={chats.length} label="Loading more archived chats" onReveal={archive.reveal} />)}
+  </div>;
 }

@@ -15,7 +15,13 @@ beforeEach(() => {
   host = document.createElement("div"); document.body.append(host); root = createRoot(host);
   MotionGlobalConfig.skipAnimations = true;
 });
-afterEach(() => { act(() => root.unmount()); host.remove(); vi.restoreAllMocks(); MotionGlobalConfig.skipAnimations = false; });
+afterEach(() => { act(() => root.unmount()); host.remove(); vi.restoreAllMocks(); vi.unstubAllGlobals(); MotionGlobalConfig.skipAnimations = false; });
+const openTab = (name: string) => act(async () => { [...host.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find(tab => tab.textContent?.startsWith(name))!.click(); });
+const search = (text: string) => act(async () => {
+  const field = host.querySelector<HTMLInputElement>('input[type="search"]')!;
+  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(field, text);
+  field.dispatchEvent(new Event("input", { bubbles: true }));
+});
 const archived = { id: "old", title: "Original work", harness: "codex", workspaceTitle: "Project", archivedAt: "2026-09-09T00:00:00Z" };
 it("shows archived chats and unarchives only through the visibility API", async () => {
   vi.spyOn(bridgeApi, "listArchivedChats").mockResolvedValue({ chats: [archived], hasMore: false });
@@ -37,11 +43,10 @@ it("keeps a failed unarchive visible and reports the error", async () => {
   expect(host.textContent).toContain("Original work");
   expect(host.textContent).not.toContain("returned to chat history");
 });
-it("reads content without starting a model and exposes pagination", async () => {
-  vi.spyOn(bridgeApi, "listArchivedChats").mockResolvedValue({ chats: [archived], hasMore: true });
+it("reads content without starting a model", async () => {
+  vi.spyOn(bridgeApi, "listArchivedChats").mockResolvedValue({ chats: [archived], hasMore: false });
   const replay = vi.spyOn(bridgeApi, "replaySessionEvents").mockResolvedValue([]);
   await act(async () => { root.render(<ArchivedChatsPage />); });
-  expect(host.textContent).toContain("Next page");
   await act(async () => { [...host.querySelectorAll("button")].find(button => button.textContent?.includes("Original work"))!.click(); });
   expect(replay).toHaveBeenCalledWith("old", 0, 200);
   expect(host.textContent).toContain("Read-only transcript");
@@ -147,7 +152,7 @@ it("lists archived projects and restores one with its chats", async () => {
   const restore = vi.spyOn(bridgeApi, "unarchiveProject").mockResolvedValue({ restoredChats: 3 });
   const start = vi.spyOn(bridgeApi, "startChat");
   await act(async () => { root.render(<ArchivedChatsPage />); });
-  expect(host.textContent).toContain("Projects");
+  await openTab("Projects");
   expect(host.textContent).toContain("harness");
   expect(host.textContent).toContain("3 chats");
   expect(host.textContent).toContain("…/Documents/code/harness");
@@ -160,21 +165,20 @@ it("lists archived projects and restores one with its chats", async () => {
   expect(list).toHaveBeenCalledTimes(2);
   expect(host.querySelector('[aria-label="Restore project harness"]')).toBeNull();
 });
-it("hides the projects group when nothing is archived, and filters it by the search", async () => {
+it("says so when no project is archived, and filters projects by the search", async () => {
   vi.spyOn(bridgeApi, "listArchivedChats").mockResolvedValue({ chats: [], hasMore: false });
   vi.spyOn(bridgeApi, "listArchivedProjects").mockResolvedValue({ projects: [] });
   await act(async () => { root.render(<ArchivedChatsPage />); });
+  await openTab("Projects");
   expect(host.querySelector('[aria-label^="Restore project"]')).toBeNull();
+  expect(host.textContent).toContain("No archived projects.");
 
   vi.spyOn(bridgeApi, "listArchivedProjects").mockResolvedValue({ projects: [archivedProject, { ...archivedProject, id: "ws-2", title: "landing" }] });
   act(() => root.unmount());
   root = createRoot(host);
   await act(async () => { root.render(<ArchivedChatsPage />); });
-  const search = host.querySelector<HTMLInputElement>('input[type="search"]')!;
-  await act(async () => {
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(search, "land");
-    search.dispatchEvent(new Event("input", { bubbles: true }));
-  });
+  await openTab("Projects");
+  await search("land");
   expect(host.querySelector('[aria-label="Restore project landing"]')).toBeTruthy();
   expect(host.querySelector('[aria-label="Restore project harness"]')).toBeNull();
 });
@@ -183,6 +187,7 @@ it("keeps a project listed and reports the error when its restore fails", async 
   vi.spyOn(bridgeApi, "listArchivedProjects").mockResolvedValue({ projects: [archivedProject] });
   vi.spyOn(bridgeApi, "unarchiveProject").mockRejectedValue(new Error("Database unavailable"));
   await act(async () => { root.render(<ArchivedChatsPage />); });
+  await openTab("Projects");
   await act(async () => { host.querySelector<HTMLButtonElement>('[aria-label="Restore project harness"]')!.click(); });
   expect(host.querySelector('[role="alert"]')?.textContent).toContain("Database unavailable");
   expect(host.querySelector('[aria-label="Restore project harness"]')).toBeTruthy();
@@ -236,4 +241,106 @@ it("returns to the archive list, not the search, after the chosen chat is unarch
   expect(restore).toHaveBeenCalledWith("launch");
   expect(host.textContent).toContain("\"Launch notes\" returned to chat history");
   expect(host.textContent).toContain("Original work");
+});
+
+// The archive can hold thousands of chats, so it draws a few and asks for more
+// when its end comes near.
+let nearEnd: (() => void) | undefined;
+class Viewport {
+  constructor(private readonly callback: IntersectionObserverCallback) {}
+  observe(target: Element) {
+    nearEnd = () => this.callback([{ isIntersecting: true, target } as IntersectionObserverEntry], this as unknown as IntersectionObserver);
+  }
+  unobserve() { nearEnd = undefined; }
+  disconnect() { nearEnd = undefined; }
+}
+const scrollToEnd = () => act(async () => { nearEnd?.(); });
+const rows = () => host.querySelectorAll('[aria-label^="Unarchive Chat"]').length;
+const many = (count: number) => Array.from({ length: count }, (_, i) => ({ ...archived, id: `c${i}`, title: `Chat ${i}` }));
+/** The host's own paging: 50 rows from `offset`. */
+const host50 = (all: () => typeof archived[]) => vi.spyOn(bridgeApi, "listArchivedChats").mockImplementation(async (query = "", offset = 0, root = null) => {
+  const found = root ? [] : all().filter(chat => chat.title.includes(query));
+  return { chats: found.slice(offset, offset + 50), hasMore: found.length > offset + 50 };
+});
+
+it("draws 25 chats, then more as the end comes near, reading a page only when it needs one", async () => {
+  vi.stubGlobal("IntersectionObserver", Viewport);
+  const list = host50(() => many(60));
+  await act(async () => { root.render(<ArchivedChatsPage />); });
+  expect(rows()).toBe(25);
+  expect(host.querySelector('[role="tab"]')!.textContent).toBe("Chats50+");
+  await scrollToEnd();
+  expect(rows()).toBe(50);
+  expect(list).toHaveBeenCalledTimes(1);
+  await scrollToEnd();
+  expect(list).toHaveBeenLastCalledWith("", 50);
+  expect(rows()).toBe(60);
+  expect(host.querySelector('[role="tab"]')!.textContent).toBe("Chats60");
+  expect(host.querySelector("[data-reveal-more]")).toBeNull();
+});
+
+it("shows no chat twice when one is archived between two pages", async () => {
+  vi.stubGlobal("IntersectionObserver", Viewport);
+  let all = many(60);
+  host50(() => all);
+  await act(async () => { root.render(<ArchivedChatsPage />); });
+  await scrollToEnd();
+  all = [{ ...archived, id: "new", title: "Chat new" }, ...all];
+  await scrollToEnd();
+  expect(rows()).toBe(60);
+  expect(host.querySelectorAll('[aria-label="Unarchive Chat 49"]')).toHaveLength(1);
+});
+
+it("keeps the rows and offers Retry when a later page fails", async () => {
+  vi.stubGlobal("IntersectionObserver", Viewport);
+  const list = host50(() => many(60));
+  await act(async () => { root.render(<ArchivedChatsPage />); });
+  await scrollToEnd();
+  list.mockRejectedValueOnce(new Error("Database unavailable"));
+  await scrollToEnd();
+  expect(rows()).toBe(50);
+  expect(host.querySelector('[role="alert"]')?.textContent).toContain("Database unavailable");
+  await act(async () => { [...host.querySelectorAll("button")].find(button => button.textContent === "Retry")!.click(); });
+  expect(rows()).toBe(60);
+  expect(host.querySelector('[role="alert"]')).toBeNull();
+});
+
+it("starts a search from the first rows", async () => {
+  vi.stubGlobal("IntersectionObserver", Viewport);
+  const list = host50(() => many(60));
+  await act(async () => { root.render(<ArchivedChatsPage />); });
+  await scrollToEnd();
+  await scrollToEnd();
+  await search("Chat");
+  expect(list).toHaveBeenLastCalledWith("Chat", 0);
+  expect(rows()).toBe(25);
+  await search("nothing");
+  expect(host.textContent).toContain("No archived chats match your search.");
+});
+
+it("keeps as many rows after an unarchive, and shows a chat that surfaces with it", async () => {
+  vi.stubGlobal("IntersectionObserver", Viewport);
+  let all = many(70);
+  host50(() => all);
+  vi.spyOn(bridgeApi, "unarchiveChat").mockImplementation(async () => { all = [{ ...archived, id: "child", title: "Chat child" }, ...all.filter(chat => chat.id !== "c3")]; });
+  await act(async () => { root.render(<ArchivedChatsPage />); });
+  await scrollToEnd();
+  await scrollToEnd();
+  expect(rows()).toBe(70);
+  await act(async () => { host.querySelector<HTMLButtonElement>('[aria-label="Unarchive Chat 3"]')!.click(); });
+  expect(rows()).toBe(70);
+  expect(host.querySelector('[aria-label="Unarchive Chat 3"]')).toBeNull();
+  expect(host.querySelector('[aria-label="Unarchive Chat child"]')).toBeTruthy();
+});
+
+it("opens a chat at its top and goes back to the same place in the list", async () => {
+  listRoots();
+  vi.spyOn(bridgeApi, "replaySessionEvents").mockResolvedValue([]);
+  host.style.overflowY = "auto";
+  await act(async () => { root.render(<ArchivedChatsPage />); });
+  host.scrollTop = 640;
+  await act(async () => { [...host.querySelectorAll("button")].find(button => button.textContent === "Original work")!.click(); });
+  expect(host.scrollTop).toBe(0);
+  await act(async () => { [...host.querySelectorAll("button")].find(button => button.textContent?.includes("All archived chats"))!.click(); });
+  expect(host.scrollTop).toBe(640);
 });

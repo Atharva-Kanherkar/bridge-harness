@@ -22,7 +22,7 @@ const watchers = new Map<Element | null, Map<string, Watcher>>();
  * viewport root, a fence inside the transcript scroller gets no look-ahead at
  * all because the scroller clips it before the viewport sees it.
  */
-function scrollParent(element: Element): Element | null {
+export function scrollParent(element: Element): Element | null {
   let node = element.parentElement;
   while (node) {
     const style = getComputedStyle(node);
