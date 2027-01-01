@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it } from "vitest";
 import type { CloudRecord } from "../api";
-import { apiFor, cleanup, click, FakeCloud, noReload, ORG, refusal, render } from "../test/harness";
+import { apiFor, cleanup, click, FakeCloud, MEMBER, noReload, ORG, refusal, render } from "../test/harness";
 import { RulesScreen } from "./RulesScreen";
 
 const rule = (id: string, extra: Partial<CloudRecord> = {}, payload: object = {}): CloudRecord => ({
@@ -51,5 +51,12 @@ describe("rules", () => {
       "/v1/owners/own_org1/records/taste_rule/r1/lock",
       "/v1/owners/own_org1/records/taste_rule/r2/unlock",
     ]);
+  });
+
+  it("shows a member the rules and which are locked, with no lock to press", async () => {
+    const fake = new FakeCloud().on("GET /v1/owners/own_org1/records", { records: [rule("r1", { locked: true })], next_after: 1, has_more: false });
+    const host = await render(<RulesScreen api={apiFor(fake)} org={MEMBER} selfId="p_self" reload={noReload} />);
+    expect(host.querySelector("li")?.textContent).toBe("PreferLockedRule r1");
+    expect(host.querySelector("button")).toBeNull();
   });
 });

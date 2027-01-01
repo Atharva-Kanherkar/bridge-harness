@@ -4,6 +4,7 @@ import { Button } from "@/components/ui/button";
 import { SkeletonRegion, SkeletonRows } from "@/components/ui/skeleton";
 import type { PersonRow, Team } from "../api";
 import type { ScreenProps } from "../Console";
+import { runsOrg } from "../roles";
 import { usePath } from "../router";
 import { AppLink, Heading, Notice } from "../ui";
 import { DeleteTeamDialog, membersOf, TeamForm } from "./TeamParts";
@@ -26,6 +27,7 @@ export function TeamsScreen(props: ScreenProps) {
 }
 
 function TeamList({ api, org }: ScreenProps) {
+  const admin = runsOrg(org);
   const [teams, setTeams] = useState<Team[] | null>(null);
   const [people, setPeople] = useState<PersonRow[]>([]);
   const [error, setError] = useState<unknown>(null);
@@ -58,7 +60,7 @@ function TeamList({ api, org }: ScreenProps) {
         id="teams-title"
         title="Teams"
         description="Teams group people and the rules they share. A team can hold teams one level deep."
-        action={<Button onClick={() => setEditing({ kind: "create" })}>New team</Button>}
+        action={admin ? <Button onClick={() => setEditing({ kind: "create" })}>New team</Button> : undefined}
       />
       <Notice error={error} />
       {teams === null && !error ? (
@@ -66,7 +68,7 @@ function TeamList({ api, org }: ScreenProps) {
           <SkeletonRows rows={4} />
         </SkeletonRegion>
       ) : teams && tree.length === 0 ? (
-        <p className="text-ui text-muted-foreground">No teams yet. Create one to share rules with a group.</p>
+        <p className="text-ui text-muted-foreground">No teams yet. {admin ? "Create one to share rules with a group." : "An org owner or admin can create one."}</p>
       ) : (
         <ul className="divide-y divide-border rounded-card border border-border" aria-label="Teams">
           {tree.map(({ team, depth }) => (
@@ -80,10 +82,10 @@ function TeamList({ api, org }: ScreenProps) {
                 </div>
                 <p className="text-meta text-muted-foreground">
                   {memberCount(team.id) === 1 ? "1 member" : `${memberCount(team.id)} members`}
-                  {team.directory_managed ? ". Your identity provider manages this team; change it there." : ""}
+                  {admin && team.directory_managed ? ". Your identity provider manages this team; change it there." : ""}
                 </p>
               </div>
-              {team.directory_managed ? null : (
+              {!admin || team.directory_managed ? null : (
                 <div className="flex gap-1">
                   <Button variant="ghost" onClick={() => setEditing({ kind: "rename", team })}>
                     Rename

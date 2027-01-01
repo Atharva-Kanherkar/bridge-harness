@@ -3,7 +3,7 @@ import { act } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ApiError, type Policy } from "../api";
 import type { OrgView } from "../Console";
-import { apiFor, byText, choose, cleanup, click, FakeCloud, inDialog, noReload, ORG, render, type } from "../test/harness";
+import { apiFor, byText, choose, cleanup, click, FakeCloud, inDialog, MEMBER, noReload, ORG, render, type } from "../test/harness";
 import { TELEMETRY_LEVELS } from "../telemetry";
 import { changeSentences, pageRetentionShorter, PolicyScreen, policyChanges } from "./PolicyScreen";
 import { EXPORT_MAX_DAYS, exportRangeProblem, exportTooLarge } from "./TelemetryData";
@@ -530,5 +530,18 @@ describe("agent data", () => {
       { method: "POST", path: "/v1/organizations/org_1/telemetry:erase", body: { confirm: "Acme" } },
     ]);
     expect(host.textContent).toContain("Erased 1,234 recorded events and every total built from them.");
+  });
+
+  it("tells a member what is recorded, who can read it and what may sync, with nothing to change", async () => {
+    const policy: Policy = { ...OPEN, telemetry_level: 2, telemetry_member_visibility: "org_totals", telemetry_scope: { repositories: ["acme/*"] }, collections_allowed: ["taste_rule"], artifacts: "off" };
+    const host = await render(<PolicyScreen api={apiFor(cloudWith(policy))} org={MEMBER} selfId="p_self" reload={noReload} />);
+    const fact = (title: string) => [...host.querySelectorAll("dt")].find((term) => term.textContent === title)?.parentElement?.lastElementChild?.textContent;
+    expect(fact("What is recorded")).toBe("Usage and Activity");
+    expect(fact("Repositories")).toBe("acme/*");
+    expect(fact("Members can see")).toBe("Their own usage and the organization's totals");
+    expect(fact("Who can read prompts and transcripts")).toBe("Org owners and admins");
+    expect(fact("What may sync")).toBe("Taste rules");
+    expect(fact("Publishing")).toBe("Off");
+    expect(host.querySelectorAll('button, input, [role="switch"], [role="checkbox"]')).toHaveLength(0);
   });
 });

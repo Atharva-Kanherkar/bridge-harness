@@ -3,6 +3,7 @@ import { Switch } from "@/components/ui/switch";
 import { Tip } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
 import type { Attribution, RepositoryRow, TeamUsageFigures, TeamUsageRow } from "./api";
+import { TableFrame } from "./TableFrame";
 import { AppLink } from "./ui";
 import { fillOf, formatCost, formatCount, formatTokens, harnessName } from "./usage";
 
@@ -41,7 +42,7 @@ export const personHref = (orgId: string, personId: string) => `/${orgId}/people
 
 export function AttributionSwitch({ value, onChange }: { value: Attribution; onChange: (next: Attribution) => void }) {
   return (
-    <div className="flex items-center gap-2">
+    <div className="flex min-h-control items-center gap-2">
       <Switch checked={value === "current"} aria-labelledby="attribution-label" onCheckedChange={(next) => onChange(next ? "current" : "recorded")} />
       <Tip label="Off: work stays with the team the person was in when it was recorded. On: everything counts for today's teams, for planning a reorg.">
         <span id="attribution-label" className="text-ui">
@@ -98,7 +99,7 @@ function figureCells(row: TeamUsageFigures, seats: boolean) {
       </td>
       {seats ? <td className={CELL}>{formatCost(row.seats_microusd ?? 0)}</td> : null}
       <td className={CELL}>{formatCount(row.pressure)}</td>
-      <td className={cn(CELL, row.not_reporting > 0 && "font-medium")}>{formatCount(row.not_reporting)}</td>
+      {row.not_reporting === undefined ? null : <td className={cn(CELL, row.not_reporting > 0 && "font-medium")}>{formatCount(row.not_reporting)}</td>}
     </>
   );
 }
@@ -106,7 +107,8 @@ function figureCells(row: TeamUsageFigures, seats: boolean) {
 /**
  * Teams as rows, child teams indented under their parent. `organization`
  * adds the whole organization as a last line. Seats show when the rows
- * carry them, which only org admins' do.
+ * carry them, which only org admins' do, and who is not reporting when they
+ * carry that, which a member's do not.
  */
 export function TeamTable({
   label,
@@ -130,7 +132,7 @@ export function TeamTable({
     </th>
   );
   return (
-    <div className="overflow-x-auto rounded-card border border-border">
+    <TableFrame label={label}>
       <table aria-label={label} className="w-full text-left text-ui">
         <thead className="text-meta text-muted-foreground">
           <tr className="border-b border-border">
@@ -143,7 +145,7 @@ export function TeamTable({
             {head("API-equivalent", "not billed")}
             {seats ? head("Seats", "today's members") : null}
             {head("At plan pressure")}
-            {head("Not reporting", "14 days")}
+            {rows.some((row) => row.not_reporting !== undefined) ? head("Not reporting", "14 days") : null}
           </tr>
         </thead>
         <tbody className="divide-y divide-border">
@@ -177,7 +179,7 @@ export function TeamTable({
           </tfoot>
         ) : null}
       </table>
-    </div>
+    </TableFrame>
   );
 }
 

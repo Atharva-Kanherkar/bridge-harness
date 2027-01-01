@@ -5,9 +5,11 @@ import { SelectField } from "@/components/ui/select";
 import { pendingClass, SkeletonRegion, SkeletonRows } from "@/components/ui/skeleton";
 import type { BoardMetric, RepoFigures, RepositoryPage, SessionListRow } from "../api";
 import type { ScreenProps } from "../Console";
+import { runsUsage } from "../roles";
 import { failureRate, personHref } from "../rollups";
 import { sessionHref, startedLabel } from "../sessions";
 import { OutsideMark } from "../ledgers";
+import { TableFrame } from "../TableFrame";
 import { AppLink, Figure, Figures, Heading, Notice, Section } from "../ui";
 import { formatCost, formatCount, formatTokens, harnessName, RANGES, type Range, rangeOf } from "../usage";
 import { formatMetric, metricValue, TRACK, TrendChart } from "./OverviewScreen";
@@ -48,7 +50,7 @@ function FigureCells({ row }: { row: Figures }) {
 
 function FigureTable({ label, first, rows }: { label: string; first: string; rows: { key: string; cell: ReactNode; figures: Figures }[] }) {
   return (
-    <div className="overflow-x-auto">
+    <TableFrame label={label} bare>
       <table aria-label={label} className="w-full text-left text-ui">
         <thead className="text-meta text-muted-foreground">
           <tr>
@@ -71,7 +73,7 @@ function FigureTable({ label, first, rows }: { label: string; first: string; row
           ))}
         </tbody>
       </table>
-    </div>
+    </TableFrame>
   );
 }
 
@@ -93,7 +95,7 @@ function Kpis({ page }: { page: RepositoryPage }) {
 
 function Sessions({ orgId, rows }: { orgId: string; rows: SessionListRow[] }) {
   return (
-    <div className="overflow-x-auto">
+    <TableFrame label="Latest sessions" bare>
       <table aria-label="Latest sessions" className="w-full text-left text-ui">
         <thead className="text-meta text-muted-foreground">
           <tr>
@@ -130,7 +132,7 @@ function Sessions({ orgId, rows }: { orgId: string; rows: SessionListRow[] }) {
           ))}
         </tbody>
       </table>
-    </div>
+    </TableFrame>
   );
 }
 
@@ -185,6 +187,8 @@ export function RepositoryScreen({ api, org, repo }: ScreenProps & { repo: strin
     }
   };
 
+  // A member reads the repository's figures, and no one else's name or session.
+  const runs = runsUsage(org);
   const page = shown?.page ?? null;
   const label = METRICS.find((item) => item.value === metric)?.label ?? metric;
   const latest = sessions?.key === key ? sessions.rows : null;
@@ -239,41 +243,43 @@ export function RepositoryScreen({ api, org, repo }: ScreenProps & { repo: strin
               />
             )}
           </Section>
-          <Section title="People">
-            {shown.people.length === 0 ? (
-              <p className="text-ui text-muted-foreground">Nobody in your scope worked here in this range.</p>
-            ) : (
-              <FigureTable
-                label="People"
-                first="Person"
-                rows={shown.people.map((row) => ({
-                  key: row.person_id,
-                  cell: (
-                    <AppLink href={personHref(org.id, row.person_id)} className="font-medium">
-                      {row.name || row.email || row.person_id}
-                    </AppLink>
-                  ),
-                  figures: row,
-                }))}
-              />
-            )}
-            <div className="flex flex-wrap items-center gap-3 text-meta text-muted-foreground">
-              <span>
-                Showing {formatCount(shown.people.length)} of {formatCount(page.people_total)}.
-              </span>
-              {page.next_cursor ? (
-                <Button
-                  variant="outline"
-                  className={pendingClass(busy === key) || undefined}
-                  disabled={stale || busy !== null}
-                  onClick={() => void more()}
-                >
-                  Load more people
-                </Button>
-              ) : null}
-            </div>
-          </Section>
-          <Section title="Latest sessions">
+          {runs ? (
+            <Section title="People">
+              {shown.people.length === 0 ? (
+                <p className="text-ui text-muted-foreground">Nobody in your scope worked here in this range.</p>
+              ) : (
+                <FigureTable
+                  label="People"
+                  first="Person"
+                  rows={shown.people.map((row) => ({
+                    key: row.person_id,
+                    cell: (
+                      <AppLink href={personHref(org.id, row.person_id)} className="font-medium">
+                        {row.name || row.email || row.person_id}
+                      </AppLink>
+                    ),
+                    figures: row,
+                  }))}
+                />
+              )}
+              <div className="flex flex-wrap items-center gap-3 text-meta text-muted-foreground">
+                <span>
+                  Showing {formatCount(shown.people.length)} of {formatCount(page.people_total)}.
+                </span>
+                {page.next_cursor ? (
+                  <Button
+                    variant="outline"
+                    className={pendingClass(busy === key) || undefined}
+                    disabled={stale || busy !== null}
+                    onClick={() => void more()}
+                  >
+                    Load more people
+                  </Button>
+                ) : null}
+              </div>
+            </Section>
+          ) : null}
+          <Section title={runs ? "Latest sessions" : "Your latest sessions"}>
             {latest === null ? (
               <SkeletonRows rows={3} />
             ) : latest.length === 0 ? (

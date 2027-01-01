@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { RepositoryList, RepositoryPage, RepositoryRow, SessionListRow, TelemetryLevel } from "../api";
 import type { OrgView } from "../Console";
-import { apiFor, byText, choose, cleanup, click, FakeCloud, noReload, ORG, render, type Sent } from "../test/harness";
+import { apiFor, byText, choose, cleanup, click, FakeCloud, MEMBER, noReload, ORG, render, type Sent } from "../test/harness";
 import { RepositoriesScreen } from "./RepositoriesScreen";
 
 const BASE = "/v1/organizations/org_1/telemetry/repository-usage";
@@ -142,6 +142,7 @@ const repoPage = (extra: Partial<RepositoryPage> = {}): RepositoryPage => ({
   trend: [{ day: "2026-12-10", harness: "claude", sessions: 2, tokens: 5000, billed_microusd: 1000, api_equivalent_microusd: null }],
   people: [person("p_ada"), person("p_bo", { tokens: null })],
   people_total: 2,
+  unlisted: 0,
   next_cursor: null,
   ...extra,
 });
@@ -230,5 +231,16 @@ describe("a repository's page", () => {
     expect(host.textContent).toContain("No agent work in this repository in this range.");
     expect(host.querySelector('[aria-label="Key figures"]')?.textContent).toContain("TokensNot measured");
     expect(host.textContent).toContain("Nobody in your scope worked here in this range.");
+  });
+
+  it("shows a member the repository's figures and their own sessions, and nobody by name", async () => {
+    const fake = new FakeCloud()
+      .on(`GET ${BASE}/Acme/API`, repoPage({ people: [person("p_self")], people_total: 1, unlisted: 3 }))
+      .on(`GET ${SESSIONS}`, { level: 2, sort: "started", sessions: [session("s_1", "p_self")], next_cursor: null });
+    const host = await show(fake, MEMBER);
+    expect(host.querySelector('[aria-label="Key figures"]')).not.toBeNull();
+    expect(host.querySelector('section[aria-label="People"]')).toBeNull();
+    expect(host.querySelector('section[aria-label="Your latest sessions"] tr[data-session="s_1"]')).not.toBeNull();
+    expect(host.querySelector('a[href*="/people/"]')).toBeNull();
   });
 });

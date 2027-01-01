@@ -496,8 +496,9 @@ async function main() {
       await settled(page);
     }
 
-    // A member who runs no organization is told she is in one, and the page asks for nothing else.
-    // In the second theme she creates her own and lands on it.
+    // A member the organization does not manage (she was invited by email) opens it to read: who is in it,
+    // its rules, skills, playbooks and policy, and no usage, which it does not record of her.
+    // In the second theme she creates an organization of her own and lands on it.
     for (const scheme of ['light', 'dark']) {
       const { context, page } = await open(scheme);
       const calls = [];
@@ -505,14 +506,22 @@ async function main() {
         if (new URL(request.url()).origin === API && request.method() !== 'OPTIONS') calls.push(`${request.method()} ${new URL(request.url()).pathname}`);
       });
       await signIn(page, 'Dee');
-      check((await page.locator('h1').textContent()) === "You're in Acme", `a member is told which organization she is in (${scheme})`);
-      check((await page.locator('#org-name').count()) === 0, `the member page does not open on the create form (${scheme})`);
-      check(JSON.stringify(calls) === JSON.stringify(['POST /v1/devices', 'GET /v1/me']), `the member page asks for nothing else (${calls.join(', ')})`);
-      await axe(page, `member page (${scheme})`);
-      await csp(page, `member page (${scheme})`);
-      await page.screenshot({ path: join(OUT, `member-page-${scheme}.png`), fullPage: true });
+      check(page.url() === `${CONSOLE}/${orgId}/teams`, `a member lands on the organization's teams (${scheme})`);
+      const places = await page.getByRole('navigation', { name: 'Console' }).getByRole('link').allTextContents();
+      check(JSON.stringify(places) === JSON.stringify(['Guidance', 'Organization', 'Settings']), `a member has what is theirs to read (${places.join(', ')})`);
+      for (const [slug, title] of [['members', 'Members'], ['rules', 'Rules'], ['skills', 'Skills'], ['policy', 'Policy'], ['settings', 'Settings']]) {
+        await visit(page, slug, title);
+        await axe(page, `${title} for a member (${scheme})`);
+        await page.screenshot({ path: join(OUT, `member-${slug}-${scheme}.png`), fullPage: true });
+      }
+      const changes = await page.locator('main').getByRole('button', { name: /^(Invite|New team|Lock|Save|Review changes)/ }).count();
+      check(changes === 0, `a member is offered no change to the organization (${scheme})`);
+      const writes = calls.filter((sent) => !sent.startsWith('GET ') && sent !== 'POST /v1/devices');
+      check(writes.length === 0, `reading as a member writes nothing (${writes.join(', ')})`);
+      await csp(page, `member pages (${scheme})`);
       if (scheme === 'dark') {
-        await page.getByRole('button', { name: 'New organization' }).click();
+        await switcher(page).click();
+        await page.getByRole('menuitem', { name: 'New organization' }).click();
         await page.getByLabel('Organization name').fill('  Dee Labs  ');
         const created = page.waitForResponse((r) => r.request().method() === 'POST' && r.url().endsWith('/v1/organizations'));
         await page.getByRole('button', { name: 'Create organization' }).click();

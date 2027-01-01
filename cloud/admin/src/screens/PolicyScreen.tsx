@@ -11,6 +11,7 @@ import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import type { ArtifactAudience, Policy, PolicyPatch, TelemetryLevel } from "../api";
 import type { ScreenProps } from "../Console";
+import { runsOrg } from "../roles";
 import {
   levelName,
   parseRepositories,
@@ -229,17 +230,134 @@ const retentionValid = (days: number) => Number.isInteger(days) && days >= RETEN
 
 function Row({ title, sentence, children }: { title: string; sentence: string; children: React.ReactNode }) {
   return (
-    <div className="flex flex-wrap items-start justify-between gap-4 px-4 py-4">
-      <div className="min-w-0 max-w-2xl flex-1 basis-96">
+    <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-3 px-4 py-4">
+      <div className="min-w-0 max-w-2xl flex-1 basis-56">
         <h2 className="text-ui font-medium">{title}</h2>
         <p className="mt-1 text-meta text-muted-foreground">{sentence}</p>
       </div>
-      <div className="shrink-0">{children}</div>
+      <div className="max-w-full shrink-0">{children}</div>
     </div>
   );
 }
 
-export function PolicyScreen({ api, org }: ScreenProps) {
+const ON_OFF = (on: boolean) => (on ? "On" : "Off");
+const labelIn = <T extends string>(options: { value: T; label: string }[], value: T) => options.find((option) => option.value === value)?.label ?? value;
+const daysWords = (days: number | null) => (days === null ? "Kept until their owner deletes them" : `${days} days`);
+
+/** One rule of the policy as a member reads it. */
+function Fact({ title, sentence, value }: { title: string; sentence: string; value: string }) {
+  return (
+    <div className="grid gap-x-6 gap-y-1 px-4 py-4 @min-[640px]/main:grid-cols-[minmax(0,1fr)_18rem]">
+      <dt className="text-ui font-medium">{title}</dt>
+      <dd className="max-w-2xl text-meta text-muted-foreground">{sentence}</dd>
+      <dd className="min-w-0 text-ui break-words @min-[640px]/main:col-start-2 @min-[640px]/main:row-span-2 @min-[640px]/main:row-start-1">{value}</dd>
+    </div>
+  );
+}
+
+function Facts({ title, sentence, children }: { title: string; sentence: string; children: React.ReactNode }) {
+  return (
+    <section aria-label={title}>
+      <h2 className="mb-1 text-ui font-semibold">{title}</h2>
+      <p className="mb-3 text-meta text-muted-foreground">{sentence}</p>
+      <dl className="divide-y divide-border rounded-card border border-border">{children}</dl>
+    </section>
+  );
+}
+
+/** The policy in words, for a member it applies to: what is recorded, who can read it, and what may leave their Mac. */
+function PolicyFacts({ policy }: { policy: Policy }) {
+  const { telemetry_level: level, telemetry_scope: scope } = policy;
+  return (
+    <div className="flex flex-col gap-6">
+      <Facts title="Agent telemetry" sentence="What Bridge records of the agent work of the people the organization manages. Guests are never recorded.">
+        <Fact
+          title="What is recorded"
+          sentence={level === 0 ? "Nothing leaves members' Macs." : TELEMETRY_LEVELS.filter((item) => item.level >= 1 && item.level <= level).map((item) => item.adds).join(" ")}
+          value={level === 0 ? "Nothing" : recordedNames(level)}
+        />
+        <Fact
+          title="Repositories"
+          sentence="Where Activity, Prompts and Transcripts are recorded, when they are on. Usage is recorded everywhere."
+          value={scope.repositories === null ? "Every repository" : scope.repositories.length === 0 ? "None" : scope.repositories.join(", ")}
+        />
+        <Fact
+          title="Members can see"
+          sentence="You can always see your own. Totals never name anyone else."
+          value={labelIn(VISIBILITY_OPTIONS, policy.telemetry_member_visibility)}
+        />
+        <Fact
+          title="Who can read prompts and transcripts"
+          sentence="Every time someone reads one, it is written to the audit log."
+          value={labelIn(READER_OPTIONS, policy.telemetry_content_readers)}
+        />
+        <Fact title="Recorded data is kept for" sentence="Older data is deleted." value={`${policy.telemetry_retention_days} days`} />
+        <Fact title="People can delete their own agent data" sentence="From My usage, when it is on. Org owners can always delete everything." value={ON_OFF(policy.telemetry_self_delete)} />
+      </Facts>
+      <Facts title="Sync" sentence="What may leave members' Macs for Bridge Cloud.">
+        <Fact
+          title="What may sync"
+          sentence="For the organization, its teams and the people it manages."
+          value={policy.collections_allowed === null ? "Everything" : listWords(policy.collections_allowed)}
+        />
+        <Fact title="Memories about people" sentence="Whether memories about you may be in your own cloud copy." value={ON_OFF(policy.about_me_memory === "allowed")} />
+        <Fact title="Personal sync" sentence="Whether your own data may sync. Team and organization rules reach you either way." value={ON_OFF(policy.personal_sync === "allowed")} />
+        <Fact title="Sharing needs a team admin" sentence="Whether a rule shared into a team waits for its team admin. A team's own setting wins over this." value={ON_OFF(policy.share_needs_team_admin)} />
+      </Facts>
+      <Facts title="Published pages" sentence="Who pages from Bridge may be shared with.">
+        <Fact
+          title="Publishing"
+          sentence="Who a page may be shared with, when publishing is on."
+          value={policy.artifacts === "off" ? "Off" : `On, with ${audienceWords(policy.artifact_audiences)}`}
+        />
+        <Fact title="People outside the organization" sentence="Whether someone outside may be invited to one page by email." value={policy.artifact_people_outside_org ? "Allowed" : "Not allowed"} />
+        <Fact title="Agents publishing" sentence="Whether an agent may publish a page for you." value={labelIn(AGENT_PUBLISH, policy.artifact_agent_publish)} />
+        <Fact title="Agents answering comments" sentence="Whether a comment on a shared page may start an agent." value={labelIn(AGENT_COMMENTS, policy.artifact_agent_comments)} />
+        <Fact title="Private pages" sentence="How long after their last change they are deleted." value={daysWords(policy.artifact_retention_days_private)} />
+        <Fact title="Shared pages" sentence="How long after their last change they are deleted." value={daysWords(policy.artifact_retention_days_shared)} />
+      </Facts>
+    </div>
+  );
+}
+
+/** The organization's policy: org owners and admins change it, everyone else reads it. */
+export function PolicyScreen(props: ScreenProps) {
+  return runsOrg(props.org) ? <PolicyEditor {...props} /> : <PolicyReader {...props} />;
+}
+
+function PolicyReader({ api, org }: ScreenProps) {
+  const [policy, setPolicy] = useState<Policy | null>(null);
+  const [error, setError] = useState<unknown>(null);
+  useEffect(() => {
+    let live = true;
+    api.policy(org.id).then(
+      (next) => live && setPolicy(next),
+      (failure: unknown) => live && setError(failure),
+    );
+    return () => {
+      live = false;
+    };
+  }, [api, org.id]);
+  return (
+    <section aria-labelledby="policy-title">
+      <Heading
+        id="policy-title"
+        title="Policy"
+        description={`What ${org.name} records, who can read it, and what may leave your Mac for Bridge Cloud. Its owners and admins set it.`}
+      />
+      <Notice error={error} />
+      {policy ? (
+        <PolicyFacts policy={policy} />
+      ) : error ? null : (
+        <SkeletonRegion label="Policy">
+          <SkeletonRows rows={4} />
+        </SkeletonRegion>
+      )}
+    </section>
+  );
+}
+
+function PolicyEditor({ api, org }: ScreenProps) {
   const [saved, setSaved] = useState<Policy | null>(null);
   const [draft, setDraft] = useState<Policy | null>(null);
   const [error, setError] = useState<unknown>(null);
@@ -464,7 +582,7 @@ export function PolicyScreen({ api, org }: ScreenProps) {
             <Row title="Agents publishing" sentence="Whether an agent may publish a page for a member.">
               <SelectField
                 label="Agents publishing"
-                className="w-72"
+                className="w-72 max-w-full"
                 value={draft.artifact_agent_publish}
                 onChange={(value) => setDraft({ ...draft, artifact_agent_publish: value as Policy["artifact_agent_publish"] })}
                 options={AGENT_PUBLISH}
@@ -473,7 +591,7 @@ export function PolicyScreen({ api, org }: ScreenProps) {
             <Row title="Agents answering comments" sentence="Whether a comment on a shared page may start an agent.">
               <SelectField
                 label="Agents answering comments"
-                className="w-72"
+                className="w-72 max-w-full"
                 value={draft.artifact_agent_comments}
                 onChange={(value) => setDraft({ ...draft, artifact_agent_comments: value as Policy["artifact_agent_comments"] })}
                 options={AGENT_COMMENTS}
@@ -575,7 +693,7 @@ export function PolicyScreen({ api, org }: ScreenProps) {
               title="Repositories"
               sentence="Activity, Prompts and Transcripts are recorded only in these. Usage is recorded everywhere, so spend is always complete."
             >
-              <div className="flex w-72 flex-col gap-2">
+              <div className="flex w-72 max-w-full flex-col gap-2">
                 <SelectField
                   label="Repositories"
                   value={scoped === null ? "all" : "some"}
@@ -605,10 +723,10 @@ export function PolicyScreen({ api, org }: ScreenProps) {
                 ) : null}
               </div>
             </Row>
-            <Row title="Members can see" sentence="Beyond their own usage, which everyone can always see.">
+            <Row title="Members can see" sentence="Beyond their own usage, which everyone can always see. Totals cover teams, repositories, outcomes, budgets and insights, and never name anyone else.">
               <SelectField
                 label="Members can see"
-                className="w-72"
+                className="w-72 max-w-full"
                 value={draft.telemetry_member_visibility}
                 onChange={(value) =>
                   setDraft({ ...draft, telemetry_member_visibility: value as Policy["telemetry_member_visibility"] })
@@ -619,7 +737,7 @@ export function PolicyScreen({ api, org }: ScreenProps) {
             <Row title="Who can read prompts and transcripts" sentence="Every time someone reads one, it is written to the audit log.">
               <SelectField
                 label="Who can read prompts and transcripts"
-                className="w-72"
+                className="w-72 max-w-full"
                 value={draft.telemetry_content_readers}
                 onChange={(value) =>
                   setDraft({ ...draft, telemetry_content_readers: value as Policy["telemetry_content_readers"] })

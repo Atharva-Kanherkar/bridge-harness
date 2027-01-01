@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { BudgetList, BudgetStatus } from "../api";
 import type { OrgView } from "../Console";
-import { apiFor, byText, choose, cleanup, click, FakeCloud, inDialog, noReload, ORG, render, type, type Sent } from "../test/harness";
+import { apiFor, byText, choose, cleanup, click, FakeCloud, inDialog, MEMBER, noReload, ORG, render, type, type Sent } from "../test/harness";
 import { BudgetsScreen, budgetDollars, thresholdList } from "./BudgetsScreen";
 
 const BASE = "/v1/organizations/org_1/budgets";
@@ -18,10 +18,6 @@ const budget = (id: string, extra: Partial<BudgetStatus> = {}): BudgetStatus => 
   month_microusd: 50 * USD,
   thresholds: [50, 80, 100],
   channels: [],
-  created_by: "p_self",
-  created_at: "2026-12-01T00:00:00.000Z",
-  updated_at: "2026-12-01T00:00:00.000Z",
-  archived_at: null,
   last_failure: null,
   can_edit: true,
   month: "2026-12",
@@ -264,5 +260,16 @@ describe("budgets", () => {
     expect(host.textContent).toContain("Agent telemetry is off");
     expect(host.querySelector('a[href="/org_1/policy"]')?.textContent).toBe("Turn it on in Policy");
     expect(host.querySelector('tr[data-budget="bud_ada"]')).not.toBeNull();
+  });
+
+  it("shows a member where their budgets stand, with nothing to change and nobody alerted by name", async () => {
+    const { channels: _, last_failure: __, sent: ___, ...covering } = budget("bud_mine", { can_edit: false, spent: { total_microusd: 41 * USD, unpriced_turns: 0 } });
+    const fake = new FakeCloud().on(`GET ${BASE}`, listOf([covering], { may_create: { org: false, team: false, person: false }, people: {}, choices: { people: [], teams: [] } }));
+    const host = await show(fake, MEMBER);
+    expect([...host.querySelectorAll("thead th")].map((cell) => cell.textContent)).toEqual(["Budget for", "Monthly budget", "Spent", "Used", "Forecast", "Alerts"]);
+    expect(cells(host, "bud_mine")[2]).toBe("$41.00");
+    expect(cells(host, "bud_mine")[5]).toBe("50% reached80% reached100%");
+    expect(host.querySelector(`tr[data-budget="bud_mine"] a`)).toBeNull();
+    expect([...host.querySelectorAll("button")].map((button) => button.textContent)).not.toContain("New budget");
   });
 });

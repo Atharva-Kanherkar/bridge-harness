@@ -6,7 +6,7 @@ import { FINDINGS, findingList, signIn } from "../test/findings";
 import { apiFor, byText, cleanup, click, FakeCloud, inDialog, noReload, refusal, render } from "../test/harness";
 import { formatCost, MyUsageScreen, NOT_MEASURED, tokenTotal } from "./MyUsageScreen";
 
-const MEMBER = { id: "org_1", ownerId: "own_org1", name: "Acme", role: "member" as const };
+const MEMBER = { id: "org_1", ownerId: "own_org1", name: "Acme", role: "member" as const, managed: true };
 const MINE = "GET /v1/organizations/org_1/decisions/mine";
 const NOTHING_MINE = { seats: [], requests: [], plans: { claude: ["pro", "max5x", "other"] } };
 

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { AREAS } from "./areas";
-import { Console, SCREENS } from "./Console";
+import { Console, SCREENS, screensFor } from "./Console";
 import { emptyBoard, peopleList, personUsage } from "./test/boards";
 import { apiFor, byText, cleanup, click, FakeCloud, inDialog, refusal, render, type } from "./test/harness";
 
@@ -52,37 +52,56 @@ describe("console shell", () => {
     expect(cloud.sent.map((sent) => `${sent.method} ${sent.path}`)).toEqual(["GET /v1/me"]);
   });
 
-  it("tells a member they are in, and keeps creating an organization behind a button", async () => {
-    // A member the organization does not manage, who admins no team in it.
+  it("opens the organization to a member it does not manage, without the usage it never records", async () => {
+    // Invited by email: the organization does not manage them, and they admin no team in it.
     const cloud = cloudWith([org("org_1", "Acme", "member")]);
     const host = await render(<Console api={apiFor(cloud)} email="ada@acme.test" onSignOut={() => {}} />);
-    expect(host.querySelector("h1")?.textContent).toBe("You're in Acme");
-    expect(host.textContent).toContain("Open the Bridge app and sign in as ada@acme.test to get its teams and rules.");
-    expect(host.querySelector("#org-name")).toBeNull();
-    await click(byText("New organization"));
-    expect(document.querySelector('[role="dialog"] #org-name')).not.toBeNull();
-    expect(cloud.sent.map((sent) => `${sent.method} ${sent.path}`)).toEqual(["GET /v1/me"]);
+    expect(window.location.pathname).toBe("/org_1/teams");
+    expect(navLabels(host)).toEqual(["Guidance", "Organization", "Settings"]);
+    expect(linksOf(host, "Organization")).toEqual(["Members", "Teams"]);
+    expect(cloud.sent.some((sent) => sent.path.includes("/telemetry/"))).toBe(false);
+    for (const slug of ["sessions", "me", "overview", "seats"]) {
+      window.history.replaceState(null, "", `/org_1/${slug}`);
+      await cleanup();
+      await render(<Console api={apiFor(cloud)} email="ada@acme.test" onSignOut={() => {}} />);
+      expect(window.location.pathname, slug).toBe("/org_1/teams");
+    }
   });
 
-  it("opens My usage, with only Sessions beside it, for a member the organization manages", async () => {
+  it("opens My usage for a member the organization manages, with everything that is theirs to read beside it", async () => {
     const cloud = usageCloud(
       new FakeCloud().on("GET /v1/me", { person: { ...person, managed_org_id: "org_1" }, owners: [org("org_1", "Acme", "member")] }),
     );
     const host = await render(<Console api={apiFor(cloud)} email="ada@acme.test" onSignOut={() => {}} />);
     expect(window.location.pathname).toBe("/org_1/me");
     expect(host.querySelector("h1")?.textContent).toBe("My usage");
-    expect(navLabels(host)).toEqual(["Sessions", "Playbooks", "My usage"]);
+    expect(navLabels(host)).toEqual(["Usage", "Budgets", "Insights", "Guidance", "Organization", "Settings", "My usage"]);
+    expect(screensFor({ id: "org_1", ownerId: "own_org_1", name: "Acme", role: "member", managed: true }).map((screen) => screen.slug)).toEqual([
+      "sessions",
+      "repositories",
+      "outcomes",
+      "budgets",
+      "insights",
+      "playbooks",
+      "me",
+      "teams",
+      "members",
+      "policy",
+      "rules",
+      "skills",
+      "settings",
+    ]);
   });
 
   it("sends a team admin from an admin screen to Overview", async () => {
-    window.history.replaceState(null, "", "/org_1/policy");
+    window.history.replaceState(null, "", "/org_1/audit");
     const cloud = usageCloud(
       cloudWith([org("org_1", "Acme", "member"), { id: "own_t", kind: "team", name: "Platform", org_id: "org_1", role: "team_admin" }]),
     );
     const host = await render(<Console api={apiFor(cloud)} email="ada@acme.test" onSignOut={() => {}} />);
     expect(window.location.pathname).toBe("/org_1/overview");
-    expect(navLabels(host)).toEqual(["Overview", "Usage", "Budgets", "Insights", "Playbooks", "My usage"]);
-    expect(cloud.count("GET /v1/organizations/org_1/policy")).toBe(0);
+    expect(navLabels(host)).toEqual(["Overview", "Usage", "Budgets", "Insights", "Guidance", "Organization", "Settings", "My usage"]);
+    expect(cloud.count("GET /v1/organizations/org_1/audit")).toBe(0);
   });
 
   it("keeps Seats from team admins and members, and sends them home from its route", async () => {
@@ -108,17 +127,16 @@ describe("console shell", () => {
     }
   });
 
-  it("keeps Team usage, Repositories and Budgets from members, and sends them home from their routes and pages", async () => {
-    for (const path of ["/org_1/teams-usage", "/org_1/teams-usage/own_t", "/org_1/repositories", "/org_1/repositories/acme/api", "/org_1/budgets"]) {
+  it("keeps Team usage from a member until totals are shared, and the admins' screens always", async () => {
+    for (const path of ["/org_1/teams-usage", "/org_1/teams-usage/own_t", "/org_1/ingest-keys", "/org_1/sign-in", "/org_1/artifacts", "/org_1/audit"]) {
       const cloud = usageCloud(
         new FakeCloud().on("GET /v1/me", { person: { ...person, managed_org_id: "org_1" }, owners: [org("org_1", "Acme", "member")] }),
       );
       window.history.replaceState(null, "", path);
       const host = await render(<Console api={apiFor(cloud)} email="ada@acme.test" onSignOut={() => {}} />);
       expect(window.location.pathname, path).toBe("/org_1/me");
-      expect(navLabels(host)).toEqual(["Sessions", "Playbooks", "My usage"]);
-      expect(navPaths(host)).toEqual(["/org_1/sessions", "/org_1/playbooks", "/org_1/me"]);
-      expect(cloud.sent.some((sent) => sent.path.includes("/team-usage") || sent.path.includes("/repository-usage") || sent.path.endsWith("/budgets"))).toBe(false);
+      expect(navPaths(host)).not.toContain(path);
+      expect(cloud.sent.some((sent) => sent.path.includes("/team-usage") || sent.path.includes("/audit") || sent.path.includes("/ingest"))).toBe(false);
       await cleanup();
     }
   });
@@ -157,7 +175,7 @@ describe("console shell", () => {
     expect(cloud.count("GET /v1/organizations/org_1/telemetry/people/p_bo")).toBe(0);
   });
 
-  it("offers Overview to a member only when the organization shares team or org totals", async () => {
+  it("offers Overview and Team usage to a member only when the organization shares team or org totals", async () => {
     const member = (totals: string) =>
       usageCloud(
         new FakeCloud()
@@ -168,13 +186,13 @@ describe("console shell", () => {
     window.history.replaceState(null, "", "/org_1/overview");
     let host = await render(<Console api={apiFor(member("org_totals"))} email="ada@acme.test" onSignOut={() => {}} />);
     expect(window.location.pathname).toBe("/org_1/overview");
-    expect(navLabels(host)).toEqual(["Overview", "Sessions", "Playbooks", "My usage"]);
+    expect(navLabels(host)).toEqual(["Overview", "Usage", "Budgets", "Insights", "Guidance", "Organization", "Settings", "My usage"]);
     await cleanup();
 
     window.history.replaceState(null, "", "/org_1/overview");
     host = await render(<Console api={apiFor(member("own"))} email="ada@acme.test" onSignOut={() => {}} />);
     expect(window.location.pathname).toBe("/org_1/me");
-    expect(navLabels(host)).toEqual(["Sessions", "Playbooks", "My usage"]);
+    expect(navLabels(host)).toEqual(["Usage", "Budgets", "Insights", "Guidance", "Organization", "Settings", "My usage"]);
   });
 
   it("creates an organization with the trimmed name and opens it", async () => {
@@ -254,13 +272,13 @@ describe("console shell", () => {
     expect([...placed].sort()).toEqual(SCREENS.map((screen) => screen.slug).sort());
   });
 
-  it("offers a picker when this person administers several organizations", async () => {
+  it("offers a picker of every organization this person is in", async () => {
     const cloud = cloudWith([org("org_1", "Acme", "org_owner"), org("org_2", "Globex", "org_admin"), org("org_3", "Initech", "member")]);
     window.history.replaceState(null, "", "/org_1/teams");
     await render(<Console api={apiFor(cloud)} email="ada@acme.test" onSignOut={() => {}} />);
     expect(switcher().textContent).toBe("Acme");
     await click(switcher());
-    expect(menuItems().map((item) => item.textContent)).toEqual(["Acme", "Globex", "New organization"]);
+    expect(menuItems().map((item) => item.textContent)).toEqual(["Acme", "Globex", "Initech", "New organization"]);
     await click(menuItems()[1]!);
     expect(window.location.pathname).toBe("/org_2/overview");
     expect(switcher().textContent).toBe("Globex");

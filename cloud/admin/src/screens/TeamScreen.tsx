@@ -19,6 +19,7 @@ import { Switch } from "@/components/ui/switch";
 import { cn } from "@/lib/utils";
 import type { Api, PersonRow, Role, Team, TelemetryLevel } from "../api";
 import type { ScreenProps } from "../Console";
+import { runsOrg } from "../roles";
 import { navigate } from "../router";
 import { levelName, TELEMETRY_LEVELS } from "../telemetry";
 import { AppLink, ConfirmDialog, Notice, ROLE_LABELS, wordsFor } from "../ui";
@@ -212,7 +213,7 @@ export function TeamScreen({ api, org, teamId }: ScreenProps & { teamId: string 
     void load();
   }, [load]);
 
-  const admin = org.role === "org_owner" || org.role === "org_admin";
+  const admin = runsOrg(org);
   useEffect(() => {
     if (!admin) return;
     let live = true;
@@ -265,7 +266,8 @@ export function TeamScreen({ api, org, teamId }: ScreenProps & { teamId: string 
     );
   }
 
-  const editable = !team.directory_managed;
+  // The directory owns who is in a team it made; a member only reads.
+  const editable = admin && !team.directory_managed;
   const shareApproval = approval ?? team.share_requires_approval;
   const close = () => {
     setDialog(null);
@@ -332,7 +334,7 @@ export function TeamScreen({ api, org, teamId }: ScreenProps & { teamId: string 
     <section aria-labelledby="team-title">
       <div className="mb-4">{back}</div>
       <div className="mb-5 flex flex-wrap items-start justify-between gap-3">
-        <div className="min-w-0 max-w-2xl flex-1 basis-80">
+        <div className="min-w-0 max-w-2xl flex-1 basis-64">
           <div className="flex flex-wrap items-center gap-2">
             <h1 id="team-title" className="text-title font-semibold">
               {team.name}
@@ -342,7 +344,7 @@ export function TeamScreen({ api, org, teamId }: ScreenProps & { teamId: string 
           <p className="mt-1 text-ui text-muted-foreground">
             {parent ? `Inside ${parent.name}` : `In ${org.name}`}. {members.length === 1 ? "1 member" : `${members.length} members`}.
           </p>
-          {editable ? null : <p className="mt-1 text-ui text-muted-foreground">{DIRECTORY_TEAM_NOTE}</p>}
+          {admin && team.directory_managed ? <p className="mt-1 text-ui text-muted-foreground">{DIRECTORY_TEAM_NOTE}</p> : null}
         </div>
         {editable ? (
           <div className="flex shrink-0 gap-2">
@@ -367,12 +369,16 @@ export function TeamScreen({ api, org, teamId }: ScreenProps & { teamId: string 
               A rule someone shares with this team waits until one of its team admins approves it.
             </p>
           </div>
-          <Switch
-            checked={shareApproval}
-            disabled={!editable || busy !== null}
-            aria-labelledby="approval-label"
-            onCheckedChange={(next) => void setShareApproval(next)}
-          />
+          {admin ? (
+            <Switch
+              checked={shareApproval}
+              disabled={!editable || busy !== null}
+              aria-labelledby="approval-label"
+              onCheckedChange={(next) => void setShareApproval(next)}
+            />
+          ) : (
+            <span className="text-ui text-muted-foreground">{shareApproval ? "On" : "Off"}</span>
+          )}
         </div>
         {rowError?.key === "approval" ? (
           <div className="mt-2">
