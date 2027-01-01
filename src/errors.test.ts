@@ -255,6 +255,12 @@ describe("describeError", () => {
 });
 
 describe("friendlyError on a failed clone", () => {
+  it("says why a cloud agent stopped, when that reads as a sentence", () => {
+    expect(friendlyError("Claude Code stopped: Selected model is unavailable or incompatible; choose a model in Settings"))
+      .toBe("Claude Code stopped. Selected model is unavailable or incompatible; choose a model in Settings.");
+    expect(friendlyError("Codex stopped: TypeError: x is undefined at index.mjs:12")).toBe("Codex stopped.");
+  });
+
   it("gives Git's reason, not its progress line", () => {
     const raw = "Git error: Cloning into 'Application Support/dev.bridge.deck/projects/norepo'...\nremote: Repository not found.\nfatal: repository 'https://github.com/acme/norepo/' not found";
     expect(friendlyError(raw, "Couldn't clone that repository.")).toBe("Repository not found.");

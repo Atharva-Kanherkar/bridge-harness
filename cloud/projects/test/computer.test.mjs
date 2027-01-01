@@ -116,14 +116,16 @@ def serve(method, params):
         if reason and reason.endswith("starting"): state["codex"] = [None, None]
         state["looks"] += 1
         found = {"lastError": None if state["looks"] > 2 else "Claude discovery has not completed"}
-        return {"adapters": [{"id": "claude", "available": True, "modelCatalog": found}, {"id": "codex", "available": kind is None, "unavailableKind": kind, "unavailableReason": reason}, {"id": "opencode", "available": False, "unavailableKind": "not_ready", "unavailableReason": "OpenCode has no connected provider models selected"}]}
+        models = [{"id": name} for name in ("claude-opus-5-5", os.environ.get("ANTHROPIC_CUSTOM_MODEL_OPTION")) if name and state["looks"] > 2]
+        return {"adapters": [{"id": "claude", "available": True, "modelCatalog": found, "models": models}, {"id": "codex", "available": kind is None, "unavailableKind": kind, "unavailableReason": reason}, {"id": "opencode", "available": False, "unavailableKind": "not_ready", "unavailableReason": "OpenCode has no connected provider models selected"}]}
     if method == "agents/install_managed_agent": state["codex"] = ["not_ready", "Codex has not finished starting"]
     if method in ("state/get_state", "workspaces/create_workspace", "workspaces/connect_workspace_folder"):
         state["folder"] = params.get("path", state["folder"])
         return {"workspaces": [{"id": "w1", "path": state["folder"] or ""}]}
     if method in ("sessions/resolve_chat_settings", "sessions/create_configured_chat_session"): assert set(params["overrides"]["effort"]) == {"value"}, "effort is an object"
     if method == "sessions/resolve_chat_settings":
-        assert params["overrides"]["model"]["harness"] != "claude" or state["looks"] > 2, "Selected model is unavailable"
+        model = params["overrides"]["model"]
+        assert model["harness"] != "claude" or state["looks"] > 2 and model["model"] in (None, "claude-opus-5-5", os.environ.get("ANTHROPIC_CUSTOM_MODEL_OPTION")), "Selected model is unavailable"
         return {"revision": 7}
     if method == "sessions/create_configured_chat_session": return {"session": {"id": "s1"}}
     if method == "sessions/get_session": return {"session": {"status": state["status"]}}
@@ -183,7 +185,7 @@ describe("a turn", () => {
     const [created] = asked("sessions/create_configured_chat_session");
     assert.equal(created.expectedRevision, 7);
     assert.deepEqual([created.overrides.access, created.overrides.createWorktree, created.overrides.model, created.overrides.effort], ["full", false, { harness: "claude", model: "claude-opus-5-6" }, { value: "low" }]);
-    const [env] = asked("env");
+    const env = asked("env").at(-1);
     assert.deepEqual([env.CLAUDE_CODE_OAUTH_TOKEN, env.ANTHROPIC_API_KEY, env.BRIDGE_PUT_0, env.SHOP_KEY], ["the plan", undefined, undefined, undefined]);
     assert.equal((await run("bash", ["-c", "echo $SHOP_KEY"], { env: { ...env, HOME: home } })).stdout, "five\n", "the project's keys are in every shell the agent starts");
     assert.equal(await readFile(path.join(home, ".codex/auth.json"), "utf8"), "{}");
@@ -221,10 +223,19 @@ describe("a turn", () => {
   });
 
   test("waits until the agent named its models, which a server that just started does not have yet", async () => {
-    const { exit, told } = await turn([DONE], { model: "claude-opus-5-6" });
+    const { exit, told } = await turn([DONE], { model: "claude-opus-5-5" });
     const asked = told.map(([kind]) => kind);
     assert.equal(exit, 0);
-    assert.equal(asked.slice(0, asked.indexOf("sessions/resolve_chat_settings")).filter(kind => kind === "health/health").length, 3);
+    assert.equal(asked.slice(0, asked.indexOf("sessions/resolve_chat_settings")).filter(kind => kind === "health/health").length, 4, "three looks until the list is there, and one to read it");
+  });
+
+  test("runs a model the person picked though Claude Code does not list it here, and starts again for that once", async () => {
+    const first = await turn([DONE], { model: "claude-opus-5-5" });
+    assert.deepEqual(first.asked("env").map(env => env.ANTHROPIC_CUSTOM_MODEL_OPTION), [undefined]);
+    const newer = await turn([DONE], { model: "claude-opus-5-6" });
+    assert.deepEqual([newer.exit, newer.asked("env").map(env => env.ANTHROPIC_CUSTOM_MODEL_OPTION)], [0, ["claude-opus-5-6"]]);
+    assert.deepEqual(newer.asked("sessions/update_chat_model").map(({ model }) => model), ["claude-opus-5-6"]);
+    for (const model of ["claude-opus-5-6", "claude-opus-5-5", "claude-opus-5-6"]) assert.deepEqual((await turn([DONE], { model })).asked("env"), []);
   });
 
   test("says why an agent cannot work here", async () => {
