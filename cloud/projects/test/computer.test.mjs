@@ -117,9 +117,9 @@ def serve(method, params):
         state["looks"] += 1
         found = {"lastError": None if state["looks"] > 2 else "Claude discovery has not completed"}
         models = [{"id": name} for name in ("claude-opus-5-5", os.environ.get("ANTHROPIC_CUSTOM_MODEL_OPTION")) if name and state["looks"] > 2]
-        codex = next((open(at + "/codex").read() for at in os.environ["PATH"].split(":") if os.path.isfile(at + "/codex") and at.startswith(home)), None)
+        codex = next((open(at + "/codex").read().split()[-1] for at in os.environ["PATH"].split(":") if os.path.isfile(at + "/codex") and at.startswith(home)), None)
         opencode = {"id": "opencode", "available": False, "unavailableKind": "not_ready", "unavailableReason": "OpenCode has no connected provider models selected"}
-        if os.path.exists(home + "/opencode"): opencode = {"id": "opencode", "available": True, "modelCatalog": {"fetchedAt": state["lists"]}, "models": [{"id": "go/old"}] + [{"id": "go/new"}] * (state["lists"] > 1)}
+        if os.path.exists(home + "/opencode"): opencode = {"id": "opencode", "available": True, "modelCatalog": {"fetchedAt": 0, "lastError": "no answer" if state["lists"] else None} if os.path.exists(home + "/offline") else {"fetchedAt": state["lists"]}, "models": [{"id": "go/old"}] + [{"id": "go/new"}] * (state["lists"] > 1)}
         return {"adapters": [{"id": "claude", "available": True, "modelCatalog": found, "models": models}, {"id": "codex", "models": [{"id": name} for name in ("gpt-6-luna", codex)], "available": kind is None, "unavailableKind": kind, "unavailableReason": reason}, opencode]}
     if method == "health/refresh_model_catalogs": state["lists"] += 1
     if method == "agents/install_managed_agent":
@@ -151,12 +151,15 @@ def talk(link):
 while True: threading.Thread(target=talk, args=(door.accept()[0],), daemon=True).start()
 `;
 
-/** Bridge's own npm: brings a Codex that knows gpt-9, unless the computer is offline. */
+/** Bridge's own npm: brings a Codex that knows gpt-9, unless the computer is offline or that Codex does not start. */
 const NPM = `#!/bin/sh
+newest=$(cat "$HOME/newest" 2>/dev/null || echo 0.9.0)
+if [ "$1" = view ]; then echo "$newest"; exit; fi
 echo "$@" >> "$HOME/downloads"
 mkdir -p "$3/node_modules/.bin" "$3/node_modules/@openai/codex"
-printf gpt-9 > "$3/node_modules/.bin/codex"
-echo '{"version":"9.0.0"}' > "$3/node_modules/@openai/codex/package.json"
+printf '#!/bin/sh\n[ ! -e "$HOME/broken" ] # gpt-9' > "$3/node_modules/.bin/codex"
+chmod +x "$3/node_modules/.bin/codex"
+echo "{\\"version\\":\\"$newest\\"}" > "$3/node_modules/@openai/codex/package.json"
 [ ! -e "$HOME/offline" ]
 `;
 const projectTool = (name, text) => writeFile(path.join(home, "bin", name), `#!/bin/sh\n${text}\n`, { mode: 0o755 });
@@ -253,10 +256,17 @@ describe("a turn", () => {
     const first = await turn([DONE], { model: "claude-opus-5-5" });
     assert.deepEqual(first.asked("env").map(env => env.ANTHROPIC_CUSTOM_MODEL_OPTION), [undefined]);
     assert.deepEqual(first.asked("env").map(env => env.OPENCODE_EXPERIMENTAL_OUTPUT_TOKEN_MAX), ["64000"]);
+    const start = Date.now();
     const newer = await turn([DONE], { model: "claude-opus-5-6" });
+    assert.ok(Date.now() - start < 10_000, "a server that ended is not waited for");
     assert.deepEqual([newer.exit, newer.asked("env").map(env => env.ANTHROPIC_CUSTOM_MODEL_OPTION)], [0, ["claude-opus-5-6"]]);
     assert.deepEqual(newer.asked("sessions/update_chat_model").map(({ model }) => model), ["claude-opus-5-6"]);
     for (const model of ["claude-opus-5-6", "claude-opus-5-5", "claude-opus-5-6"]) assert.deepEqual((await turn([DONE], { model })).asked("env"), []);
+    const about = path.join(home, "keys/server.json");
+    process.kill(JSON.parse(await readFile(about, "utf8")).pid);
+    await rm(about);
+    const woken = await turn([DONE], { model: "claude-opus-5-6" });
+    assert.deepEqual(woken.asked("env").map(env => env.ANTHROPIC_CUSTOM_MODEL_OPTION), ["claude-opus-5-6"], "once, also after the computer stopped");
   });
 
   test("gets a newer Codex for a model that the one here does not know, and only then", async () => {
@@ -264,14 +274,20 @@ describe("a turn", () => {
     await projectTool("npm", "exit 1");
     await codexTurn("gpt-6-luna");
     assert.equal(await downloads(), 0);
-    await writeFile(path.join(home, "offline"), "");
-    const offline = await codexTurn("gpt-9");
-    assert.deepEqual([offline.exit, offline.stderr, offline.asked("sessions/send_turn").length], [1, "This model needs a newer Codex, which could not be downloaded.\n", 0]);
-    await rm(path.join(home, "offline"));
+    for (const trouble of ["offline", "broken"]) {
+      await writeFile(path.join(home, trouble), "");
+      const { exit, stderr, asked } = await codexTurn("gpt-9");
+      assert.deepEqual([exit, stderr, asked("sessions/send_turn").length], [1, "The Codex on this computer does not know this model, and a newer one could not be installed.\n", 0]);
+      await rm(path.join(home, trouble));
+    }
+    await writeFile(path.join(home, "newest"), "1.0.0");
+    await codexTurn("gpt-8");
+    assert.equal(await downloads(), 2, "another major version is another program");
+    await rm(path.join(home, "newest"));
     const newer = await codexTurn("gpt-9");
     assert.deepEqual([newer.exit, newer.asked("env").length, newer.asked("sessions/update_chat_model").map(({ model }) => model)], [0, 1, ["gpt-9"]]);
-    for (const model of ["gpt-9", "gpt-6-luna"]) assert.deepEqual((await codexTurn(model)).asked("env"), []);
-    assert.equal(await downloads(), 2);
+    for (const model of ["gpt-9", "gpt-6-luna", "gpt-10"]) assert.deepEqual((await codexTurn(model)).asked("env"), []);
+    assert.equal(await downloads(), 3, "the newest is not downloaded again for a model it does not know either");
     assert.deepEqual((await readdir(home)).filter(name => name.startsWith(".codex-")), [], "no half download stays");
   });
 
@@ -306,6 +322,14 @@ describe("a turn", () => {
       const { exit, stderr, asked } = await turn([DONE], { harness: "opencode", model });
       assert.deepEqual([exit, stderr, asked("health/refresh_model_catalogs").length], expected);
     }
+  });
+
+  test("says at once that OpenCode could not read its list, and does not blame the sign-in", async () => {
+    for (const name of ["opencode", "offline"]) await writeFile(path.join(home, name), "");
+    const start = Date.now();
+    const { exit, stderr } = await turn([DONE], { harness: "opencode", model: "go/new" });
+    assert.deepEqual([exit, stderr], [1, "OpenCode could not read today's list of models: no answer\n"]);
+    assert.ok(Date.now() - start < 10_000);
   });
 
   test("says why an agent cannot work here", async () => {

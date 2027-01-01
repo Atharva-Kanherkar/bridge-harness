@@ -432,16 +432,24 @@ def plain_env():
 
 
 def update_codex(server):
-    """The newest Codex: an older one is not told about the newest models, and the computer came with an older one."""
+    """
+    The newest Codex: an older one is not told about the newest models, and the computer came with an older one.
+    Only a 0.x, which is what this server speaks with, and only when it is not here already.
+    """
     draft = CODEX.with_name(f".codex-{secrets.token_hex(4)}")
     env = plain_env()
     env["PATH"] = f"{install_server(server) / 'node' / 'bin'}:{env.get('PATH', os.defpath)}"
+    run = lambda *command: subprocess.run(command, cwd=HOME, env=env, check=True, capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=300).stdout.strip()
     try:
-        subprocess.run(["npm", "install", "--prefix", str(draft), "--ignore-scripts", "--no-audit", "--no-fund", "@openai/codex@latest"], cwd=HOME, env=env, check=True, capture_output=True, stdin=subprocess.DEVNULL, timeout=300)
+        newest = run("npm", "view", "@openai/codex", "version")
+        if newest == codex_version() or not newest.startswith("0."):
+            return
+        run("npm", "install", "--prefix", str(draft), "--ignore-scripts", "--no-audit", "--no-fund", f"@openai/codex@{newest}")
+        run(str(draft / "node_modules/.bin/codex"), "--version")
         shutil.rmtree(CODEX, ignore_errors=True)
         os.replace(draft, CODEX)
     except (OSError, subprocess.SubprocessError):
-        raise Refused("This model needs a newer Codex, which could not be downloaded.") from None
+        raise Refused("The Codex on this computer does not know this model, and a newer one could not be installed.") from None
     finally:
         shutil.rmtree(draft, ignore_errors=True)
 
@@ -459,15 +467,16 @@ def start_server(server, model=None, installs=False):
     """
     A connection to the server, started again when a sign-in or what the chat brought along changed.
     With `installs` it is one that installs agents, which never depends on the project's own Node and npm.
-    `model` is one that Claude Code does not list by itself here. The server keeps it until another one takes its place.
+    `model` is one that Claude Code does not list by itself here. It is kept on disk until another one takes its place,
+    since the computer stops between turns and a server that starts without it has to start twice.
     """
     place = install_server(server)
-    agents, about = read_json(KEYS / "agents.json", {}), KEYS / "server.json"
+    agents, about, added = read_json(KEYS / "agents.json", {}), KEYS / "server.json", STATE / "added-model.json"
     files = agents.get("files", {})
     # Codex renews its own sign-in, and a server that runs has the newest.
     fixed = {**agents, "files": {name: text for name, text in files.items() if name != "codex-auth.json"}, "codex": agents.get("codexAt")}
     running = read_json(about, {})
-    model = model or running.get("model")
+    model = model or read_json(added)
     env = plain_env()
     # Bridge's Node is last for a project without any.
     env["PATH"] = f"{CODEX / 'node_modules/.bin'}:{env.get('PATH', os.defpath)}:{place / 'node' / 'bin'}"
@@ -508,7 +517,8 @@ def start_server(server, model=None, installs=False):
     log.parent.mkdir(parents=True, exist_ok=True)
     with open(log, "wb") as out:
         job = subprocess.Popen([str(place / "bin" / "bridged"), "--data-dir", str(DATA), "--health-addr", "none", "--topology", "remote-runner"], cwd=HOME, env=env, stdin=subprocess.DEVNULL, stdout=out, stderr=out, start_new_session=True)
-    write(about, json.dumps({"pid": job.pid, "mark": mark, "model": model}))
+    write(about, json.dumps({"pid": job.pid, "mark": mark}))
+    write(added, json.dumps(model))
     end = time.time() + 60
     while job.poll() is None and time.time() < end:
         try:
@@ -611,10 +621,13 @@ class Turn:
         for _ in range(3):
             if self.lists("opencode", model):
                 return
-            seen, end = self.agent("opencode")["modelCatalog"].get("fetchedAt"), time.time() + 20
+            state = lambda: [self.agent("opencode")["modelCatalog"].get(name) for name in ("fetchedAt", "lastError")]
+            seen, end = state(), time.time() + 20
             self.server("health/refresh_model_catalogs")
-            while self.agent("opencode")["modelCatalog"].get("fetchedAt") == seen and time.time() < end:
+            while state() == seen and time.time() < end:
                 time.sleep(0.3)
+            if problem := state()[1]:
+                raise Refused(f"OpenCode could not read today's list of models: {problem}")
         if not self.lists("opencode", model):
             raise Refused(f"OpenCode cannot use {model} with its sign-in for the cloud. Pick another model, or sign in to that provider.")
 
