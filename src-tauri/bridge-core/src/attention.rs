@@ -608,6 +608,39 @@ fn raise_still_open(db: &Connection, session_id: &str) -> Result<(), BridgeError
     Ok(())
 }
 
+/// What a chat on another computer waits for the person to do, or `None` once
+/// it waits for nothing. Its requests are answered there, so there is no forest
+/// entry for one here. Saying the same again changes nothing. Returns whether
+/// the ledger changed.
+pub fn waits_elsewhere(transaction: &Transaction<'_>, session_id: &str, need: Option<&str>) -> Result<bool, BridgeError> {
+    let Some(session) = SessionFacts::load(transaction, session_id)? else { return Ok(false) };
+    let body = need.map(|need| clean_post_text(&format!("{} · {} {need}", chat_name(&session), harness_label(&session.harness)), POST_BODY_MAX));
+    let told: Option<String> = transaction
+        .query_row(
+            "SELECT body FROM attention_events
+             WHERE session_id=?1 AND audience=?2 AND kind='needs_you' AND resolved_at IS NULL AND request_event_id IS NULL
+             ORDER BY sequence DESC LIMIT 1",
+            params![session_id, HUMAN],
+            |row| row.get(0),
+        )
+        .optional()?;
+    // A chat renamed while it waits still waits for the same thing.
+    let same_need = || Some(told.as_ref()?.ends_with(&format!(" · {} {}", harness_label(&session.harness), need?)));
+    if told == body || same_need() == Some(true) {
+        return Ok(false);
+    }
+    transaction.execute(
+        "UPDATE attention_events SET resolved_at=?1
+         WHERE session_id=?2 AND audience=?3 AND kind='needs_you' AND resolved_at IS NULL AND request_event_id IS NULL",
+        params![now(), session_id, HUMAN],
+    )?;
+    if let Some(body) = body {
+        insert_row(transaction, session_id, AttentionKind::NeedsYou, "Bridge needs you", &body, None, None)?;
+    }
+    bump(transaction)?;
+    Ok(true)
+}
+
 /// How long queued input may wait for a chat with no live adapter before the
 /// person is told.
 pub const STRANDED_AFTER: chrono::Duration = chrono::Duration::seconds(30);

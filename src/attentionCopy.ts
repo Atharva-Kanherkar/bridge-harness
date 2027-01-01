@@ -36,11 +36,16 @@ export function attentionCopy(item: Pick<AttentionItem, "kind" | "title" | "body
   if (!who || item.kind === "escalation") return { headline: item.title, detail: item.body ?? "", tone };
   // A question carries what is being asked, which only core read; keep it.
   if (item.kind === "needsYou" && isQuestionCopy(item.title)) return { headline: item.title, detail: item.body ?? `${who} is waiting for your answer`, tone };
-  if (item.kind === "needsYou") return { headline: "Bridge needs you", detail: `${who} is waiting for your input`, tone };
+  if (item.kind === "needsYou") return { headline: "Bridge needs you", detail: `${who} ${cloudNeed(item.body) ?? "is waiting for your input"}`, tone };
   if (item.kind === "failed") return { headline: "Turn failed", detail: `${who} ended this turn with an error`, tone };
   // Only core counted the agents still running under the chat.
   const stillWorking = item.body?.match(/ finished its turn(\. \d+ agents? (?:is|are) still working)$/)?.[1] ?? "";
   return { headline: "Turn completed", detail: `${who} finished its turn${stillWorking}`, tone };
+}
+
+/** What a cloud chat waits for ("needs the key MAIL_KEY"), which only core knows. */
+function cloudNeed(body: string | null | undefined): string | undefined {
+  return body?.match(/.* · \S+ ((?:needs|cannot be followed) .+)$/)?.[1];
 }
 
 /** Core titles an agent's question "<Harness> has a question". */

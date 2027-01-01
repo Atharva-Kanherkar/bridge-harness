@@ -31,9 +31,9 @@ const REPOS = [
   { id: 3, name: "acme/website", private: false },
 ];
 const REQUESTS: ChatView["requests"] = [
-  { id: 1, kind: "key", name: "PAYMENTS_SECRET_KEY", why: "Checkout cannot take a payment without it. A test key is enough: Dashboard, Developers, API keys." },
-  { id: 2, kind: "key", name: "MAIL_API_KEY", why: "Order receipts are sent through the mail provider." },
-  { id: 3, kind: "site", name: "api.payments.example", why: "The checkout page calls the payment provider." },
+  { id: 1, kind: "key", name: "PAYMENTS_SECRET_KEY", why: "Checkout cannot take a payment without it. A test key is enough: Dashboard, Developers, API keys.", optional: false },
+  { id: 2, kind: "key", name: "MAIL_API_KEY", why: "Order receipts are sent through the mail provider.", optional: false },
+  { id: 3, kind: "site", name: "api.payments.example", why: "The checkout page calls the payment provider.", optional: false },
 ];
 const SETUP: Setup = {
   install: "sudo apt-get install -y postgresql\nnpm ci\nnpm run generate",
