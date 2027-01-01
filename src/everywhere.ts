@@ -32,7 +32,7 @@ export type EverywhereNativeStatus = {
   lastTry: EverywhereLastTry | null;
 };
 
-export type EverywhereLastTryOutcome = "suggested" | "nothing_to_suggest" | "no_field" | "no_caret" | "not_read" | "error";
+export type EverywhereLastTryOutcome = "suggested" | "nothing_to_suggest" | "no_field" | "no_caret" | "not_read" | "composing" | "error";
 
 /** The last time the person paused in another app (or the practice field). Never any draft text. */
 export type EverywhereLastTry = {
@@ -52,6 +52,7 @@ export const LAST_TRY_LABEL: Record<EverywhereLastTryOutcome, string> = {
   no_field: "no text field here",
   no_caret: "caret position unknown",
   not_read: "Everywhere does not read this app",
+  composing: "waiting for you to confirm the text",
   error: "error",
 };
 

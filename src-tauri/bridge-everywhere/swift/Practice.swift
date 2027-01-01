@@ -143,5 +143,7 @@ final class PracticeField: EverywhereField {
         textView?.setSelectedRange(range)
     }
 
+    func unconfirmed() -> Bool? { textView?.hasMarkedText() }
+
     func isSame(as other: EverywhereField) -> Bool { other === self }
 }

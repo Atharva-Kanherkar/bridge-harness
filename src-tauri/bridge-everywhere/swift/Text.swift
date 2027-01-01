@@ -86,6 +86,28 @@ enum EverywhereText {
         return true
     }
 
+    /// One keyboard event carries at most this many UTF-16 units.
+    static let typingLimit = 16
+
+    /// A line cut into what one keyboard event can carry, never inside a
+    /// character. One longer than an event is cut between its code points.
+    static func typingPieces(_ line: String) -> [String] {
+        var pieces: [String] = []
+        var piece = ""
+        for character in line {
+            let parts = character.utf16.count <= typingLimit ? [String(character)] : character.unicodeScalars.map { String($0) }
+            for part in parts {
+                if piece.utf16.count + part.utf16.count > typingLimit {
+                    pieces.append(piece)
+                    piece = ""
+                }
+                piece += part
+            }
+        }
+        if !piece.isEmpty { pieces.append(piece) }
+        return pieces
+    }
+
     /// "From Mail", "From Mail and Slack", "From Mail, Slack and 2 more".
     /// The same words as the dashboard's chips.
     static func sourceLabel(_ apps: [String]) -> String {

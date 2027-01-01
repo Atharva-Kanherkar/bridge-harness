@@ -5,6 +5,10 @@ struct KeyStroke: Equatable {
     enum Kind: Equatable {
         case tab
         case escape
+        case enter
+        case space
+        /// Moves the caret or deletes: it types nothing.
+        case edit
         case other
         /// Only modifier keys changed (flagsChanged).
         case modifiers
@@ -18,8 +22,18 @@ struct KeyStroke: Equatable {
     /// Which Option keys are down, from the device flag bits. Only Appshots asks.
     var leftOption = false
     var rightOption = false
+    /// The key is being held down: macOS sends it again and again.
+    var repeated = false
 
     var modified: Bool { command || option || control }
+
+    /// This key while a word is unconfirmed: Tab and Esc are the input
+    /// method's, so Everywhere sees them as typing.
+    var asTyping: KeyStroke {
+        var typing = self
+        if kind == .tab || kind == .escape { typing.kind = .other }
+        return typing
+    }
 }
 
 enum RouterEffect: Equatable {
@@ -63,15 +77,29 @@ struct KeyRouter {
     static let askHold: TimeInterval = 0.35
     /// Esc within this long after Tab twice restores the original.
     static let undoWindow: TimeInterval = 5
+    /// Tab this soon after the last phrase was meant for a phrase that is gone.
+    static let spareTabWindow: TimeInterval = 0.5
 
     var tabTwiceEnabled = true
     var askEnabled = true
     private(set) var heldTabAt: TimeInterval?
     private(set) var askArmedAt: TimeInterval?
     private(set) var undoUntil: TimeInterval?
+    private(set) var spareTabUntil: TimeInterval?
+    /// The last press, when it was swallowed for good: its repeats are too.
+    private var answered: KeyStroke.Kind?
 
     mutating func key(_ stroke: KeyStroke, suggestionShowing: Bool, now: TimeInterval) -> RouterResult {
         if stroke.kind == .modifiers { return modifiers(stroke, now: now) }
+        if stroke.repeated && (stroke.kind == .tab || stroke.kind == .escape) {
+            return RouterResult(consume: answered == stroke.kind || (stroke.kind == .tab && heldTabAt != nil), effects: [])
+        }
+        let result = press(stroke, suggestionShowing: suggestionShowing, now: now)
+        answered = result.consume && !result.effects.contains(.holdTab) && !result.effects.contains(.replay) ? stroke.kind : nil
+        return result
+    }
+
+    private mutating func press(_ stroke: KeyStroke, suggestionShowing: Bool, now: TimeInterval) -> RouterResult {
         var effects: [RouterEffect] = []
         // A key pressed with ⌥⌘ down was a shortcut, not Ask.
         if askArmedAt != nil {
@@ -93,6 +121,10 @@ struct KeyRouter {
             default:
                 return RouterResult(consume: false, effects: effects + [.hide])
             }
+        }
+        if let until = spareTabUntil {
+            if stroke.kind == .tab && !stroke.modified && now < until { return RouterResult(consume: true, effects: effects) }
+            spareTabUntil = nil
         }
         if stroke.kind == .escape && !stroke.modified, let until = undoUntil, now <= until {
             undoUntil = nil
@@ -144,12 +176,25 @@ struct KeyRouter {
         undoUntil = now + Self.undoWindow
     }
 
+    /// The last piece of a suggestion went in.
+    mutating func suggestionTaken(now: TimeInterval) {
+        spareTabUntil = now + Self.spareTabWindow
+    }
+
+    /// A click or another app in front: what the last keys meant no longer
+    /// applies there.
+    mutating func movedOn() {
+        heldTabAt = nil
+        undoUntil = nil
+        spareTabUntil = nil
+    }
+
     var undoOpen: Bool { undoUntil != nil }
 
     mutating func reset() {
-        heldTabAt = nil
+        movedOn()
         askArmedAt = nil
-        undoUntil = nil
+        answered = nil
     }
 }
 
