@@ -248,6 +248,8 @@ rl.on("line", (line) => {
     void appControl(frame).catch(() => {});
   } else if (frame.type === "commit_rules") {
     commitRules.set(frame.rules);
+  } else if (frame.type === "session_frame") {
+    sessionFrame.hold(frame.text);
   } else if (frame.type === "stop_task" || frame.type === "stop_background_task") {
     void stopFrame(run, frame, writeFrame);
   } else if (frame.type === "control_request" && frame?.request?.subtype === "interrupt") {

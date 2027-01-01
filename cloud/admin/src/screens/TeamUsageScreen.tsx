@@ -5,7 +5,9 @@ import { SelectField } from "@/components/ui/select";
 import { pendingClass, SkeletonRegion, SkeletonRows } from "@/components/ui/skeleton";
 import type { Attribution, BoardMetric, TeamMemberRow, TeamUsagePage } from "../api";
 import type { ScreenProps } from "../Console";
+import { runsUsage } from "../roles";
 import { AttributionSwitch, attributionOf, attributionQuery, PERSON_COUNTS_NOTE, personHref, rememberAttribution, repositoryHref, TeamTable } from "../rollups";
+import { TableFrame } from "../TableFrame";
 import { AppLink, Figure, Figures, Heading, Notice, Section } from "../ui";
 import { formatCost, formatCount, formatPercent, formatTokens, RANGES, type Range, rangeOf } from "../usage";
 import { formatMetric, metricValue, TRACK, TrendChart } from "./OverviewScreen";
@@ -43,7 +45,7 @@ function Kpis({ page }: { page: TeamUsagePage }) {
       <Figure label="API-equivalent value" value={money(row.api_equivalent_microusd)} note="Subscriptions at list price, not billed" />
       {row.seats_microusd !== undefined ? <Figure label="Seats" value={formatCost(row.seats_microusd)} note="Today's members, over the range" /> : null}
       <Figure label="At plan pressure" value={formatCount(row.pressure)} note="7-day peak of 90% or a 5-hour limit hit" />
-      <Figure label="Not reporting" value={formatCount(row.not_reporting)} note="Managed members, last 14 days" />
+      {row.not_reporting === undefined ? null : <Figure label="Not reporting" value={formatCount(row.not_reporting)} note="Managed members, last 14 days" />}
       {row.unpriced_turns > 0 ? <Figure label="Unpriced turns" value={formatCount(row.unpriced_turns)} /> : null}
     </Figures>
   );
@@ -51,7 +53,7 @@ function Kpis({ page }: { page: TeamUsagePage }) {
 
 function Members({ orgId, rows }: { orgId: string; rows: TeamMemberRow[] }) {
   return (
-    <div className="overflow-x-auto">
+    <TableFrame label="Members" bare>
       <table aria-label="Members" className="w-full text-left text-ui">
         <thead className="text-meta text-muted-foreground">
           <tr>
@@ -86,7 +88,7 @@ function Members({ orgId, rows }: { orgId: string; rows: TeamMemberRow[] }) {
           ))}
         </tbody>
       </table>
-    </div>
+    </TableFrame>
   );
 }
 
@@ -96,7 +98,7 @@ function Repositories({ orgId, page }: { orgId: string; page: TeamUsagePage }) {
       {page.repositories.length === 0 ? (
         <p className="text-ui text-muted-foreground">No work in a repository in this range.</p>
       ) : (
-        <div className="overflow-x-auto">
+        <TableFrame label="Top repositories" bare>
           <table aria-label="Top repositories" className="w-full text-left text-ui">
             <thead className="text-meta text-muted-foreground">
               <tr>
@@ -124,7 +126,7 @@ function Repositories({ orgId, page }: { orgId: string; page: TeamUsagePage }) {
               ))}
             </tbody>
           </table>
-        </div>
+        </TableFrame>
       )}
     </Section>
   );
@@ -248,34 +250,36 @@ export function TeamUsageScreen({ api, org, teamId }: ScreenProps & { teamId: st
             </Section>
           ) : null}
           <Repositories orgId={org.id} page={page} />
-          <Section title="Members">
-            {shown.members.length === 0 ? (
-              <p className="text-ui text-muted-foreground">Nobody in this team yet.</p>
-            ) : (
-              <Members orgId={org.id} rows={shown.members} />
-            )}
-            {page.unlisted > 0 ? (
-              <p className="text-meta text-muted-foreground">
-                {formatCount(page.unlisted)} {page.unlisted === 1 ? "person" : "people"} no longer in your teams{" "}
-                {page.unlisted === 1 ? "is" : "are"} counted in the figures but not listed.
-              </p>
-            ) : null}
-            <div className="flex flex-wrap items-center gap-3 text-meta text-muted-foreground">
-              <span>
-                Showing {formatCount(shown.members.length)} of {formatCount(page.members_total)}. {PERSON_COUNTS_NOTE}
-              </span>
-              {page.next_cursor ? (
-                <Button
-                  variant="outline"
-                  className={pendingClass(busy === key) || undefined}
-                  disabled={stale || busy !== null}
-                  onClick={() => void more()}
-                >
-                  Load more members
-                </Button>
+          {runsUsage(org) ? (
+            <Section title="Members">
+              {shown.members.length === 0 ? (
+                <p className="text-ui text-muted-foreground">Nobody in this team yet.</p>
+              ) : (
+                <Members orgId={org.id} rows={shown.members} />
+              )}
+              {page.unlisted > 0 ? (
+                <p className="text-meta text-muted-foreground">
+                  {formatCount(page.unlisted)} {page.unlisted === 1 ? "person" : "people"} no longer in your teams{" "}
+                  {page.unlisted === 1 ? "is" : "are"} counted in the figures but not listed.
+                </p>
               ) : null}
-            </div>
-          </Section>
+              <div className="flex flex-wrap items-center gap-3 text-meta text-muted-foreground">
+                <span>
+                  Showing {formatCount(shown.members.length)} of {formatCount(page.members_total)}. {PERSON_COUNTS_NOTE}
+                </span>
+                {page.next_cursor ? (
+                  <Button
+                    variant="outline"
+                    className={pendingClass(busy === key) || undefined}
+                    disabled={stale || busy !== null}
+                    onClick={() => void more()}
+                  >
+                    Load more members
+                  </Button>
+                ) : null}
+              </div>
+            </Section>
+          ) : null}
         </div>
       )}
     </section>

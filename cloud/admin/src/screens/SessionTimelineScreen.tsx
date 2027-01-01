@@ -5,6 +5,7 @@ import { pendingClass, SkeletonRegion, SkeletonRows } from "@/components/ui/skel
 import { cn } from "@/lib/utils";
 import type { SessionListRow, TimelineEvent, TimelinePage } from "../api";
 import type { ScreenProps } from "../Console";
+import { runsOrg } from "../roles";
 import { durationLabel, startedLabel } from "../sessions";
 import { levelName } from "../telemetry";
 import { OUTSIDE_LABEL } from "../ledgers";
@@ -28,7 +29,7 @@ export function SessionTimelineScreen({
   const [page, setPage] = useState<{ head: TimelinePage; events: TimelineEvent[] } | null>(null);
   const [error, setError] = useState<unknown>(null);
   const [busy, setBusy] = useState(false);
-  const admin = org.role === "org_owner" || org.role === "org_admin";
+  const admin = runsOrg(org);
 
   useEffect(() => {
     let live = true;

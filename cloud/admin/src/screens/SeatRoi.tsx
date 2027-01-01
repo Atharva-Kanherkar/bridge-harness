@@ -3,6 +3,7 @@ import { Badge } from "@/components/ui/badge";
 import { SkeletonRegion, SkeletonRows } from "@/components/ui/skeleton";
 import { DELETED_PERSON, isDeletedPerson, type Api, type RoiVerdict, type SeatRoi } from "../api";
 import { planName } from "../seatPlans";
+import { TableFrame } from "../TableFrame";
 import { Notice } from "../ui";
 import { formatCost, formatCount, harnessName } from "../usage";
 
@@ -69,7 +70,7 @@ export function SeatRoiPanel({ api, orgId }: { api: Api; orgId: string }) {
   }
   return (
     <div className="flex flex-col gap-3">
-      <div className="overflow-x-auto rounded-card border border-border">
+      <TableFrame label="Seat ROI">
         <table aria-label="Seat ROI" className="w-full text-left text-ui">
           <thead className="text-meta text-muted-foreground">
             <tr className="border-b border-border">
@@ -123,7 +124,7 @@ export function SeatRoiPanel({ api, orgId }: { api: Api; orgId: string }) {
             })}
           </tbody>
         </table>
-      </div>
+      </TableFrame>
       <p className="text-meta text-muted-foreground">
         {formatCount(roi.totals.seats)} open seats, {formatCost(roi.totals.monthly_microusd)} a month. Acting on every verdict and best guess would change that by{" "}
         {formatImpact(roi.totals.monthly_impact_microusd)}. Verdicts read the last {roi.window_days} days, with the thresholds in Plan decisions. Value

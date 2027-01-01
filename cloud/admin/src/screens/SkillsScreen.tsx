@@ -4,6 +4,7 @@ import { Button } from "@/components/ui/button";
 import { SkeletonRegion, SkeletonRows } from "@/components/ui/skeleton";
 import { ApiError, type SharedSkill } from "../api";
 import type { ScreenProps } from "../Console";
+import { runsOrg } from "../roles";
 import { ConfirmDialog, Heading, Notice } from "../ui";
 
 /** A skill with the name of the team or organization that holds it. */
@@ -19,8 +20,9 @@ export function sizeLabel(bytes: number): string {
 }
 
 /**
- * The organization's shared skills, on its own page and every team's, for an
- * admin to see and remove. Members publish them from Bridge's Skills page.
+ * The skills shared in the organization, on its own page and every team's the
+ * person is in. Members publish them from Bridge's Skills page; an admin may
+ * remove any, and a member their own.
  * Keyed by organization, so switching organizations starts from nothing: no
  * list, error or open dialog carries over from the last one.
  */
@@ -28,7 +30,7 @@ export function SkillsScreen(props: ScreenProps) {
   return <OrgSkills key={props.org.id} {...props} />;
 }
 
-/** One team or organization's skills; a team deleted since the list of teams was read has none. */
+/** One team or organization's skills; none for a team that is gone, or that this person is not in. */
 async function skillsOf(api: ScreenProps["api"], owner: { id: string; name: string }): Promise<Row[]> {
   try {
     return (await api.skills(owner.id)).map((skill) => ({ ...skill, ownerName: owner.name }));
@@ -38,7 +40,8 @@ async function skillsOf(api: ScreenProps["api"], owner: { id: string; name: stri
   }
 }
 
-function OrgSkills({ api, org }: ScreenProps) {
+function OrgSkills({ api, org, selfId }: ScreenProps) {
+  const admin = runsOrg(org);
   const [rows, setRows] = useState<Row[] | null>(null);
   const [error, setError] = useState<unknown>(null);
   const [removing, setRemoving] = useState<Row | null>(null);
@@ -87,7 +90,7 @@ function OrgSkills({ api, org }: ScreenProps) {
       <Heading
         id="skills-title"
         title="Skills"
-        description="Skills members shared to a team or the organization from Bridge. Teammates install them on their own Mac. Removing one takes it off the page; copies already installed stay until their owners remove them."
+        description={`Skills members shared to a team or the organization from Bridge. ${admin ? "Teammates install them on their own Mac." : "Install one from the Skills page in Bridge."} Removing one takes it off the page; copies already installed stay until their owners remove them.`}
       />
       <Notice error={error} />
       {rows === null ? (
@@ -98,7 +101,7 @@ function OrgSkills({ api, org }: ScreenProps) {
         )
       ) : rows.length === 0 ? (
         <p className="text-ui text-muted-foreground">
-          No skills are shared yet. A member shares one from the Skills page in Bridge with Publish to team or Publish to organization.
+          No skills are shared yet. Share one from the Skills page in Bridge with Publish to team or Publish to organization.
         </p>
       ) : (
         <ul className="divide-y divide-border rounded-card border border-border" aria-label="Skills">
@@ -121,16 +124,18 @@ function OrgSkills({ api, org }: ScreenProps) {
                   ].join(" · ")}
                 </p>
               </div>
-              <Button
-                variant="outline"
-                aria-label={`Remove skill ${row.name}`}
-                onClick={() => {
-                  setRemoveError(null);
-                  setRemoving(row);
-                }}
-              >
-                Remove
-              </Button>
+              {admin || row.author_person_id === selfId ? (
+                <Button
+                  variant="outline"
+                  aria-label={`Remove skill ${row.name}`}
+                  onClick={() => {
+                    setRemoveError(null);
+                    setRemoving(row);
+                  }}
+                >
+                  Remove
+                </Button>
+              ) : null}
             </li>
           ))}
         </ul>

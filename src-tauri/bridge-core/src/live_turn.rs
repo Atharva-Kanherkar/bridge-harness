@@ -13704,7 +13704,10 @@ fn send_prepared_input(
     // Read the owed frame and let the ledger lock go before the adapter map is
     // taken. Both delivery seams acquire in this order — ledger, then adapters
     // — and `arm` never reaches for the adapter map, so no pair can invert.
-    let session_frame = state.session_context.lock().unwrap().pending(session_id);
+    let (session_frame, held_frame) = {
+        let ledger = state.session_context.lock().unwrap();
+        (ledger.pending(session_id), ledger.held(session_id))
+    };
     // Commands the person ran with `!` since the last delivery. Read before
     // the adapter map for the same reason as the frame above.
     let shell_context = state.shell_runs.pending_context(session_id);
@@ -13722,6 +13725,9 @@ fn send_prepared_input(
     // cannot carry that gets no reminder, and none is recorded for it.
     let rule_reminder = rule_reminder.filter(|_| supports_context);
     send_commit_rules(&**runtime, session_id, &commit_rules);
+    if let Some(Err(error)) = held_frame.map(|frame| runtime.hold_session_frame(frame.text())) {
+        eprintln!("[bridge] session frame for {session_id} not kept for a compaction: {error}");
+    }
     let credential_context = state
         .credential_broker
         .turn_context(session_id, &prepared.outbound);

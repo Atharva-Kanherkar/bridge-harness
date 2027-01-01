@@ -20,6 +20,7 @@ import {
   SEAT_CSV_TEMPLATE,
   SEAT_HARNESSES,
 } from "../seatPlans";
+import { TableFrame } from "../TableFrame";
 import { Figure, Figures, Heading, Notice } from "../ui";
 import { formatCost, formatCount, harnessName } from "../usage";
 import { TRACK } from "./OverviewScreen";
@@ -58,7 +59,7 @@ function SeatFigures({ summary }: { summary: SeatSummary }) {
 
 function SeatTable({ label, head, children }: { label: string; head: { text: string; numeric?: boolean }[]; children: ReactNode }) {
   return (
-    <div className="overflow-x-auto rounded-card border border-border">
+    <TableFrame label={label}>
       <table aria-label={label} className="w-full text-left text-ui">
         <thead className="text-meta text-muted-foreground">
           <tr className="border-b border-border">
@@ -71,7 +72,7 @@ function SeatTable({ label, head, children }: { label: string; head: { text: str
         </thead>
         <tbody className="divide-y divide-border">{children}</tbody>
       </table>
-    </div>
+    </TableFrame>
   );
 }
 

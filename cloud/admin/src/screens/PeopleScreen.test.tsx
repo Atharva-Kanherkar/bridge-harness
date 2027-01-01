@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it } from "vitest";
 import type { PersonRow } from "../api";
-import { apiFor, byText, choose, cleanup, click, FakeCloud, inDialog, noReload, ORG, refusal, render, settle, type } from "../test/harness";
+import { apiFor, byText, choose, cleanup, click, FakeCloud, inDialog, MEMBER, noReload, ORG, refusal, render, settle, type } from "../test/harness";
 import { act } from "react";
 import { DIRECTORY_NOTE, MANAGED_NOTE, PeopleScreen } from "./PeopleScreen";
 
@@ -228,5 +228,18 @@ describe("people", () => {
       expect(names()).toEqual(["Bo"]);
       expect(said()).toBe("1 of 3 people");
     });
+  });
+
+  it("shows a member who is here and in which teams, and changes nothing", async () => {
+    const people = [
+      { person_id: "p_self", email: "ada@acme.test", name: "Ada", role: "member" as const, teams: [] },
+      { person_id: "p_bob", email: "bob@acme.test", name: "Bob", role: "org_admin" as const, teams: [{ owner_id: "t_a", name: "Platform", role: "member" as const }] },
+    ];
+    const fake = new FakeCloud().on("GET /v1/organizations/org_1/people", { people }).on("GET /v1/organizations/org_1/teams", { teams: [] });
+    const host = await render(<PeopleScreen api={apiFor(fake)} org={MEMBER} selfId="p_self" reload={noReload} />);
+    expect(rowOf("Bob").textContent).toContain("Platform (Member)");
+    expect(rowOf("Bob").textContent).toContain("Admin");
+    expect(host.querySelectorAll("main button, li button, li a, header button")).toHaveLength(0);
+    expect(fake.count("GET /v1/organizations/org_1/invitations")).toBe(0);
   });
 });

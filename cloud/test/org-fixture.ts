@@ -59,6 +59,8 @@ export function orgFixture(key: () => SigningKey) {
     });
     expect(created.status).toBe(201);
     const id = created.body.organization.id;
+    // Every policy key at its default: a test that needs members to see totals says so.
+    await env.DB.prepare("UPDATE organizations SET policy = '{}' WHERE id = ?1").bind(id).run();
     const ownerId = created.body.owner.id;
     const actor = { personId: owner.sub, deviceId: owner.device };
     const team = async (name: string, parentOwnerId = ownerId) => {

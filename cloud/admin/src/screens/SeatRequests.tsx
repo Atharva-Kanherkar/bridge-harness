@@ -8,6 +8,7 @@ import { SelectField } from "@/components/ui/select";
 import { pendingClass, SkeletonRegion, SkeletonRows } from "@/components/ui/skeleton";
 import type { Api, Decision, DecisionRequestInput, MyDecisions, RequestKind } from "../api";
 import { OTHER_PLAN, planName, PLAN_LABELS, SEAT_HARNESSES } from "../seatPlans";
+import { TableFrame } from "../TableFrame";
 import { Notice } from "../ui";
 import { formatCost, harnessName } from "../usage";
 
@@ -223,7 +224,7 @@ export function SeatRequests({ api, orgId }: { api: Api; orgId: string }) {
             </ul>
           )}
           {mine.requests.length > 0 ? (
-            <div className="overflow-x-auto rounded-card border border-border">
+            <TableFrame label="Your requests">
               <table aria-label="Your requests" className="w-full text-left text-ui">
                 <thead className="text-meta text-muted-foreground">
                   <tr className="border-b border-border">
@@ -257,7 +258,7 @@ export function SeatRequests({ api, orgId }: { api: Api; orgId: string }) {
                   ))}
                 </tbody>
               </table>
-            </div>
+            </TableFrame>
           ) : null}
         </>
       )}

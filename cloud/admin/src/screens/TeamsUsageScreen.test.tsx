@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { TeamMemberRow, TeamUsageFigures, TeamUsageList, TeamUsagePage, TeamUsageRow, TelemetryLevel } from "../api";
 import type { OrgView } from "../Console";
-import { apiFor, byText, choose, cleanup, click, FakeCloud, noReload, ORG, render, type Sent } from "../test/harness";
+import { apiFor, byText, choose, cleanup, click, FakeCloud, MEMBER, noReload, ORG, render, type Sent } from "../test/harness";
 import { TeamsUsageScreen } from "./TeamsUsageScreen";
 
 const BASE = "/v1/organizations/org_1/telemetry/team-usage";
@@ -249,5 +249,20 @@ describe("a team's page", () => {
     expect(host.textContent).toContain("No work in a repository in this range.");
     expect(host.textContent).toContain("Nobody in this team yet.");
     expect(host.querySelector('[aria-label="Key figures"]')?.textContent).not.toContain("Seats");
+  });
+
+  it("shows a member their teams' totals, and nobody by name", async () => {
+    const { not_reporting: _, ...mine } = row("own_a", "Platform");
+    const fake = new FakeCloud().on(`GET ${BASE}`, list([mine])).on(`GET ${BASE}/own_a`, teamPage({ figures: mine, children: [], members: [member("p_self")], unlisted: 4 }));
+    window.history.replaceState(null, "", "/org_1/teams-usage");
+    const table = await show(fake, MEMBER);
+    expect(headers(table).some((text) => text?.startsWith("Not reporting"))).toBe(false);
+    expect(cells(table, "own_a")).toHaveLength(headers(table).length);
+    await cleanup();
+    window.history.replaceState(null, "", "/org_1/teams-usage/own_a");
+    const page = await show(fake, MEMBER);
+    expect(page.querySelector('[aria-label="Key figures"]')?.textContent).not.toContain("Not reporting");
+    expect(page.querySelector('[aria-label="Members"]')).toBeNull();
+    expect(page.querySelector('a[href*="/people/"]')).toBeNull();
   });
 });

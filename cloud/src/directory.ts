@@ -776,6 +776,14 @@ export async function getOrgAccess(
   };
 }
 
+/**
+ * What an organization starts with, where that is not the default an absent
+ * key reads as: members see its totals, with nobody named. It is stored, not
+ * made the default, so no organization already running starts sharing more
+ * than its admins chose.
+ */
+const NEW_ORG_POLICY: OrgPolicy = { telemetry_member_visibility: "org_totals" };
+
 export async function createOrganization(
   db: D1Database,
   input: { name: string; workosOrganizationId: string },
@@ -787,10 +795,10 @@ export async function createOrganization(
   await db.batch([
     db
       .prepare(
-        `INSERT INTO organizations (id, name, workos_organization_id, created_at)
-         VALUES (?1, ?2, ?3, ?4)`,
+        `INSERT INTO organizations (id, name, workos_organization_id, policy, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5)`,
       )
-      .bind(orgId, input.name, input.workosOrganizationId, now),
+      .bind(orgId, input.name, input.workosOrganizationId, JSON.stringify(NEW_ORG_POLICY), now),
     db
       .prepare(
         `INSERT INTO owners (id, kind, name, org_id, created_at)

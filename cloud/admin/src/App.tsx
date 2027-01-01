@@ -97,7 +97,7 @@ export function App({ config }: { config: ConsoleConfig | null }) {
   if (!config) {
     return (
       <Centered>
-        <h1 className="text-title font-semibold">Bridge admin</h1>
+        <h1 className="text-title font-semibold">Bridge Cloud</h1>
         <p className="text-ui text-muted-foreground">This page is not set up to reach Bridge Cloud.</p>
       </Centered>
     );
@@ -114,7 +114,7 @@ export function App({ config }: { config: ConsoleConfig | null }) {
   if (state.phase === "signed-out") {
     return (
       <Centered>
-        <h1 className="text-title font-semibold">Bridge admin</h1>
+        <h1 className="text-title font-semibold">Bridge Cloud</h1>
         <p className="text-ui text-muted-foreground">You are signed out.</p>
         <div>
           <Button onClick={() => void beginSignIn(config, "/")}>Sign in</Button>
@@ -125,7 +125,7 @@ export function App({ config }: { config: ConsoleConfig | null }) {
   if (state.phase === "stopped") {
     return (
       <Centered>
-        <h1 className="text-title font-semibold">Bridge admin</h1>
+        <h1 className="text-title font-semibold">Bridge Cloud</h1>
         <p className="text-ui text-muted-foreground" role="alert">
           {state.message}
         </p>

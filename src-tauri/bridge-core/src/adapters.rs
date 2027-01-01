@@ -238,6 +238,12 @@ pub trait AdapterRuntime: Send {
     fn set_commit_rules(&self, _rules: &[Value]) -> Result<(), BridgeError> {
         Ok(())
     }
+    /// The session frame this chat's thread already holds, for a runtime that
+    /// puts it back when the harness compacts in the middle of a turn (Claude,
+    /// through its sidecar). Nothing is shown to the model now.
+    fn hold_session_frame(&self, _frame: &str) -> Result<(), BridgeError> {
+        Ok(())
+    }
     /// Inventory or a preview read on this chat's existing MCP connection.
     fn app_control(&self, _id: &str, _request: &Value) -> Result<(), BridgeError> {
         Err(BridgeError::Invalid("This provider cannot preview personal apps".into()))
