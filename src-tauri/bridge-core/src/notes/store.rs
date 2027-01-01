@@ -211,6 +211,9 @@ pub fn open(path: &Path) -> Result<Connection, BridgeError> {
         std::fs::create_dir_all(parent)?;
     }
     let mut connection = Connection::open(path)?;
+    // A power cut may cost a test its notes, so tests wait for no disk.
+    #[cfg(test)]
+    connection.execute_batch("PRAGMA synchronous=OFF;")?;
     connection.execute_batch(
         "PRAGMA journal_mode=WAL;
          PRAGMA busy_timeout=2000;

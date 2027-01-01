@@ -200,10 +200,31 @@ pub fn hydrate_command_path(command: &mut Command) {
 /// login-shell PATH: the process `PATH` first, then the known install
 /// directories, and only when neither has it, the person's login-shell `PATH`.
 pub fn resolve(name: &str) -> Option<PathBuf> {
+    #[cfg(test)]
+    if installed_agents::withheld(name) {
+        return None;
+    }
     if let Ok(path) = which::which(name) {
         return Some(path);
     }
     resolve_in(name, &UserEnvironment::from_process(), || LOGIN_SHELL.get_or_read(read_login_shell))
+}
+
+/// A test core used to find the person's own agents and start each one, with
+/// their sign-ins, on every boot: most of the suite's CPU time, and results that
+/// changed with the Mac. Tests see what CI sees, a machine with none.
+#[cfg(test)]
+pub(crate) mod installed_agents {
+    const PROGRAMS: [&str; 9] = ["agent", "agy", "claude", "codex", "cursor-agent", "gh", "grok", "opencode", "pi"];
+
+    /// The live tests are ignored by default and need the real programs.
+    pub(crate) fn allowed() -> bool {
+        std::env::args().any(|argument| argument == "--ignored" || argument == "--include-ignored")
+    }
+
+    pub(crate) fn withheld(name: &str) -> bool {
+        PROGRAMS.contains(&name) && !allowed()
+    }
 }
 
 /// The part of [`resolve`] after the process `PATH`, with its inputs passed in.
@@ -752,6 +773,20 @@ mod tests {
             .unwrap();
         assert!(output.status.success());
         assert_eq!(output.stdout, b"hydrated");
+    }
+
+    #[test]
+    fn a_test_never_starts_an_agent_installed_on_this_machine() {
+        if installed_agents::allowed() {
+            return;
+        }
+        assert_eq!(crate::codex_adapter::unmanaged_runtime(), None);
+        assert!(crate::claude_adapter::discover_models().is_err());
+        assert_eq!(crate::github_surface::GithubSurface::discover().availability(), crate::github_surface::GithubAvailability::NotInstalled);
+        // Claude's own state is about Node and the sidecar, which tests do run.
+        for agent in crate::adapters::AdapterRegistry::built_in().unwrap().descriptors() {
+            assert!(agent.id == "claude" || !agent.available, "{} was found; add its program to `installed_agents`", agent.id);
+        }
     }
 
     /// The identity crosses process and toolchain boundaries, so it has to be

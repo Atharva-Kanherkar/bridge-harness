@@ -62,6 +62,10 @@ pub const ULTRACODE_EFFORT: &str = "ultracode";
 pub const FAST_MODE_SPEED: &str = "fast";
 
 pub fn discover_models() -> Result<Vec<crate::adapters::DiscoveredModel>, BridgeError> {
+    #[cfg(test)]
+    if binary::installed_agents::withheld("claude") {
+        return Err(BridgeError::Adapter("Tests do not ask the real Claude for its models".into()));
+    }
     crate::runtime::assert_not_holding_db_for_process("adapter");
     let node = node_executable().ok_or_else(|| BridgeError::Invalid(NODE_MISSING.into()))?;
     let sidecar = sidecar_entry()?;

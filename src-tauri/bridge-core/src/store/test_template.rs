@@ -1,12 +1,16 @@
 //! The schema every test database starts from. An empty database always ends the
-//! migrations the same way, so a test process runs them once and copies the result.
+//! migrations and the unversioned installs the same way, so a test process runs
+//! them once and copies the result.
 
-use super::{replay_migrations, BridgeError};
+use super::{install_unversioned, replay_migrations, BridgeError};
 use rusqlite::{
     backup::{Backup, StepResult},
     Connection,
 };
-use std::sync::{Mutex, OnceLock, PoisonError};
+use std::{
+    path::Path,
+    sync::{Mutex, OnceLock, PoisonError},
+};
 
 /// Fills a database that holds no object, and says whether it did. The copy
 /// replaces the whole target, so the check runs under the template's lock: of two
@@ -21,6 +25,9 @@ pub(super) fn copy_into_empty(target: &mut Connection) -> Result<bool, BridgeErr
     if target.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master)", [], |row| row.get(0))? {
         return Ok(false);
     }
+    // A power cut may cost a test its database, so the copy waits for no disk.
+    // `open` sets the level it runs with after this.
+    target.execute_batch("PRAGMA synchronous=OFF;")?;
     // Not `run_to_completion`: it retries a locked target forever.
     let copied = Backup::new(&source, target)?.step(-1)?;
     match copied {
@@ -33,6 +40,7 @@ fn migrated() -> Result<Connection, BridgeError> {
     let mut connection = Connection::open_in_memory()?;
     connection.execute_batch("PRAGMA foreign_keys=OFF;")?;
     replay_migrations(&mut connection, 0)?;
+    install_unversioned(&mut connection, Path::new(":memory:"))?;
     Ok(connection)
 }
 
@@ -41,7 +49,7 @@ mod tests {
     use crate::store::{current_schema_version, open, LATEST_SCHEMA_VERSION};
     use regex::Regex;
     use rusqlite::types::Value;
-    use std::{path::Path, time::Duration};
+    use std::time::Duration;
 
     fn rows(connection: &Connection, sql: &str) -> Vec<Vec<Value>> {
         let moment = Regex::new(r"^\d{4}-\d\d-\d\d[T ]\d\d:\d\d:\d\d").unwrap();
@@ -61,9 +69,11 @@ mod tests {
     #[test]
     fn a_copy_holds_what_a_replay_on_that_file_would() {
         let dir = tempfile::tempdir().unwrap();
-        let mut replayed = Connection::open(dir.path().join("replayed.db")).unwrap();
+        let path = dir.path().join("replayed.db");
+        let mut replayed = Connection::open(&path).unwrap();
         replayed.execute_batch("PRAGMA foreign_keys=OFF;").unwrap();
         replay_migrations(&mut replayed, 0).unwrap();
+        install_unversioned(&mut replayed, &path).unwrap();
         let mut copied = Connection::open(dir.path().join("copied.db")).unwrap();
         assert!(copy_into_empty(&mut copied).unwrap());
 

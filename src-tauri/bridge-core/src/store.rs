@@ -74,62 +74,7 @@ pub fn open(path: &Path) -> Result<Connection, BridgeError> {
         "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;",
     )?;
     connection.set_prepared_statement_cache_capacity(crate::cached_sql::STATEMENTS);
-    // Per-frame lookups ask "does this session have any compaction marker?"
-    // and "which entries of this kind exist?"; without this index each one
-    // walked every entry of the session. Idempotent and cheap to build, so it
-    // lives here rather than behind a schema version (which would also copy
-    // the whole store as a migration backup).
-    connection.execute_batch(
-        "CREATE INDEX IF NOT EXISTS idx_session_entries_session_kind ON session_entries(session_id, kind);
-         CREATE UNIQUE INDEX IF NOT EXISTS idx_harness_subagent_provider ON sessions(parent_session_id,provider_session_id) WHERE kind='harness_subagent';",
-    )?;
-    // The worker maintenance tick asks every second which chats are
-    // checkpointing. Without an index that walked every session row (90k on a
-    // long-lived install, ~150 ms) while holding the core.db mutex, stalling
-    // every live stream once a second. Partial, so it holds only the handful
-    // of rows actually checkpointing.
-    connection.execute_batch(
-        "CREATE INDEX IF NOT EXISTS idx_sessions_checkpointing ON sessions(id) WHERE status='checkpointing';",
-    )?;
-    // Every open chat polls `session_forest_digest`, which asks for the newest
-    // usage row of the active turn and the newest event of the workspace.
-    // Without these, the first walked every usage row of the workspace and the
-    // second scanned every session row and the event log backwards: up to
-    // 1.7 s a poll on a long-lived install, under the store mutex.
-    connection.execute_batch(
-        "CREATE INDEX IF NOT EXISTS idx_usage_ledger_workspace_turn ON usage_ledger(workspace_id, turn_id);
-         CREATE INDEX IF NOT EXISTS idx_sessions_workspace ON sessions(workspace_id);
-         CREATE INDEX IF NOT EXISTS idx_events_entity ON events(entity_id);",
-    )?;
-    // The writer's page cache, in KiB. SQLite's 2 MiB default holds a few
-    // hundred pages of a store that grows to gigabytes of history.
-    connection.execute_batch("PRAGMA cache_size=-16384;")?;
-    // The audit of early compaction attempts, added the same version-less way.
-    crate::early_compaction::install_store(&connection)?;
-    // A chat's speed tier (Claude fast mode, Codex service tier), and the time
-    // the lists place a chat by when that is not `started_at`: an agent started
-    // before its message leaves the chat where it was. Nullable columns, added
-    // the same version-less way as the indexes above.
-    {
-        let transaction = connection.transaction()?;
-        add_column_if_missing(&transaction, "sessions", "speed", "TEXT")?;
-        add_column_if_missing(&transaction, "sessions", "listed_at", "TEXT")?;
-        crate::screen_time::skip_waiting_agents(&transaction)?;
-        transaction.commit()?;
-    }
-    // Trails that make themselves: what a person kept apart, open questions,
-    // and which chats a model has read. See `trails::grouping`.
-    crate::trails::grouping::install_store(&connection)?;
-    // Why a chat stopped when nobody stopped it. See `session_interruption`.
-    crate::session_interruption::install_store(&mut connection)?;
-    // Auto mode chat flags and plan proposal history. See `auto_run`.
-    crate::auto_run::install_store(&mut connection)?;
-    // Incognito chats: the flag, and the search triggers that skip them.
-    // Then erase any a crash left behind. See `incognito`.
-    crate::incognito::install(&mut connection)?;
-    crate::incognito::sweep(&connection, path);
-    // Chats whose agent works on a cloud computer. See `cloud_chat`.
-    crate::cloud_chat::install(&mut connection)?;
+    install_unversioned(&mut connection, path)?;
     // Chats created before titles existed still read "Orchestrator"; name them
     // from what they already contain. Local-only, so opening stays cheap.
     let _ = crate::session_titles::backfill_from_messages(&connection);
@@ -184,6 +129,67 @@ pub fn open(path: &Path) -> Result<Connection, BridgeError> {
     )?;
     crate::background_activity::interrupt(&connection, None)?;
     Ok(connection)
+}
+
+/// What every open adds to the schema without a version. Each part is idempotent.
+fn install_unversioned(connection: &mut Connection, path: &Path) -> Result<(), BridgeError> {
+    // Per-frame lookups ask "does this session have any compaction marker?"
+    // and "which entries of this kind exist?"; without this index each one
+    // walked every entry of the session. Idempotent and cheap to build, so it
+    // lives here rather than behind a schema version (which would also copy
+    // the whole store as a migration backup).
+    connection.execute_batch(
+        "CREATE INDEX IF NOT EXISTS idx_session_entries_session_kind ON session_entries(session_id, kind);
+         CREATE UNIQUE INDEX IF NOT EXISTS idx_harness_subagent_provider ON sessions(parent_session_id,provider_session_id) WHERE kind='harness_subagent';",
+    )?;
+    // The worker maintenance tick asks every second which chats are
+    // checkpointing. Without an index that walked every session row (90k on a
+    // long-lived install, ~150 ms) while holding the core.db mutex, stalling
+    // every live stream once a second. Partial, so it holds only the handful
+    // of rows actually checkpointing.
+    connection.execute_batch(
+        "CREATE INDEX IF NOT EXISTS idx_sessions_checkpointing ON sessions(id) WHERE status='checkpointing';",
+    )?;
+    // Every open chat polls `session_forest_digest`, which asks for the newest
+    // usage row of the active turn and the newest event of the workspace.
+    // Without these, the first walked every usage row of the workspace and the
+    // second scanned every session row and the event log backwards: up to
+    // 1.7 s a poll on a long-lived install, under the store mutex.
+    connection.execute_batch(
+        "CREATE INDEX IF NOT EXISTS idx_usage_ledger_workspace_turn ON usage_ledger(workspace_id, turn_id);
+         CREATE INDEX IF NOT EXISTS idx_sessions_workspace ON sessions(workspace_id);
+         CREATE INDEX IF NOT EXISTS idx_events_entity ON events(entity_id);",
+    )?;
+    // The writer's page cache, in KiB. SQLite's 2 MiB default holds a few
+    // hundred pages of a store that grows to gigabytes of history.
+    connection.execute_batch("PRAGMA cache_size=-16384;")?;
+    // The audit of early compaction attempts, added the same version-less way.
+    crate::early_compaction::install_store(connection)?;
+    // A chat's speed tier (Claude fast mode, Codex service tier), and the time
+    // the lists place a chat by when that is not `started_at`: an agent started
+    // before its message leaves the chat where it was. Nullable columns, added
+    // the same version-less way as the indexes above.
+    {
+        let transaction = connection.transaction()?;
+        add_column_if_missing(&transaction, "sessions", "speed", "TEXT")?;
+        add_column_if_missing(&transaction, "sessions", "listed_at", "TEXT")?;
+        crate::screen_time::skip_waiting_agents(&transaction)?;
+        transaction.commit()?;
+    }
+    // Trails that make themselves: what a person kept apart, open questions,
+    // and which chats a model has read. See `trails::grouping`.
+    crate::trails::grouping::install_store(connection)?;
+    // Why a chat stopped when nobody stopped it. See `session_interruption`.
+    crate::session_interruption::install_store(connection)?;
+    // Auto mode chat flags and plan proposal history. See `auto_run`.
+    crate::auto_run::install_store(connection)?;
+    // Incognito chats: the flag, and the search triggers that skip them.
+    // Then erase any a crash left behind. See `incognito`.
+    crate::incognito::install(connection)?;
+    crate::incognito::sweep(connection, path);
+    // Chats whose agent works on a cloud computer. See `cloud_chat`.
+    crate::cloud_chat::install(connection)?;
+    Ok(())
 }
 
 pub fn open_telemetry(path: &Path) -> Result<Connection, BridgeError> {
