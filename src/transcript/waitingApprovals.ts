@@ -20,12 +20,17 @@ function isOpenDecision(item: ConversationItem): boolean {
   return item.type === "permission" && (item.status === "pending" || item.status === "settling") && !isStandingApproval(item);
 }
 
+/** A question stops the agent the way a decision does, though its card stays in the chat. */
+function stopsTheAgent(item: ConversationItem): boolean {
+  return isOpenDecision(item) || (item.type === "question" && item.status === "pending");
+}
+
 /**
  * A sharing or organization request is listed whatever became of it: its row
  * never says, only Bridge's record does. A permission or an approval says so
  * itself, but older histories hold some that nothing ever closed. So only one
  * turn's are listed: the latest, or, while the agent is `blocked`, the newest
- * that has an open one (the person may have written since it asked).
+ * that has one or an open question (the person may have written since).
  */
 export function approvalAsks(items: readonly ConversationItem[], { latestTurn, blocked }: { latestTurn: number; blocked: boolean }): ApprovalAsk[] {
   const asks: ApprovalAsk[] = [];
@@ -35,7 +40,7 @@ export function approvalAsks(items: readonly ConversationItem[], { latestTurn, b
     seen.add(approvalId);
     asks.push({ kind, item, approvalId });
   };
-  const askingTurn = blocked ? Math.max(...items.filter(isOpenDecision).map(item => item.turn)) : latestTurn;
+  const askingTurn = blocked ? Math.max(...items.filter(stopsTheAgent).map(item => item.turn)) : latestTurn;
   for (const item of items) {
     if (item.type === "permission" || item.type === "approval") {
       if (isOpenDecision(item) && item.turn === askingTurn) asks.push({ kind: "decision", item });

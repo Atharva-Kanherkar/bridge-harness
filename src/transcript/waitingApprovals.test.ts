@@ -58,6 +58,14 @@ describe("approvalAsks", () => {
     expect(keys(approvalAsks([...items, item("steer", { turn: 4 })], { latestTurn: 4, blocked: true }))).toEqual(["decision:live", "decision:live-too"]);
   });
 
+  it("lists no older decision while a question is what blocks the agent", () => {
+    const question = item("question", { type: "question", status: "pending", turn: 3 });
+    const old = item("old", { type: "permission", status: "pending", turn: 1 });
+    const beside = item("beside", { type: "permission", status: "pending", turn: 3 });
+    expect(approvalAsks([old, question], { latestTurn: 3, blocked: true })).toEqual([]);
+    expect(keys(approvalAsks([old, question, beside], { latestTurn: 3, blocked: true }))).toEqual(["decision:beside"]);
+  });
+
   it("lists a sharing request from an earlier turn, and the same request once", () => {
     const items = [tool("first", "mcp__bridge__notes_share", SHARE), tool("again", "mcp__bridge__notes_share", SHARE, 2)];
     expect(keys(approvalAsks(items, { latestTurn: 3, blocked: false }))).toEqual(["sharing:first"]);
