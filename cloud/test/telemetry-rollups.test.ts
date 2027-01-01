@@ -311,7 +311,29 @@ describe("team usage", () => {
     }
   });
 
-  it("is a 404 for members, guests and other organizations, on the table and on every team", async () => {
+  it("gives a member their own teams' totals once those are shared, and names nobody else", async () => {
+    const w = await world();
+    await patchPolicy(w.org, { telemetry_member_visibility: "team_totals" });
+    const list = await teams(w, w.both);
+    expect(list.teams.map((row) => row.name)).toEqual(["A", "B"]);
+    expect(list.organization).toBeNull();
+    const owners = byName(await teams(w, w.org.owner));
+    for (const row of list.teams) {
+      expect(row).not.toHaveProperty("not_reporting");
+      expect(row).not.toHaveProperty("seats_microusd");
+      expect(row).toMatchObject({ turns: owners[row.name]?.turns, tokens: owners[row.name]?.tokens, people: owners[row.name]?.people });
+    }
+    const page = await team(w, w.both, w.org.teamA);
+    expect(page.figures.turns).toBe(owners.A?.turns);
+    expect(page.members.map((row) => row.person_id)).toEqual([w.both.sub]);
+    expect(page.unlisted).toBeGreaterThan(0);
+    for (const answer of [list, page]) expect(JSON.stringify(answer)).not.toContain(w.mover.sub);
+    for (const other of [w.org.parent, w.org.sub]) {
+      expect((await call(`/v1/organizations/${w.org.id}/telemetry/team-usage/${other}`, as(w.both))).status).toBe(404);
+    }
+  });
+
+  it("is a 404 for members without shared totals, guests and other organizations, on the table and on every team", async () => {
     const w = await world();
     const other = await organization();
     for (const who of [w.org.member, w.both, w.guest, other.owner, other.admin]) {
@@ -441,6 +463,7 @@ interface RepoPage {
   trend: { day: string; tokens: number | null }[];
   people: { person_id: string; name: string | null; tokens: number | null }[];
   people_total: number;
+  unlisted: number;
   next_cursor: string | null;
 }
 
@@ -603,10 +626,47 @@ describe("repository usage", () => {
     for (const row of (await repos(w, w.org.owner)).repositories) expect(row.repo).toMatch(/^[a-z0-9._-]+\/[a-z0-9._-]+$/);
   });
 
-  it("is a 404 for members, guests and other organizations", async () => {
+  it("gives a member their own work in each repository, and everyone's once the organization's totals are shared", async () => {
+    const w = await repoWorld();
+    await patchPolicy(w.org, { telemetry_member_visibility: "own" });
+    const own = await repos(w, w.both);
+    expect(own.repositories.map((row) => [row.repo, row.people, row.turns])).toEqual([["acme/api", 1, 2]]);
+    await patchPolicy(w.org, { telemetry_member_visibility: "org_totals" });
+    const shared = await repos(w, w.both);
+    expect(shared.repositories).toEqual((await repos(w, w.org.owner)).repositories);
+
+    const path = `/v1/organizations/${w.org.id}/telemetry/repository-usage/acme/api`;
+    const mine = (await callJson<RepoPage>(path, as(w.both))).body;
+    const owners = (await callJson<RepoPage>(path, as(w.org.owner))).body;
+    expect(mine.figures).toEqual(owners.figures);
+    expect(mine.people.map((row) => row.person_id)).toEqual([w.both.sub]);
+    expect([mine.people_total, mine.unlisted]).toEqual([1, owners.people_total - 1]);
+    expect(owners.unlisted).toBe(0);
+    for (const answer of [shared, mine]) {
+      for (const someone of [w.nest, w.parentOnly, w.mover]) expect(JSON.stringify(answer)).not.toContain(someone.sub);
+    }
+  });
+
+  it("counts as much for a team admin as for a member once totals are shared, and still names only their people", async () => {
+    const w = await repoWorld();
+    const path = "acme/api";
+    await patchPolicy(w.org, { telemetry_member_visibility: "own" });
+    const scoped = await repoPage(w, w.org.teamAdmin, path);
+    expect(scoped.unlisted).toBe(0);
+    await patchPolicy(w.org, { telemetry_member_visibility: "org_totals" });
+    expect((await repos(w, w.org.teamAdmin)).repositories).toEqual((await repos(w, w.both)).repositories);
+    const owners = await repoPage(w, w.org.owner, path);
+    const shared = await repoPage(w, w.org.teamAdmin, path);
+    expect(shared.figures).toEqual(owners.figures);
+    expect(shared.people).toEqual(scoped.people);
+    expect(shared.unlisted).toBe(owners.people_total - scoped.people_total);
+    expect(shared.unlisted).toBeGreaterThan(0);
+  });
+
+  it("is a 404 for guests and other organizations", async () => {
     const w = await world();
     const other = await organization();
-    for (const who of [w.org.member, w.both, w.guest, other.owner]) {
+    for (const who of [w.guest, other.owner]) {
       for (const path of ["repository-usage", "repository-usage/acme/api"]) {
         expect((await call(`/v1/organizations/${w.org.id}/telemetry/${path}`, as(who))).status, `${path} for ${who.sub}`).toBe(404);
       }

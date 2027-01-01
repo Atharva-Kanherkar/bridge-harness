@@ -10,6 +10,8 @@ struct EverywhereLastTry: Codable, Equatable {
         case noField = "no_field"
         case noCaret = "no_caret"
         case notRead = "not_read"
+        /// An input method's text is not confirmed yet.
+        case composing
         case error
     }
 

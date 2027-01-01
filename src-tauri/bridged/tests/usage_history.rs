@@ -1,6 +1,8 @@
 //! `usage/scan_history` and `usage/list_history_sources` over the socket
 //! against a temporary home holding one synthetic Claude transcript line.
 
+mod test_agents;
+
 use bridged::{Daemon, DaemonConfig};
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Write};
@@ -95,6 +97,7 @@ fn history_is_discovered_scanned_once_and_reported_incrementally() {
     let data_dir = fixture.path().join("data");
     std::fs::create_dir_all(&data_dir).unwrap();
     seed_daemon_dir(&data_dir);
+    test_agents::allow_only(&[]);
     let (daemon, listener) = Daemon::start(DaemonConfig {
         data_dir: data_dir.clone(),
         socket_path: None,

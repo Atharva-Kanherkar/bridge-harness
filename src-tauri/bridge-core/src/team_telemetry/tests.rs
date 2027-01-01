@@ -1449,6 +1449,58 @@ fn nothing_done_while_signed_out_is_sent_after_signing_back_in() {
 }
 
 #[test]
+fn a_sign_in_that_ran_out_leaves_no_gap_once_the_person_is_back() {
+    let mac = Mac::managed(3);
+    let expire = |mac: &Mac, at| crate::bridge_account::expire_user(&mac.core.db.lock().unwrap(), at).unwrap();
+    mac.tick(None, t(0));
+    let since = mac.state().capture_since;
+    expire(&mac, t(1));
+    mac.session("chat", "claude", Some(&mac.acme), t(2));
+    mac.turn("chat", "claude", t(3), 5, None, None);
+    assert_eq!(mac.tick(None, t(4)), Tick::Off, "nothing is built or sent while signed out");
+    assert_eq!(mac.count("telemetry_outbox"), 0);
+    // Bridge is restarted, as it is by an update.
+    let mac = mac.reopen();
+    assert_eq!(mac.tick(None, t(5)), Tick::Off);
+    mac.sign_in(PERSON);
+    mac.tick(None, t(6));
+    assert_eq!(mac.state().capture_since, since, "the same capture goes on");
+    assert!(!mac.state().held);
+    assert!(kinds(&mac.outbox()).contains(&"turn.usage".to_owned()), "{:?}", kinds(&mac.outbox()));
+
+    // The next time someone else signs in: nothing of either crosses over.
+    expire(&mac, t(7));
+    mac.turn("chat", "claude", t(8), 6, None, None);
+    mac.sign_in("user_ben");
+    mac.policy("user_ben", 3, None, "read-1");
+    mac.tick(None, t(9));
+    assert!(mac.outbox().is_empty());
+    mac.sign_in(PERSON);
+    mac.tick(None, t(10));
+    assert_eq!(mac.state().capture_since, t(10));
+}
+
+#[test]
+fn a_capture_does_not_wait_longer_than_a_week() {
+    let late = t(1) + chrono::Duration::days(outbox::HOLD_DAYS) + chrono::Duration::minutes(1);
+    for tick_while_signed_out in [true, false] {
+        let mac = Mac::managed(1);
+        mac.tick(None, t(0));
+        crate::bridge_account::expire_user(&mac.core.db.lock().unwrap(), t(1)).unwrap();
+        mac.session("chat", "claude", Some(&mac.acme), t(2));
+        mac.turn("chat", "claude", t(3), 5, None, None);
+        if tick_while_signed_out {
+            mac.tick(None, late);
+            assert_eq!(mac.count("team_telemetry_state"), 0);
+        }
+        mac.sign_in(PERSON);
+        mac.tick(None, late);
+        assert_eq!(mac.state().capture_since, late);
+        assert_eq!(mac.count("telemetry_outbox"), 0);
+    }
+}
+
+#[test]
 fn a_second_person_never_inherits_or_leaves_behind_a_capture() {
     let mac = Mac::managed(3);
     mac.tick(None, t(0));

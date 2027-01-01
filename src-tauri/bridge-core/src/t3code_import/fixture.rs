@@ -76,8 +76,8 @@ impl Fixture {
     pub fn at(path: &Path, version: i64) -> Self {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         let conn = Connection::open(path).unwrap();
-        conn.execute_batch("PRAGMA journal_mode=WAL;").unwrap();
-        conn.execute_batch(&schema(version)).unwrap();
+        conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=OFF;").unwrap();
+        conn.execute_batch(&format!("BEGIN; {}\nCOMMIT;", schema(version))).unwrap();
         for (number, name) in migrations(version) {
             conn.execute("INSERT INTO effect_sql_migrations(migration_id,name) VALUES(?1,?2)", rusqlite::params![number, name]).unwrap();
         }

@@ -29,6 +29,9 @@ mod machines;
 mod preview_isolation;
 mod recovery_prompt;
 mod host_start;
+#[cfg(test)]
+#[path = "../bridged/tests/test_agents/mod.rs"]
+mod test_agents;
 
 use bridge_core::api;
 use bridge_core::managed_agents;
@@ -1436,6 +1439,14 @@ async fn save_review_job_settings(
     state: State<'_, Arc<BridgeCore>>,
 ) -> Result<bridge_protocol::messages::ReviewJobSettings, BridgeError> {
     api::save_review_job_settings(state.inner(), &bridge_protocol::messages::SaveReviewJobSettingsParams { settings })
+}
+
+#[tauri::command]
+async fn list_review_repositories(
+    state: State<'_, Arc<BridgeCore>>,
+) -> Result<bridge_protocol::messages::ReviewRepositoryList, BridgeError> {
+    let core = state.inner().clone();
+    blocking("Reviews", move || api::list_review_repositories(&core)).await
 }
 
 #[tauri::command]
@@ -6107,6 +6118,7 @@ pub fn run() -> i32 {
             post_review,
             get_review_job_settings,
             save_review_job_settings,
+            list_review_repositories,
             bench_candidates,
             bench_estimate,
             start_bench,
@@ -7852,6 +7864,7 @@ mod tests {
 
     #[test]
     fn worker_objective_delivery_failure_is_not_reported_as_launched() {
+        test_agents::allow_only(&[]);
         let scratch = tempfile::tempdir().unwrap();
         let core = Arc::new(
             BridgeCore::boot(BootConfig {

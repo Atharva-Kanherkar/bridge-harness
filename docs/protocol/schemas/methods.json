@@ -4097,6 +4097,13 @@
       "resultSchema": "review-job-settings.json"
     },
     {
+      "command": "list_review_repositories",
+      "domain": "reviews",
+      "method": "reviews/list_review_repositories",
+      "paramsSchema": null,
+      "resultSchema": "review-repository-list.json"
+    },
+    {
       "command": "bench_candidates",
       "domain": "bench",
       "method": "bench/bench_candidates",
@@ -4169,7 +4176,7 @@
   ],
   "protocolVersion": {
     "major": 1,
-    "minor": 151
+    "minor": 152
   },
   "reserved": {
     "cancel": "$/cancel",

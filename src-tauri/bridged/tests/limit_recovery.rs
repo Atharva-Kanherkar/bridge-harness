@@ -13,6 +13,8 @@
 // fns but not this file's helpers.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+mod test_agents;
+
 use bridged::{Daemon, DaemonConfig};
 use chrono::{DateTime, Utc};
 use serde_json::{json, Value};
@@ -39,6 +41,7 @@ fn fake_model() {
         paths.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()));
         std::env::set_var("PATH", std::env::join_paths(paths).unwrap());
         std::env::set_var("BRIDGE_CLAUDE_SIDECAR", fixtures().join("limit-recovery-e2e/sidecar.mjs"));
+        test_agents::allow_only(&[fixtures().join("workflow-e2e/bin")]);
         std::env::set_var("BRIDGE_LIMIT_RECOVERY_TICK_MS", "150");
         std::env::set_var("BRIDGE_LIMIT_RECOVERY_NO_CAFFEINATE", "1");
     });

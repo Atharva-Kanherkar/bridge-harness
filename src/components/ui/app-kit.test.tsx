@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { chooseMenuItem, menuItems, openMenuItem } from "@/testing/controls";
 import { FilterMenu } from "./filter-menu";
 import { ListRow } from "./list-row";
+import { ResultBar } from "./undo-bar";
 import { MoreMenu } from "./more-menu";
 import { SearchReveal } from "./search-reveal";
 
@@ -98,6 +99,18 @@ describe("SearchReveal", () => {
   });
 });
 
+describe("ResultBar", () => {
+  it("announces a failure as an alert and anything else as a status, and can be dismissed", () => {
+    const onDismiss = vi.fn();
+    draw(<ResultBar message="Returned to history." onDismiss={onDismiss} />);
+    expect(host.querySelector('[role="status"]')!.textContent).toBe("Returned to history.");
+    act(() => host.querySelector<HTMLButtonElement>('[aria-label="Dismiss"]')!.click());
+    expect(onDismiss).toHaveBeenCalledOnce();
+    draw(<ResultBar failed message="Database unavailable" onDismiss={onDismiss} />);
+    expect(host.querySelector('[role="alert"]')!.textContent).toBe("Database unavailable");
+  });
+});
+
 describe("ListRow", () => {
   it("opens from one button that carries the row's name and whether it is the current one", () => {
     const onOpen = vi.fn();
@@ -108,6 +121,13 @@ describe("ListRow", () => {
     expect(host.querySelectorAll("[aria-current]")).toHaveLength(1);
     act(() => open.click());
     expect(onOpen).toHaveBeenCalledOnce();
+  });
+
+  it("puts the detail beside the title when compact", () => {
+    draw(<ListRow density="compact" title="Nightly check" description="Codex" />);
+    const title = host.querySelector('[data-slot="list-row-title"]')!;
+    expect(title.parentElement!.parentElement!.className).toContain("flex");
+    expect(title.parentElement!.nextElementSibling!.textContent).toBe("Codex");
   });
 
   it("draws no button and no chevron when there is nothing to open", () => {

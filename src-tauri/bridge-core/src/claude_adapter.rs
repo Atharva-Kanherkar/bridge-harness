@@ -62,6 +62,10 @@ pub const ULTRACODE_EFFORT: &str = "ultracode";
 pub const FAST_MODE_SPEED: &str = "fast";
 
 pub fn discover_models() -> Result<Vec<crate::adapters::DiscoveredModel>, BridgeError> {
+    #[cfg(test)]
+    if binary::agent_search::limit("claude").is_some() {
+        return Err(BridgeError::Adapter("Tests do not ask the real Claude for its models".into()));
+    }
     crate::runtime::assert_not_holding_db_for_process("adapter");
     let node = node_executable().ok_or_else(|| BridgeError::Invalid(NODE_MISSING.into()))?;
     let sidecar = sidecar_entry()?;
@@ -189,6 +193,8 @@ pub struct ClaudeRuntime {
     /// The `commit_rules` frame last written, so an unchanged list is not
     /// written again every turn.
     commit_rules: Mutex<Option<String>>,
+    /// The session frame last written by `hold_session_frame`, for the same reason.
+    held_frame: Mutex<Option<String>>,
 }
 
 pub struct StartedClaude {
@@ -872,6 +878,7 @@ pub(crate) fn spawn_prepared(
             stopped: false,
             stderr_tail,
             commit_rules: Mutex::new(None),
+            held_frame: Mutex::new(None),
         },
         reader,
         startup_messages,
@@ -1421,6 +1428,18 @@ impl AdapterRuntime for ClaudeRuntime {
         };
         write_value(&self.writer, &frame)?;
         *last = Some(encoded);
+        Ok(())
+    }
+    /// See `sidecar/claude-agent/session-frame.mjs`: the sidecar keeps the
+    /// frame for its compaction hook. A process that resumed the thread has
+    /// not seen the message that carried it.
+    fn hold_session_frame(&self, frame: &str) -> Result<(), BridgeError> {
+        let mut last = self.held_frame.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if last.as_deref() == Some(frame) {
+            return Ok(());
+        }
+        write_value(&self.writer, &json!({ "type": "session_frame", "text": frame }))?;
+        *last = Some(frame.to_owned());
         Ok(())
     }
     /// The streaming-input frame is an array of content blocks, so Bridge's

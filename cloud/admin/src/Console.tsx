@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { flushSync } from "react-dom";
 import { SkeletonRegion, SkeletonRows } from "@/components/ui/skeleton";
-import type { Api, Me, Role, TelemetryAccess } from "./api";
-import { CreateOrganizationPage, MemberPage, NewOrganizationDialog } from "./CreateOrganization";
+import type { Api, Me, TelemetryAccess } from "./api";
+import { CreateOrganizationPage, NewOrganizationDialog } from "./CreateOrganization";
+import { runsOrg, runsUsage, type Standing } from "./roles";
 import { navigate, usePath } from "./router";
 import { ArtifactsScreen } from "./screens/ArtifactsScreen";
 import { AuditScreen } from "./screens/AuditScreen";
@@ -30,16 +31,14 @@ import { PlainShell, Shell } from "./Shell";
 import { Notice } from "./ui";
 
 /** An organization this person can open here. */
-export interface OrgView {
+export interface OrgView extends Standing {
   /** The organization's id. */
   id: string;
   /** Its own owner, which holds its members and rules. */
   ownerId: string;
   name: string;
-  /** Their role in the organization itself (a team admin is a `member` here). */
-  role: Role;
-  /** Whether they admin a team in it. */
-  teamAdmin?: boolean;
+  /** Whether the organization manages them, so that it records their agent usage. */
+  managed: boolean;
 }
 
 export interface ScreenProps {
@@ -55,100 +54,78 @@ export interface ScreenProps {
 }
 
 /**
- * Every screen, and who it is for. `areas.ts` places each in the sidebar and
- * names it. The nav shows only what the person can use
- * (#1428): the agent screens to anyone the organization records or who admins
- * a team in it, the rest to org owners and admins. People (#1430) lists agent
- * usage per person; Members manages who is in the organization. Sessions
- * (#1432) is for everyone: a member sees their own. Team usage and
- * Repositories (#1433) are for those who run the organization's telemetry,
- * like People, and so are Budgets (#1434) and Insights (#1437); Teams manages
- * the teams themselves. Playbooks (#1440) is for everyone: admins publish and
- * decide, members propose. Outcomes (#1441) is for those who run the telemetry,
- * like Repositories.
- * Artifacts (#1467) lists the organization's shared pages and their reports,
- * for org owners and admins. Skills (#1483) lists what members shared, for
- * admins to remove.
+ * Whom a screen is for. A member sees everything about the organization that
+ * is theirs to know, and changes nothing that is not:
+ *
+ * - `everyone`: anyone in the organization. What it is made of and what it
+ *   asks of them: its teams, members, rules, skills, playbooks and policy.
+ * - `recorded`: anyone whose agent usage it records, and whoever runs its
+ *   telemetry. A member gets their own, and the totals it shares.
+ * - `totals`: as `recorded`, once the organization shares totals. Before that
+ *   a member would find nothing here that My usage does not say.
+ * - `runners`: its owners and admins, and team admins. It names people.
+ * - `admins`: its owners and admins. It holds secrets, money or moderation.
  */
+type Audience = "everyone" | "recorded" | "totals" | "runners" | "admins";
+
+/** Every screen, and who it is for. `areas.ts` places each in the sidebar and names it. */
 export const SCREENS = [
-  { slug: "overview", Screen: OverviewScreen, admin: false },
-  { slug: "people", Screen: PeopleUsageScreen, admin: false },
-  { slug: "sessions", Screen: SessionsScreen, admin: false },
-  { slug: "teams-usage", Screen: TeamsUsageScreen, admin: false },
-  { slug: "repositories", Screen: RepositoriesScreen, admin: false },
-  { slug: "outcomes", Screen: OutcomesScreen, admin: false },
-  { slug: "budgets", Screen: BudgetsScreen, admin: false },
-  { slug: "insights", Screen: InsightsScreen, admin: false },
-  { slug: "playbooks", Screen: PlaybooksScreen, admin: false },
-  { slug: "me", Screen: MyUsageScreen, admin: false },
-  { slug: "teams", Screen: TeamsScreen, admin: true },
-  { slug: "members", Screen: PeopleScreen, admin: true },
-  { slug: "seats", Screen: SeatsScreen, admin: true },
-  { slug: "ingest-keys", Screen: IngestKeysScreen, admin: true },
-  { slug: "decisions", Screen: DecisionsScreen, admin: true },
-  { slug: "sign-in", Screen: SignInScreen, admin: true },
-  { slug: "artifacts", Screen: ArtifactsScreen, admin: true },
-  { slug: "policy", Screen: PolicyScreen, admin: true },
-  { slug: "rules", Screen: RulesScreen, admin: true },
-  { slug: "skills", Screen: SkillsScreen, admin: true },
-  { slug: "audit", Screen: AuditScreen, admin: true },
-  { slug: "settings", Screen: SettingsScreen, admin: true },
-] as const;
+  { slug: "overview", Screen: OverviewScreen, audience: "totals" },
+  { slug: "people", Screen: PeopleUsageScreen, audience: "runners" },
+  { slug: "sessions", Screen: SessionsScreen, audience: "recorded" },
+  { slug: "teams-usage", Screen: TeamsUsageScreen, audience: "totals" },
+  { slug: "repositories", Screen: RepositoriesScreen, audience: "recorded" },
+  { slug: "outcomes", Screen: OutcomesScreen, audience: "recorded" },
+  { slug: "budgets", Screen: BudgetsScreen, audience: "recorded" },
+  { slug: "insights", Screen: InsightsScreen, audience: "recorded" },
+  { slug: "playbooks", Screen: PlaybooksScreen, audience: "everyone" },
+  { slug: "me", Screen: MyUsageScreen, audience: "recorded" },
+  { slug: "teams", Screen: TeamsScreen, audience: "everyone" },
+  { slug: "members", Screen: PeopleScreen, audience: "everyone" },
+  { slug: "seats", Screen: SeatsScreen, audience: "admins" },
+  { slug: "ingest-keys", Screen: IngestKeysScreen, audience: "admins" },
+  { slug: "decisions", Screen: DecisionsScreen, audience: "admins" },
+  { slug: "sign-in", Screen: SignInScreen, audience: "admins" },
+  { slug: "artifacts", Screen: ArtifactsScreen, audience: "admins" },
+  { slug: "policy", Screen: PolicyScreen, audience: "everyone" },
+  { slug: "rules", Screen: RulesScreen, audience: "everyone" },
+  { slug: "skills", Screen: SkillsScreen, audience: "everyone" },
+  { slug: "audit", Screen: AuditScreen, audience: "admins" },
+  { slug: "settings", Screen: SettingsScreen, audience: "everyone" },
+] as const satisfies readonly { slug: string; Screen: unknown; audience: Audience }[];
 
 type ScreenEntry = (typeof SCREENS)[number];
 
-const isAdminRole = (role: Role) => role === "org_owner" || role === "org_admin";
-
-/** Whether the person runs the organization's telemetry view: an org owner or admin, or a team admin. */
-const runsOverview = (org: OrgView) => isAdminRole(org.role) || org.teamAdmin === true;
-
-/** Screens that name people in teams: org owners, org admins and team admins only. */
-const RUNNER_SCREENS = new Set<string>(["people", "teams-usage", "repositories", "outcomes", "budgets", "insights"]);
-
-/**
- * The screens `org` offers this person. Overview (#1429) is for org owners,
- * admins and team admins, and for a member whose organization shares team or
- * org totals (`access`, once read). People (#1430) names others, so it is for
- * org owners, admins and team admins only.
- */
+/** The screens `org` offers this person. `access` is what its policy lets a member read, once known. */
 export function screensFor(org: OrgView, access?: TelemetryAccess | null): readonly ScreenEntry[] {
-  return SCREENS.filter((screen) => {
-    if (screen.slug === "overview") return runsOverview(org) || (access != null && access.totals !== "own");
-    if (RUNNER_SCREENS.has(screen.slug)) return runsOverview(org);
-    return isAdminRole(org.role) || !screen.admin;
-  });
+  const offered: Record<Audience, boolean> = {
+    everyone: true,
+    recorded: org.managed || runsUsage(org),
+    totals: runsUsage(org) || (access != null && access.totals !== "own"),
+    runners: runsUsage(org),
+    admins: runsOrg(org),
+  };
+  return SCREENS.filter((screen) => offered[screen.audience]);
 }
 
-/** Where opening `org` lands: Overview for those who run it, My usage for everyone else. */
-export const homeOf = (org: OrgView) => (runsOverview(org) ? "overview" : "me");
+/** Where opening `org` lands: Overview for those who run it, My usage for a member it records, Teams for anyone else. */
+export const homeOf = (org: OrgView) => (runsUsage(org) ? "overview" : org.managed ? "me" : "teams");
 
-/**
- * The organizations this person can open: the ones they run, the one that
- * manages them, and any where they admin a team. A guest's organizations are
- * not among them.
- */
+/** The organization an address that names none opens: the first they run, else the one that manages them, else any. */
+export const firstOrg = (orgs: readonly OrgView[]): OrgView | undefined => orgs.find(runsUsage) ?? orgs.find((org) => org.managed) ?? orgs[0];
+
+/** Every organization this person belongs to. What each opens depends on their place in it. */
 export function consoleOrgs(me: Me): OrgView[] {
   return me.owners
     .filter((owner) => owner.kind === "org" && owner.org_id)
-    .filter(
-      (owner) =>
-        isAdminRole(owner.role) ||
-        me.person.managed_org_id === owner.org_id ||
-        me.owners.some((team) => team.kind === "team" && team.org_id === owner.org_id && team.role === "team_admin"),
-    )
     .map((owner) => ({
       id: owner.org_id ?? "",
       ownerId: owner.id,
       name: owner.name,
       role: owner.role,
       teamAdmin: me.owners.some((team) => team.kind === "team" && team.org_id === owner.org_id && team.role === "team_admin"),
+      managed: me.person.managed_org_id === owner.org_id,
     }));
-}
-
-/** Organizations this person belongs to without anything to open here. */
-export function memberOrgNames(me: Me): string[] {
-  const open = new Set(consoleOrgs(me).map((org) => org.id));
-  return me.owners.filter((owner) => owner.kind === "org" && !open.has(owner.org_id ?? "")).map((owner) => owner.name);
 }
 
 export function Console({
@@ -206,9 +183,9 @@ export function Console({
   const [, orgId = "", slug = ""] = path.split("/");
   const org = orgs.find((item) => item.id === orgId);
 
-  // What a member may read decides whether they get Overview; undefined until read.
+  // What a member may read decides whether they get the totals; undefined until read.
   const [access, setAccess] = useState<{ orgId: string; value: TelemetryAccess | null } | undefined>(undefined);
-  const needsAccess = org !== undefined && !runsOverview(org);
+  const needsAccess = org !== undefined && org.managed && !runsUsage(org);
   useEffect(() => {
     if (!org || !needsAccess) return;
     let live = true;
@@ -224,10 +201,10 @@ export function Console({
   const screen = org ? screensFor(org, orgAccess).find((item) => item.slug === slug) : undefined;
 
   useEffect(() => {
-    const first = orgs[0];
+    const first = firstOrg(orgs);
     if (!first || (org && screen)) return;
-    // A member's Overview waits for what they may read before sending them away.
-    if (org && needsAccess && orgAccess === undefined && slug === "overview") return;
+    // A page of totals waits for what a member may read before sending them away.
+    if (org && needsAccess && orgAccess === undefined && SCREENS.some((item) => item.slug === slug && item.audience === "totals")) return;
     const target = org ?? first;
     // A screen this person may not use, or none: their organization's home.
     const known = screensFor(target, org ? orgAccess : undefined).some((item) => item.slug === slug);
@@ -244,19 +221,11 @@ export function Console({
     );
   }
   if (me && orgs.length === 0) {
-    const memberOf = memberOrgNames(me);
     return (
       <PlainShell email={email} onSignOut={onSignOut}>
         <main className="mx-auto flex max-w-md flex-col gap-3 px-6 py-16">
-          {memberOf.length > 0 ? (
-            <MemberPage email={email} memberOf={memberOf} onNewOrganization={() => setCreating(true)} />
-          ) : (
-            <CreateOrganizationPage api={api} onCreated={openCreated} />
-          )}
+          <CreateOrganizationPage api={api} onCreated={openCreated} />
         </main>
-        {creating ? (
-          <NewOrganizationDialog api={api} onClose={() => setCreating(false)} onCreated={openCreated} />
-        ) : null}
       </PlainShell>
     );
   }

@@ -1,10 +1,19 @@
-import { forwardRef, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { forwardRef, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent } from "react";
 import { cn } from "@/lib/utils";
 import { usePrefersReducedMotion } from "@/motion";
 import { useLatest } from "@/useLatest";
 import { createLevelMotion, nearestStop, stopPosition, THUMB_WIDTH, withinTrack, type LevelTrack } from "@/components/ui/level-motion";
 
-export type LevelTone = "claude" | "codex" | "antigravity" | "neutral";
+/** A logo's color as `--level` and `--level-hot` on each appearance, in hex. */
+export type LogoTone = { light: string; lightHot: string; dark: string; darkHot: string };
+/** A tone `index.css` defines, or one read from a logo. */
+export type LevelTone = "claude" | "opencode" | "antigravity" | "neutral" | LogoTone;
+
+/** What an element wears for `text-level` and `text-level-hot` to take the tone. */
+export function levelToneProps(tone: LevelTone): { "data-level-tone": string; style?: CSSProperties } {
+  if (typeof tone === "string") return { "data-level-tone": tone };
+  return { "data-level-tone": "logo", style: { "--logo-light": tone.light, "--logo-light-hot": tone.lightHot, "--logo-dark": tone.dark, "--logo-dark-hot": tone.darkHot } as CSSProperties };
+}
 
 /** `holding`: the pointer is keeping the thumb on the gated level. `armed`: one
  *  arrow press toward it, waiting for the second. */
@@ -166,7 +175,7 @@ export const LevelSlider = forwardRef<HTMLDivElement, {
     ref={root}
     role="slider"
     data-slot="level-slider"
-    data-level-tone={tone}
+    {...levelToneProps(tone)}
     tabIndex={disabled ? -1 : 0}
     aria-label={label}
     aria-valuemin={0}

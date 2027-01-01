@@ -29,6 +29,13 @@ export function createSessionFrame() {
   // The frame the hook already put back since the last compaction.
   let restored = null;
   return {
+    /**
+     * Keep the frame this conversation already holds. A process that resumed
+     * the conversation never saw the message that carried it.
+     */
+    hold(text) {
+      held = standingFrame(text) ?? held;
+    },
     /** Remember the frame in this message, and drop a copy the hook delivered. */
     observe(blocks) {
       // Bridge puts its frame first; the same tags typed by a person come after

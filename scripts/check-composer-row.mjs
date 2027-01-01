@@ -8,7 +8,9 @@
 // composers, no two controls may intersect, every control must sit inside the
 // composer, and no label's text may run past its own control. The row below
 // the composer (the project menu and mode switch, or a started chat's labels)
-// is held to the same rules.
+// is held to the same rules. Every width is walked three times: with the
+// access control's words shown, folded into its shield, and naming User
+// approval (feat-access-signal.md).
 //
 //   BRIDGE_PLAYWRIGHT_MODULE=<path to playwright> node scripts/check-composer-row.mjs \
 //     [--url http://127.0.0.1:5173] [--browsers chromium,webkit] [--out <screenshot dir>]
@@ -73,6 +75,8 @@ function measure(TOLERANCE_PX) {
       if (box.left < formBox.left - TOLERANCE_PX || box.right > formBox.right + TOLERANCE_PX) problems.push(`${section.dataset.composerCase}: "${name(control)}" leaves the composer (${box.left.toFixed(1)}..${box.right.toFixed(1)} vs ${formBox.left.toFixed(1)}..${formBox.right.toFixed(1)})`);
       // Text that runs past its own control paints over the next one.
       for (const text of control.querySelectorAll("span")) {
+        // Folded words are clipped to nothing; only their own box has a width.
+        if (text.closest('[data-access-words="folded"]')) continue;
         if (!visible(text) || getComputedStyle(text).overflow === "hidden" || getComputedStyle(text).textOverflow === "ellipsis") continue;
         const inner = rect(text);
         if (inner.right > box.right + TOLERANCE_PX || inner.left < box.left - TOLERANCE_PX) problems.push(`${section.dataset.composerCase}: the text of "${name(control)}" runs past it`);
@@ -102,18 +106,32 @@ for (const browserType of browsers) {
   // Let the tools control load its mock state and the fonts settle.
   await page.waitForLoadState("networkidle");
   await page.evaluate(() => document.fonts.ready);
-  for (const width of WIDTHS) {
-    await page.evaluate(async next => {
-      for (const frame of document.querySelectorAll("[data-composer-width]")) frame.style.width = `${next}px`;
-      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-    }, width);
-    const { problems, results } = await page.evaluate(measure, TOLERANCE);
-    for (const result of results) assert.equal(result.formWidth, width, `the ${result.id} composer should be ${width}px wide, was ${result.formWidth}px`);
-    if (problems.length) {
-      failures += problems.length;
-      console.log(`FAIL ${browserType.name()} ${width}px`);
-      for (const problem of problems) console.log(`  ${problem}`);
-      if (out) await page.screenshot({ path: path.join(out, `${browserType.name()}-${width}.png`), fullPage: true });
+  for (const words of ["shown", "folded", "approval"]) {
+    if (words === "folded") {
+      await page.evaluate(() => localStorage.setItem("bridge.access.fullNoticed.v1", "1"));
+      await page.reload();
+      await page.waitForLoadState("networkidle");
+      await page.evaluate(() => document.fonts.ready);
+    }
+    if (words === "approval") {
+      await page.goto(`${url}/?preview=composer-row&access=ask`);
+      await page.waitForLoadState("networkidle");
+      await page.evaluate(() => document.fonts.ready);
+    }
+    await page.waitForSelector(`[data-access-words="${words === "folded" ? "folded" : "shown"}"]`, { state: "attached" });
+    for (const width of WIDTHS) {
+      await page.evaluate(async next => {
+        for (const frame of document.querySelectorAll("[data-composer-width]")) frame.style.width = `${next}px`;
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      }, width);
+      const { problems, results } = await page.evaluate(measure, TOLERANCE);
+      for (const result of results) assert.equal(result.formWidth, width, `the ${result.id} composer should be ${width}px wide, was ${result.formWidth}px`);
+      if (problems.length) {
+        failures += problems.length;
+        console.log(`FAIL ${browserType.name()} ${width}px, access words ${words}`);
+        for (const problem of problems) console.log(`  ${problem}`);
+        if (out) await page.screenshot({ path: path.join(out, `${browserType.name()}-${width}-${words}.png`), fullPage: true });
+      }
     }
   }
   if (out) for (const width of [720, 600, 440, 360, 320]) {
@@ -121,7 +139,7 @@ for (const browserType of browsers) {
     await page.waitForLoadState("networkidle");
     await page.screenshot({ path: path.join(out, `${browserType.name()}-${width}-final.png`), fullPage: true });
   }
-  console.log(`${browserType.name()}: checked ${WIDTHS.length} widths in both composers`);
+  console.log(`${browserType.name()}: checked ${WIDTHS.length} widths in both composers, access words shown, folded and User approval`);
   await browser.close();
 }
 if (failures) {

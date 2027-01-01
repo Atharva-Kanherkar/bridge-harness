@@ -61,6 +61,12 @@ pub struct OpenCodeStreamState {
     /// reader's live window and nowhere else: evicted, it vanished, and a reload
     /// never had it. The turn's end flushes these as durable messages.
     pending_text: Vec<(String, String)>,
+    /// The last model step, when it ran into the answer limit. OpenCode ends
+    /// the turn there as if the agent were done.
+    cut_short: Option<String>,
+    /// The cut step a turn already ended on. A reconnect replays old steps,
+    /// and the same cut is not reported twice.
+    told_cut: Option<String>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -160,8 +166,18 @@ fn complete_opencode_turn(properties: &Value, state: &mut OpenCodeStreamState) -
     }
     state.turn_active = Some(false);
     let mut events = flush_pending_text(state);
+    let cut = state.cut_short.take().filter(|step| state.told_cut.as_ref() != Some(step));
+    let cut_short = cut.is_some();
+    if cut_short {
+        state.told_cut = cut;
+        let mut event = with_data("error", properties, json!({"error": {"name": "MessageOutputLengthError"}}));
+        event.status = Some("failed".into());
+        event.title = Some("OpenCode error".into());
+        event.text = Some("The model reached its output token limit before it finished.".into());
+        events.push(event);
+    }
     let mut event = with_data("turn.completed", properties, properties.clone());
-    event.status = Some("completed".into());
+    event.status = Some(if cut_short { "failed" } else { "completed" }.into());
     events.push(event);
     events
 }
@@ -535,6 +551,7 @@ fn normalize_opencode_root_frame(
         }
         "session.error" => {
             state.turn_active = Some(false);
+            state.cut_short = None;
             // Prose the reader already watched stream is history even when the
             // turn died before its part finished.
             let mut events = flush_pending_text(state);
@@ -673,6 +690,8 @@ fn normalize_opencode_part(
             vec![event]
         }
         "step-finish" => {
+            let cut = part.get("reason").and_then(Value::as_str) == Some("length");
+            state.cut_short = cut.then(|| item_id.clone().unwrap_or_default());
             let tokens = part.get("tokens").cloned().unwrap_or(Value::Null);
             let (model, provider) = state
                 .message_models
@@ -4880,6 +4899,42 @@ mod tests {
             "type":"message.part.updated",
             "properties":{"part":{"id":format!("prt_{message_id}"),"messageID":message_id,"sessionID":"ses_1","type":"step-finish","tokens":tokens,"cost":cost}}
         })
+    }
+
+    #[test]
+    fn an_opencode_turn_cut_at_the_answer_limit_ends_as_failed() {
+        let status = |kind: &str| json!({"type":"session.status","properties":{"sessionID":"ses_1","status":{"type":kind}}});
+        let step = |(message, reason): &(&str, &str)| {
+            let mut frame = opencode_step_finish(message, json!({"input":1351,"output":0,"reasoning":32000}), Value::Null);
+            frame["properties"]["part"]["reason"] = json!(reason);
+            frame
+        };
+        let start = json!({"type":"message.part.updated","properties":{"part":{"id":"prt_s","messageID":"m2","sessionID":"ses_1","type":"step-start"}}});
+        let mut state = OpenCodeStreamState::default();
+        let mut end = |first: &Value, steps: &[(&str, &str)]| {
+            normalize_opencode_message_with_state(first, &mut state);
+            for one in steps {
+                normalize_opencode_message_with_state(&step(one), &mut state);
+            }
+            normalize_opencode_message_with_state(&status("idle"), &mut state)
+                .into_iter()
+                .map(|event| (event.kind, event.status.unwrap_or_default(), event.text.unwrap_or_default()))
+                .collect::<Vec<_>>()
+        };
+        let busy = status("busy");
+        let cut = end(&busy, &[("m1", "tool-calls"), ("m2", "length")]);
+        assert_eq!(cut.len(), 2, "{cut:?}");
+        assert_eq!((cut[0].0.as_str(), cut[0].1.as_str()), ("error", "failed"));
+        assert!(cut[0].2.contains("output token limit"), "{cut:?}");
+        assert_eq!((cut[1].0.as_str(), cut[1].1.as_str()), ("turn.completed", "failed"));
+        let whole = |events: Vec<(String, String, String)>| assert!(events.len() == 1 && events[0].1 == "completed", "{events:?}");
+        // A reconnect replays the steps of the turn that was cut.
+        whole(end(&start, &[("m1", "tool-calls"), ("m2", "length")]));
+        // The next turns start clean, and one that went on after a cut step is no cut turn.
+        whole(end(&busy, &[]));
+        whole(end(&busy, &[("m3", "length"), ("m4", "stop")]));
+        whole(end(&start, &[("m2", "length"), ("m3", "length"), ("m4", "stop")]));
+        assert_eq!(end(&busy, &[("m5", "length")]).len(), 2, "another cut is reported again");
     }
 
     #[test]

@@ -695,6 +695,7 @@ methods![
     (PostReview, "reviews", "post_review"),
     (GetReviewJobSettings, "reviews", "get_review_job_settings"),
     (SaveReviewJobSettings, "reviews", "save_review_job_settings"),
+    (ListReviewRepositories, "reviews", "list_review_repositories"),
     // bench: the person's own chats replayed against a model and graded
     (BenchCandidates, "bench", "bench_candidates"),
     (BenchEstimate, "bench", "bench_estimate"),

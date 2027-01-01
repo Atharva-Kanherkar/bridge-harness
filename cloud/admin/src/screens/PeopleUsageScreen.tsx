@@ -7,7 +7,9 @@ import { cn } from "@/lib/utils";
 import type { Api, PeopleHarnessCell, PeopleList, PeopleRow, PersonStatus } from "../api";
 import type { ScreenProps } from "../Console";
 import { downloadCsv, toCsv } from "../csv";
+import { runsOrg } from "../roles";
 import { usePath } from "../router";
+import { TableFrame } from "../TableFrame";
 import { AppLink, Heading, Notice } from "../ui";
 import { exactTokens, formatCost, formatCount, formatPercent, formatTokens, harnessName, RANGES, type Range, rangeOf } from "../usage";
 import { PersonUsageScreen } from "./PersonUsageScreen";
@@ -232,7 +234,7 @@ function PeopleUsageList({ api, org }: ScreenProps) {
   const [teams, setTeams] = useState<{ id: string; name: string }[]>([]);
   const requestSeq = useRef(0);
   const range = useMemo(() => rangeOf(days, Date.now()), [days]);
-  const admin = org.role === "org_owner" || org.role === "org_admin";
+  const admin = runsOrg(org);
   const query = useMemo(
     () => ({ ...range, team: team || undefined, sort: sort.key, dir: sort.dir }),
     [range, team, sort],
@@ -393,7 +395,7 @@ function PeopleUsageList({ api, org }: ScreenProps) {
           {shown.rows.length === 0 ? (
             <p className="text-ui text-muted-foreground">Nobody to show for this team in this range.</p>
           ) : (
-            <div className={cn("overflow-x-auto rounded-card border border-border", loading && "opacity-60")} aria-busy={loading}>
+            <TableFrame label="People" busy={loading}>
               <table aria-label="People" className="w-full text-left text-ui">
                 <thead className="text-meta text-muted-foreground">
                   <tr className="border-b border-border">
@@ -401,7 +403,7 @@ function PeopleUsageList({ api, org }: ScreenProps) {
                       <th
                         key={`${item.group ?? ""}:${index}`}
                         scope="colgroup"
-                        colSpan={item.span}
+                        colSpan={item.span > 1 ? item.span : undefined}
                         className={cn("px-3 pt-2 pb-1 font-medium text-foreground", item.group && "border-l border-border")}
                       >
                         {item.group ?? ""}
@@ -421,7 +423,6 @@ function PeopleUsageList({ api, org }: ScreenProps) {
                             "px-3 py-1.5 align-bottom font-normal whitespace-nowrap",
                             column.numeric && "text-right",
                             firstOfGroup && "border-l border-border",
-                            index === 0 && "sticky left-0 z-10 bg-background",
                           )}
                         >
                           {column.sort ? (
@@ -463,7 +464,6 @@ function PeopleUsageList({ api, org }: ScreenProps) {
                               (column.numeric || column.id === "top_model") && "whitespace-nowrap",
                               quiet && "text-muted-foreground",
                               firstOfGroup && "border-l border-border",
-                              index === 0 && "sticky left-0 z-10 bg-background",
                             )}
                           >
                             {column.cell ? column.cell(row) : text}
@@ -474,7 +474,7 @@ function PeopleUsageList({ api, org }: ScreenProps) {
                   ))}
                 </tbody>
               </table>
-            </div>
+            </TableFrame>
           )}
           <div className="flex flex-wrap items-center gap-3 text-meta text-muted-foreground">
             <span>

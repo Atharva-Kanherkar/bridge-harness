@@ -1,5 +1,7 @@
 # Role profiles and adaptive learning
 
+> Routing learning is paused: its background jobs do not run and the app hides its settings. Picking an agent for a task goes on without it. `src-tauri/bridge-core/src/paused.rs` and `src/paused.ts` bring it back.
+
 Bridge stores versioned role profiles and typed learning evidence in its local `bridge.db`. The deterministic policy still owns permissions, sandboxing, tool access, provider availability, user pins/exclusions, and request budgets. Learning can rank only candidates that already passed those gates.
 
 Router learning is scoped to `workspace:{id}`. Direct chats are out of the router. Existing rows from before this split keep `legacy:global`; live routing never selects that bucket. Memory jobs never enter the learning router.

@@ -5,8 +5,10 @@ import { pendingClass, SkeletonRegion, SkeletonRows } from "@/components/ui/skel
 import { cn } from "@/lib/utils";
 import type { RepositoryList, RepositoryRow, RepositorySort } from "../api";
 import type { ScreenProps } from "../Console";
+import { runsOrg } from "../roles";
 import { usePath } from "../router";
 import { failureRate, repositoryHref } from "../rollups";
+import { TableFrame } from "../TableFrame";
 import { AppLink, Heading, Notice } from "../ui";
 import { formatCost, formatCount, formatTokens, harnessName, RANGES, type Range, rangeOf } from "../usage";
 import { RepositoryScreen } from "./RepositoryScreen";
@@ -51,7 +53,7 @@ function RepositoriesList({ api, org }: ScreenProps) {
   const [busy, setBusy] = useState<string | null>(null);
   const seq = useRef(0);
   const range = useMemo(() => rangeOf(days, Date.now()), [days]);
-  const admin = org.role === "org_owner" || org.role === "org_admin";
+  const admin = runsOrg(org);
   const key = JSON.stringify({ org: org.id, ...range, sort });
 
   useEffect(() => {
@@ -130,7 +132,7 @@ function RepositoriesList({ api, org }: ScreenProps) {
           {shown.rows.length === 0 ? (
             <p className="text-ui text-muted-foreground">No agent work in a repository in this range.</p>
           ) : (
-            <div className={cn("overflow-x-auto rounded-card border border-border", stale && "opacity-60")} aria-busy={stale}>
+            <TableFrame label="Repositories" busy={stale}>
               <table aria-label="Repositories" className="w-full text-left text-ui">
                 <thead className="text-meta text-muted-foreground">
                   <tr className="border-b border-border">
@@ -167,7 +169,7 @@ function RepositoriesList({ api, org }: ScreenProps) {
                   ))}
                 </tbody>
               </table>
-            </div>
+            </TableFrame>
           )}
           <div className="flex flex-wrap items-center gap-3 text-meta text-muted-foreground">
             <span>

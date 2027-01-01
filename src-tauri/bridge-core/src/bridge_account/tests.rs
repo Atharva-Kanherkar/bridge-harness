@@ -347,6 +347,32 @@ fn an_expired_or_revoked_refresh_token_signs_out_once_and_asks_to_sign_in_again(
 }
 
 #[test]
+fn an_expired_sign_in_says_that_an_organization_still_counts_and_a_sign_out_ends_that() {
+    let _keychain = keychain_guard();
+    let (_scratch, core) = core();
+    signed_in(&core);
+    let person = stored_user(&core.db.lock().unwrap()).unwrap().unwrap();
+    core.db
+        .lock()
+        .unwrap()
+        .execute_batch(&format!(
+            "INSERT INTO sync_telemetry(person_id, org_id, org_name, level, acknowledged_level, updated_at) VALUES('{0}', 'org_1', 'Acme', 1, 0, 'now');
+             INSERT INTO team_telemetry_state(person_id, org_id, capture_id, capture_since) VALUES('{0}', 'org_1', 'c', 'now');",
+            person.id
+        ))
+        .unwrap();
+    keychain::delete().unwrap();
+    let (config, _seen) = fake_workos(|_| (200, session_body(REFRESH_2)));
+    refresh_with(&core, &config);
+    let error = status_with(&core, Some(&config)).unwrap().error.unwrap();
+    assert!(error.starts_with(EXPIRED) && error.contains("keeps counting your work for Acme"), "{error}");
+    core.account.lock().error = None;
+    assert_eq!(status_with(&core, Some(&config)).unwrap().error, Some(error), "a restart does not hide it");
+    sign_out_with(&core, None).unwrap();
+    assert_eq!(status_with(&core, Some(&config)).unwrap().error, None);
+}
+
+#[test]
 fn a_profile_whose_keychain_item_is_gone_signs_out_without_calling_workos() {
     let _keychain = keychain_guard();
     let (_scratch, core) = core();

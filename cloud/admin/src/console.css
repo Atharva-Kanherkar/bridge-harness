@@ -3,3 +3,15 @@
 /* Tailwind scans from this app's root, so name the shared UI kit it renders. */
 @source "../../../src/components/ui";
 @source "./";
+
+@theme {
+  /* The widest a console page reads: its tables need more room than an app page. */
+  --container-console: 96rem;
+}
+
+/* The first column of a table in a `TableFrame`; a cell that spans columns is not one. */
+@custom-variant first-column {
+  & tr > :first-child:not([colspan]) {
+    @slot;
+  }
+}

@@ -9,6 +9,7 @@ import { pendingClass, SkeletonRegion, SkeletonRows } from "@/components/ui/skel
 import type { Api, ClaudeBilling, IngestKey, IngestKeyInput } from "../api";
 import type { ScreenProps } from "../Console";
 import { claudeCodeSnippet, codexSnippet, keepsPrompts } from "../ingestSnippets";
+import { TableFrame } from "../TableFrame";
 import { ConfirmDialog, Heading, Notice } from "../ui";
 
 /**
@@ -259,7 +260,7 @@ export function IngestKeysScreen({ api, org }: ScreenProps) {
       ) : keys.length === 0 ? (
         <p className="text-ui text-muted-foreground">No keys yet.</p>
       ) : (
-        <div className="overflow-x-auto rounded-card border border-border">
+        <TableFrame label="Ingest keys">
           <table className="w-full text-left text-ui">
             <thead className="border-b border-border text-meta text-muted-foreground">
               <tr>
@@ -318,7 +319,7 @@ export function IngestKeysScreen({ api, org }: ScreenProps) {
               ))}
             </tbody>
           </table>
-        </div>
+        </TableFrame>
       )}
       {creating ? (
         <CreateDialog

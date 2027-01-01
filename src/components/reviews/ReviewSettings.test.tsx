@@ -182,6 +182,40 @@ it("round-trips auto-review, draft skipping and remembering earlier reviews, eac
   expect(save).toHaveBeenLastCalledWith(expect.objectContaining({ autoReview: "off", skipDraftPrs: false, incremental: false }));
 });
 
+it("auto-reviews only the repositories you add, and stops for one you remove", async () => {
+  const app = { host: "github.com", owner: "acme", name: "app" };
+  const api = { host: "ghe.acme.dev", owner: "acme", name: "api" };
+  const save = mockJobSettings({ ...JOB_DEFAULTS, autoReview: "all" });
+  const list = vi.spyOn(bridgeApi, "listReviewRepositories").mockResolvedValue({ repositories: [api, app] });
+  await act(async () => { root.render(<ReviewSettings adapters={ADAPTERS} />); });
+  expect(host.textContent).toContain("Every repository you have opened in the GitHub pane");
+  expect(list, "nothing to pick from until asked").not.toHaveBeenCalled();
+
+  await pressButton("Only selected");
+  expect(save).toHaveBeenLastCalledWith(expect.objectContaining({ autoReviewSelectedOnly: true, autoReviewRepositories: [] }));
+  expect(host.textContent).toContain("no pull request is reviewed on its own");
+
+  await pick("Add a repository", "acme/app");
+  expect(save).toHaveBeenLastCalledWith(expect.objectContaining({ autoReviewRepositories: [app] }));
+  expect(await optionsOf("Add a repository"), "a selected one is not offered again").toEqual(["ghe.acme.dev/acme/api"]);
+  await pick("Add a repository", "ghe.acme.dev/acme/api");
+  expect(save).toHaveBeenLastCalledWith(expect.objectContaining({ autoReviewRepositories: [app, api] }));
+  expect(host.textContent).toContain("Every GitHub repository in your projects is selected.");
+
+  await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="Remove acme/app"]')!.click());
+  expect(save).toHaveBeenLastCalledWith(expect.objectContaining({ autoReviewRepositories: [api] }));
+  await pressButton("All I open");
+  expect(save, "the picks are kept for next time").toHaveBeenLastCalledWith(expect.objectContaining({ autoReviewSelectedOnly: false, autoReviewRepositories: [api] }));
+});
+
+it("says why the repositories could not be listed and keeps the selected ones", async () => {
+  mockJobSettings({ ...JOB_DEFAULTS, autoReview: "mine", autoReviewSelectedOnly: true, autoReviewRepositories: [{ host: "github.com", owner: "acme", name: "app" }] });
+  vi.spyOn(bridgeApi, "listReviewRepositories").mockRejectedValue(new Error("Database is busy"));
+  await act(async () => { root.render(<ReviewSettings adapters={ADAPTERS} />); });
+  expect(host.querySelector('[role="alert"]')!.textContent).toContain("Database is busy");
+  expect(host.querySelector('[aria-label="Remove acme/app"]')).not.toBeNull();
+});
+
 it("hides findings you keep dropping by default, and says so, until turned off", async () => {
   const save = mockJobSettings();
   await act(async () => { root.render(<ReviewSettings adapters={ADAPTERS} />); });

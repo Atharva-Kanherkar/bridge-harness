@@ -38,12 +38,24 @@ describe("attentionCopy", () => {
     });
   });
 
+  it("keeps what a cloud chat needs, under the chat's live name", () => {
+    for (const need of ["needs the key MAIL_KEY", "needs 2 keys and the website example.com", "needs you to sign in", "cannot be followed until you sign in to Bridge"]) {
+      expect(attentionCopy({ kind: "needsYou", title: "Bridge needs you", body: `Old name · Claude ${need}` }, session()).detail).toBe(`Auth tokens · Claude ${need}`);
+    }
+  });
+
   it("describes a finished turn", () => {
     expect(attentionCopy(row("finished"), session())).toEqual({
       headline: "Turn completed",
       detail: "Auth tokens · Claude finished its turn",
       tone: "completed",
     });
+  });
+
+  it("keeps core's count of the agents still running after a turn", () => {
+    const body = "Old name · Claude finished its turn. 2 agents are still working";
+    expect(attentionCopy({ kind: "finished", title: "Turn completed", body }, session()).detail)
+      .toBe("Auth tokens · Claude finished its turn. 2 agents are still working");
   });
 
   it("describes a failed turn", () => {

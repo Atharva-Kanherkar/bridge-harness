@@ -1105,7 +1105,7 @@ pub fn update_options(
     core.events.publish(crate::events::CoreEvent::StateChanged);
     Ok(next)
 }
-fn cancel_permissions(db: &rusqlite::Transaction<'_>, id: &str) -> Result<(), BridgeError> {
+pub(crate) fn cancel_permissions(db: &rusqlite::Transaction<'_>, id: &str) -> Result<(), BridgeError> {
     let mut q=db.prepare("SELECT e.sequence,e.kind FROM session_entries e WHERE e.session_id=?1 AND e.kind IN ('permission.requested','approval.requested') AND NOT EXISTS(SELECT 1 FROM session_entries r WHERE r.session_id=e.session_id AND r.kind=replace(e.kind,'.requested','.resolved') AND json_extract(r.payload,'$.data.requestEventId')=e.sequence)")?;
     let pending = q
         .query_map([id], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?

@@ -7,6 +7,8 @@
 // fns but not this file's helpers.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+mod test_agents;
+
 use bridge_core::chat_changes::{record, Phase};
 use bridged::{Daemon, DaemonConfig};
 use serde_json::{json, Value};
@@ -99,6 +101,7 @@ fn a_chat_sees_only_its_own_turns_over_the_socket() {
     git(repo.path(), &["commit", "-qm", "seed"]);
     std::fs::write(repo.path().join("leftover.txt"), "old work\n").unwrap();
     seed(fixture.path(), repo.path());
+    test_agents::allow_only(&[]);
     let (daemon, listener) = Daemon::start(DaemonConfig {
         data_dir: fixture.path().to_path_buf(),
         socket_path: None,
