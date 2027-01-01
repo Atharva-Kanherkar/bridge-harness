@@ -1252,6 +1252,74 @@ fn memory_naming_a_local_path_is_not_synced_and_says_why() {
 }
 
 #[test]
+fn a_path_refusal_names_the_memory_and_an_edit_clears_it() {
+    let (cloud, a, _b) = two_macs();
+    let pathed = a.save("Keep drafts in /Users/ana/client-notes and back them up to the office drive every Friday", Some("fact"));
+    a.sync(&cloud);
+    let error = a.error("ana").expect("the refusal is shown");
+    assert!(error.starts_with("The memory “Keep drafts in /Users/ana/client-notes"), "{error}");
+    assert!(error.contains("…”") && !error.contains("Friday"), "a long memory is cut: {error}");
+
+    let edited = memory_ledger::supersede(&a.db(), &pathed.id, "Keep drafts in the client notes folder", None).unwrap();
+    a.sync(&cloud);
+    assert_eq!(a.error("ana"), None, "the old text is history and asks for nothing");
+    let sent = cloud.records(&owner_of("ana"));
+    assert!(sent.contains_key(&edited.id));
+    assert!(!sent.contains_key(&pathed.id), "the old text stays on this Mac");
+}
+
+#[test]
+fn retiring_a_memory_that_names_a_path_clears_its_refusal() {
+    let (cloud, a, _b) = two_macs();
+    let pathed = a.save("Scratch files live in /tmp", Some("fact"));
+    a.sync(&cloud);
+    assert!(a.error("ana").is_some());
+
+    let at = (Utc::now() + Duration::seconds(2)).to_rfc3339();
+    assert!(memory_ledger::retire(&a.db(), &pathed.id, &at).unwrap());
+    a.sync(&cloud);
+    assert_eq!(a.error("ana"), None);
+    assert!(!cloud.records(&owner_of("ana")).contains_key(&pathed.id));
+    assert_eq!(a.record(&pathed.id).unwrap().status, "expired", "it stays in Retired here");
+}
+
+#[test]
+fn a_refusal_an_earlier_version_left_on_a_retired_memory_clears() {
+    let (cloud, a, _b) = two_macs();
+    let pathed = a.save("Scratch files live in /tmp", Some("fact"));
+    let at = (Utc::now() + Duration::seconds(2)).to_rfc3339();
+    assert!(memory_ledger::retire(&a.db(), &pathed.id, &at).unwrap());
+    a.sync(&cloud);
+    // The change was gathered long ago, so only the refusal still names it.
+    store::refuse_locally(&a.db(), &owner_of("ana"), "memory", &pathed.id, "A memory names a file or folder on this Mac.").unwrap();
+    store::mark_error(&a.db(), "ana", "memory", "A memory names a file or folder on this Mac.").unwrap();
+
+    a.sync(&cloud);
+    assert_eq!(a.error("ana"), None);
+    assert!(!cloud.records(&owner_of("ana")).contains_key(&pathed.id));
+}
+
+#[test]
+fn a_closed_memory_that_names_a_path_leaves_the_cloud_if_it_was_there() {
+    let (cloud, a, b) = two_macs();
+    let mem = a.save("Scratch files live in a folder", Some("fact"));
+    a.sync(&cloud);
+    b.sync(&cloud);
+    // As a version that did not check for paths would have left it.
+    a.db().execute("UPDATE memory_records SET body='Scratch files live in /tmp' WHERE id=?1", params![mem.id]).unwrap();
+    let at = (Utc::now() + Duration::seconds(2)).to_rfc3339();
+    assert!(memory_ledger::retire(&a.db(), &mem.id, &at).unwrap());
+
+    a.sync(&cloud);
+    b.sync(&cloud);
+    a.sync(&cloud);
+    assert!(cloud.records(&owner_of("ana")).get(&mem.id).unwrap().deleted);
+    assert!(b.active_memories().is_empty(), "the other Mac stops using it");
+    assert_eq!(a.record(&mem.id).unwrap().status, "expired", "this Mac keeps its history");
+    assert_eq!(a.error("ana"), None);
+}
+
+#[test]
 fn pulled_memory_with_a_secret_in_any_stored_field_is_refused() {
     let (cloud, _a, b) = two_macs();
     let token = "sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGH";
