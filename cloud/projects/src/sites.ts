@@ -29,7 +29,7 @@ export function parseSite(raw: string): string | null {
 /** Language toolchains at the version a project pins. */
 const TOOLCHAINS = ["nodejs.org", "static.rust-lang.org", "go.dev", "dl.google.com", "www.python.org", "mise-versions.jdx.dev", "mise.jdx.dev"];
 /** Where package managers read from, beyond what the computer maker's own list of registries has. */
-const REGISTRIES = ["index.crates.io", "repo.maven.apache.org", "plugins.gradle.org", "rubygems.org", "index.rubygems.org", "repo.packagist.org", "api.nuget.org", "repo.hex.pm", "builds.hex.pm", "pub.dev"];
+const REGISTRIES = ["index.crates.io", "repo.maven.apache.org", "services.gradle.org", "plugins.gradle.org", "plugins-artifacts.gradle.org", "rubygems.org", "index.rubygems.org", "repo.packagist.org", "api.nuget.org", "repo.hex.pm", "builds.hex.pm", "pub.dev"];
 /** What test browsers are downloaded from, for any project that uses one. */
 const BROWSER_DOWNLOADS = ["cdn.playwright.dev", "playwright.download.prss.microsoft.com"];
 
@@ -50,6 +50,8 @@ export function networkRules(repo: string | null, approved: readonly string[]): 
     // Go's proxy sends its larger modules from here.
     read("storage.googleapis.com", ["/chrome-for-testing-public/*", "/proxy-golang-org-prod/*"]),
     read("github.com"),
+    // PHP's registry sends Composer to /repos/<owner>/<name>/zipball, and a rule takes a * only at the end of a path.
+    read("api.github.com", ["/repos/*"]),
     ...(repo ? [{ domain: "github.com", action: "allow" as const, methods: ["POST"], paths: [`/${repo}/git-upload-pack`, `/${repo}.git/git-upload-pack`] }] : []),
     ...["codeload.github.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com", "raw.githubusercontent.com"].map(domain => read(domain)),
     ...approved.map(allow),
