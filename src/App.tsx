@@ -171,6 +171,7 @@ const AgentFleet = lazy(() => import("./components/AgentFleet").then(module => (
 const TrailsScreen = lazy(() => import("./components/TrailsScreen").then(module => ({ default: module.TrailsScreen })));
 const MissionControl = lazy(() => import("./components/MissionControl").then(module => ({ default: module.MissionControl })));
 import { AccessControl, type AccessMode } from "./components/AccessControl";
+import { settleAccessNotice } from "./accessNotice";
 import type { Section as SettingsSection } from "./components/SettingsScreen";
 import { overviewUsage } from "./usageOverview";
 import { SteerComposer } from "./components/SteerComposer";
@@ -3118,6 +3119,7 @@ function AppContent() {
         if (created) pendingWelcomeMessageRef.current = { sessionId: created.id, text:firstMessage, attachments: initialAttachments };
         const fresh = next;
         if (fromDraftSurface && !draft.incognito) consumeNewChatDraft(text, initialAttachments);
+        if (fromDraftSurface && settings.access === "full") settleAccessNotice();
         setState(current => fresh ?? addSession(current, created));
         setNewChatDraft(null);
         if (created) {
@@ -4199,6 +4201,7 @@ function AppContent() {
       const outcome = await bridgeApi.submitInput(target.id, promptText, sentAttachments, activeTurnInput);
       markFlight(latency, "submit_input");
       localOnly ||= outcome.handled === true;
+      if (!localOnly && effectiveSettings?.access === "full") settleAccessNotice();
       // A local command, steered or queued input has no first output of its own.
       if (localOnly || outcome.disposition !== "startedNewTurn") abandonFlight(latency);
       if (flight.cancelled) { flight.stopIfCancelled(); return; }
@@ -4994,7 +4997,7 @@ function AppContent() {
       disabled:busy,
       onChoiceChange:setDraftToolSelection,
     } : undefined;
-  const accessControl = <><AccessControl {...accessModeProps} collapseLabel />
+  const accessControl = <><AccessControl {...accessModeProps} />
     <ChatOptionsControl key={session?.id ?? "new-chat"} settings={effectiveSettings} disabled={busy} tools={chatTools} agents={draftAgents} onNewChat={session && workspace ? () => openWorkspaceDraft(workspace.id) : undefined} onInputChange={input => {if(session) void changeChatOptions(effectiveSettings?.access ?? "ask",input);else patchDraft({activeTurnInput:input});}} onOpenDefaults={() => {setSettingsSection("chatDefaults");setView("settings");}} onContinue={session ? () => {
       const source=session.id;const workspaceId=session.workspaceId;
       showNewChat({workspaceId:workspaceId ?? null,carryFromSessionId:source,overrides:effectiveSettings ? defaultsFromSettings(effectiveSettings) : {}});

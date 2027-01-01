@@ -21,6 +21,8 @@ const ADAPTERS: AdapterDescriptor[] = [{
   models: [{ id: "opus", label: "Claude Opus", tier: "strong", defaultForTier: true, supportedEffortLevels: ["low", "medium", "high", "xhigh", "max"] }], defaultModel: "opus",
 }];
 const noop = () => {};
+// `&access=ask` draws User approval, whose name is the longer one.
+const FULL_ACCESS = new URLSearchParams(window.location.search).get("access") !== "ask";
 const REVIEWER = { id: "reviewer", name: "Reviewer", role: "review", enabled: true } as AgentDefinition;
 const WORKSPACE = { id: "preview", title: "bridge-harness", branch: "feat/composer-calmer-controls", projectId: "preview", status: "ready", dirtyFiles: 0 } as Workspace;
 
@@ -48,14 +50,14 @@ const CASES: { id: string; title: string; modelControl: ReactNode; accessControl
     id: "picker",
     title: "New chat with an agent chosen",
     modelControl: <ChatModelControl adapters={ADAPTERS} harness="claude" model="opus" account={null} compact roleLabel="Chat" effort="high" onEffortChange={noop} onChange={noop} />,
-    accessControl: chatControls({ access: <AccessControl policy={{ autoApproveProviderPermissions: true }} onChange={noop} collapseLabel />, agent: REVIEWER }),
+    accessControl: chatControls({ access: <AccessControl policy={{ autoApproveProviderPermissions: FULL_ACCESS }} onChange={noop} />, agent: REVIEWER }),
     footer: strip(false),
   },
   {
     id: "no-picker",
     title: "Imported chat (no model picker)",
     modelControl: <ComposerHarnessLabel harness="claude" />,
-    accessControl: chatControls({ access: <AccessControl policy={{ autoApproveProviderPermissions: true }} onChange={noop} collapseLabel /> }),
+    accessControl: chatControls({ access: <AccessControl policy={{ autoApproveProviderPermissions: FULL_ACCESS }} onChange={noop} /> }),
     footer: strip(true),
   },
 ];

@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { chooseModel, searchModels } from "./components/modelPickerTestKit";
 import { App } from "./App";
 import { bridgeApi } from "./api";
+import { ACCESS_NOTICE_KEY, resetAccessNoticeForTests } from "./accessNotice";
 
 // #350: New chat must open an *unstarted draft* — no session row is created until the
 // first message is submitted. Driven through the real App and the api layer's mock
@@ -16,6 +17,9 @@ let root: Root;
 
 beforeEach(async () => {
   (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  resetAccessNoticeForTests();
+  // The access menu follows its trigger with one; jsdom has none.
+  vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
   const store = new Map<string, string>();
   // Pin a last-used repo so a New Chat resolves a workspace draft (with a worktree
   // decision), rather than the no-workspace fallback direct chat.
@@ -390,9 +394,12 @@ describe("deferred new-chat creation (#350)", () => {
     await act(async()=>access.click());
     const full=[...document.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]')].find(b=>b.textContent==="Full access")!;
     await act(async()=>full.click());expect(saveGlobal).not.toHaveBeenCalled();
+    expect(container.querySelector<HTMLElement>("[data-access-words]")?.dataset.accessWords).toBe("shown");
+    expect(localStorage.getItem(ACCESS_NOTICE_KEY)).toBeNull();
     const creates=spyCreates();await type(composerField()!,"project preference");await act(async()=>pressEnter(composerField()!));
     const result:Awaited<ReturnType<typeof bridgeApi.createConfiguredChatSession>>=await creates.configured.mock.results[0].value;
     expect(result.configuration.settings).toMatchObject({target:{kind:"direct"},access:"full",activeTurnInput:"queue"});
+    expect(localStorage.getItem(ACCESS_NOTICE_KEY)).toBe("1");
     expect((await bridgeApi.getChatDefaults(projectId)).project?.defaults.access).toBe("ask");
   });
   it("switches inherited project defaults without discarding the typed message",async()=>{
