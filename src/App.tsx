@@ -1730,19 +1730,26 @@ function AppContent() {
   // in the browser instead of failing in Notes.
   useEffect(() => {
     let live = true;
+    let stop: (() => void) | undefined;
+    // The latest read wins: a hint can arrive while an older read is in flight.
+    let ticket = 0;
     const read = () => {
+      const mine = ++ticket;
       void bridgeApi.accountStatus().then(
         status => {
-          if (!live) return;
+          if (!live || mine !== ticket) return;
           setBridgeAccount(status);
           setPagesOrigin(status.state === "signed_in" ? status.pagesOrigin : null);
         },
         cause => { console.warn("[bridge] accountStatus refresh failed", cause); },
       );
     };
-    read();
-    const unlisten = bridgeApi.onAccountChanged(read);
-    return () => { live = false; void unlisten.then(stop => stop()); };
+    // Read once the hint is wired, so a change between the two is not missed.
+    void bridgeApi.onAccountChanged(read).then(
+      unlisten => { if (live) stop = unlisten; else unlisten(); },
+      () => undefined,
+    ).finally(() => { if (live) read(); });
+    return () => { live = false; stop?.(); };
   }, []);
 
   /** Open a PR of any workspace in the GitHub pane: land in one of that
@@ -5187,7 +5194,7 @@ function AppContent() {
       accountName={localAccountName(health.database, workspace?.path)}
       account={bridgeAccount}
       onOpenAccount={() => { setSettingsSection("account"); setView("settings"); }}
-      onSignOut={() => void bridgeApi.signOutAccount().then(setBridgeAccount, cause => setError(friendlyError(cause, "Couldn't sign out.")))}
+      onSignOut={() => void bridgeApi.signOutAccount().catch(cause => setError(friendlyError(cause, "Couldn't sign out.")))}
       updateVersion={updateNotice === "dismissed" ? availableUpdate?.version : undefined}
       onShowUpdate={() => { if (availableUpdate) setUpdateChoice({ key: updateKey(availableUpdate), notice: "recalled" }); }}
       newChatBusy={busy}
