@@ -190,6 +190,49 @@ describe("who sets and reads budgets", () => {
     expect(JSON.stringify(body)).not.toContain(org.admin.sub);
   });
 
+  it("shows the budgets the caller's Mac shows: of the teams theirs sits in, and to a team admin beyond the teams they run", async () => {
+    const { org, ada } = await world();
+    const nested = await person("nested");
+    await join(org, nested, org.ownerId);
+    await join(org, nested, org.sub);
+    await manage(nested, org.id);
+    await join(org, org.teamAdmin, org.teamB);
+    for (const [kind, id] of [
+      ["org", org.id],
+      ["team", org.teamA],
+      ["team", org.teamB],
+      ["team", org.parent],
+      ["team", org.sub],
+    ] as const) {
+      const made = await create(org, org.owner, { target_kind: kind, target_id: id, month_microusd: 50 * USD, channels: [{ kind: "email", people: [org.admin.sub] }] });
+      expect(made.status).toBe(201);
+    }
+    const targets = async (who: Person) => (await list(org, who)).body.budgets.map((budget) => budget.target_id).toSorted();
+    const onMac = async (who: Person) => {
+      const { body } = await callJson<{ budgets: { target_kind: string; name: string }[] }>("/v1/me/telemetry/budget", as(who));
+      return body.budgets.map((budget) => `${budget.target_kind} ${budget.name}`).toSorted();
+    };
+    const inConsole = async (who: Person) => (await list(org, who)).body.budgets.map((budget) => `${budget.target_kind} ${budget.target_name}`).toSorted();
+
+    await patchPolicy(org, { telemetry_member_visibility: "own" });
+    expect([await targets(nested), await targets(org.teamAdmin)]).toEqual([[], [org.teamA]]);
+    await patchPolicy(org, { telemetry_member_visibility: "team_totals" });
+    expect(await targets(nested)).toEqual([org.parent, org.sub].toSorted());
+    expect(await targets(org.teamAdmin)).toEqual([org.teamA, org.teamB].toSorted());
+    await patchPolicy(org, { telemetry_member_visibility: "org_totals" });
+    expect(await targets(nested)).toEqual([org.id, org.parent, org.sub].toSorted());
+    expect(await targets(org.teamAdmin)).toEqual([org.id, org.teamA, org.teamB].toSorted());
+    for (const who of [nested, ada, org.teamAdmin]) expect(await inConsole(who)).toEqual(await onMac(who));
+
+    // The team admin runs A: only its budget says who is alerted, and nothing else here names them.
+    const { budgets, people } = (await list(org, org.teamAdmin)).body;
+    for (const budget of budgets) expect("channels" in budget, budget.target_name).toBe(budget.target_id === org.teamA);
+    expect(Object.keys(people)).toEqual([org.admin.sub]);
+    const whole = budgets.find((budget) => budget.target_kind === "org");
+    expect(whole?.can_edit).toBe(false);
+    expect((await call(`/v1/organizations/${org.id}/budgets/${whole?.budget_id}`, { method: "PATCH", ...as(org.teamAdmin), body: { month_microusd: USD } })).status).toBe(404);
+  });
+
   it("checks every field and refuses a second budget for the same target", async () => {
     const { org, ada } = await world();
     const base = { target_kind: "person", target_id: ada.sub, month_microusd: 50 * USD };

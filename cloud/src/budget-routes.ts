@@ -16,15 +16,15 @@ import { badRequest, HttpError, json, notFound } from "./http";
 import type { BudgetRefusal, OtherOrganization } from "./org-telemetry";
 import { publicPolicy } from "./policy";
 import type { Context } from "./routes";
-import { inScope, openTeams, runsTelemetry, type TelemetryAccess } from "./telemetry-access";
+import { inScope, runsTelemetry, teamsAround, type TelemetryAccess } from "./telemetry-access";
 import { isOrgMember, orgStore, peopleNames, runnerStore, teamNames } from "./telemetry-read";
 import { readJson, strictObject, strictQuery } from "./validate";
 
 /**
  * Budgets and spend alerts (#1434). Org owners and admins set budgets for the
  * organization, a team or a person; a team admin sets them for people in their
- * teams and reads their teams' budgets. A member reads the budgets that cover
- * them, as far as the organization shares totals, and changes none. Guests and
+ * teams and reads their teams' budgets. Anyone the organization manages reads
+ * the budgets that cover them, as far as it shares totals. Guests and
  * other organizations get a 404, as for seats. Every write is an `audit_events`
  * row without a URL or secret in it.
  */
@@ -56,7 +56,7 @@ const isOrgAdmin = (access: TelemetryAccess) => access.scope === "org";
 const mayEdit = (access: TelemetryAccess, kind: BudgetTarget, targetId: string) =>
   isOrgAdmin(access) || (runsTelemetry(access) && kind === "person" && inScope(access, targetId));
 
-/** Whether the caller may read a budget on this target. */
+/** Whether a caller who runs telemetry has this target in scope, and so reads its budget in full. */
 function mayRead(access: TelemetryAccess, kind: BudgetTarget, targetId: string): boolean {
   if (isOrgAdmin(access)) return true;
   if (kind === "person") return inScope(access, targetId);
@@ -86,17 +86,20 @@ const budgetDetail = (budget: BudgetRecord) => ({
   channels: budget.channels.map((channel) => channel.kind),
 });
 
+/** What of a budget names someone; a budget the caller reads without its channels names only its target. */
+type NamedBudget = Pick<BudgetRecord, "target_kind" | "target_id"> & Partial<Pick<BudgetRecord, "channels">>;
+
 /** Names for every target and email person in `budgets`. */
-async function namesFor(db: D1Database, orgId: string, orgName: string, budgets: BudgetRecord[]) {
+async function namesFor(db: D1Database, orgId: string, orgName: string, budgets: NamedBudget[]) {
   const people = new Set<string>();
   const teams = new Set<string>();
   for (const budget of budgets) {
     if (budget.target_kind === "person") people.add(budget.target_id);
     if (budget.target_kind === "team") teams.add(budget.target_id);
-    for (const channel of budget.channels) if (channel.kind === "email") for (const id of channel.people) people.add(id);
+    for (const channel of budget.channels ?? []) if (channel.kind === "email") for (const id of channel.people) people.add(id);
   }
   const [personNames, teamName] = await Promise.all([peopleNames(db, [...people]), teamNames(db, orgId, [...teams])]);
-  const targetName = (budget: BudgetRecord) =>
+  const targetName = (budget: NamedBudget) =>
     budget.target_kind === "org"
       ? orgName
       : budget.target_kind === "team"
@@ -133,8 +136,8 @@ export async function choicesFor(db: D1Database, orgId: string, access: Telemetr
 }
 
 /**
- * A budget as a member it covers reads it: where it stands, as their Mac
- * shows it. Who is alerted, who set it and how the spend splits stay with
+ * A budget as someone it covers but who does not run it reads it: where it
+ * stands, as their Mac shows it. Who is alerted, who set it and how the spend splits stay with
  * whoever manages it.
  */
 const memberView = (status: BudgetStatus) => ({
@@ -156,14 +159,22 @@ export async function listBudgetsHandler(ctx: Context): Promise<Response> {
   strictQuery(ctx.url, []);
   const { access, orgId, store } = await orgStore(ctx);
   const runs = runsTelemetry(access);
+  // Beyond what they run, a caller reads what covers them: the budgets `coveringBudgets` gives their Mac.
+  const around = isOrgAdmin(access) || access.totals === "own" ? [] : await teamsAround(ctx.env.DB, orgId, access.selfId);
   const scope = isOrgAdmin(access)
     ? { org: true, teams: null, people: null }
-    : { org: !runs && access.totals === "org_totals", teams: openTeams(access) ?? [], people: access.people ?? [] };
-  const statuses = answered(await store.budgetList(orgId, ctx.now, scope));
+    : {
+        org: access.totals === "org_totals",
+        teams: [...(typeof access.scope === "object" ? access.scope.teams : []), ...around],
+        people: access.people ?? [],
+      };
+  const statuses = answered(await store.budgetList(orgId, ctx.now, scope)).map((status) =>
+    runs && mayRead(access, status.target_kind, status.target_id) ? status : memberView(status),
+  );
   const owner = await orgOwnerOf(ctx.env.DB, orgId);
   const { targetName, people } = await namesFor(ctx.env.DB, orgId, owner.name, statuses);
   const budgets = statuses
-    .map((status) => ({ ...(runs ? status : memberView(status)), target_name: targetName(status), can_edit: mayEdit(access, status.target_kind, status.target_id) }))
+    .map((status) => ({ ...status, target_name: targetName(status), can_edit: mayEdit(access, status.target_kind, status.target_id) }))
     .toSorted(
       (a, b) =>
         KIND_ORDER[a.target_kind] - KIND_ORDER[b.target_kind] ||

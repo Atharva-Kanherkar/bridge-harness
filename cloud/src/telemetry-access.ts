@@ -86,6 +86,27 @@ function ownTeams(db: D1Database, orgId: string, personId: string): Promise<stri
   );
 }
 
+/**
+ * The teams whose people include this person: their own, and every team those
+ * sit in, for a team counts everyone in the teams inside it (`teamSubtree`).
+ */
+export function teamsAround(db: D1Database, orgId: string, personId: string): Promise<string[]> {
+  return ids(
+    db
+      .prepare(
+        `WITH RECURSIVE up(id, parent) AS (
+           SELECT o.id, o.parent_owner_id FROM owners o JOIN memberships m ON m.owner_id = o.id
+           WHERE o.org_id = ?1 AND o.kind = 'team' AND o.deleted_at IS NULL AND m.person_id = ?2
+           UNION
+           SELECT outer_team.id, outer_team.parent_owner_id FROM owners outer_team JOIN up ON outer_team.id = up.parent
+           WHERE outer_team.org_id = ?1 AND outer_team.kind = 'team' AND outer_team.deleted_at IS NULL
+         )
+         SELECT id FROM up ORDER BY id`,
+      )
+      .bind(orgId, personId),
+  );
+}
+
 /** Everyone in these teams who is still a member of the organization. */
 function peopleIn(db: D1Database, orgId: string, teamIds: string[]): Promise<string[]> {
   if (teamIds.length === 0) return Promise.resolve([]);

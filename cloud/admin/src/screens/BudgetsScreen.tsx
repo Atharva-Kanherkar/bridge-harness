@@ -413,10 +413,13 @@ export function SecretsDialog({ secrets, onClose }: { secrets: { label: string; 
   );
 }
 
+/** Whether the reader runs this budget's target. One that only covers them comes without its channels. */
+const inFull = (budget: BudgetStatus) => budget.channels !== undefined;
+
 function Target({ org, budget }: { org: OrgView; budget: BudgetStatus }) {
   const orgId = org.id;
   const name =
-    budget.target_kind === "team" ? (
+    budget.target_kind === "team" && inFull(budget) ? (
       <AppLink href={teamHref(orgId, budget.target_id, "recorded")} className="font-medium">
         {budget.target_name}
       </AppLink>
@@ -611,7 +614,9 @@ export function BudgetsScreen({ api, org }: ScreenProps) {
                           {runs ? (
                             <>
                               <td className="max-w-72 px-3 py-2 align-top">
-                                {!budget.channels?.length ? (
+                                {!inFull(budget) ? (
+                                  <span className="text-muted-foreground">Shown to those who manage it</span>
+                                ) : !budget.channels?.length ? (
                                   <span className="text-muted-foreground">Only here and in Bridge</span>
                                 ) : (
                                   <ul className="flex flex-col gap-0.5">

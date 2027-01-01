@@ -254,6 +254,18 @@ describe("budgets", () => {
     expect([...document.querySelectorAll('[role="option"]')].map((option) => option.textContent)).toEqual(["A person"]);
   });
 
+  it("shows a team admin a budget that only covers them, without claiming it alerts nobody", async () => {
+    const whole = budget("bud_org", { target_kind: "org", target_id: "org_1", target_name: "Acme", can_edit: false, channels: undefined, last_failure: undefined, sent: undefined, spent: { total_microusd: 41 * USD, unpriced_turns: 0 } });
+    const around = { ...whole, budget_id: "bud_around", target_kind: "team" as const, target_id: "own_parent", target_name: "Parent" };
+    const fake = new FakeCloud().on(`GET ${BASE}`, listOf([whole, around], { may_create: { org: false, team: false, person: true } }));
+    const host = await show(fake, { ...ORG, role: "member", teamAdmin: true });
+    for (const id of ["bud_org", "bud_around"]) {
+      expect(cells(host, id)[6]).toBe("Shown to those who manage it");
+      expect(cells(host, id)[7]).toBe("");
+      expect(host.querySelector(`tr[data-budget="${id}"] a`)).toBeNull();
+    }
+  });
+
   it("says when telemetry is off and still lists budgets", async () => {
     const fake = new FakeCloud().on(`GET ${BASE}`, listOf([budget("bud_ada", { spent: { api_key_microusd: 0, seats_microusd: 0, total_microusd: 0, unpriced_turns: 0 }, percent: 0, fired: [] })], { level: 0 }));
     const host = await show(fake);
