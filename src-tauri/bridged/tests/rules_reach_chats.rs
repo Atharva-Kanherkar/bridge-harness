@@ -60,6 +60,12 @@ fn seed(data_dir: &Path) {
     .unwrap();
 }
 
+fn instruct(db: &rusqlite::Connection, instructions: &str) {
+    let mut harness = bridge_core::agent_config::state(db).unwrap().harnesses.into_iter().find(|harness| harness.id == "bridge").unwrap();
+    harness.system_prompt = instructions.into();
+    bridge_core::agent_config::save_harness(db, harness).unwrap();
+}
+
 fn teach(db: &rusqlite::Connection, rule: &str) {
     bridge_core::memory_ledger::save_taste_rule(db, "account:local", "code_prefer", rule, None).unwrap();
 }
@@ -96,6 +102,15 @@ fn what_the_person_taught_bridge_reaches_a_chat_at_the_start_after_a_restart_and
 
     let compacted = rpc.turn(&data_dir, &chat, "long work /compact");
     assert_told("the rest of a turn that compacted", &compacted["restored"], &[MEMORY, TASTE, LATER_TASTE]);
+
+    // A changed setting starts the agent again on the same conversation. That
+    // conversation holds the rules already, but the new process never saw them.
+    rpc.turn(&data_dir, &chat, "told again after the compaction");
+    instruct(&bridge.daemon.core.db.lock().unwrap(), "Answer in two short sentences.");
+    let relaunched = rpc.turn(&data_dir, &chat, "more long work /compact");
+    assert_ne!(relaunched["pid"], compacted["pid"], "the changed setting started a new process");
+    assert!(!relaunched["prompt"].as_str().unwrap().contains(TASTE), "the conversation holds them already: {relaunched}");
+    assert_told("a compacted turn of a relaunched agent", &relaunched["restored"], &[MEMORY, TASTE, LATER_TASTE]);
     drop(rpc);
     bridge.stop();
 }
