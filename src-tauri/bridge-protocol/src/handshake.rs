@@ -707,10 +707,19 @@ pub const HANDSHAKE_METHOD: &str = "protocol/handshake";
 /// `redirected` and `afterCheckpoint` dispositions, and
 /// `sessions/discard_queued_input` removes it. Additive: a 1.149 client still
 /// pairs and never sends either; a 1.149 daemon refuses a 1.150 client.
+///
+/// **1.151 adds picking auto-review's repositories**:
+/// `reviews/list_review_repositories`, and `autoReviewSelectedOnly` and
+/// `autoReviewRepositories` in the review job settings. Additive: a 1.150
+/// client still pairs and sends both fields back as it read them; a 1.150
+/// daemon refuses a 1.151 client, whose choice it would drop.
 pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {
     major: 1,
-    minor: QUEUED_FOLLOW_UP_MINOR,
+    minor: REVIEW_REPOSITORIES_MINOR,
 };
+
+/// The minor that added picking which repositories auto-review watches.
+pub const REVIEW_REPOSITORIES_MINOR: u32 = 151;
 
 /// The minor that added Send now and Remove for one queued follow-up.
 pub const QUEUED_FOLLOW_UP_MINOR: u32 = 150;
@@ -2642,5 +2651,15 @@ mod tests {
         for method in ["sync/call_cloud_projects", "sync/sign_in_cloud_agent"] {
             assert!(MethodName::parse(method).is_some(), "{method}");
         }
+    }
+
+    #[test]
+    fn review_repositories_are_additive_over_1_150() {
+        let before = ProtocolVersion { major: 1, minor: QUEUED_FOLLOW_UP_MINOR };
+        let picking = ProtocolVersion { major: 1, minor: REVIEW_REPOSITORIES_MINOR };
+        assert_eq!(REVIEW_REPOSITORIES_MINOR, QUEUED_FOLLOW_UP_MINOR + 1);
+        assert!(picking.accepts(before), "a 1.150 client never lists them");
+        assert!(!before.accepts(picking), "a 1.150 daemon would review repositories left out");
+        assert!(MethodName::parse("reviews/list_review_repositories").is_some());
     }
 }

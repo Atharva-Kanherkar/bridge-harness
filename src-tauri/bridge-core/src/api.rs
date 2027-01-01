@@ -1715,6 +1715,10 @@ pub fn save_review_job_settings(
     crate::reviews::save_job_settings(core, &params.settings)
 }
 
+pub fn list_review_repositories(core: &Arc<BridgeCore>) -> Result<wire::ReviewRepositoryList, BridgeError> {
+    Ok(wire::ReviewRepositoryList { repositories: crate::reviews::auto::repositories(core)? })
+}
+
 // ── bench ────────────────────────────────────────────────────────────────────
 // The person's own chats replayed against a model and graded. See `bench`.
 

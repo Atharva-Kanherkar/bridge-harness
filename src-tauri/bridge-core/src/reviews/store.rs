@@ -1328,6 +1328,20 @@ pub fn reviewed_workspaces(db: &Connection) -> Result<Vec<String>, BridgeError> 
         .collect::<Result<_, _>>()?)
 }
 
+/// The repositories reviewed from a workspace that is still live.
+pub fn reviewed_repositories(db: &Connection) -> Result<Vec<bridge_protocol::messages::GithubRepository>, BridgeError> {
+    Ok(db
+        .prepare(
+            "SELECT DISTINCT j.repo_host, j.repo_owner, j.repo_name FROM review_jobs j
+             JOIN workspaces w ON w.id = j.workspace_id
+             WHERE j.repo_host IS NOT NULL AND w.path IS NOT NULL AND w.archived_at IS NULL",
+        )?
+        .query_map([], |row| {
+            Ok(bridge_protocol::messages::GithubRepository { host: row.get(0)?, owner: row.get(1)?, name: row.get(2)? })
+        })?
+        .collect::<Result<_, _>>()?)
+}
+
 /// Each PR's latest review in a repository, from any workspace: what
 /// started it and the head it covered.
 pub fn latest_jobs(db: &Connection, host: &str, owner: &str, name: &str) -> Result<std::collections::HashMap<u64, (ReviewTrigger, String)>, BridgeError> {
