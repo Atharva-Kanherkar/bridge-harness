@@ -66,8 +66,9 @@ function RunningRow({ row, now, active, onOpen, trail, onOpenTrail }: {
               title stays with the chat's row in its project folder. */}
           <Tip label={`${row.chat.titleLadder?.at(-1) ?? name} · ${harnessLabel(row.chat.harness)}`}><span className={clsx("min-w-0 truncate text-ui leading-4 tracking-snug text-foreground", active && "font-medium")}>{name}</span></Tip>
           <span className="flex min-w-0 items-center gap-1.5 text-caption leading-3.5 tracking-snug text-muted-foreground">
-            <span data-active-dot aria-hidden="true" className="size-1.5 shrink-0 rounded-full bg-info motion-safe:animate-pulse" />
-            <span data-running-elapsed className="shrink-0 tabular-nums text-info">{formatElapsed(now - row.since)}</span>
+            {/* A pulse says something runs. A chat that waits on the person does not. */}
+            <span data-active-dot={detail.tone} aria-hidden="true" className={clsx("size-1.5 shrink-0 rounded-full", detail.tone === "needsYou" ? "bg-warning" : "bg-info motion-safe:animate-pulse")} />
+            <span data-running-elapsed className={clsx("shrink-0 tabular-nums", detail.tone === "needsYou" ? "text-warning" : "text-info")}>{formatElapsed(now - row.since)}</span>
             <span aria-hidden="true">·</span>
             <span data-running-detail={detail.tone} className={clsx("min-w-0 truncate", detail.tone === "needsYou" && "text-warning")}>{detail.text}</span>
           </span>
