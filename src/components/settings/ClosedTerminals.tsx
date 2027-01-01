@@ -1,6 +1,5 @@
 import { useState } from "react";
 import { Trash2 } from "lucide-react";
-import { Button } from "@/components/ui/button";
 import { ListRow } from "@/components/ui/list-row";
 import { PaneState } from "@/components/ui/pane";
 import { APP_GLYPHS } from "../../apps/registry";
@@ -11,8 +10,8 @@ import type { TerminalRecord } from "../../terminal/types";
 import { useResetOnChange } from "../../useResetOnChange";
 import { shortPath } from "../ProjectsScreen";
 import { HarnessMark } from "../harnessMarks";
-import { DayGroups, REVEAL_STEP, RevealMore, RowAction } from "./ArchiveList";
-import { TextButton } from "./kit";
+import { DayGroups, REVEAL_STEP, RevealMore } from "./ArchiveList";
+import { GhostButton, TextButton } from "./kit";
 
 // Closed terminals keep their output until the person deletes it or the
 // history budget trims the oldest. This is where they are kept.
@@ -70,13 +69,14 @@ export function ClosedTerminals({ query, onOpenTerminal }: { query: string; onOp
       {record => {
         const title = terminalTitle(record);
         return <div data-closed-terminal={record.terminalId}>
-          <ListRow density="compact" rule="none" chevron={false}
+          <ListRow density="compact" rule="none"
             lead={record.agentId ? <HarnessMark harness={record.agentId} size={14} /> : <APP_GLYPHS.terminals size={14} aria-hidden="true" />}
             title={title}
             description={`${shortPath(record.cwd)}${record.historyTruncated ? " · older output trimmed" : ""}`}
-            openLabel={`Open ${title}`}
-            onOpen={onOpenTerminal && (() => onOpenTerminal(record.workspaceId, record.terminalId))}
-            end={<RowAction><Button variant="destructive-ghost" size="icon-compact" disabled={busy} aria-label={`Delete ${title}`} tooltip="Delete" onClick={() => void remove([record])}><Trash2 aria-hidden="true" /></Button></RowAction>} />
+            end={<>
+              {onOpenTerminal && <GhostButton disabled={busy} ariaLabel={`Open ${title}`} onClick={() => onOpenTerminal(record.workspaceId, record.terminalId)}>Open</GhostButton>}
+              <TextButton tone="destructive" disabled={busy} ariaLabel={`Delete ${title}`} onClick={() => void remove([record])}><Trash2 size={14} />Delete</TextButton>
+            </>} />
         </div>;
       }}
     </DayGroups>

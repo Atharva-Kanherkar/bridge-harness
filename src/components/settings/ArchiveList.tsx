@@ -40,8 +40,3 @@ export function RevealMore({ label, onReveal }: { label: string; onReveal: () =>
   useEffect(() => { if (near) reveal.current(); }, [near]);
   return <div ref={ref} data-reveal-more=""><SkeletonRows label={label} rows={2} meta={false} density="flush" framed={false} /></div>;
 }
-
-/** A row's own action: there on hover and for the keyboard, quiet otherwise. */
-export function RowAction({ children }: { children: ReactNode }) {
-  return <span className="flex opacity-0 transition-opacity group-hover/row:opacity-100 focus-within:opacity-100">{children}</span>;
-}

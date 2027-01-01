@@ -19,7 +19,7 @@ import { ListRow } from "@/components/ui/list-row";
 import { PaneState } from "@/components/ui/pane";
 import { useResetOnChange } from "../../useResetOnChange";
 import { APP_GLYPHS } from "../../apps/registry";
-import { DayGroups, RevealMore, RowAction } from "./ArchiveList";
+import { DayGroups, RevealMore } from "./ArchiveList";
 import { ClosedTerminals, useClosedTerminals } from "./ClosedTerminals";
 import { useArchivedChats } from "./useArchivedChats";
 
@@ -199,7 +199,7 @@ export function ArchivedChatsPage({ onOpenTerminal, initialRead, backLabel, onBa
             {shownProjects.map(project => <li key={project.id}>
               <ListRow density="compact" rule="none" icon={APP_GLYPHS.projects} title={project.title}
                 description={`${project.chats} ${project.chats === 1 ? "chat" : "chats"} · ${project.path ? shortPath(project.path) : "No folder"} · ${new Date(project.archivedAt).toLocaleDateString()}`}
-                end={<Button variant="ghost" size="compact" disabled={busy} aria-label={`Restore project ${project.title}`} onClick={() => void restoreProject(project)}><ArchiveRestore aria-hidden="true" />Restore</Button>} />
+                end={<GhostButton disabled={busy} ariaLabel={`Restore project ${project.title}`} onClick={() => void restoreProject(project)}><ArchiveRestore size={14} />Restore</GhostButton>} />
             </li>)}
           </ul>
         </SettingsGroup>)}
@@ -229,7 +229,7 @@ function ChatList({ archive, busy, onOpen, onUnarchive }: {
         title={chat.title}
         description={`${chat.workspaceTitle ?? "Direct chat"} · ${harnessLabel(chat.harness)}`}
         onOpen={() => onOpen(chat)}
-        end={<RowAction><Button variant="ghost" size="compact" disabled={busy} aria-label={`Unarchive ${chat.title}`} onClick={() => onUnarchive(chat)}><ArchiveRestore aria-hidden="true" />Unarchive</Button></RowAction>} />}
+        end={<GhostButton disabled={busy} ariaLabel={`Unarchive ${chat.title}`} onClick={() => onUnarchive(chat)}><ArchiveRestore size={14} />Unarchive</GhostButton>} />}
     </DayGroups>
     {failure || (more && <RevealMore key={chats.length} label="Loading more archived chats" onReveal={archive.reveal} />)}
   </div>;
