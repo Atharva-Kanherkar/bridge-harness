@@ -46,6 +46,12 @@ describe("attentionCopy", () => {
     });
   });
 
+  it("keeps core's count of the agents still running after a turn", () => {
+    const body = "Old name · Claude finished its turn. 2 agents are still working";
+    expect(attentionCopy({ kind: "finished", title: "Turn completed", body }, session()).detail)
+      .toBe("Auth tokens · Claude finished its turn. 2 agents are still working");
+  });
+
   it("describes a failed turn", () => {
     expect(attentionCopy(row("failed"), session())).toEqual({
       headline: "Turn failed",
