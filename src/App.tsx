@@ -1927,11 +1927,12 @@ function AppContent() {
 
   // ── App update notification ────────────────────────────────────────────────
   const [availableUpdate, setAvailableUpdate] = useState<UpdateInfo>();
-  // A dismissed notice leaves the update in the sidebar's last row.
-  const [dismissedUpdate, setDismissedUpdate] = useState<string>();
-  const updateDismissed = !!availableUpdate && dismissedUpdate === updateKey(availableUpdate);
+  // A dismissed notice leaves the update in the sidebar's last row. One the
+  // person asks for from there is drawn first, where the tray never folds it.
+  const [updateChoice, setUpdateChoice] = useState<{ key: string; notice: "dismissed" | "recalled" }>();
+  const updateNotice = availableUpdate && updateChoice?.key === updateKey(availableUpdate) ? updateChoice.notice : "new";
   const offerUpdate = useCallback((update: UpdateInfo | undefined) => {
-    setDismissedUpdate(undefined);
+    setUpdateChoice(undefined);
     setAvailableUpdate(update);
   }, []);
   useEffect(() => {
@@ -5129,6 +5130,14 @@ function AppContent() {
 
   const captureShortcut = formatShortcut({ meta: true, shift: true }, "B");
   const recordShortcut = formatShortcut({ meta: true, shift: true }, "R");
+  const updateToast = availableUpdate && (
+    <UpdateToast
+      key={updateKey(availableUpdate)}
+      update={availableUpdate}
+      onInstall={installUpdateAndRestart}
+      onDismiss={() => setUpdateChoice({ key: updateKey(availableUpdate), notice: "dismissed" })}
+    />
+  );
   const railTrailing = (
     <div className="flex items-center gap-0.5">
       {devCapture.enabled && (
@@ -5179,8 +5188,8 @@ function AppContent() {
       account={bridgeAccount}
       onOpenAccount={() => { setSettingsSection("account"); setView("settings"); }}
       onSignOut={() => void bridgeApi.signOutAccount().then(setBridgeAccount, cause => setError(friendlyError(cause, "Couldn't sign out.")))}
-      updateVersion={updateDismissed ? availableUpdate.version : undefined}
-      onShowUpdate={() => setDismissedUpdate(undefined)}
+      updateVersion={updateNotice === "dismissed" ? availableUpdate?.version : undefined}
+      onShowUpdate={() => { if (availableUpdate) setUpdateChoice({ key: updateKey(availableUpdate), notice: "recalled" }); }}
       newChatBusy={busy}
       onOpenNewChat={() => void startChatInCurrentRepo()}
       onOpenIncognitoChat={openIncognitoChat}
@@ -5976,6 +5985,7 @@ function AppContent() {
         send button. On an app screen and in Settings: a row of the page. */}
     {floatingNotices && <NoticeSlot host={noticeHost} floating />}
     <NoticeTray host={noticeHost}>
+    {updateNotice === "recalled" && updateToast}
     {!floatingNotices && <div className="flex flex-col gap-1.5 px-5 has-data-[slot=alert]:border-b has-data-[slot=alert]:border-foreground/8 has-data-[slot=alert]:py-2">{windowBanners}</div>}
     <AttentionToasts
       toasts={attentionToasts}
@@ -6047,14 +6057,7 @@ function AppContent() {
       onDismissHint={() => setGithubJumpHint(undefined)}
     />
     {/* Last: an update can wait behind anything happening now. */}
-    {availableUpdate && !updateDismissed && (
-      <UpdateToast
-        key={updateKey(availableUpdate)}
-        update={availableUpdate}
-        onInstall={installUpdateAndRestart}
-        onDismiss={() => setDismissedUpdate(updateKey(availableUpdate))}
-      />
-    )}
+    {updateNotice === "new" && updateToast}
     </NoticeTray>
 
     {/* Once per agent: Cursor and Antigravity limits are off by default. */}
