@@ -2,7 +2,7 @@ import { channelsOf, choicesFor, orgOwnerOf } from "./budget-routes";
 import { stateOf } from "./budgets";
 import { auditStatement } from "./directory";
 import { HttpError, json, notFound } from "./http";
-import { mayReadInsight, type InsightFilter, type InsightRecord } from "./insight-store";
+import type { InsightFilter, InsightRecord } from "./insight-store";
 import {
   checkReport,
   HARNESS_NAME,
@@ -94,23 +94,14 @@ async function mayUse(db: D1Database, orgId: string, access: TelemetryAccess, sc
   return inScope(access, scope.person_id) && (await isOrgMember(db, orgId, scope.person_id));
 }
 
-/**
- * The scope keys a reader may list, or every one. Where the organization
- * shares totals, a member also gets their teams' reports, and the
- * organization's when it shares those, that mention no person.
- */
+/** The scope keys a reader may list, or every one. */
 function readableScopes(access: TelemetryAccess): InsightFilter {
   if (isOrgAdmin(access)) return { all: true };
   const teams = typeof access.scope === "object" ? access.scope.teams.map((id) => `team:${id}`) : [];
-  const shared = access.totals === "own" ? [] : (access.teams ?? []).map((id) => `team:${id}`).filter((key) => !teams.includes(key));
-  return {
-    all: false,
-    scopes: [...teams, ...(access.people ?? [access.selfId]).map((id) => `person:${id}`)],
-    unnamed: [...shared, ...(access.totals === "org_totals" ? ["org"] : [])],
-  };
+  return { all: false, scopes: [...teams, ...(access.people ?? [access.selfId]).map((id) => `person:${id}`)] };
 }
 
-const mayList = (filter: InsightFilter, scope: string) => filter.all || filter.scopes.includes(scope) || filter.unnamed.includes(scope);
+const mayRead = (filter: InsightFilter, scope: string) => filter.all || filter.scopes.includes(scope);
 
 // ------------------------------------------------------------------- figures
 
@@ -440,7 +431,7 @@ export async function listInsightsHandler(ctx: Context): Promise<Response> {
   const cursor = decodeCursor(query.get("cursor"), "insights", isCursor);
   const { access, orgId, store } = await opened(ctx);
   const filter = readableScopes(access);
-  if (scope !== null && !mayList(filter, scope)) throw notFound();
+  if (scope !== null && !mayRead(filter, scope)) throw notFound();
   const page = answered(await store.insightList(orgId, filter, scope, cursor, limit));
   return json(
     200,
@@ -462,7 +453,7 @@ export async function getInsightHandler(ctx: Context): Promise<Response> {
   if (!INSIGHT_ID.test(insightId)) throw notFound();
   const { access, orgId, store } = await opened(ctx);
   const insight = answered(await store.insight(orgId, insightId));
-  if (!insight || !mayReadInsight(readableScopes(access), insight)) throw notFound();
+  if (!insight || !mayRead(readableScopes(access), insight.scope)) throw notFound();
   const [view] = await viewsOf(ctx.env.DB, orgId, access, [insight]);
   return json(200, { insight: view }, undefined, NO_STORE);
 }

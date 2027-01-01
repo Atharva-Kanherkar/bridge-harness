@@ -9,7 +9,7 @@
  */
 
 import { channelView, type ChannelView, type StoredChannel } from "./budgets";
-import { labelsIn, reportStrings, type InsightReport } from "./insights";
+import type { InsightReport } from "./insights";
 import type { DayRange } from "./org-telemetry";
 
 export const INSIGHT_SCHEMA = [
@@ -146,19 +146,8 @@ export const insightSettingsView = (settings: InsightSettings): InsightSettingsV
 /** Why a post was refused, before anything is stored. */
 export type InsightRefusal = "context_not_found";
 
-/**
- * Insights in scope for one reader: every one, or only these scope keys.
- * `unnamed` are scopes the reader gets only the reports of that mention no
- * person: a member may read shared totals, never what someone else did.
- */
-export type InsightFilter = { all: true } | { all: false; scopes: string[]; unnamed: string[] };
-
-/** Whether a report mentions anyone, by the `Person N` labels that are all it can know people by. */
-export const mentionsPeople = (report: InsightReport): boolean => reportStrings(report).some((text) => labelsIn(text).length > 0);
-
-/** Whether `filter` lets its reader have this insight. */
-export const mayReadInsight = (filter: InsightFilter, insight: Pick<InsightRecord, "scope" | "report">): boolean =>
-  filter.all || filter.scopes.includes(insight.scope) || (filter.unnamed.includes(insight.scope) && !mentionsPeople(insight.report));
+/** Insights in scope for one reader: every one, or only these scope keys. */
+export type InsightFilter = { all: true } | { all: false; scopes: string[] };
 
 /** Remove `personId` from a label map, keeping every other entry. */
 export function withoutPerson(labels: Record<string, string>, personId: string): Record<string, string> {

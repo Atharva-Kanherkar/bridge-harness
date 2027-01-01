@@ -7,7 +7,9 @@ be resized, and every screen fits from a small phone to a wide monitor.
 
 - **M1.** Every organization a person belongs to opens in the console. They
   land on Overview when they run its telemetry, on My usage when it manages
-  them, and on Teams otherwise.
+  them, and on Teams otherwise. An address that names no organization opens
+  the first one whose telemetry they run, then the one that manages them, then
+  any.
 - **M2.** Any member reads Members, Teams, Rules, Skills, Playbooks, Policy
   and Settings. They get no control that the API would refuse: no invite, role,
   removal, rename, lock or policy change. They may remove a skill they shared,
@@ -27,18 +29,23 @@ be resized, and every screen fits from a small phone to a wide monitor.
   `unlisted` counts the rest.
 - **A2.** Team usage is a 404 until totals are shared, then only the caller's
   own teams, without `not_reporting` or seats.
-- **A3.** Budgets: the caller's own, their teams' from `team_totals`, the
-  organization's from `org_totals`. No channels, failures, author or split of
-  the spend. `can_edit` and every `may_create` is false, and a write is a 404.
-- **A4.** Insights: a team's or the organization's report only when its scope is
-  shared and its words mention no person. The list, its pages, and one report by
-  id agree.
+- **A3.** Budgets: the caller's own, from `team_totals` those of every team
+  they are in or inside of, and from `org_totals` the organization's: the ones
+  their Mac shows. No channels, failures, author or split of the spend.
+  `can_edit` and every `may_create` is false, and a write is a 404. A team
+  admin gets the same ones, with that detail only on budgets in their scope.
+- **A4.** Insights: the caller's own reports only. A team's or the
+  organization's is written from figures a member may not read (who is not
+  reporting, other teams, single people), with or without a name in it, so it
+  stays a 404 whatever the totals setting.
 - **A5.** `people` lists names, emails, roles and teams to any member. Where
   someone came from and who manages them stays with owners and admins.
 - **A6.** A guest and another organization's person still get the same 404 as
   before on every telemetry, budget, outcome and insight read.
 - **A7.** A new organization stores `org_totals`. One that exists keeps what it
   has, and an absent key still reads as `own`.
+- **A8.** Repositories and Outcomes never count less for a team admin than for
+  a member of the same teams. People stay named by scope only.
 
 ## Layout
 
