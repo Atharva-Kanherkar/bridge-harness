@@ -61,6 +61,9 @@ pub struct OpenCodeStreamState {
     /// reader's live window and nowhere else: evicted, it vanished, and a reload
     /// never had it. The turn's end flushes these as durable messages.
     pending_text: Vec<(String, String)>,
+    /// The last model step ran into the answer limit. OpenCode ends the turn
+    /// there as if the agent were done.
+    cut_short: bool,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -160,8 +163,16 @@ fn complete_opencode_turn(properties: &Value, state: &mut OpenCodeStreamState) -
     }
     state.turn_active = Some(false);
     let mut events = flush_pending_text(state);
+    let cut_short = std::mem::take(&mut state.cut_short);
+    if cut_short {
+        let mut event = with_data("error", properties, json!({"error": {"name": "MessageOutputLengthError"}}));
+        event.status = Some("failed".into());
+        event.title = Some("OpenCode error".into());
+        event.text = Some("The model reached its output token limit before it finished.".into());
+        events.push(event);
+    }
     let mut event = with_data("turn.completed", properties, properties.clone());
-    event.status = Some("completed".into());
+    event.status = Some(if cut_short { "failed" } else { "completed" }.into());
     events.push(event);
     events
 }
@@ -535,6 +546,7 @@ fn normalize_opencode_root_frame(
         }
         "session.error" => {
             state.turn_active = Some(false);
+            state.cut_short = false;
             // Prose the reader already watched stream is history even when the
             // turn died before its part finished.
             let mut events = flush_pending_text(state);
@@ -673,6 +685,7 @@ fn normalize_opencode_part(
             vec![event]
         }
         "step-finish" => {
+            state.cut_short = part.get("reason").and_then(Value::as_str) == Some("length");
             let tokens = part.get("tokens").cloned().unwrap_or(Value::Null);
             let (model, provider) = state
                 .message_models
@@ -4880,6 +4893,38 @@ mod tests {
             "type":"message.part.updated",
             "properties":{"part":{"id":format!("prt_{message_id}"),"messageID":message_id,"sessionID":"ses_1","type":"step-finish","tokens":tokens,"cost":cost}}
         })
+    }
+
+    #[test]
+    fn an_opencode_turn_cut_at_the_answer_limit_ends_as_failed() {
+        let status = |kind: &str| json!({"type":"session.status","properties":{"sessionID":"ses_1","status":{"type":kind}}});
+        let step = |reason: &str| {
+            let mut frame = opencode_step_finish("msg_1", json!({"input":1351,"output":0,"reasoning":32000}), Value::Null);
+            frame["properties"]["part"]["reason"] = json!(reason);
+            frame
+        };
+        let mut state = OpenCodeStreamState::default();
+        let mut end = |reasons: &[&str]| {
+            normalize_opencode_message_with_state(&status("busy"), &mut state);
+            for reason in reasons {
+                normalize_opencode_message_with_state(&step(reason), &mut state);
+            }
+            normalize_opencode_message_with_state(&status("idle"), &mut state)
+                .into_iter()
+                .map(|event| (event.kind, event.status.unwrap_or_default(), event.text.unwrap_or_default()))
+                .collect::<Vec<_>>()
+        };
+        let cut = end(&["tool-calls", "length"]);
+        assert_eq!(cut.len(), 2, "{cut:?}");
+        assert_eq!((cut[0].0.as_str(), cut[0].1.as_str()), ("error", "failed"));
+        assert!(cut[0].2.contains("output token limit"), "{cut:?}");
+        assert_eq!((cut[1].0.as_str(), cut[1].1.as_str()), ("turn.completed", "failed"));
+        // The next turn starts clean, and a step that went on after a cut one is no cut turn.
+        for reasons in [&["stop"][..], &["length", "stop"][..]] {
+            let whole = end(reasons);
+            assert_eq!(whole.len(), 1, "{whole:?}");
+            assert_eq!(whole[0].1, "completed");
+        }
     }
 
     #[test]
