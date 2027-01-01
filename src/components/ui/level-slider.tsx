@@ -4,15 +4,15 @@ import { usePrefersReducedMotion } from "@/motion";
 import { useLatest } from "@/useLatest";
 import { createLevelMotion, nearestStop, stopPosition, THUMB_WIDTH, withinTrack, type LevelTrack } from "@/components/ui/level-motion";
 
-/** A color read from a logo: a hue in degrees and a saturation in percent. */
-export type LogoTone = { hue: number; saturation: number };
+/** A color read from a logo, in HSL: degrees, then percents. */
+export type LogoTone = { hue: number; saturation: number; lightness: number };
 /** A tone `index.css` defines, or one read from a logo. */
 export type LevelTone = "claude" | "opencode" | "antigravity" | "neutral" | LogoTone;
 
 /** What an element wears for `text-level` and `text-level-hot` to take the tone. */
 export function levelToneProps(tone: LevelTone): { "data-level-tone": string; style?: CSSProperties } {
   if (typeof tone === "string") return { "data-level-tone": tone };
-  return { "data-level-tone": "logo", style: { "--level-hue": tone.hue, "--level-saturation": `${tone.saturation}%` } as CSSProperties };
+  return { "data-level-tone": "logo", style: { "--level-hue": tone.hue, "--level-saturation": `${tone.saturation}%`, "--level-lightness": `${tone.lightness}%` } as CSSProperties };
 }
 
 /** `holding`: the pointer is keeping the thumb on the gated level. `armed`: one

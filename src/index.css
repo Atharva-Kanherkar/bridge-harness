@@ -1283,11 +1283,11 @@ html[data-kit="next"] {
   --level-hot: #b4560a;
 }
 
-/* An agent from the ACP Registry: the hue read from its logo, at a lightness
-   that shows on this appearance. */
+/* An agent from the ACP Registry: the color read from its logo, its
+   lightness held to a range that shows on this appearance. */
 [data-level-tone="logo"] {
-  --level: hsl(var(--level-hue) var(--level-saturation) 46%);
-  --level-hot: hsl(var(--level-hue) var(--level-saturation) 30%);
+  --level: hsl(var(--level-hue) var(--level-saturation) clamp(30%, var(--level-lightness), 48%));
+  --level-hot: hsl(var(--level-hue) var(--level-saturation) 24%);
 }
 
 .dark [data-level-tone="claude"] {
@@ -1306,7 +1306,7 @@ html[data-kit="next"] {
 }
 
 .dark [data-level-tone="logo"] {
-  --level: hsl(var(--level-hue) var(--level-saturation) 58%);
+  --level: hsl(var(--level-hue) var(--level-saturation) clamp(42%, var(--level-lightness), 66%));
   --level-hot: hsl(var(--level-hue) var(--level-saturation) 76%);
 }
 

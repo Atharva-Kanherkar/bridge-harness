@@ -337,7 +337,7 @@ export function logoTone(pixels: Uint8ClampedArray): LogoTone | null {
     if (pixels[index + 3] < 128) continue;
     opaque += 1;
     const [red, green, blue] = pixels.subarray(index, index + 3);
-    const { hue, spread } = hueOf(red, green, blue);
+    const { hue, spread } = hslOf(red, green, blue);
     if (spread < GRAY_SPREAD) continue;
     coloured += 1;
     // Rounded, so the reds on both sides of 0 degrees share a bin.
@@ -349,18 +349,19 @@ export function logoTone(pixels: Uint8ClampedArray): LogoTone | null {
   }
   if (!coloured || coloured / opaque < 0.08) return null;
   const main = bins.reduce((best, bin) => (bin.weight > best.weight ? bin : best));
-  const { hue, saturation } = hueOf(main.red / main.weight, main.green / main.weight, main.blue / main.weight);
-  return { hue: Math.round(hue), saturation: Math.round(saturation) };
+  const { hue, saturation, lightness } = hslOf(main.red / main.weight, main.green / main.weight, main.blue / main.weight);
+  return { hue: Math.round(hue), saturation: Math.round(saturation), lightness: Math.round(lightness) };
 }
 
-/** Hue in degrees, HSL saturation in percent, and the spread between channels. */
-function hueOf(red: number, green: number, blue: number) {
+/** HSL in degrees and percents, and the spread between channels. */
+function hslOf(red: number, green: number, blue: number) {
   const max = Math.max(red, green, blue);
   const min = Math.min(red, green, blue);
   const spread = max - min;
-  if (spread === 0) return { hue: 0, saturation: 0, spread };
+  const lightness = 100 * (max + min) / 510;
+  if (spread === 0) return { hue: 0, saturation: 0, lightness, spread };
   const sixth = max === red ? (green - blue) / spread : max === green ? (blue - red) / spread + 2 : (red - green) / spread + 4;
-  return { hue: (sixth * 60 + 360) % 360, saturation: 100 * spread / (255 - Math.abs(max + min - 255)), spread };
+  return { hue: (sixth * 60 + 360) % 360, saturation: 100 * spread / (255 - Math.abs(max + min - 255)), lightness, spread };
 }
 
 /**

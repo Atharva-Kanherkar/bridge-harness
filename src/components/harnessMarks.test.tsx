@@ -146,12 +146,12 @@ describe("registry logo colours", () => {
       drawImage: () => undefined,
       getImageData: () => ({ data: pixels([20, 120, 255, 255, 600], [255, 255, 255, 255, 300]) }) as ImageData,
     };
-    expect(sampleLogo(twoTone, fakeImage)).toEqual({ ownColours: true, tone: { hue: 214, saturation: 100 } });
+    expect(sampleLogo(twoTone, fakeImage)).toEqual({ ownColours: true, tone: { hue: 214, saturation: 100, lightness: 54 } });
   });
 
   it("reads the main color of a logo, and none from a black, white or gray one", () => {
     // A white background outweighs the color but is not one.
-    expect(logoTone(pixels([255, 255, 255, 255, 700], [20, 120, 255, 255, 300]))).toEqual({ hue: 214, saturation: 100 });
+    expect(logoTone(pixels([255, 255, 255, 255, 700], [20, 120, 255, 255, 300]))).toEqual({ hue: 214, saturation: 100, lightness: 54 });
     expect(logoTone(pixels([230, 120, 30, 255, 300], [40, 160, 80, 255, 100]))?.hue).toBe(27);
     // Reds on both sides of 0 degrees are one color, not two halves of one.
     expect(logoTone(pixels([230, 20, 40, 255, 200], [230, 40, 20, 255, 200], [20, 120, 255, 255, 250]))?.hue).toBe(0);
