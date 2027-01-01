@@ -27,7 +27,6 @@ import type { TelemetryLevel } from "./policy";
 import type { Context } from "./routes";
 import {
   accessView,
-  countedPeople,
   inScope,
   mayReadContent,
   openTeams,
@@ -915,7 +914,7 @@ export async function outcomesHandler(ctx: Context): Promise<Response> {
   const range = parseRange(query, ctx.now);
   const { access, orgId, store } = await orgStore(ctx);
   if (access.level < 2) return json(200, { state: "needs_activity", level: access.level, ...range });
-  const counts = answered(await store.pullRequestOutcomes(orgId, range, countedPeople(access)));
+  const counts = answered(await store.pullRequestOutcomes(orgId, range, access.summed));
   const allowed = access.teams === null ? null : new Set(access.teams);
   const teams = counts.by_team.filter((group) => allowed === null || allowed.has(group.key));
   const names = await teamNames(ctx.env.DB, orgId, teams.map((group) => group.key));
@@ -1265,7 +1264,7 @@ export async function telemetryRepositoryUsageHandler(ctx: Context): Promise<Res
   const cursor = decodeCursor(query.get("cursor"), "repository-usage", isRepositoryCursor);
   if (cursor && cursor[0] !== sort) throw badRequest("query.cursor: from another sort");
   const { access, orgId, store } = await orgStore(ctx);
-  const rows = answered(await store.repositoryUsage(orgId, range, countedPeople(access), access.level >= 2)).filter((row) => REPO.test(row.repo));
+  const rows = answered(await store.repositoryUsage(orgId, range, access.summed, access.level >= 2)).filter((row) => REPO.test(row.repo));
   const sorted = sortRepositories(rows, sort);
   const offset = cursor?.[1] ?? 0;
   return json(200, {
@@ -1295,7 +1294,7 @@ export async function telemetryRepositoryDetailHandler(ctx: Context): Promise<Re
   if (repo === null) throw notFound();
   if (cursor && cursor[0] !== repo) throw badRequest("query.cursor: from another repository");
   const activity = access.level >= 2;
-  const detail = answered(await store.repositoryDetail(orgId, range, repo, countedPeople(access), activity));
+  const detail = answered(await store.repositoryDetail(orgId, range, repo, access.summed, activity));
   const nameable = detail.people.filter((row) => inScope(access, row.person_id));
   const directory = await directoryOf(ctx.env.DB, orgId, nameable.map((row) => row.person_id));
   const people = nameable

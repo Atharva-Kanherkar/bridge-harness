@@ -226,6 +226,7 @@ describe("outcomes", () => {
     await share("org_totals");
     const shared = (await read(org, tess)).body;
     expect(shared.totals).toEqual((await read(org, org.owner)).body.totals);
+    expect((await read(org, org.teamAdmin)).body.totals).toEqual(shared.totals);
     expect(shared.by_team.map((group) => group.team_id)).toEqual([org.teamA]);
     expect(JSON.stringify(shared)).not.toContain(bea.sub);
   });

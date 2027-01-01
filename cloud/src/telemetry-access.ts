@@ -27,7 +27,7 @@ export interface TelemetryAccess {
   totals: TotalsVisibility;
   /** People whose rows may be listed or opened by id; `null` is everyone. */
   people: string[] | null;
-  /** People whose rows the overview may add up; `null` is everyone. */
+  /** People whose work a figure that names nobody may add up; `null` is everyone. Never fewer than `people`. */
   summed: string[] | null;
   /** Teams whose totals may be read; `null` is every team, `[]` none. */
   teams: string[] | null;
@@ -231,13 +231,6 @@ export function inScope(access: TelemetryAccess, personId: string): boolean {
 
 /** Whether the caller runs telemetry here and so sees people by name: an org owner or admin, or a team admin. */
 export const runsTelemetry = (access: TelemetryAccess): boolean => access.scope === "org" || typeof access.scope === "object";
-
-/**
- * The people whose work a figure may add up when it names nobody: everyone in
- * scope for a caller who runs telemetry, and for a member themselves plus
- * whoever the organization's shared totals cover. `null` is everyone.
- */
-export const countedPeople = (access: TelemetryAccess): string[] | null => (runsTelemetry(access) ? access.people : access.summed);
 
 /** The teams whose rows the caller may open; `null` is every one. A member's are their own, once totals are shared. */
 export const openTeams = (access: TelemetryAccess): string[] | null =>

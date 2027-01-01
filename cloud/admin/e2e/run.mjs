@@ -1924,7 +1924,7 @@ async function main() {
         await context.close();
       }
 
-      // Lee runs Store 12: only that team, no seats, and only its people's repositories.
+      // Lee runs Store 12: only that team, no seats, and every repository, for the organization shares its totals.
       {
         const { context, page } = await open('light');
         await signIn(page, 'Lee');
@@ -1935,7 +1935,7 @@ async function main() {
         check(!heads.some((head) => head.startsWith('Seats')), 'a team admin sees no seats');
         await visit(page, 'repositories', 'Repositories');
         const listed = await page.locator('table[aria-label="Repositories"] tbody tr').evaluateAll((rows) => rows.map((row) => row.getAttribute('data-repo')));
-        check(listed.includes('acme/api') && !listed.includes('acme/web'), `a team admin sees their people's repositories only (${listed})`);
+        check(listed.includes('acme/api') && listed.includes('acme/web'), `a team admin counts every repository the shared totals cover (${listed})`);
         await axe(page, 'Repositories, team admin (light)');
         await shot(page, 'repositories-team-admin-light.png');
         await context.close();

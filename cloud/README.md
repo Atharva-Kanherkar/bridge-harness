@@ -466,8 +466,8 @@ caller sees only themselves once eligible, otherwise nothing.
 | `search?q=` | Prompts whose text has every word of `q` (1 to 200 characters; each word is quoted, so FTS syntax is only text), newest first, `from`/`to`/`limit`/`cursor` as for lists, `Cache-Control: no-store`. A 404 below Prompts. Searches only people whose content the caller may read; each query, every page included, writes one `telemetry.content_searched` row. Each result has the event, session, person and a `snippet` as `[{text, match}]` |
 | `teams` | One row per team; a team counts everyone in it and in the teams inside it |
 | `repositories` | One row per repository; work with no repository is `repo: null` |
-| `team-usage`, `team-usage/{team_id}` | Team usage (#1433), below. Org owners, org admins and team admins only; a 404 for anyone else |
-| `repository-usage`, `repository-usage/{owner}/{name}` | Repositories (#1433), below. Same callers |
+| `team-usage`, `team-usage/{team_id}` | Team usage (#1433), below. Org owners, org admins and team admins, and a member for their own teams once totals are shared; a 404 for anyone else |
+| `repository-usage`, `repository-usage/{owner}/{name}` | Repositories (#1433), below. Anyone whose telemetry the organization records or who runs it; a 404 for anyone else |
 
 **`overview`** takes `from`, `to`, `team` (that team and every team inside
 it, by today's directory), `harness` and `tz` (an IANA zone for the heatmap,
@@ -544,7 +544,7 @@ the figures whom a team admin may no longer name. A team out of scope is a
 
 **`repository-usage`** takes `from`, `to`, `sort` (`tokens` default,
 `sessions`, `people`, `billed`, `api_equivalent`, `name`), `limit` and
-`cursor`. Each repository the caller's people worked in has `people`,
+`cursor`. Each repository someone the caller may count worked in has `people`,
 `sessions`, `turns`, `unpriced_turns`, `tokens`, `billed_microusd`,
 `api_equivalent_microusd`, `top_harness` and `top_model`; from Activity it
 adds `tool_calls`, `tool_failures` and `prs` (distinct linked pull
@@ -552,8 +552,9 @@ requests). Work with no repository is left out. **`repository-usage/{owner}/{nam
 (any case) returns `figures` (zeros when nobody in scope worked there),
 `harnesses`, `trend`, a page of the `people` the caller may name, and
 `unlisted`, how many more are in the figures. A path that is not
-`owner/name` is a 404. A member gets their own work in each repository, or
-everyone's in the totals the organization shares, and no name but their own.
+`owner/name` is a 404. A team admin counts their people and a member their own
+work, and both count everyone in the totals the organization shares. They name
+only who is in their scope.
 
 **Billed** is API-key turns: per day, person, harness, model and repository,
 the provider's reported cost when a turn reported one, else the list-price
@@ -675,7 +676,7 @@ and per-person figures are deliberately not reported.
 
 | Route | Does |
 | --- | --- |
-| `GET /v1/organizations/{org_id}/outcomes?from=&to=` | For anyone whose telemetry the organization records or who runs it (a team admin sees their people and teams only, a member themselves and the totals shared with them; anyone else 404). Below Activity it answers `{ "state": "needs_activity", level, from, to }`. Otherwise `totals`, `by_team`, `by_repo` and `by_harness`, each with `prs`, `merged`, `closed`, `open`, `merge_rate`, `median_hours_to_merge`, `billed_per_merged_microusd`, `api_equivalent_per_merged_microusd`, `reviewed` and `findings_per_reviewed` |
+| `GET /v1/organizations/{org_id}/outcomes?from=&to=` | For anyone whose telemetry the organization records or who runs it (a team admin counts their people, a member themselves, and both the totals shared with them; anyone else 404). Below Activity it answers `{ "state": "needs_activity", level, from, to }`. Otherwise `totals`, `by_team`, `by_repo` and `by_harness`, each with `prs`, `merged`, `closed`, `open`, `merge_rate`, `median_hours_to_merge`, `billed_per_merged_microusd`, `api_equivalent_per_merged_microusd`, `reviewed` and `findings_per_reviewed` |
 | `GET /v1/organizations/{org_id}/seats/roi` | Org owners and admins, like the rest of the seat ledger. Each open seat's `verdict` over the last 30 days, its `reason`, `best_guess`, `suggested_plan`, `monthly_impact_microusd`, `api_equivalent_microusd`, `seat_cost_microusd` and `value_multiple`, with `totals` |
 
 - **Which pull requests.** A pull request (`repo#number`, any case) counts

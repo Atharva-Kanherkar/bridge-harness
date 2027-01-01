@@ -647,6 +647,22 @@ describe("repository usage", () => {
     }
   });
 
+  it("counts as much for a team admin as for a member once totals are shared, and still names only their people", async () => {
+    const w = await repoWorld();
+    const path = "acme/api";
+    await patchPolicy(w.org, { telemetry_member_visibility: "own" });
+    const scoped = await repoPage(w, w.org.teamAdmin, path);
+    expect(scoped.unlisted).toBe(0);
+    await patchPolicy(w.org, { telemetry_member_visibility: "org_totals" });
+    expect((await repos(w, w.org.teamAdmin)).repositories).toEqual((await repos(w, w.both)).repositories);
+    const owners = await repoPage(w, w.org.owner, path);
+    const shared = await repoPage(w, w.org.teamAdmin, path);
+    expect(shared.figures).toEqual(owners.figures);
+    expect(shared.people).toEqual(scoped.people);
+    expect(shared.unlisted).toBe(owners.people_total - scoped.people_total);
+    expect(shared.unlisted).toBeGreaterThan(0);
+  });
+
   it("is a 404 for guests and other organizations", async () => {
     const w = await world();
     const other = await organization();

@@ -233,6 +233,14 @@ describe("a repository's page", () => {
     expect(host.textContent).toContain("Nobody in your scope worked here in this range.");
   });
 
+  it("tells a team admin how many more people the figures count", async () => {
+    const fake = new FakeCloud()
+      .on(`GET ${BASE}/Acme/API`, repoPage({ unlisted: 3 }))
+      .on(`GET ${SESSIONS}`, { level: 2, sort: "started", sessions: [], next_cursor: null });
+    const host = await show(fake, { ...MEMBER, teamAdmin: true });
+    expect(host.querySelector('section[aria-label="People"]')?.textContent).toContain("Showing 2 of 2. The figures also count 3 people outside your teams.");
+  });
+
   it("shows a member the repository's figures and their own sessions, and nobody by name", async () => {
     const fake = new FakeCloud()
       .on(`GET ${BASE}/Acme/API`, repoPage({ people: [person("p_self")], people_total: 1, unlisted: 3 }))

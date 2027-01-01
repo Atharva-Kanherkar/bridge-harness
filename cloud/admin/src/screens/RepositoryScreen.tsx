@@ -265,6 +265,7 @@ export function RepositoryScreen({ api, org, repo }: ScreenProps & { repo: strin
               <div className="flex flex-wrap items-center gap-3 text-meta text-muted-foreground">
                 <span>
                   Showing {formatCount(shown.people.length)} of {formatCount(page.people_total)}.
+                  {page.unlisted > 0 ? ` The figures also count ${formatCount(page.unlisted)} ${page.unlisted === 1 ? "person" : "people"} outside your teams.` : null}
                 </span>
                 {page.next_cursor ? (
                   <Button
