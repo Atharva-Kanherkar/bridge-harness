@@ -208,12 +208,16 @@ fn forget_other_captures(core: &BridgeCore, person_id: Option<&str>) -> Result<(
 pub(crate) fn tick(core: &Arc<BridgeCore>, config: Option<&Config>, auth: &dyn Auth, now: DateTime<Utc>) -> Result<Tick, BridgeError> {
     let _pass = core.team_telemetry.pass();
     let Some((person_id, policy_at, telemetry)) = core.with_read(signed_in)? else {
-        // Nothing done while signed out is ever sent: the next sign-in
-        // starts a new capture.
-        forget_other_captures(core, None)?;
+        // Nothing done after a sign-out is ever sent: the next sign-in starts
+        // a new capture. Only one whose sign-in ran out waits for its person.
+        let held = core.with_read(|db| outbox::held_for(db, now))?;
+        forget_other_captures(core, held.as_deref())?;
         return Ok(Tick::Off);
     };
     forget_other_captures(core, Some(&person_id))?;
+    if core.with_read(|db| outbox::state(db, &person_id))?.is_some_and(|state| state.held) {
+        core.try_db().and_then(|db| outbox::end_hold(&db, &person_id, now))?;
+    }
     let (Some(org_id), true) = (telemetry.org_id.clone(), telemetry.level > crate::cloud_sync::policy::TELEMETRY_OFF) else {
         // Forget whatever capture kept, once; otherwise touch nothing.
         if core.with_read(|db| outbox::state(db, &person_id))?.is_some() {

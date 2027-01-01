@@ -3,7 +3,7 @@
 //! that produced them commit together, so a crash re-reads from the last
 //! committed cursor and never enqueues twice.
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Duration, Utc};
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 
 use crate::cloud_sync::{repository_matches, EffectiveTelemetry};
@@ -83,6 +83,52 @@ pub(crate) fn install_failed_turns(transaction: &Transaction<'_>) -> Result<(), 
     Ok(())
 }
 
+/// Migration 158: since when a capture waits for its person to sign in again.
+pub(crate) fn install_holds(transaction: &Transaction<'_>) -> Result<(), BridgeError> {
+    crate::store::add_column_if_missing(transaction, "team_telemetry_state", "held_since", "TEXT")
+}
+
+/// How long a capture waits for a person whose sign-in ran out.
+pub(crate) const HOLD_DAYS: i64 = 7;
+
+/// The sign-in of `person_id` ran out without them asking: their capture goes
+/// on on this Mac, and is sent once they are back.
+pub(crate) fn hold(db: &Connection, person_id: &str, now: DateTime<Utc>) -> Result<(), BridgeError> {
+    db.execute(
+        "UPDATE team_telemetry_state SET held_since = COALESCE(held_since, ?2) WHERE person_id = ?1",
+        params![person_id, wire_time(now)],
+    )?;
+    Ok(())
+}
+
+/// Whose capture waits, unless it waited too long.
+pub(crate) fn held_for(db: &Connection, now: DateTime<Utc>) -> Result<Option<String>, BridgeError> {
+    Ok(db
+        .query_row(
+            "SELECT person_id FROM team_telemetry_state WHERE held_since >= ?1",
+            [wire_time(now - Duration::days(HOLD_DAYS))],
+            |row| row.get(0),
+        )
+        .optional()?)
+}
+
+/// The organization whose capture waits for its person.
+pub(crate) fn held_org(db: &Connection, now: DateTime<Utc>) -> Result<Option<String>, BridgeError> {
+    let Some(person_id) = held_for(db, now)? else { return Ok(None) };
+    Ok(crate::cloud_sync::store::telemetry_row(db, &person_id)?.and_then(|row| row.telemetry.org_name))
+}
+
+/// `person_id` is signed in: a capture that waited for them goes on where it
+/// was, and one that waited too long is forgotten.
+pub(crate) fn end_hold(db: &Connection, person_id: &str, now: DateTime<Utc>) -> Result<(), BridgeError> {
+    if held_for(db, now)?.as_deref() == Some(person_id) {
+        db.execute("UPDATE team_telemetry_state SET held_since = NULL WHERE person_id = ?1", [person_id])?;
+    } else {
+        stop_capture(db, person_id)?;
+    }
+    Ok(())
+}
+
 /// What the collector keeps for the signed-in person.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct State {
@@ -100,18 +146,20 @@ pub(crate) struct State {
     pub paused_policy_at: Option<String>,
     pub failures: u32,
     pub next_upload_at: Option<DateTime<Utc>>,
+    /// The person's sign-in ran out and they have not been seen since.
+    pub held: bool,
 }
 
 pub(crate) fn state(db: &Connection, person_id: &str) -> Result<Option<State>, BridgeError> {
     let row = db
         .query_row(
             "SELECT org_id, capture_since, last_upload_at, last_error, sanitized, paused_policy_at, failures, next_upload_at,
-                    capture_id
+                    capture_id, held_since IS NOT NULL
              FROM team_telemetry_state WHERE person_id = ?1",
             [person_id],
             |row| {
                 Ok((
-                    (row.get::<_, String>(0)?, row.get::<_, String>(8)?),
+                    (row.get::<_, String>(0)?, row.get::<_, String>(8)?, row.get::<_, bool>(9)?),
                     row.get::<_, String>(1)?,
                     row.get::<_, Option<String>>(2)?,
                     row.get::<_, Option<String>>(3)?,
@@ -123,7 +171,7 @@ pub(crate) fn state(db: &Connection, person_id: &str) -> Result<Option<State>, B
             },
         )
         .optional()?;
-    Ok(row.and_then(|((org_id, capture_id), since, last_upload_at, last_error, sanitized, paused_policy_at, failures, next)| {
+    Ok(row.and_then(|((org_id, capture_id, held), since, last_upload_at, last_error, sanitized, paused_policy_at, failures, next)| {
         Some(State {
             org_id,
             capture_id,
@@ -134,6 +182,7 @@ pub(crate) fn state(db: &Connection, person_id: &str) -> Result<Option<State>, B
             paused_policy_at,
             failures,
             next_upload_at: next.as_deref().and_then(super::event::parse_time),
+            held,
         })
     }))
 }
