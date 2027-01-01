@@ -1,6 +1,7 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
-import { Archive, ArrowUpToLine, AtSign, Bot, Check, CheckCheck, ChevronRight, CircleDot, Copy, CornerUpLeft, EyeOff, Folder, FolderPlus, FolderTree, GitFork, MoreHorizontal, PencilLine, Search, Settings2, Square, SquareCheck, SquarePen, type LucideIcon } from "lucide-react";
+import { Archive, ArrowUpToLine, AtSign, Bot, Check, CheckCheck, ChevronRight, CircleDot, Copy, CornerUpLeft, Folder, FolderPlus, FolderTree, GitFork, MoreHorizontal, PencilLine, Search, Settings2, Square, SquareCheck, SquarePen, type LucideIcon } from "lucide-react";
+import { HatGlasses } from "./hatGlassesIcon";
 import { Pin, PinOff, Pinned } from "./pinIcons";
 import { WindowNavButtons } from "./WindowNavButtons";
 import { APP_GLYPHS, APPS_GLYPH, type AppKey, type BadgeText, type LaunchEntry } from "../apps/registry";
@@ -92,14 +93,15 @@ function toggleKey(keys: Set<string>, key: string): Set<string> {
 
 // Working, waiting, and failure states pair a status dot with readable text.
 // An unread request anywhere in the chat's tree reads as waiting too: workers
-// never get a row, so their approvals surface on the chat that started them.
+// never get a row, so their approvals surface on the chat that started them,
+// and stay there after the person looked at one without answering it.
 // A chat Bridge closed mid-turn reads as cut off until its next turn starts,
 // with the same warning dot: it is waiting on a person to look at it.
 // Background tasks come last: the agent is idle and can be talked to, but a
 // test run or watcher it left behind is still going.
-export function rowStatus(status: SessionStatus, liveAgents = 0, unread?: AttentionKind, interrupted = false, backgroundTasks = 0): { label: string; dot: string } | null {
+export function rowStatus(status: SessionStatus, liveAgents = 0, unread?: AttentionKind, interrupted = false, backgroundTasks = 0, agentsWaiting = 0): { label: string; dot: string } | null {
   const bucket = statusBucket(status);
-  if (bucket === "waiting" || unread === "needsYou") return { label: "needs you", dot: "bg-warning" };
+  if (bucket === "waiting" || unread === "needsYou" || agentsWaiting > 0) return { label: "needs you", dot: "bg-warning" };
   if (bucket === "active") return { label: "working", dot: "bg-success" };
   if (bucket === "failed") return { label: "failed", dot: "bg-destructive" };
   if (interrupted) return { label: "cut off", dot: "bg-warning" };
@@ -187,6 +189,7 @@ const ChatRow = memo(function ChatRow({
   forkedFrom,
   forkLabel,
   liveAgents,
+  agentsWaiting,
   unread,
   draft = false,
   pullRequests,
@@ -209,6 +212,8 @@ const ChatRow = memo(function ChatRow({
   forkLabel?: string;
   /** Live agents under this chat, counted by the host from every session. */
   liveAgents?: number;
+  /** Of those, the ones waiting on the person. */
+  agentsWaiting?: number;
   /** The strongest unread kind in this chat's tree, from the attention ledger. */
   unread?: AttentionKind;
   /** Words or images wait unsent in this chat's composer. */
@@ -257,7 +262,7 @@ const ChatRow = memo(function ChatRow({
   const interrupted = isInterrupted(chat);
   // The row only has room for "cut off"; the hover carries the whole account.
   const detail = `${full} — ${harnessLabel(chat.harness)}${chat.model ? ` · ${chat.model}` : ""}${interrupted ? `. ${INTERRUPTED_EXPLANATION}` : ""}`;
-  const status = rowStatus(chat.status, liveAgents, unread, interrupted, chat.backgroundTasks ?? 0);
+  const status = rowStatus(chat.status, liveAgents, unread, interrupted, chat.backgroundTasks ?? 0, agentsWaiting);
   const pr = sidebarPrChip(pullRequests);
   // The open chat shows its draft in the composer.
   const unsent = draft && !active;
@@ -306,7 +311,7 @@ const ChatRow = memo(function ChatRow({
         {unread && <span className="sr-only">Unread: </span>}
         <span className="flex min-w-0 items-center gap-1.5">
           {unread && <span className="size-1.5 shrink-0 rounded-full bg-foreground" aria-hidden="true" />}
-          {chat.incognito && <><EyeOff size={11} strokeWidth={1.7} className="shrink-0 text-muted-foreground" aria-hidden="true" data-sidebar-incognito="" /><span className="sr-only">Incognito: </span></>}
+          {chat.incognito && <><HatGlasses size={13} strokeWidth={1.7} className="shrink-0 text-muted-foreground" aria-hidden="true" data-sidebar-incognito="" /><span className="sr-only">Incognito: </span></>}
           {unsent && <Tip label="Unsent draft"><span className="flex shrink-0 text-muted-foreground" data-sidebar-draft=""><PencilLine size={11} strokeWidth={1.7} aria-hidden="true" /><span className="sr-only">Unsent draft: </span></span></Tip>}
           <FittedTitle
             title={name}
@@ -552,7 +557,7 @@ function ChatRowMenu({
           <>
             <MenuSeparator />
             {chat.incognito
-              ? <MenuItem label="End and erase" ariaLabel={`End and erase ${name}`} onClick={run(onArchive)} leading={<EyeOff size={12} strokeWidth={1.7} className="shrink-0 text-muted-foreground" aria-hidden="true" />} />
+              ? <MenuItem label="End and erase" ariaLabel={`End and erase ${name}`} onClick={run(onArchive)} leading={<HatGlasses size={12} strokeWidth={1.7} className="shrink-0 text-muted-foreground" aria-hidden="true" />} />
               : <MenuItem label="Archive" ariaLabel={`Archive ${name}`} onClick={run(onArchive)} leading={<Archive size={12} strokeWidth={1.7} className="shrink-0 text-muted-foreground" aria-hidden="true" />} />}
           </>
         )}
@@ -1372,6 +1377,7 @@ export function BridgeSidebar({
     dragStart: canArrange ? id => arrangement.current.dragStart(id) : undefined,
     dragEnd: canArrange ? () => arrangement.current.dragEnd() : undefined,
   }), [rowHandlers, arrangement, canPrefetch, canArchive, canMarkRead, canMarkUnread, canMention, canFork, canSaveAsWorkflow, canLearn, canBenchmark, canOpenTrail, canArrange, canGroupByTrail]);
+  const waitingAgents = useMemo(() => new Set((sessions ?? []).filter(item => item.parentSessionId && item.status === "waiting").map(item => item.id)), [sessions]);
   // Every chat with a turn or a worker in flight, whatever the filters say.
   // The clocks carry from pass to pass, so a run whose start the live buffer
   // has since dropped keeps the time it had rather than starting over.
@@ -1419,6 +1425,7 @@ export function BridgeSidebar({
           forkedFrom={forkedFrom ?? undefined}
           forkLabel={forkedFrom ? source?.label ?? "session" : undefined}
           liveAgents={liveAgents?.get(chat.id)?.length}
+          agentsWaiting={liveAgents?.get(chat.id)?.filter(id => waitingAgents.has(id)).length}
           unread={unread?.[chat.id]}
           draft={draftIds?.has(chat.id)}
           pullRequests={pullRequests?.[chat.id]}
@@ -1608,7 +1615,7 @@ export function BridgeSidebar({
               aria-pressed={incognitoDraftOpen}
               tooltip={incognitoDraftOpen ? "Leave incognito" : "New incognito chat"}
             >
-              <EyeOff strokeWidth={1.6} aria-hidden="true" />
+              <HatGlasses strokeWidth={1.6} aria-hidden="true" />
             </Button>
           )}
           {!searchOpen && (

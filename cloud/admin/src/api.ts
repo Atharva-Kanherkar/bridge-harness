@@ -536,7 +536,8 @@ export interface TeamUsageFigures {
   harnesses: { harness: string | null; sessions: number; turns: number; tokens: number | null }[];
   /** People at plan pressure in the range. */
   pressure: number;
-  not_reporting: number;
+  /** Only whoever runs the telemetry gets it. */
+  not_reporting?: number;
   /** Seats of today's members, prorated over the range. Only org admins get it. */
   seats_microusd?: number;
 }
@@ -700,6 +701,8 @@ export interface RepositoryPage {
   trend: (BoardFigures & { day: string; harness: string | null })[];
   people: (Omit<RepoFigures, "repo"> & { person_id: string; name: string | null; email: string | null })[];
   people_total: number;
+  /** People counted in the figures whom the caller may not see by name. */
+  unlisted: number;
   next_cursor: string | null;
 }
 
@@ -736,8 +739,9 @@ export interface TeamMembership {
   owner_id: string;
   name: string;
   role: Role;
-  source: string;
-  directory_managed: boolean;
+  /** Only org owners and admins get these. */
+  source?: string;
+  directory_managed?: boolean;
 }
 
 /** Seats (#1431): one paid agent seat per person per harness. */
@@ -861,8 +865,9 @@ export type BudgetChannel =
 export type BudgetChannelInput = { kind: "email"; people: string[] } | { kind: "slack" | "webhook"; url: string } | { channel_id: string };
 
 export interface BudgetSpend {
-  api_key_microusd: number;
-  seats_microusd: number;
+  /** How the total splits. Only whoever manages budgets gets it. */
+  api_key_microusd?: number;
+  seats_microusd?: number;
   total_microusd: number;
   unpriced_turns: number;
 }
@@ -874,12 +879,9 @@ export interface Budget {
   target_name: string;
   month_microusd: number;
   thresholds: number[];
-  channels: BudgetChannel[];
-  created_by: string;
-  created_at: string;
-  updated_at: string;
-  archived_at: string | null;
-  last_failure: { at: string; channel_id: string; kind: BudgetChannel["kind"] | null; error: string } | null;
+  /** Who is alerted, and the last alert that failed. Only whoever manages budgets gets these. */
+  channels?: BudgetChannel[];
+  last_failure?: { at: string; channel_id: string; kind: BudgetChannel["kind"] | null; error: string } | null;
   can_edit: boolean;
 }
 
@@ -890,8 +892,8 @@ export interface BudgetStatus extends Budget {
   forecast_microusd: number;
   /** Thresholds reached this month, each recorded once. */
   fired: number[];
-  /** Thresholds with an alert delivered on some channel this month. */
-  sent: number[];
+  /** Thresholds with an alert delivered on some channel this month. Only whoever manages budgets gets it. */
+  sent?: number[];
   /** Cumulative billed spend at the end of each day of the month so far. */
   days: { day: string; total_microusd: number }[];
 }
@@ -1062,10 +1064,11 @@ export interface PersonRow {
   email: string | null;
   name: string | null;
   role: Role;
-  source: string;
-  managed: boolean;
-  directory_managed: boolean;
-  created_at: string;
+  /** How they got here and who manages them. Only org owners and admins get these. */
+  source?: string;
+  managed?: boolean;
+  directory_managed?: boolean;
+  created_at?: string;
   teams: TeamMembership[];
 }
 

@@ -1,9 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach } from "vitest";
-import { HarnessMark, RegistryLogo, countLogoColours, detectLogoOwnColours, harnessChartDot, harnessTintClass } from "./harnessMarks";
+import { HarnessMark, RegistryLogo, countLogoColours, harnessChartDot, harnessTintClass, logoTone, sampleLogo, useHarnessLevelTone } from "./harnessMarks";
 import { rememberRegistryAgents, resetRegistryAgents } from "../acpRegistry";
 import { BRIDGE_ICON_PATH } from "../brand/bridgeIcon";
+import { parseThemeColor } from "../themes/color";
+import { contrast, rgb } from "../themes/measure";
 
 const markup = (harness?: string | null, live = false) =>
   renderToStaticMarkup(<HarnessMark harness={harness} live={live} />);
@@ -134,18 +136,60 @@ describe("registry logo colours", () => {
       drawImage: () => undefined,
       getImageData: () => { throw new DOMException("The operation is insecure.", "SecurityError"); },
     };
-    expect(detectLogoOwnColours(tainted, fakeImage)).toBe(false);
+    expect(sampleLogo(tainted, fakeImage)).toEqual({ ownColours: false, tone: null });
 
     const mono = {
       drawImage: () => undefined,
       getImageData: () => ({ data: pixels([0, 0, 0, 255, 400]) }) as ImageData,
     };
-    expect(detectLogoOwnColours(mono, fakeImage)).toBe(false);
+    expect(sampleLogo(mono, fakeImage)).toEqual({ ownColours: false, tone: null });
 
     const twoTone = {
       drawImage: () => undefined,
       getImageData: () => ({ data: pixels([20, 120, 255, 255, 600], [255, 255, 255, 255, 300]) }) as ImageData,
     };
-    expect(detectLogoOwnColours(twoTone, fakeImage)).toBe(true);
+    expect(sampleLogo(twoTone, fakeImage)).toMatchObject({ ownColours: true, tone: { light: "#1478ff" } });
+  });
+
+  it("reads the main color of a logo, and none from a black, white or gray one", () => {
+    const main = (...colours: Parameters<typeof pixels>) => logoTone(pixels(...colours))?.light;
+    // A white background outweighs the color but is not one.
+    expect(main([255, 255, 255, 255, 700], [20, 120, 255, 255, 300])).toBe("#1478ff");
+    expect(main([190, 90, 20, 255, 300], [40, 160, 80, 255, 100])).toBe("#be5a14");
+    // Reds on both sides of 0 degrees are one color, not two halves of one.
+    expect(main([230, 20, 40, 255, 200], [230, 40, 20, 255, 200], [20, 120, 255, 255, 250])).toBe("#e61e1e");
+    expect(logoTone(pixels([0, 0, 0, 255, 500], [140, 135, 130, 255, 500]))).toBeNull();
+    // A sliver of color is an edge, not the logo's color.
+    expect(logoTone(pixels([0, 0, 0, 255, 950], [20, 120, 255, 255, 50]))).toBeNull();
+    expect(logoTone(pixels([20, 120, 255, 0, 100]))).toBeNull();
+  });
+
+  it("shows any logo color on both appearances, as dots and as the level's name", () => {
+    const [paper, graphite] = [rgb("#ffffff"), rgb("#1a1a1a")];
+    for (const logo of ["#ff0000", "#ffff00", "#00ff00", "#00ffff", "#0000ff", "#000080", "#ff00ff", "#0b7f86", "#ffd0d0"]) {
+      const [red, green, blue] = rgb(logo);
+      const tone = logoTone(pixels([red, green, blue, 255, 100]))!;
+      expect(contrast(rgb(tone.light), paper), `${logo} on paper`).toBeGreaterThanOrEqual(2.95);
+      expect(contrast(rgb(tone.dark), graphite), `${logo} on graphite`).toBeGreaterThanOrEqual(3);
+      expect(contrast(rgb(tone.lightHot), paper), `${logo} name on paper`).toBeGreaterThanOrEqual(4.5);
+      expect(contrast(rgb(tone.darkHot), graphite), `${logo} name on graphite`).toBeGreaterThanOrEqual(4.5);
+      for (const made of Object.values(tone)) expect(Math.abs(parseThemeColor(made)!.color.h - parseThemeColor(logo)!.color.h), `${logo} hue`).toBeLessThan(3);
+    }
+  });
+});
+
+describe("the thinking slider's color", () => {
+  const Probe = ({ harness }: { harness: string }) => <>{JSON.stringify(useHarnessLevelTone(harness))}</>;
+  const tone = (harness: string) => renderToStaticMarkup(<Probe harness={harness} />).replaceAll("&quot;", "");
+
+  it("follows the mark: a color for a colored one, gray for one in ink", () => {
+    expect(["claude", "opencode", "antigravity", "antigravity-acp"].map(tone)).toEqual(["claude", "opencode", "antigravity", "antigravity"]);
+    for (const harness of ["codex", "cursor", "grok", "pi", "bridge", "some-acp-agent"]) expect(tone(harness), harness).toBe("neutral");
+  });
+
+  it("has a color for every mark with a tint", () => {
+    for (const harness of ["claude", "codex", "opencode", "cursor", "grok", "pi"]) {
+      expect(tone(harness) !== "neutral", harness).toBe(harnessTintClass(harness).startsWith("text-harness-"));
+    }
   });
 });

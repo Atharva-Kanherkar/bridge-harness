@@ -856,6 +856,17 @@ describe("each tile's pull requests and background work", () => {
     expect(shelf("b")?.textContent).toContain("#34");
   });
 
+  it("caps what waits for approval to half the tile and keeps the message box under it", async () => {
+    await render({ sessions: [session("a", "waiting")] });
+    const tile = host.querySelector<HTMLElement>('[data-session-id="a"]')!;
+    const slot = tile.querySelector<HTMLElement>("[data-approval-slot]")!;
+    // A percentage cap only holds in a column of a known height: the tile's own.
+    expect(slot.parentElement).toBe(tile);
+    expect(slot.className.split(" ")).toEqual(expect.arrayContaining(["min-h-0", "max-h-1/2"]));
+    expect(slot.nextElementSibling?.querySelector("textarea")).not.toBeNull();
+    expect(slot.nextElementSibling?.className).toContain("shrink-0");
+  });
+
   it("shows each tile's own background work, not another tile's", async () => {
     runningWork.set("a", [task("a", "Run the Rust suite")]);
     runningWork.set("b", [task("b", "Watch the deploy")]);

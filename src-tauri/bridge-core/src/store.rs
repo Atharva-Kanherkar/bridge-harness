@@ -13,7 +13,7 @@ use uuid::Uuid;
 #[cfg(test)]
 mod test_template;
 
-const LATEST_SCHEMA_VERSION: i64 = 156;
+const LATEST_SCHEMA_VERSION: i64 = 158;
 pub(crate) const MIGRATION_BACKUP_TIMESTAMP_FORMAT: &str = "%Y%m%dT%H%M%S%fZ";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1203,6 +1203,10 @@ fn replay_migrations(connection: &mut Connection, current: i64) -> Result<(), Br
             155 => crate::memory_packet::install_bounded_audit_retention(&transaction)?,
             // Images that wait in the queue with their message.
             156 => crate::session_input::install_images(&transaction)?,
+            // Everywhere promised that Ask answers are not kept.
+            157 => crate::everywhere::store::clear_kept_answers(&transaction)?,
+            // A sign-in that ran out no longer ends the capture of its person.
+            158 => crate::team_telemetry::outbox::install_holds(&transaction)?,
             _ => {
                 return Err(BridgeError::Invalid(format!(
                     "unknown schema migration {version}"
@@ -11076,6 +11080,49 @@ mod tests {
             .unwrap();
         assert_eq!(rows, 0);
         assert!(crate::menu_bar::load(&db).unwrap().claude_enabled);
+    }
+
+    #[test]
+    fn migration_157_clears_kept_ask_answers_and_nothing_else() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("bridge.db");
+        let db = open(&path).unwrap();
+        // Long enough to spill onto pages of its own: a short one is covered by
+        // the rewritten row, and would look erased without being so.
+        let answer = "kept-answer-7f3a".repeat(600);
+        db.execute(
+            "INSERT INTO everywhere_assists(id,kind,bundle_id,app_name,place,suggestion,suggestion_chars,text_kept,created_at,updated_at)
+                VALUES('a','ask','com.apple.mail','Mail','',?1,9600,1,'now','now'),
+                      ('c','continue','com.apple.mail','Mail','',' see you then',13,1,'now','now')",
+            [&answer],
+        )
+        .unwrap();
+        db.execute_batch(
+            "DELETE FROM schema_version WHERE version>=157;
+             PRAGMA wal_checkpoint(TRUNCATE);",
+        )
+        .unwrap();
+        drop(db);
+        let on_disk = || {
+            [path.clone(), dir.path().join("bridge.db-wal")]
+                .iter()
+                .filter_map(|file| std::fs::read(file).ok())
+                .any(|bytes| bytes.windows(16).any(|window| window == b"kept-answer-7f3a"))
+        };
+        assert!(on_disk(), "the old answer starts out in the file");
+
+        let db = open(&path).unwrap();
+        let row = |id: &str| -> (String, i64, i64) {
+            db.query_row("SELECT suggestion,suggestion_chars,text_kept FROM everywhere_assists WHERE id=?1", [id], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+            })
+            .unwrap()
+        };
+        assert_eq!(row("a"), (String::new(), 9600, 0));
+        assert_eq!(row("c"), (" see you then".into(), 13, 1));
+        db.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);").unwrap();
+        assert!(!on_disk(), "the old answer is gone from the file, not only from the row");
+        assert_eq!(db.query_row("PRAGMA secure_delete", [], |row| row.get::<_, i64>(0)).unwrap(), 0);
     }
 
     #[test]

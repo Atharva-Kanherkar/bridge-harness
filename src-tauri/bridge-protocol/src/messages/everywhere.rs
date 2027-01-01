@@ -536,7 +536,7 @@ pub struct EverywhereRecentAssist {
     pub kind: EverywhereAssistKind,
     pub app_name: String,
     pub bundle_id: String,
-    /// None while the suggestion is still showing or was never reported.
+    /// None for an Ask. A suggestion that was never shown is not listed.
     pub outcome: Option<EverywhereAssistOutcome>,
     /// The start of the suggestion or answer.
     pub preview: String,

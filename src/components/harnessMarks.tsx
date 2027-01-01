@@ -21,8 +21,10 @@
 
 import { useId, useSyncExternalStore } from "react";
 import { cn } from "@/lib/utils";
+import { levelToneProps, type LevelTone, type LogoTone } from "@/components/ui/level-slider";
 import { BRIDGE_ICON_PATH } from "../brand/bridgeIcon";
 import { useRegistryIcon } from "../acpRegistry";
+import { parseThemeColor, themeOklchToRgb, themeRgbToHexColor } from "../themes/color";
 
 /** OpenAI's mark, worn by Codex. Foreground ink, never a tint. */
 const OPENAI_PATH = "M22.2819 9.8211a5.9847 5.9847 0 0 0-.5157-4.9108 6.0462 6.0462 0 0 0-6.5098-2.9A6.0651 6.0651 0 0 0 4.9807 4.1818a5.9847 5.9847 0 0 0-3.9977 2.9 6.0462 6.0462 0 0 0 .7427 7.0966 5.98 5.98 0 0 0 .511 4.9107 6.051 6.051 0 0 0 6.5146 2.9001A5.9847 5.9847 0 0 0 13.2599 24a6.0557 6.0557 0 0 0 5.7718-4.2058 5.9894 5.9894 0 0 0 3.9977-2.9001 6.0557 6.0557 0 0 0-.7475-7.0729zm-9.022 12.6081a4.4755 4.4755 0 0 1-2.8764-1.0408l.1419-.0804 4.7783-2.7582a.7948.7948 0 0 0 .3927-.6813v-6.7369l2.02 1.1686a.071.071 0 0 1 .038.052v5.5826a4.504 4.504 0 0 1-4.4945 4.4944zm-9.6607-4.1254a4.4708 4.4708 0 0 1-.5346-3.0137l.142.0852 4.783 2.7582a.7712.7712 0 0 0 .7806 0l5.8428-3.3685v2.3324a.0804.0804 0 0 1-.0332.0615L9.74 19.9502a4.4992 4.4992 0 0 1-6.1408-1.6464zM2.3408 7.8956a4.485 4.485 0 0 1 2.3655-1.9728V11.6a.7664.7664 0 0 0 .3879.6765l5.8144 3.3543-2.0201 1.1685a.0757.0757 0 0 1-.071 0l-4.8303-2.7865A4.504 4.504 0 0 1 2.3408 7.872zm16.5963 3.8558L13.1038 8.364 15.1192 7.2a.0757.0757 0 0 1 .071 0l4.8303 2.7913a4.4944 4.4944 0 0 1-.6765 8.1042v-5.6772a.79.79 0 0 0-.407-.667zm2.0107-3.0231l-.142-.0852-4.7735-2.7818a.7759.7759 0 0 0-.7854 0L9.409 9.2297V6.8974a.0662.0662 0 0 1 .0284-.0615l4.8303-2.7866a4.4992 4.4992 0 0 1 6.6802 4.66zM8.3065 12.863l-2.02-1.1638a.0804.0804 0 0 1-.038-.0567V6.0742a4.4992 4.4992 0 0 1 7.3757-3.4537l-.142.0805L8.704 5.459a.7948.7948 0 0 0-.3927.6813zm1.0976-2.3654l2.602-1.4998 2.6069 1.4998v2.9994l-2.5974 1.4997-2.6067-1.4997Z";
@@ -91,6 +93,23 @@ const TINTS: Record<string, string> = {
 /** The tint class for a harness id — muted ink for one Bridge does not know. */
 export function harnessTintClass(harness?: string | null): string {
   return (harness && TINTS[harness]) || "text-muted-foreground";
+}
+
+/** The thinking slider's color for each mark drawn here that has one. A mark in
+ *  page ink or grays is absent, and its slider is gray. */
+const LEVEL_TONES: Record<string, LevelTone> = {
+  claude: "claude",
+  opencode: "opencode",
+  antigravity: "antigravity",
+  "antigravity-acp": "antigravity",
+};
+
+/** The thinking slider's color for a harness: its mark's own, or the main color
+ *  of the logo the ACP Registry publishes for it. */
+export function useHarnessLevelTone(harness: string): LevelTone {
+  const drawn = DRAWN_MARKS.has(harness);
+  const logo = useLogoSample(useRegistryIcon(drawn ? null : harness));
+  return (drawn ? LEVEL_TONES[harness] : logo.tone) ?? "neutral";
 }
 
 // Chart series colours. Distinct from the mark tints above: Codex and Cursor
@@ -252,31 +271,37 @@ export function RegistryLogo({ icon, harness, size = 14, className }: { icon?: s
 const DRAWN_MARKS = new Set(["codex", "claude", "opencode", "pi", "grok", "antigravity", "antigravity-acp", "bridge", "cursor"]);
 
 /**
- * A registry agent's own logo, recoloured to the mark's ink.
+ * A registry agent's own logo.
  *
  * The daemon sends the SVG as a `data:` URL, and it is drawn as an image, never
  * inlined, so nothing inside it can run. An image cannot inherit
- * `currentColor`, so the filter floods the current ink into the logo's alpha:
- * the same one-ink look as every built-in mark, in both themes.
+ * `currentColor`, so for a one-color logo the filter floods one ink into the
+ * logo's alpha: its own color as the thinking slider shows it, or the mark's
+ * ink when it is black, white or gray. A logo in several colors (a filled
+ * background, a two-tone mark) would flood into a solid block, so it is drawn
+ * as published.
  */
 function RegistryFigure({ icon, filterId }: { icon: string; filterId: string }) {
-  // Only a one-ink logo is recoloured. A logo that carries its own colours (a
-  // filled background, a two-tone mark) would flood into a solid block, so it
-  // is drawn as published.
-  const ownColours = useLogoHasOwnColours(icon);
-  return <>
-    {!ownColours && <defs>
+  const { ownColours, tone } = useLogoSample(icon);
+  const box = { href: icon, x: 1, y: 1, width: 22, height: 22, preserveAspectRatio: "xMidYMid meet" };
+  if (ownColours) return <image {...box} />;
+  return <g {...(tone && levelToneProps(tone))} className={tone ? "text-level" : undefined}>
+    <defs>
       <filter id={filterId} colorInterpolationFilters="sRGB">
         <feFlood floodColor="currentColor" />
         <feComposite in2="SourceAlpha" operator="in" />
       </filter>
-    </defs>}
-    <image href={icon} x="1" y="1" width="22" height="22" preserveAspectRatio="xMidYMid meet" filter={ownColours ? undefined : `url(#${filterId})`} />
-  </>;
+    </defs>
+    <image {...box} filter={`url(#${filterId})`} />
+  </g>;
 }
 
-/** Per logo: does it use more than one colour? Measured once, on first draw. */
-const logoColours = new Map<string, boolean>();
+/** `ownColours`: it uses more than one. `tone`: its main color, null for a logo
+ *  in black, white or gray. */
+type LogoSample = { ownColours: boolean; tone: LogoTone | null };
+const UNREAD_LOGO: LogoSample = { ownColours: false, tone: null };
+/** Measured once per logo, on first draw. */
+const logoSamples = new Map<string, LogoSample>();
 const logoMeasuring = new Set<string>();
 const logoListeners = new Set<() => void>();
 
@@ -298,20 +323,65 @@ export function countLogoColours(pixels: Uint8ClampedArray): number {
   return [...counts.values()].filter(count => count / opaque >= 0.08).length;
 }
 
+/** Below this spread between its channels, out of 255, a pixel counts as gray. */
+const GRAY_SPREAD = 40;
+const HUE_BINS = 12;
+
 /**
- * Sample a loaded logo onto a 32×32 canvas and report whether it carries its
- * own multi-colour palette. Returns `false` if reading pixels fails (for
- * example when WebKit taints a canvas drawn from an SVG with `<foreignObject>`).
+ * The main color of a logo: of its opaque pixels that are not gray, the hue
+ * family with the most color in it, averaged, then held to a perceived
+ * lightness (OKLCH) that shows on each appearance's popover. Null when such
+ * pixels cover less than the share `countLogoColours` asks of a color.
  */
-export function detectLogoOwnColours(
+export function logoTone(pixels: Uint8ClampedArray): LogoTone | null {
+  const bins = Array.from({ length: HUE_BINS }, () => ({ weight: 0, red: 0, green: 0, blue: 0 }));
+  let opaque = 0;
+  let coloured = 0;
+  for (let index = 0; index + 3 < pixels.length; index += 4) {
+    if (pixels[index + 3] < 128) continue;
+    opaque += 1;
+    const [red, green, blue] = pixels.subarray(index, index + 3);
+    const { hue, spread } = hueOf(red, green, blue);
+    if (spread < GRAY_SPREAD) continue;
+    coloured += 1;
+    // Rounded, so the reds on both sides of 0 degrees share a bin.
+    const bin = bins[Math.round(hue / (360 / HUE_BINS)) % HUE_BINS];
+    bin.weight += spread;
+    bin.red += red * spread;
+    bin.green += green * spread;
+    bin.blue += blue * spread;
+  }
+  if (!coloured || coloured / opaque < 0.08) return null;
+  const main = bins.reduce((best, bin) => (bin.weight > best.weight ? bin : best));
+  const mean = parseThemeColor(`rgb(${main.red / main.weight} ${main.green / main.weight} ${main.blue / main.weight})`)!.color;
+  const at = (least: number, most: number) => themeRgbToHexColor(themeOklchToRgb({ ...mean, L: Math.min(most, Math.max(least, mean.L)) }));
+  return { light: at(0.45, 0.65), lightHot: at(0.38, 0.48), dark: at(0.62, 0.82), darkHot: at(0.8, 0.88) };
+}
+
+/** Hue in degrees, and the spread between channels. */
+function hueOf(red: number, green: number, blue: number) {
+  const max = Math.max(red, green, blue);
+  const spread = max - Math.min(red, green, blue);
+  if (spread === 0) return { hue: 0, spread };
+  const sixth = max === red ? (green - blue) / spread : max === green ? (blue - red) / spread + 2 : (red - green) / spread + 4;
+  return { hue: (sixth * 60 + 360) % 360, spread };
+}
+
+/**
+ * Sample a loaded logo on a 32×32 canvas. A logo whose pixels cannot be read
+ * (for example when WebKit taints a canvas drawn from an SVG with
+ * `<foreignObject>`) counts as one-ink and gray.
+ */
+export function sampleLogo(
   context: Pick<CanvasRenderingContext2D, "drawImage" | "getImageData">,
   image: CanvasImageSource,
-): boolean {
+): LogoSample {
   try {
     context.drawImage(image, 0, 0, 32, 32);
-    return countLogoColours(context.getImageData(0, 0, 32, 32).data) >= 2;
+    const pixels = context.getImageData(0, 0, 32, 32).data;
+    return { ownColours: countLogoColours(pixels) >= 2, tone: logoTone(pixels) };
   } catch {
-    return false;
+    return UNREAD_LOGO;
   }
 }
 
@@ -325,20 +395,20 @@ function measureLogo(icon: string) {
     canvas.height = 32;
     const context = canvas.getContext("2d");
     if (!context) return;
-    logoColours.set(icon, detectLogoOwnColours(context, image));
+    logoSamples.set(icon, sampleLogo(context, image));
     for (const listener of logoListeners) listener();
   };
   image.src = icon;
 }
 
-function useLogoHasOwnColours(icon: string): boolean {
+function useLogoSample(icon: string | undefined): LogoSample {
   return useSyncExternalStore(
     listener => {
       logoListeners.add(listener);
-      measureLogo(icon);
+      if (icon) measureLogo(icon);
       return () => logoListeners.delete(listener);
     },
-    () => logoColours.get(icon) ?? false,
-    () => false,
+    () => (icon && logoSamples.get(icon)) || UNREAD_LOGO,
+    () => UNREAD_LOGO,
   );
 }

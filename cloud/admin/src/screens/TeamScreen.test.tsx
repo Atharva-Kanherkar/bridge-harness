@@ -2,7 +2,7 @@
 import { act } from "react";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { PersonRow, Team } from "../api";
-import { apiFor, byText, choose, cleanup, click, FakeCloud, inDialog, noReload, ORG, refusal, render, type } from "../test/harness";
+import { apiFor, byText, choose, cleanup, click, FakeCloud, inDialog, MEMBER, noReload, ORG, refusal, render, type } from "../test/harness";
 import { DIRECTORY_TEAM_NOTE } from "./TeamScreen";
 import { TeamsScreen } from "./TeamsScreen";
 
@@ -257,5 +257,18 @@ describe("a team's page", () => {
       ["DELETE", "/v1/organizations/org_1/teams/t_east?cascade=true", undefined],
     ]);
     expect(window.location.pathname).toBe(`/${ORG.id}/teams`);
+  });
+
+  it("is read only for a member, as the list is", async () => {
+    window.history.replaceState(null, "", `/${ORG.id}/teams`);
+    const show = () => render(<TeamsScreen api={apiFor(cloud())} org={MEMBER} selfId="p_ada" reload={noReload} />);
+    const list = await show();
+    expect(list.textContent).toContain("Region East");
+    expect(list.querySelector("button")).toBeNull();
+    await cleanup();
+    open("t_east");
+    const page = await show();
+    expect(page.querySelector("h1")?.textContent).toBe("Region East");
+    expect(page.querySelectorAll('button, [role="switch"]')).toHaveLength(0);
   });
 });

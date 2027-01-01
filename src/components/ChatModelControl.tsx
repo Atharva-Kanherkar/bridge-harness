@@ -12,9 +12,9 @@ import { useLatest } from "../useLatest";
 import { useResetOnChange } from "../useResetOnChange";
 import { harnessLabel } from "../utils";
 import { effortIndex, effortLevelsFrom, effortName, isTopEffort } from "./effort/effortLevels";
-import { effortTone } from "./effort/effortTone";
 import { ThinkingSection } from "./effort/ThinkingSection";
-import { HarnessMark } from "./harnessMarks";
+import { HarnessMark, useHarnessLevelTone } from "./harnessMarks";
+import { levelToneProps } from "@/components/ui/level-slider";
 import { ModelListPanel, type ModelChoice } from "./ModelListPanel";
 
 export type ChatModelControlProps = {
@@ -258,6 +258,7 @@ export function ChatModelControl({ adapters, harness, model, disabled, disabledR
   // What the picker treats as selected: the optimistic pick while the host
   // switches, else the host's own model.
   const activeHarness = pending?.harness ?? harness;
+  const levelTone = useHarnessLevelTone(activeHarness);
   const activeModel = pending ? pending.model : model;
   const activeAccount = pending ? pending.account : currentAccount;
   const activeAccountLabel = accountLabel(accounts, activeHarness, activeAccount);
@@ -403,7 +404,7 @@ export function ChatModelControl({ adapters, harness, model, disabled, disabledR
         ? <><Skeleton className="size-3.5 shrink-0 rounded-full" /><Skeleton className="h-2.5 w-20" /></>
         // The effort sits outside the truncating label, so a narrow pill
         // shortens the model name and still says how hard it thinks.
-        : <><HarnessMark harness={activeHarness} size={14} /><span className="flex min-w-0 items-baseline"><span className="whitespace-nowrap overflow-hidden text-ellipsis">{pillLabel}</span>{pillEffort && <span data-pill-effort="" data-level-tone={effortTone(activeHarness)} className={cn("shrink-0 whitespace-pre transition-colors @max-sm/composer:hidden", isTopEffort(effortLevels, effortValue) ? "text-level-hot" : "text-muted-foreground")}>{` ${pillEffort}`}</span>}</span>
+        : <><HarnessMark harness={activeHarness} size={14} /><span className="flex min-w-0 items-baseline"><span className="whitespace-nowrap overflow-hidden text-ellipsis">{pillLabel}</span>{pillEffort && <span data-pill-effort="" {...levelToneProps(levelTone)} className={cn("shrink-0 whitespace-pre transition-colors @max-sm/composer:hidden", isTopEffort(effortLevels, effortValue) ? "text-level-hot" : "text-muted-foreground")}>{` ${pillEffort}`}</span>}</span>
           {fastTier && <Zap data-pill-speed="" aria-hidden="true" className="fill-current text-muted-foreground" />}</>}
       <ChevronDown size={compact ? 14 : 12} className={cn("shrink-0 text-muted-foreground transition-transform @max-sm/composer:hidden", open && "rotate-180", disabled && "opacity-40")} aria-hidden="true" />
     </Button>

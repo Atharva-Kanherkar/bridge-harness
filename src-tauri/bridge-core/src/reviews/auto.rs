@@ -8,6 +8,13 @@
 //! repository share one watch: a PR head is reviewed once, whichever
 //! workspace saw it.
 //!
+//! The person can narrow this to repositories they pick
+//! (`autoReviewSelectedOnly`). Then no other repository is listed or
+//! reviewed, and a picked one is watched from any project that has it, opened
+//! or not. The pick is read again under the store lock before each start, so
+//! removing a repository also stops a review about to begin. A changed pick
+//! leaves the watches of the other repositories alone.
+//!
 //! The first listing is a baseline, so turning auto-review on (or starting
 //! Bridge) never reviews every open PR at once. After it, a new head or a PR
 //! that appears waits [`DEBOUNCE`] since the last change seen, then one job
@@ -15,7 +22,7 @@
 //! review was started by a push and covered an older head was pushed while
 //! Bridge was closed, so it is reviewed again.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -59,6 +66,17 @@ struct State {
     watches: HashMap<String, (Target, Watch)>,
     /// The signed-in login per GitHub host, and when it was read.
     viewers: HashMap<String, (Option<String>, Instant)>,
+    /// The last search for picked repositories no watched workspace has.
+    search: Option<Search>,
+}
+
+/// Picked repositories looked for among the projects, once per
+/// [`LIST_EVERY`], since each look runs `git` in every project.
+#[derive(Debug)]
+struct Search {
+    at: Instant,
+    missing: Vec<String>,
+    found: BTreeMap<String, Target>,
 }
 
 /// Where a repository's watch lists from and starts reviews in: the first
@@ -70,8 +88,22 @@ struct Target {
     repository: GithubRepository,
 }
 
+fn key(host: &str, owner: &str, name: &str) -> String {
+    format!("{host}/{owner}/{name}").to_lowercase()
+}
+
 fn repository_key(repository: &GithubRepository) -> String {
-    format!("{}/{}/{}", repository.host, repository.owner, repository.name).to_lowercase()
+    key(&repository.host, &repository.owner, &repository.name)
+}
+
+/// The same key for a repository as the settings hold it.
+pub(super) fn wire_key(repository: &wire::GithubRepository) -> String {
+    key(&repository.host, &repository.owner, &repository.name)
+}
+
+/// Whether the settings let auto-review take this repository.
+fn takes_repository(settings: &ReviewJobSettings, key: &str) -> bool {
+    !settings.auto_review_selected_only || settings.auto_review_repositories.iter().any(|picked| wire_key(picked) == key)
 }
 
 /// One workspace's open pull requests as last listed.
@@ -216,6 +248,71 @@ impl AutoReview {
     }
 }
 
+/// One checkout per live project: its newest workspace still on disk.
+fn project_checkouts(core: &BridgeCore) -> Result<Vec<(String, PathBuf)>, crate::BridgeError> {
+    let live: Vec<(String, String, String)> = {
+        let db = super::lock_db(core);
+        let mut statement = db.prepare(
+            "SELECT project_id, id, path FROM workspaces
+             WHERE path IS NOT NULL AND archived_at IS NULL ORDER BY created_at DESC, id",
+        )?;
+        let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
+        rows.collect::<Result<_, _>>()?
+    };
+    let mut seen = HashSet::new();
+    Ok(live
+        .into_iter()
+        .map(|(project_id, workspace_id, path)| (project_id, workspace_id, PathBuf::from(path)))
+        .filter(|(project_id, _, path)| !seen.contains(project_id) && path.is_dir() && seen.insert(project_id.clone()))
+        .map(|(_, workspace_id, path)| (workspace_id, path))
+        .collect())
+}
+
+/// The repositories auto-review can be limited to: those of the live
+/// projects, and those reviewed from a live workspace.
+pub fn repositories(core: &BridgeCore) -> Result<Vec<wire::GithubRepository>, crate::BridgeError> {
+    let mut found: BTreeMap<String, wire::GithubRepository> = {
+        let db = super::lock_db(core);
+        let reviewed = super::store::reviewed_repositories(&db)?;
+        reviewed.into_iter().map(|repository| (wire_key(&repository), repository)).collect()
+    };
+    for (_, path) in project_checkouts(core)? {
+        // A project that is not on GitHub is not one to pick.
+        let Ok(GithubRepository { host, owner, name }) = core.github_surface.resolve_repository(&path) else { continue };
+        found.insert(key(&host, &owner, &name), wire::GithubRepository { host, owner, name });
+    }
+    Ok(found.into_values().collect())
+}
+
+/// Add the picked repositories no watched workspace has, from the projects.
+fn add_unopened(core: &BridgeCore, settings: &ReviewJobSettings, search: &mut Option<Search>, targets: &mut BTreeMap<String, Target>, now: Instant) {
+    let mut missing: Vec<String> =
+        settings.auto_review_repositories.iter().map(wire_key).filter(|key| !targets.contains_key(key)).collect();
+    missing.sort();
+    if missing.is_empty() {
+        *search = None;
+        return;
+    }
+    let fresh = search.as_ref().is_some_and(|last| last.missing == missing && now.duration_since(last.at) < LIST_EVERY);
+    if !fresh {
+        let mut found = BTreeMap::new();
+        for (workspace_id, path) in project_checkouts(core).unwrap_or_default() {
+            if found.len() == missing.len() {
+                break;
+            }
+            let Ok(repository) = core.github_surface.resolve_repository(&path) else { continue };
+            let key = repository_key(&repository);
+            if missing.contains(&key) {
+                found.entry(key).or_insert(Target { workspace_id, path, repository });
+            }
+        }
+        *search = Some(Search { at: now, missing, found });
+    }
+    if let Some(last) = search {
+        targets.extend(last.found.iter().map(|(key, target)| (key.clone(), target.clone())));
+    }
+}
+
 fn settings(core: &BridgeCore) -> Option<ReviewJobSettings> {
     super::settings::load(&super::lock_db(core)).ok()
 }
@@ -242,11 +339,22 @@ pub fn tick(core: &Arc<BridgeCore>, now: Instant) {
         state.watches.clear();
         state.filters = Some(filters_key);
     }
+    if current.auto_review_selected_only && current.auto_review_repositories.is_empty() {
+        // None picked: nothing to look up, list or review.
+        state.watches.clear();
+        return;
+    }
     // One watch per repository, owned by the first of its workspaces.
     let mut targets: BTreeMap<String, Target> = BTreeMap::new();
     for (workspace_id, path) in auto.watched(core) {
         let Ok(repository) = core.github_surface.resolve_repository(&path) else { continue };
-        targets.entry(repository_key(&repository)).or_insert(Target { workspace_id, path, repository });
+        let key = repository_key(&repository);
+        if takes_repository(&current, &key) {
+            targets.entry(key).or_insert(Target { workspace_id, path, repository });
+        }
+    }
+    if current.auto_review_selected_only {
+        add_unopened(core, &current, &mut state.search, &mut targets, now);
     }
     state.watches.retain(|key, _| targets.contains_key(key));
 
@@ -339,8 +447,8 @@ enum Started {
     Reviewing(String),
     /// GitHub says the PR is not one to review now (a draft, or not theirs).
     NotNow,
-    /// The store said no: auto-review was turned off or changed, or that
-    /// head is already reviewed.
+    /// The store said no: auto-review was turned off or changed, the
+    /// repository is no longer picked, or that head is already reviewed.
     Refused,
 }
 
@@ -348,7 +456,7 @@ enum Started {
 /// became a draft, or is someone else's, is not started. The last word is the
 /// store's: under its lock, with the settings as they are then, auto-review
 /// must still be on with the same filters and unchanged since this round
-/// began, and no workspace may have reviewed that head already. A closed or
+/// began, the repository must still be one it may take, and no workspace may have reviewed that head already. A closed or
 /// merged PR is never started.
 fn start_one(core: &Arc<BridgeCore>, target: &Target, number: u64, filters: &Filters, generation: u64) -> Result<Started, crate::BridgeError> {
     let fresh = core
@@ -372,10 +480,12 @@ fn start_one(core: &Arc<BridgeCore>, target: &Target, number: u64, filters: &Fil
         fresh: None,
     };
     let head_sha = fresh.head_sha.clone();
+    let repository = repository_key(&target.repository);
     let gate = |db: &rusqlite::Connection, settings: &ReviewJobSettings, pr: super::store::PrKey<'_>| {
         core.reviews.auto.generation.load(Ordering::SeqCst) == generation
             && settings.auto_review == filters.mode
             && settings.skip_draft_prs == filters.skip_drafts
+            && takes_repository(settings, &repository)
             && !super::store::has_review_of_head(db, pr, &head_sha).unwrap_or(true)
     };
     let head = super::PrHead {

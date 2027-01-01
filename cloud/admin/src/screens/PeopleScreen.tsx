@@ -17,6 +17,7 @@ import { Tip } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
 import type { Api, Invitation, InviteInput, PersonRow, Role, Team } from "../api";
 import type { ScreenProps } from "../Console";
+import { runsOrg, runsUsage } from "../roles";
 import { AppLink, ConfirmDialog, Heading, Notice, ROLE_LABELS } from "../ui";
 
 const ORG_ROLES: Role[] = ["org_owner", "org_admin", "member"];
@@ -272,6 +273,8 @@ const MemberRows = memo(function MemberRows({
   onRole: (person: PersonRow, role: Role) => Promise<void>;
   onRemove: (person: PersonRow) => void;
 }) {
+  const admin = runsOrg(org);
+  const usage = runsUsage(org);
   const roleChoices = org.role === "org_owner" ? ORG_ROLES : ORG_ROLES.filter((role) => role !== "org_owner");
   return (
     <ul className="divide-y divide-border rounded-card border border-border" aria-label="People">
@@ -280,8 +283,8 @@ const MemberRows = memo(function MemberRows({
         const self = person.person_id === selfId;
         // Only an owner grants, changes or removes an owner (the API answers 403 otherwise).
         const ownerOnly = person.role === "org_owner" && org.role !== "org_owner";
-        const roleLocked = self || person.directory_managed || ownerOnly;
-        const removable = !self && !person.directory_managed && !person.managed && !ownerOnly;
+        const roleLocked = !admin || self || person.directory_managed || ownerOnly;
+        const removable = admin && !self && !person.directory_managed && !person.managed && !ownerOnly;
         return (
           <li key={person.person_id} className="flex flex-wrap items-center gap-x-6 gap-y-3 px-4 py-3">
             <div className="min-w-0 flex-1 basis-64">
@@ -303,9 +306,11 @@ const MemberRows = memo(function MemberRows({
               </p>
               {rowError?.person === person.person_id ? <Notice error={rowError.error} /> : null}
             </div>
-            <AppLink href={`/${org.id}/people/${encodeURIComponent(person.person_id)}`} className="text-ui text-muted-foreground">
-              Agent usage
-            </AppLink>
+            {usage ? (
+              <AppLink href={`/${org.id}/people/${encodeURIComponent(person.person_id)}`} className="text-ui text-muted-foreground">
+                Agent usage
+              </AppLink>
+            ) : null}
             <div className={cn("flex min-w-32 items-center justify-end gap-2", pendingClass(busy === person.person_id))}>
               {roleLocked ? (
                 <span className="px-3 text-ui text-muted-foreground">{ROLE_LABELS[person.role] ?? person.role}</span>
@@ -331,6 +336,7 @@ const MemberRows = memo(function MemberRows({
 });
 
 export function PeopleScreen({ api, org, selfId }: ScreenProps) {
+  const admin = runsOrg(org);
   const [people, setPeople] = useState<PersonRow[] | null>(null);
   const [teams, setTeams] = useState<Team[]>([]);
   const [invitations, setInvitations] = useState<Invitation[]>([]);
@@ -354,7 +360,7 @@ export function PeopleScreen({ api, org, selfId }: ScreenProps) {
       const [nextPeople, nextTeams, nextInvitations] = await Promise.all([
         api.people(org.id),
         api.teams(org.id),
-        api.invitations(org.id),
+        admin ? api.invitations(org.id) : [],
       ]);
       setPeople(nextPeople);
       setTeams(nextTeams);
@@ -363,7 +369,7 @@ export function PeopleScreen({ api, org, selfId }: ScreenProps) {
     } catch (failure) {
       setError(failure);
     }
-  }, [api, org.id]);
+  }, [api, org.id, admin]);
 
   useEffect(() => {
     void load();
@@ -388,8 +394,8 @@ export function PeopleScreen({ api, org, selfId }: ScreenProps) {
       <Heading
         id="people-title"
         title="Members"
-        description="Everyone in the organization, their role, and the teams they are in. What they do with agents is under Usage."
-        action={<Button onClick={() => setInviting(true)}>Invite</Button>}
+        description={`Everyone in the organization, their role, and the teams they are in.${runsUsage(org) ? " What they do with agents is under Usage." : ""}`}
+        action={admin ? <Button onClick={() => setInviting(true)}>Invite</Button> : undefined}
       />
       <div className="mb-4 flex flex-col gap-2 empty:hidden">
         <Notice error={error} />

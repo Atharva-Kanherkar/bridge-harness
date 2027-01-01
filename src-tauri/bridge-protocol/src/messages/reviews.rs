@@ -7,6 +7,8 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use super::github::GithubRepository;
+
 /// Where a review job is. `posted`, `failed`, `cancelled` and `interrupted`
 /// are terminal. `drafted` waits for a person to triage and post.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
@@ -452,6 +454,12 @@ pub struct ReviewJobSettings {
     /// Review pull requests on their own when they open or get new commits.
     /// Off by default.
     pub auto_review: ReviewAutoMode,
+    /// Auto-review only the repositories in `auto_review_repositories`. Off
+    /// by default: every repository the person opened or reviewed is watched.
+    pub auto_review_selected_only: bool,
+    /// The repositories picked for auto-review. Kept while
+    /// `auto_review_selected_only` is off, so turning it on again finds them.
+    pub auto_review_repositories: Vec<GithubRepository>,
     /// With auto-review on, leave draft pull requests until they are ready.
     pub skip_draft_prs: bool,
     /// A later review of a PR looks at the commits since its last posted
@@ -501,6 +509,8 @@ impl Default for ReviewJobSettings {
             max_review_worktrees: DEFAULT_MAX_REVIEW_WORKTREES,
             second_opinion: false,
             auto_review: ReviewAutoMode::Off,
+            auto_review_selected_only: false,
+            auto_review_repositories: Vec::new(),
             skip_draft_prs: true,
             incremental: true,
             handoff: ReviewHandoff::Off,
@@ -514,6 +524,14 @@ impl Default for ReviewJobSettings {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SaveReviewJobSettingsParams {
     pub settings: ReviewJobSettings,
+}
+
+/// The GitHub repositories auto-review can be limited to: those of the
+/// person's projects, and those with reviews. Sorted, each once.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ReviewRepositoryList {
+    pub repositories: Vec<GithubRepository>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

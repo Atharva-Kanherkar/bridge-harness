@@ -138,6 +138,22 @@ describe("sidebar Active group", () => {
     expect(rowFrame("retry").lastElementChild?.getAttribute("data-harness")).toBe("codex");
   });
 
+  it("stops the pulse on a chat that waits, and only there", () => {
+    mount();
+    const dot = (id: string) => row(id).querySelector("[data-active-dot]")!.className;
+    expect(dot("deck")).toContain("bg-warning");
+    expect(dot("deck")).not.toContain("animate-pulse");
+    expect(dot("retry")).toContain("animate-pulse");
+  });
+
+  it("keeps a worker's request on the chat's own row once it was looked at", () => {
+    // No unread mark: the person saw the request and has not answered it.
+    mount({ unread: {} });
+    const own = [...container.querySelectorAll("[data-chat-row]")].find(node => node.getAttribute("data-chat-row") === "deck")!;
+    expect(own.textContent).toContain("needs you");
+    expect(own.textContent).not.toContain("agent working");
+  });
+
   it("names the chat in full on hover without taking the chat row's title", () => {
     mount();
     // Hosts find a chat's own row by its title; the running row must not answer first.
