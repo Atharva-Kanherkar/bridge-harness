@@ -14,11 +14,17 @@ export type ApprovalAsk =
   | { kind: "decision"; item: ConversationItem }
   | { kind: "sharing" | "organization"; item: ConversationItem; approvalId: string };
 
+function isOpenDecision(item: ConversationItem): boolean {
+  if (item.type === "approval") return item.status === "pending";
+  return item.type === "permission" && (item.status === "pending" || item.status === "settling");
+}
+
 /**
  * A sharing or organization request is listed whatever became of it: its row
  * never says, only Bridge's record does. A permission or an approval says so
- * itself. One left open by an earlier turn is not listed unless the agent is
- * `blocked` now, because nothing waits for that answer any more.
+ * itself, but older histories hold some that nothing ever closed. So only one
+ * turn's are listed: the latest, or, while the agent is `blocked`, the newest
+ * that has an open one (the person may have written since it asked).
  */
 export function approvalAsks(items: readonly ConversationItem[], { latestTurn, blocked }: { latestTurn: number; blocked: boolean }): ApprovalAsk[] {
   const asks: ApprovalAsk[] = [];
@@ -28,10 +34,10 @@ export function approvalAsks(items: readonly ConversationItem[], { latestTurn, b
     seen.add(approvalId);
     asks.push({ kind, item, approvalId });
   };
+  const askingTurn = blocked ? Math.max(...items.filter(isOpenDecision).map(item => item.turn)) : latestTurn;
   for (const item of items) {
     if (item.type === "permission" || item.type === "approval") {
-      const open = item.status === "pending" || (item.type === "permission" && item.status === "settling");
-      if (open && (blocked || item.turn === latestTurn)) asks.push({ kind: "decision", item });
+      if (isOpenDecision(item) && item.turn === askingTurn) asks.push({ kind: "decision", item });
       continue;
     }
     const sharing = agentSharingApprovalId(item);
