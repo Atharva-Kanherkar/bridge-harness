@@ -404,7 +404,8 @@ function FoldedPageChip(props: { page: FoldedPage }) {
 
 const DELIVERY_CAPTION: Record<DeliveryNote, () => string> = {
   steered: () => t('delivery.steered', 'Steer · lands after this step'),
-  queued: () => t('delivery.queued', 'Queued · sent when this step finishes')
+  queued: () => t('delivery.queued', 'Queued · sent when this step finishes'),
+  removed: () => t('delivery.removed', 'Removed · not sent')
 }
 
 /** What the Mac did with a message sent mid-turn: it joined the running step, or waits for it. */

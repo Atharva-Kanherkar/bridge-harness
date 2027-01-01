@@ -26,6 +26,20 @@
           "type": "string"
         },
         {
+          "description": "The chosen follow-up is next, and the running turn is being stopped.",
+          "enum": [
+            "redirected"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "The chosen follow-up is next, after a checkpoint that is never cut short.",
+          "enum": [
+            "afterCheckpoint"
+          ],
+          "type": "string"
+        },
+        {
           "description": "A value added after this client was built.",
           "enum": [
             "other"

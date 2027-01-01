@@ -231,9 +231,9 @@ pub(crate) fn route_with_repository_state(
             settled.status = Some("cancelled".into());
             settled.data =
                 json!({"requestEventId":sequence,"decision":"cancel","reason":"subagent_ended"});
-            result.push(store::session_event_in_transaction(
-                &tx, &child, &settled, meta,
-            )?);
+            let stored = store::session_event_in_transaction(&tx, &child, &settled, meta)?;
+            crate::pending_requests::settle_claim(&tx, &child, sequence, "cancelled", stored.sequence)?;
+            result.push(stored);
         }
     }
     tx.commit()?;

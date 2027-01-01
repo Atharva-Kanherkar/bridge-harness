@@ -427,6 +427,7 @@ typed_methods![
     (Post, PostParams, PostResult),
     (Wait, WaitParams, WaitResult),
     (DeliverQueuedInput, DeliverQueuedInputParams, DeliverQueuedInputResult),
+    (DiscardQueuedInput, DiscardQueuedInputParams, DiscardQueuedInputResult),
     // auth — provider sign-in
     (StartProviderLogin, StartProviderLoginParams, StartProviderLoginResult),
     (CancelProviderLogin, CancelProviderLoginParams, UnitResult),
@@ -867,6 +868,7 @@ typed_methods![
     (PostReview, PostReviewParams, ReviewJobResult),
     (GetReviewJobSettings, _, ReviewJobSettings),
     (SaveReviewJobSettings, SaveReviewJobSettingsParams, ReviewJobSettings),
+    (ListReviewRepositories, _, ReviewRepositoryList),
     // bench
     (BenchCandidates, BenchCandidatesParams, BenchCandidates),
     (BenchEstimate, BenchEstimateParams, BenchEstimate),

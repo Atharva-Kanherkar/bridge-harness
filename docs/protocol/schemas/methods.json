@@ -1675,6 +1675,13 @@
       "resultSchema": "deliver-queued-input-result.json"
     },
     {
+      "command": "discard_queued_input",
+      "domain": "sessions",
+      "method": "sessions/discard_queued_input",
+      "paramsSchema": "discard-queued-input-params.json",
+      "resultSchema": "discard-queued-input-result.json"
+    },
+    {
       "command": "start_provider_login",
       "domain": "auth",
       "method": "auth/start_provider_login",
@@ -4083,6 +4090,13 @@
       "resultSchema": "review-job-settings.json"
     },
     {
+      "command": "list_review_repositories",
+      "domain": "reviews",
+      "method": "reviews/list_review_repositories",
+      "paramsSchema": null,
+      "resultSchema": "review-repository-list.json"
+    },
+    {
       "command": "bench_candidates",
       "domain": "bench",
       "method": "bench/bench_candidates",
@@ -4155,7 +4169,7 @@
   ],
   "protocolVersion": {
     "major": 1,
-    "minor": 149
+    "minor": 151
   },
   "reserved": {
     "cancel": "$/cancel",

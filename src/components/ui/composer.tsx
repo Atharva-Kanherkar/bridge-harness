@@ -10,7 +10,7 @@ export type ComposerLayout = "hero" | "dock" | "inline";
 /**
  * Shared text metrics for the composer's editing surface and its hidden
  * mirrors. Typed text sits at reading size (`text-message` in hero/dock,
- * `text-sm` in inline); the placeholder stays on the UI scale (`text-ui`, 13px)
+ * `text-body` in inline); the placeholder stays on the UI scale (`text-ui`, 13px)
  * so hints never loom larger than the controls around the box. The line height
  * is fixed rather than relative, so an empty field and a typed one are the same
  * height and the first character never moves the box.
@@ -30,7 +30,7 @@ export function composerFieldMetrics({
   return cn(
     "w-full whitespace-pre-wrap wrap-break-word",
     monospace && "font-mono",
-    empty ? "text-ui tracking-normal" : cn("tracking-tight", isInline ? "text-sm" : "text-message"),
+    empty ? "text-ui tracking-normal" : cn("tracking-tight", isInline ? "text-body" : "text-message"),
     "leading-6",
     isHero ? "min-h-16 max-h-44 px-1 py-1" : "min-h-7 max-h-35 px-1 py-0.5",
   );
