@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Skeleton, SkeletonRegion, SkeletonRows, SkeletonText } from "@/components/ui/skeleton";
-import { Archive, ArrowLeft, ArchiveRestore, X } from "lucide-react";
+import { Archive, ArrowLeft, ArchiveRestore } from "lucide-react";
 import { bridgeApi } from "../../api";
 import { friendlyError } from "../../errors";
 import type { ArchivedChat, ArchivedProject } from "../../protocol/generated/protocol";
@@ -14,9 +14,9 @@ import { AgentConversation } from "../AgentConversation";
 import { HarnessMark } from "../harnessMarks";
 import { scrollParent } from "../useInViewport";
 import { AppTabs } from "@/components/ui/app-tabs";
-import { Button } from "@/components/ui/button";
 import { ListRow } from "@/components/ui/list-row";
 import { PaneState } from "@/components/ui/pane";
+import { ResultBar } from "@/components/ui/undo-bar";
 import { useResetOnChange } from "../../useResetOnChange";
 import { APP_GLYPHS } from "../../apps/registry";
 import { DayGroups, RevealMore } from "./ArchiveList";
@@ -204,10 +204,7 @@ export function ArchivedChatsPage({ onOpenTerminal, initialRead, backLabel, onBa
           </ul>
         </SettingsGroup>)}
     </>}
-    {outcome && <div role={outcome.failed ? "alert" : "status"} className="sticky bottom-5 z-20 mx-auto flex w-fit max-w-full items-center gap-3 rounded-float border border-border bg-popover py-1.5 pr-1.5 pl-4 text-ui text-foreground shadow-lg/5">
-      <span className="min-w-0 wrap-anywhere">{outcome.message}</span>
-      <Button variant="ghost" size="icon-compact" aria-label="Dismiss" onClick={() => setOutcome(undefined)}><X aria-hidden="true" /></Button>
-    </div>}
+    {outcome && <ResultBar message={outcome.message} failed={outcome.failed} onDismiss={() => setOutcome(undefined)} />}
     </div>
   </SettingsPage>;
 }
