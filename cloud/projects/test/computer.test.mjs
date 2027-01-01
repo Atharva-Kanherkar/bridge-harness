@@ -24,7 +24,7 @@ const environment = extra => ({ PATH: `${home}/bin:${process.env.PATH}`, HOME: h
 /** The program, with its memory-only folder moved into the scratch home. */
 async function bridge(args, env = {}) {
   const copy = path.join(home, "bridge.py");
-  await writeFile(copy, (await readFile(program, "utf8")).replaceAll('Path("/run/bridge")', `Path("${home}/keys")`).replace('"/.fly/run/egress/extra-ca.pem"', `"${home}/network.pem"`).replace('"/opt/bridge/servers"', `"${home}/servers"`).replace("time.sleep(0.5)", "time.sleep(0.05)"));
+  await writeFile(copy, (await readFile(program, "utf8")).replaceAll('Path("/run/bridge")', `Path("${home}/keys")`).replace('"/.fly/run/egress/extra-ca.pem"', `"${home}/network.pem"`).replace('"/opt/bridge/servers"', `"${home}/servers"`).replace('"/opt/bridge/codex"', `"${home}/codex"`).replace("time.sleep(0.5)", "time.sleep(0.05)"));
   try {
     const { stdout, stderr } = await run("python3", ["-I", copy, ...args], { env: environment(env), cwd: path.join(home, "project") });
     return { code: 0, stdout, stderr };
@@ -117,7 +117,8 @@ def serve(method, params):
         state["looks"] += 1
         found = {"lastError": None if state["looks"] > 2 else "Claude discovery has not completed"}
         models = [{"id": name} for name in ("claude-opus-5-5", os.environ.get("ANTHROPIC_CUSTOM_MODEL_OPTION")) if name and state["looks"] > 2]
-        return {"adapters": [{"id": "claude", "available": True, "modelCatalog": found, "models": models}, {"id": "codex", "available": kind is None, "unavailableKind": kind, "unavailableReason": reason}, {"id": "opencode", "available": False, "unavailableKind": "not_ready", "unavailableReason": "OpenCode has no connected provider models selected"}]}
+        codex = next((open(at + "/codex").read() for at in os.environ["PATH"].split(":") if os.path.isfile(at + "/codex") and at.startswith(home)), None)
+        return {"adapters": [{"id": "claude", "available": True, "modelCatalog": found, "models": models}, {"id": "codex", "models": [{"id": name} for name in ("gpt-6-luna", codex)], "available": kind is None, "unavailableKind": kind, "unavailableReason": reason}, {"id": "opencode", "available": False, "unavailableKind": "not_ready", "unavailableReason": "OpenCode has no connected provider models selected"}]}
     if method == "agents/install_managed_agent": state["codex"] = ["not_ready", "Codex has not finished starting"]
     if method in ("state/get_state", "workspaces/create_workspace", "workspaces/connect_workspace_folder"):
         state["folder"] = params.get("path", state["folder"])
@@ -236,6 +237,23 @@ describe("a turn", () => {
     assert.deepEqual([newer.exit, newer.asked("env").map(env => env.ANTHROPIC_CUSTOM_MODEL_OPTION)], [0, ["claude-opus-5-6"]]);
     assert.deepEqual(newer.asked("sessions/update_chat_model").map(({ model }) => model), ["claude-opus-5-6"]);
     for (const model of ["claude-opus-5-6", "claude-opus-5-5", "claude-opus-5-6"]) assert.deepEqual((await turn([DONE], { model })).asked("env"), []);
+  });
+
+  test("gets a newer Codex for a model that the one here does not know, and only then", async () => {
+    const npm = code => writeFile(path.join(home, "bin/npm"), `#!/bin/sh\necho "$@" >> ${home}/npm\nmkdir -p "$3/node_modules/.bin" "$3/node_modules/@openai/codex"\nprintf gpt-9 > "$3/node_modules/.bin/codex"\necho '{"version":"9.0.0"}' > "$3/node_modules/@openai/codex/package.json"\nexit ${code}\n`, { mode: 0o755 });
+    const downloads = async () => (await readFile(path.join(home, "npm"), "utf8").catch(() => "")).split("\n").length - 1;
+    const codex = model => turn([DONE], { harness: "codex", model });
+    await npm(1);
+    await codex("gpt-6-luna");
+    assert.equal(await downloads(), 0);
+    const offline = await codex("gpt-9");
+    assert.deepEqual([offline.exit, offline.stderr, offline.asked("sessions/send_turn").length], [1, "This model needs a newer Codex, which could not be downloaded.\n", 0]);
+    await npm(0);
+    const newer = await codex("gpt-9");
+    assert.deepEqual([newer.exit, newer.asked("env").length, newer.asked("sessions/update_chat_model").map(({ model }) => model)], [0, 1, ["gpt-9"]]);
+    for (const model of ["gpt-9", "gpt-6-luna"]) assert.deepEqual((await codex(model)).asked("env"), []);
+    assert.equal(await downloads(), 2);
+    assert.deepEqual((await readdir(home)).filter(name => name.startsWith(".codex-")), [], "no half download stays");
   });
 
   test("says why an agent cannot work here", async () => {
