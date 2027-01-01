@@ -58,7 +58,7 @@ fn main() -> Result<(), String> {
     }
     println!("cargo:rustc-link-search=native={}", out.display());
     println!("cargo:rustc-link-lib=static=BridgeEverywhere");
-    for framework in ["AppKit", "ApplicationServices", "Foundation", "CoreGraphics"] {
+    for framework in ["AppKit", "ApplicationServices", "Carbon", "Foundation", "CoreGraphics"] {
         println!("cargo:rustc-link-lib=framework={framework}");
     }
     if env::var_os("CARGO_FEATURE_E2E").is_some() {

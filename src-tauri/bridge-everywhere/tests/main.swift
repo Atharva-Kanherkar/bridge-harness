@@ -50,10 +50,80 @@ check(EverywhereText.sourceLabel([]) == "", "no sources, no chip")
 check(EverywhereText.sourceLabel(["Numbers", "Numbers", " Mail "]) == "From Numbers and Mail", "the chip names each app once")
 check(EverywhereText.sourceLabel(["Mail", "Slack", "Linear", "Bridge memory"]) == "From Mail, Slack and 2 more", "the chip counts the rest")
 
+// MARK: Typing text into an app
+
+do {
+    let long = "Party tonight 🎉🎉 with 👩‍👩‍👧‍👦 and 🏴󠁧󠁢󠁳󠁣󠁴󠁿 friends, 東京で会いましょう 👋🏽"
+    let pieces = EverywhereText.typingPieces(long)
+    check(pieces.joined() == long, "the pieces add up to the text")
+    check(pieces.allSatisfy { $0.utf16.count <= EverywhereText.typingLimit }, "each piece fits one keyboard event")
+    check(pieces.reduce(0) { $0 + $1.count } == long.count, "no piece starts or ends inside a character")
+    check(EverywhereText.typingPieces("fifteen letters🎉") == ["fifteen letters", "🎉"], "an emoji on the edge moves to the next piece whole")
+    check(EverywhereText.typingPieces("") == [], "nothing to type, nothing typed")
+    let stacked = "e" + String(repeating: "\u{0301}", count: 40)
+    check(EverywhereText.typingPieces(stacked).joined() == stacked, "a character longer than one event still arrives complete")
+}
+
+// MARK: Select all follows the keyboard layout
+
+check(KeyboardLayout.named("com.apple.keylayout.US")?.selectAllKey() == 0, "⌘A on a US keyboard")
+check(KeyboardLayout.named("com.apple.keylayout.French")?.selectAllKey() == 12, "⌘A on a French keyboard is where US has Q; code 0 there is ⌘Q")
+check(KeyboardLayout.named("com.apple.keylayout.Dvorak")?.selectAllKey() == 0, "⌘A on Dvorak")
+check(KeyboardLayout.named("com.apple.keylayout.none-such") == nil, "an unknown layout has no keys")
+
+// MARK: Input methods
+
+let japanese = InputMethod.named("com.apple.inputmethod.Kotoeri.RomajiTyping.Japanese")
+let korean = InputMethod.named("com.apple.inputmethod.Korean.2SetKorean")
+check(japanese?.composes == true && japanese?.spaceChooses == true, "Japanese composes, and Space picks a candidate")
+check(InputMethod.named("com.apple.inputmethod.SCIM.ITABC")?.spaceChooses == true, "so does Chinese")
+check(korean?.composes == true && korean?.spaceChooses == false, "Korean composes, and Space confirms")
+check(InputMethod.named("com.apple.inputmethod.Kotoeri.RomajiTyping.Roman") == InputMethod.off, "the Latin letters mode of Japanese does not compose")
+check(InputMethod.named("com.apple.keylayout.US") == InputMethod.off, "nor does a keyboard layout")
+
+check(KeyTap.kind(36) == .enter && KeyTap.kind(76) == .enter && KeyTap.kind(49) == .space, "both Return keys and Space are told apart")
+check(KeyTap.kind(51) == .edit && KeyTap.kind(123) == .edit && KeyTap.kind(0) == .other, "deleting and moving type nothing; a letter does")
+check(KeyTap.kind(48) == .tab && KeyTap.kind(53) == .escape, "Tab and Esc")
+
+do {
+    var word = Composition()
+    _ = word.key(KeyStroke(kind: .other))
+    check(!word.open, "on a plain layout nothing is ever unconfirmed")
+    word.use(japanese ?? .off)
+    check(!word.key(KeyStroke(kind: .tab)), "Tab with no word open is Everywhere's")
+    _ = word.key(KeyStroke(kind: .edit))
+    _ = word.key(KeyStroke(kind: .other, command: true))
+    check(!word.open, "moving, deleting and shortcuts open no word")
+    check(!word.key(KeyStroke(kind: .other)) && word.open, "a letter opens a word")
+    for kind in [KeyStroke.Kind.space, .tab, .escape, .edit] {
+        check(word.key(KeyStroke(kind: kind)) && word.open, "\(kind) belongs to the open Japanese word")
+    }
+    check(!word.key(KeyStroke(kind: .modifiers, command: true, option: true)), "Ask's keys still work")
+    check(word.key(KeyStroke(kind: .enter)) && !word.open, "Return confirms it, and is the word's own key")
+    check(!word.key(KeyStroke(kind: .escape)), "after that Esc is Everywhere's again")
+    _ = word.key(KeyStroke(kind: .other))
+    word.confirmed()
+    check(!word.open, "a click confirms")
+    _ = word.key(KeyStroke(kind: .other))
+    word.use(korean ?? .off)
+    check(!word.open, "changing the input source confirms")
+    _ = word.key(KeyStroke(kind: .other))
+    _ = word.key(KeyStroke(kind: .space))
+    check(!word.open, "Space confirms Korean")
+}
+
+do {
+    var router = KeyRouter()
+    check(router.key(KeyStroke(kind: .tab).asTyping, suggestionShowing: false, now: 0) == RouterResult(consume: false, effects: []), "Tab in an open word reaches the app and is not held")
+    router.tabTwiceInserted(now: 1)
+    check(router.key(KeyStroke(kind: .escape).asTyping, suggestionShowing: false, now: 2) == RouterResult(consume: false, effects: []), "Esc in an open word undoes nothing")
+    check(KeyStroke(kind: .enter).asTyping == KeyStroke(kind: .enter), "other keys are unchanged")
+}
+
 // MARK: The key router
 
-func stroke(_ kind: KeyStroke.Kind, shift: Bool = false, command: Bool = false, option: Bool = false, control: Bool = false) -> KeyStroke {
-    KeyStroke(kind: kind, shift: shift, command: command, option: option, control: control)
+func stroke(_ kind: KeyStroke.Kind, shift: Bool = false, command: Bool = false, option: Bool = false, control: Bool = false, repeated: Bool = false) -> KeyStroke {
+    KeyStroke(kind: kind, shift: shift, command: command, option: option, control: control, repeated: repeated)
 }
 
 do {
@@ -83,6 +153,64 @@ do {
     check(router.key(stroke(.other), suggestionShowing: false, now: 30.1) == RouterResult(consume: true, effects: [.resendTab, .replay]), "a key typed during the hold goes after the held Tab, in order")
     _ = router.key(stroke(.tab), suggestionShowing: false, now: 40)
     check(router.key(stroke(.tab, shift: true), suggestionShowing: false, now: 40.1) == RouterResult(consume: true, effects: [.resendTab, .replay]), "Shift+Tab during the hold is not Tab twice")
+}
+
+do {
+    let nothing = RouterResult(consume: true, effects: [])
+    let passes = RouterResult(consume: false, effects: [])
+    var router = KeyRouter()
+    _ = router.key(stroke(.tab), suggestionShowing: true, now: 0)
+    check(router.key(stroke(.tab, repeated: true), suggestionShowing: true, now: 0.5) == nothing, "a held Tab takes one phrase, not one per repeat")
+    check(router.key(stroke(.tab, repeated: true), suggestionShowing: false, now: 0.9) == nothing, "still held after the suggestion is gone, it starts nothing")
+    check(router.key(stroke(.tab), suggestionShowing: true, now: 1.5) == RouterResult(consume: true, effects: [.acceptPhrase]), "pressed again, it takes the next phrase")
+
+    router = KeyRouter()
+    _ = router.key(stroke(.escape), suggestionShowing: true, now: 0)
+    check(router.key(stroke(.escape, repeated: true), suggestionShowing: false, now: 0.5) == nothing, "a held Esc that hid a suggestion does not reach the app")
+    check(router.key(stroke(.escape), suggestionShowing: false, now: 1) == passes, "the next Esc does")
+
+    router = KeyRouter()
+    _ = router.key(stroke(.tab), suggestionShowing: false, now: 10)
+    check(router.key(stroke(.tab, repeated: true), suggestionShowing: false, now: 10.25) == nothing, "a repeat inside the double-Tab window is not Tab twice")
+    check(router.tick(now: 10.36) == [.resendTab], "the held Tab goes through")
+    check(router.key(stroke(.tab, repeated: true), suggestionShowing: false, now: 10.4) == passes, "and then repeats in the app as usual")
+
+    router = KeyRouter()
+    router.tabTwiceEnabled = false
+    _ = router.key(stroke(.tab), suggestionShowing: false, now: 20)
+    check(router.key(stroke(.tab, repeated: true), suggestionShowing: false, now: 20.5) == passes, "a Tab that was the app's repeats in the app")
+    check(router.key(stroke(.other, repeated: true), suggestionShowing: true, now: 21) == RouterResult(consume: false, effects: [.hide]), "a held letter types over a suggestion like any other")
+}
+
+do {
+    let nothing = RouterResult(consume: true, effects: [])
+    let hold = RouterResult(consume: true, effects: [.holdTab])
+    var router = KeyRouter()
+    router.suggestionTaken(now: 10)
+    check(router.key(stroke(.tab), suggestionShowing: false, now: 10.2) == nothing, "one Tab too many does nothing")
+    check(router.key(stroke(.tab), suggestionShowing: false, now: 10.4) == nothing, "nor do two: no Tab twice")
+    check(router.key(stroke(.tab, shift: true), suggestionShowing: false, now: 10.45) == nothing, "nor Shift+Tab")
+    check(router.key(stroke(.tab), suggestionShowing: false, now: 10.5) == hold, "half a second later Tab is Tab again")
+
+    router = KeyRouter()
+    router.suggestionTaken(now: 20)
+    check(router.key(stroke(.other), suggestionShowing: false, now: 20.1) == RouterResult(consume: false, effects: []), "typing on is never held up")
+    check(router.key(stroke(.tab), suggestionShowing: false, now: 20.2) == hold, "and ends the wait")
+
+    router = KeyRouter()
+    router.suggestionTaken(now: 30)
+    router.movedOn()
+    check(router.key(stroke(.tab), suggestionShowing: false, now: 30.1) == hold, "so does a click or another app")
+}
+
+do {
+    var router = KeyRouter()
+    router.tabTwiceInserted(now: 100)
+    router.movedOn()
+    check(router.key(stroke(.escape), suggestionShowing: false, now: 101) == RouterResult(consume: false, effects: []), "after a click or in another app, Esc is the app's and undoes nothing")
+    _ = router.key(stroke(.tab), suggestionShowing: false, now: 200)
+    router.movedOn()
+    check(router.tick(now: 200.4) == [], "a held Tab is not sent to the new place")
 }
 
 do {
@@ -333,7 +461,7 @@ do {
     let object = (try? JSONSerialization.jsonObject(with: tried.json ?? Data())) as? [String: Any] ?? [:]
     check(object["app"] as? String == "Mail" && object["outcome"] as? String == "no_caret" && (object["atMs"] as? NSNumber)?.int64Value == 1_796_472_000_000, "the last try's JSON names the app, the outcome and when")
     check(object["detail"] == nil && Set(object.keys) == ["app", "outcome", "atMs"], "nothing else: no draft text has a place in it")
-    let words = ["suggested", "nothing_to_suggest", "no_field", "no_caret", "not_read", "error"]
+    let words = ["suggested", "nothing_to_suggest", "no_field", "no_caret", "not_read", "composing", "error"]
     check(words.allSatisfy { EverywhereLastTry.Outcome(rawValue: $0) != nil }, "every outcome Settings words has a native twin")
     let failed = EverywhereLastTry(app: "", outcome: .error, detail: String(repeating: "x", count: 900), at: noon)
     check(failed.app == "Unknown app" && failed.detail?.count == EverywhereLastTry.detailLimit, "an error's message is cut short, and an app always has a name")

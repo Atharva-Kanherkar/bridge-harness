@@ -55,6 +55,8 @@ protocol EverywhereField: AnyObject {
     /// Replace one range, after checking it still holds `expected`.
     func replace(_ range: NSRange, expected: String?, with text: String) -> Bool
     func select(_ range: NSRange)
+    /// Whether an input method's text here is unconfirmed; nil when the app does not say.
+    func unconfirmed() -> Bool?
     func isSame(as other: EverywhereField) -> Bool
 }
 
@@ -78,10 +80,8 @@ enum Typist {
         let source = CGEventSource(stateID: .hidSystemState)
         let lines = text.components(separatedBy: "\n")
         for (index, line) in lines.enumerated() {
-            var units = Array(line.utf16)
-            while !units.isEmpty {
-                let chunk = Array(units.prefix(16))
-                units.removeFirst(chunk.count)
+            for piece in EverywhereText.typingPieces(line) {
+                let chunk = Array(piece.utf16)
                 for down in [true, false] {
                     guard let event = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: down) else { continue }
                     event.flags = []
@@ -305,8 +305,9 @@ final class AXField: EverywhereField {
         select(range)
         guard AX.range(element, kAXSelectedTextRangeAttribute) == range else {
             // The app would not take the selection: select all and type, only for the whole field.
-            guard range.location == 0, let text0 = read(), range.length == text0.length else { return false }
-            Typist.key(0, flags: .maskCommand, pid: pid)
+            guard range.location == 0, let text0 = read(), range.length == text0.length,
+                  let selectAll = KeyboardLayout.current()?.selectAllKey() else { return false }
+            Typist.key(selectAll, flags: .maskCommand, pid: pid)
             Typist.type(text, pid: pid)
             return true
         }
@@ -319,6 +320,8 @@ final class AXField: EverywhereField {
             AXUIElementSetAttributeValue(element, kAXSelectedTextRangeAttribute as CFString, value)
         }
     }
+
+    func unconfirmed() -> Bool? { AX.unconfirmed(element) }
 
     func isSame(as other: EverywhereField) -> Bool {
         guard let other = other as? AXField else { return false }
@@ -363,6 +366,16 @@ enum AX {
         var range = CFRange()
         guard AXValueGetValue(raw as! AXValue, .cfRange, &range) else { return nil }
         return NSRange(location: range.location, length: range.length)
+    }
+
+    /// Whether the element holds an input method's unconfirmed text. An app that
+    /// does not list the attribute cannot say.
+    static func unconfirmed(_ element: AXUIElement) -> Bool? {
+        let attribute = "AXTextInputMarkedRange"
+        if let marked = range(element, attribute) { return marked.location != NSNotFound && marked.length > 0 }
+        var names: CFArray?
+        guard AXUIElementCopyAttributeNames(element, &names) == .success, (names as? [String])?.contains(attribute) == true else { return nil }
+        return false
     }
 
     static func point(_ element: AXUIElement, _ attribute: String) -> CGPoint? {
