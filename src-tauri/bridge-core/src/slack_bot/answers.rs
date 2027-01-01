@@ -91,7 +91,8 @@ pub(super) fn run(core: &Arc<BridgeCore>, api: &'static str) {
                 recovered = true;
             }
         }
-        let waiting = core.try_db().and_then(|db| {
+        let waiting = unstarted(&flight, || {
+            let db = core.try_db()?;
             store::prune(&db, Utc::now())?;
             store::waiting(&db)
         });
@@ -109,15 +110,22 @@ pub(super) fn run(core: &Arc<BridgeCore>, api: &'static str) {
     }
 }
 
+/// The messages in `read` that nothing handles yet. What is in flight is noted
+/// before the read: a message that ends after it still reads as waiting, and
+/// would be answered twice. Each one that ends wakes the loop to look again.
+fn unstarted(flight: &Mutex<Flight>, read: impl FnOnce() -> Result<Vec<Ask>, BridgeError>) -> Result<Vec<Ask>, BridgeError> {
+    let started = locked(flight).events.clone();
+    let mut waiting = read()?;
+    waiting.retain(|ask| !started.contains(&ask.event_id));
+    Ok(waiting)
+}
+
 fn start(core: &Arc<BridgeCore>, api: &'static str, flight: &Arc<Mutex<Flight>>, waiting: Vec<Ask>) {
     let mut held = HashSet::new();
     for ask in waiting {
         let key = conversation(&ask);
         {
             let mut flight = locked(flight);
-            if flight.events.contains(&ask.event_id) {
-                continue;
-            }
             if let Some(key) = &key {
                 // An earlier message of this conversation is before this one.
                 if held.contains(key) || flight.conversations.len() >= MAX_ANSWERS || !flight.conversations.insert(key.clone()) {
@@ -668,9 +676,8 @@ mod tests {
         assert_eq!(command("help me find the claim limit"), None);
     }
 
-    #[test]
-    fn only_questions_wait_their_turn() {
-        let base = Ask {
+    fn ask() -> Ask {
+        Ask {
             event_id: "Ev1".into(),
             team_id: "T1".into(),
             user: "U1".into(),
@@ -685,7 +692,24 @@ mod tests {
             search_token: None,
             press: None,
             stopped: false,
-        };
+        }
+    }
+
+    #[test]
+    fn a_message_that_ends_while_the_list_is_read_is_not_started_again() {
+        let flight = Mutex::new(Flight { events: HashSet::from(["Ev1".to_owned()]), ..Flight::default() });
+        let next = Ask { event_id: "Ev2".into(), ..ask() };
+        let found = unstarted(&flight, || {
+            let read = vec![ask(), next.clone()];
+            locked(&flight).events.remove("Ev1");
+            Ok(read)
+        });
+        assert_eq!(found.unwrap().into_iter().map(|ask| ask.event_id).collect::<Vec<_>>(), ["Ev2"]);
+    }
+
+    #[test]
+    fn only_questions_wait_their_turn() {
+        let base = ask();
         assert_eq!(conversation(&base).as_deref(), Some("D1 1.0"));
         let press = Ask { press: Some(Press { choice: Choice::Approve, plan: "p1".into() }), ..base.clone() };
         assert_eq!(conversation(&press), None);
