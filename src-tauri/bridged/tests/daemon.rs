@@ -1,6 +1,8 @@
 //! Socket-level integration tests: a protocol client driving a real daemon —
 //! ownership, handshake enforcement, typed dispatch, events, and recovery.
 
+mod test_agents;
+
 use bridged::{Daemon, DaemonConfig, StartupError, TOKEN_FILE_NAME};
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Write};
@@ -35,6 +37,7 @@ struct RunningDaemon {
 impl RunningDaemon {
     fn start(data_dir: &Path) -> RunningDaemon {
         seed_data_dir(data_dir);
+        test_agents::allow_only(&[]);
         let (daemon, listener) = Daemon::start(DaemonConfig {
             data_dir: data_dir.to_path_buf(),
             socket_path: None,
@@ -138,6 +141,65 @@ impl Client {
         self.send(frame);
         self.recv_response(id)
     }
+}
+
+#[test]
+fn a_test_daemon_finds_no_agent_installed_on_this_machine() {
+    let fixture = tempfile::tempdir().unwrap();
+    let running = RunningDaemon::start(fixture.path());
+    if std::env::var_os(bridge_core::binary::agent_search::VARIABLE).is_none() {
+        // A run with the live tests keeps the real agents.
+        return running.stop();
+    }
+    let mut client = Client::connect(&running.socket_path);
+    assert!(client.handshake(&running.token).get("error").is_none());
+    let (health, _) = client.call(1, "health/health", None);
+    for agent in health["result"]["adapters"].as_array().unwrap() {
+        // Claude's own state is about Node and the sidecar, which is a stub here.
+        assert!(agent["id"] == json!("claude") || agent["available"] == json!(false), "found {agent}");
+    }
+    assert!(bridge_core::binary::resolve("gh").is_none());
+    assert!(std::env::var("BRIDGE_CLAUDE_SIDECAR").unwrap().ends_with("no-agents/sidecar.mjs"));
+    drop(client);
+    running.stop();
+}
+
+#[test]
+fn every_test_that_starts_a_core_limits_the_agents_it_finds() {
+    fn rust_files(folder: &Path, found: &mut Vec<PathBuf>) {
+        for entry in std::fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                rust_files(&path, found);
+            } else if path.extension().is_some_and(|extension| extension == "rs") {
+                found.push(path);
+            }
+        }
+    }
+    // The programs themselves, and tests that stop before a core boots.
+    const NO_TEST_CORE: [&str; 4] = [
+        "bridge-client/src/bin/bridge.rs",
+        "bridged/src/lib.rs",
+        "bridged/src/main.rs",
+        "bridged/tests/bridge_mcp_helper.rs",
+    ];
+    let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let mut files = Vec::new();
+    for folder in ["bridged/src", "bridged/tests", "bridge-client/src", "bridge-client/tests", "src", "tests"] {
+        rust_files(&workspace.join(folder), &mut files);
+    }
+    let starts = ["DaemonConfig {", "BootConfig {", "CARGO_BIN_EXE_bridged\""];
+    let mut checked = 0;
+    for file in files {
+        let name = file.strip_prefix(workspace).unwrap().to_str().unwrap().to_owned();
+        let source = std::fs::read_to_string(&file).unwrap();
+        if NO_TEST_CORE.contains(&name.as_str()) || !starts.iter().any(|start| source.contains(start)) {
+            continue;
+        }
+        checked += 1;
+        assert!(source.contains("test_agents::allow_only("), "{name} would start the agents installed on this machine: call `test_agents::allow_only` first");
+    }
+    assert!(checked > 20, "only {checked} files start a core");
 }
 
 #[test]
@@ -558,6 +620,7 @@ fn a_killed_daemons_interrupted_turn_is_surfaced_after_restart() {
 
     // The "restarted" daemon boots on the same directory: the lease is free
     // (the old owner is dead), and boot-time recovery cleans up.
+    test_agents::allow_only(&[]);
     let (daemon, listener) = Daemon::start(DaemonConfig {
         data_dir: data_dir.to_path_buf(),
         socket_path: None,
@@ -1076,6 +1139,7 @@ fn sigkill_of_a_live_daemon_frees_the_directory_and_preserves_state() {
     // A real daemon process, killed for real: no in-process shortcuts.
     // A file captures diagnostics without blocking startup on an unread pipe.
     let stderr_path = data_dir.join("daemon-test.stderr");
+    test_agents::allow_only(&[]);
     let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_bridged"))
         .args(["--data-dir", data_dir.to_str().unwrap(), "--health-addr", "none"])
         .stderr(std::fs::File::create(&stderr_path).unwrap())
@@ -1595,6 +1659,7 @@ fn a_damaged_database_stops_the_daemon_until_a_person_chooses_recovery() {
     drop(seeded);
     let damaged = write_damaged_store(data_dir).unwrap();
 
+    test_agents::allow_only(&[]);
     match Daemon::start(test_config(data_dir)) {
         Err(error @ StartupError::DatabaseDamaged { .. }) => {
             assert_eq!(error.exit_code(), bridge_core::database_recovery::DAMAGED_DATABASE_EXIT_CODE);
@@ -1605,6 +1670,7 @@ fn a_damaged_database_stops_the_daemon_until_a_person_chooses_recovery() {
     }
     assert_eq!(std::fs::read(data_dir.join("bridge.db")).unwrap(), damaged, "nothing was changed");
 
+    test_agents::allow_only(&[]);
     let (daemon, listener) = Daemon::start_with_recovery(
         test_config(data_dir),
         Some(bridge_core::database_recovery::RecoveryChoice::RestoreSnapshot),
@@ -1650,6 +1716,7 @@ fn the_daemon_binary_exits_with_the_damaged_code_and_names_the_flag() {
     let fixture = tempfile::tempdir().unwrap();
     let data_dir = fixture.path();
     let damaged = write_damaged_store(data_dir).unwrap();
+    test_agents::allow_only(&[]);
     let output = std::process::Command::new(env!("CARGO_BIN_EXE_bridged"))
         .args(["--data-dir", data_dir.to_str().unwrap(), "--health-addr", "none"])
         .output()

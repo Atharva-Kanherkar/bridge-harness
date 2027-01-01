@@ -1,6 +1,8 @@
 //! The remote WebSocket transport driven by a real WebSocket client against a
 //! real daemon: the same contract as the Unix socket, plus the origin rules.
 
+mod test_agents;
+
 use bridged::{Daemon, DaemonConfig, RemoteConfig};
 use serde_json::{json, Value};
 use std::net::TcpStream;
@@ -37,6 +39,7 @@ struct Running {
 impl Running {
     fn start(data_dir: &Path) -> Running {
         seed_data_dir(data_dir);
+        test_agents::allow_only(&[]);
         let (daemon, listener) = Daemon::start(DaemonConfig {
             data_dir: data_dir.to_path_buf(),
             socket_path: None,

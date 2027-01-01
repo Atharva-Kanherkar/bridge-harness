@@ -59,6 +59,7 @@ pub fn serve_with_remote(
                 daemon.state.clone(),
                 daemon.events.clone(),
                 crate::phone::advertised(),
+                crate::phone::RECHECK,
             )
         });
         let remote_loop = remote.map(|remote| {

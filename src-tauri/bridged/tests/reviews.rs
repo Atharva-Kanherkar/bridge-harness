@@ -16,6 +16,8 @@
 // A test harness: a failed unwrap or expect in a helper is the test failing.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+mod test_agents;
+
 use bridge_protocol::messages::{ReviewSeverity, ReviewSide};
 use bridged::{Daemon, DaemonConfig};
 use serde_json::{json, Value};
@@ -46,12 +48,13 @@ fn fake_gh() -> tempfile::TempDir {
 
 /// Bridge's real Claude sidecar against the fake SDK, and a fake `claude` CLI
 /// first on `PATH`: everything in the reviewer but the model is real.
-fn fake_claude() {
+fn fake_claude(gh: &Path) {
     let e2e = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../testing/fixtures/workflow-e2e").canonicalize().unwrap();
     let mut paths = vec![e2e.join("bin")];
     paths.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()));
     std::env::set_var("PATH", std::env::join_paths(paths).unwrap());
     std::env::set_var("BRIDGE_CLAUDE_SIDECAR", e2e.join("sidecar.mjs"));
+    test_agents::allow_only(&[gh.to_path_buf(), e2e.join("bin")]);
 }
 
 /// A project and workspace on a repository whose origin is the fixture repo,
@@ -300,7 +303,7 @@ fn repository_with_a_pull_request(repo: &Path, github: &Path) {
 #[test]
 fn reviews_methods_round_trip_through_the_daemon() {
     let gh = fake_gh();
-    fake_claude();
+    fake_claude(gh.path());
     let fixture = tempfile::tempdir().unwrap();
     let repo = tempfile::tempdir().unwrap();
     let github = tempfile::tempdir().unwrap();

@@ -244,7 +244,7 @@ pub(crate) const MAX_SIGNING_IN: usize = 8;
 const ACCEPT_POLL: Duration = Duration::from_millis(50);
 /// The setting is reread this often even without a change signal, and a
 /// failed bind is retried this often.
-const RECHECK: Duration = Duration::from_secs(5);
+pub(crate) const RECHECK: Duration = Duration::from_secs(5);
 
 /// The addresses to listen on, read again every recheck.
 pub(crate) type Addresses = Arc<dyn Fn() -> Vec<IpAddr> + Send + Sync>;
@@ -267,7 +267,7 @@ struct Bound {
 /// Run until the daemon shuts down: keep the listener bound on `addresses`
 /// exactly while the setting says so, follow the addresses as the network
 /// changes, and serve phones from it.
-pub(crate) fn supervise(core: Arc<BridgeCore>, state: Arc<DaemonState>, events: EventHub, addresses: Addresses) {
+pub(crate) fn supervise(core: Arc<BridgeCore>, state: Arc<DaemonState>, events: EventHub, addresses: Addresses, recheck: Duration) {
     core.phone_link.mark_supervised();
     let mut bound: Option<Bound> = None;
     let signing_in = Arc::new(AtomicUsize::new(0));
@@ -275,7 +275,7 @@ pub(crate) fn supervise(core: Arc<BridgeCore>, state: Arc<DaemonState>, events: 
     let mut changed = true;
     while !state.shutting_down.is_requested() {
         if changed || Instant::now() >= recheck_at {
-            recheck_at = Instant::now() + RECHECK;
+            recheck_at = Instant::now() + recheck;
             let wanted = match phone_link::settings(&core) {
                 Ok(settings) => settings.enabled.then_some(settings.port),
                 Err(error) => {

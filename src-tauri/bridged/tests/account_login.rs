@@ -9,6 +9,8 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+mod test_agents;
+
 use bridged::{Daemon, DaemonConfig};
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Write};
@@ -28,6 +30,7 @@ fn fake_vendors(root: &Path) {
     paths.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()));
     std::env::set_var("PATH", std::env::join_paths(paths).unwrap());
     std::env::set_var("BRIDGE_CLAUDE_SIDECAR", fixtures().join("sidecar.mjs"));
+    test_agents::allow_only(&[fixtures().join("bin")]);
     std::env::set_var("CODEX_HOME", root.join("codex-main"));
     std::env::set_var("XDG_DATA_HOME", root.join("xdg"));
     std::env::remove_var("CLAUDE_CONFIG_DIR");
