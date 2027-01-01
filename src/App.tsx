@@ -19,7 +19,7 @@ import { appendFileMention, appendFileMentions, applyFileMention as insertFileMe
 import { useChatChangedFiles } from "./chatChangedFiles";
 import { COMPOSER_MENTION_TRIGGERS, FileMentionMenu } from "./components/FileMentionMenu";
 import { findReferences, insertMention, referenceAlias, removeReferenceToken, type ReferenceChipModel } from "./referenceChip";
-import type { ImportContinuation, ImportJob, ResolveReferenceResult, WorkflowDraft, WorkflowRun } from "./protocol/generated/protocol";
+import type { AccountStatus, ImportContinuation, ImportJob, ResolveReferenceResult, WorkflowDraft, WorkflowRun } from "./protocol/generated/protocol";
 import { workflowNotification } from "./components/workflows/notify";
 import { agentMentionQuery, agentShortcutCandidates, configuredAgentMention, type AgentShortcutCandidate } from "./agentMention";
 import { closestHarnessShortcut, harnessShortcutQuery, parseHarnessShortcut } from "./harnessShortcut";
@@ -1723,6 +1723,7 @@ function AppContent() {
     return () => { alive = false; unlisten?.(); };
   }, [routeInternalLink]);
 
+  const [bridgeAccount, setBridgeAccount] = useState<AccountStatus>();
   // Which web links are shared Bridge pages depends on this build's pages
   // host, which the account status names. Notes reads them only for someone
   // signed in, so signed out they stay web links: a public link still opens
@@ -1731,7 +1732,11 @@ function AppContent() {
     let live = true;
     const read = () => {
       void bridgeApi.accountStatus().then(
-        status => { if (live) setPagesOrigin(status.state === "signed_in" ? status.pagesOrigin : null); },
+        status => {
+          if (!live) return;
+          setBridgeAccount(status);
+          setPagesOrigin(status.state === "signed_in" ? status.pagesOrigin : null);
+        },
         cause => { console.warn("[bridge] accountStatus refresh failed", cause); },
       );
     };
@@ -1922,6 +1927,13 @@ function AppContent() {
 
   // ── App update notification ────────────────────────────────────────────────
   const [availableUpdate, setAvailableUpdate] = useState<UpdateInfo>();
+  // A dismissed notice leaves the update in the sidebar's last row.
+  const [dismissedUpdate, setDismissedUpdate] = useState<string>();
+  const updateDismissed = !!availableUpdate && dismissedUpdate === updateKey(availableUpdate);
+  const offerUpdate = useCallback((update: UpdateInfo | undefined) => {
+    setDismissedUpdate(undefined);
+    setAvailableUpdate(update);
+  }, []);
   useEffect(() => {
     let active = true;
     const check = () => {
@@ -5164,6 +5176,11 @@ function AppContent() {
       onDeleteProjectGroup={deleteSidebarProjectGroup}
       selection={sidebarSelection}
       accountName={localAccountName(health.database, workspace?.path)}
+      account={bridgeAccount}
+      onOpenAccount={() => { setSettingsSection("account"); setView("settings"); }}
+      onSignOut={() => void bridgeApi.signOutAccount().then(setBridgeAccount, cause => setError(friendlyError(cause, "Couldn't sign out.")))}
+      updateVersion={updateDismissed ? availableUpdate.version : undefined}
+      onShowUpdate={() => setDismissedUpdate(undefined)}
       newChatBusy={busy}
       onOpenNewChat={() => void startChatInCurrentRepo()}
       onOpenIncognitoChat={openIncognitoChat}
@@ -5297,7 +5314,7 @@ function AppContent() {
         projects={state.projects}
         onJumpToFile={jumpFromPulls}
         onAddProject={() => setNewProjectOpen(true)}
-      /> : view === "saved-setups" ? <Suspense fallback={<AppScreenLoading app="agents" />}><AgentsScreen adapters={adapters} onOpenSettings={openAgentSettings} onError={setError} /></Suspense> : settingsView ? <Suspense fallback={<SettingsScreenSkeleton />}><SettingsScreen projects={state.projects} onExit={leaveSettings} adapters={adapters} autoApprovals={autoApprovals} key={view} initialSection={view === "archives" ? "archives" : settingsSection} onModelSetupChange={acceptModelSetup} onSuggestionSettingsChange={setSuggestionSettings} onVoiceChanged={() => { refreshVoiceConfig(); voice.retry(); }} onHealthChange={invalidateHealth} availableUpdate={availableUpdate} onUpdate={setAvailableUpdate} onError={setError} storageCopilot={storageCopilot} onOpenTerminal={openTerminal} onMakeInChat={startAppChat} archiveRead={archiveRead} showRow={settingsRow} /></Suspense> : view === "agent-fleet" ? <Suspense fallback={<AppScreenLoading app="terminals" />}><AgentFleet
+      /> : view === "saved-setups" ? <Suspense fallback={<AppScreenLoading app="agents" />}><AgentsScreen adapters={adapters} onOpenSettings={openAgentSettings} onError={setError} /></Suspense> : settingsView ? <Suspense fallback={<SettingsScreenSkeleton />}><SettingsScreen projects={state.projects} onExit={leaveSettings} adapters={adapters} autoApprovals={autoApprovals} key={view} initialSection={view === "archives" ? "archives" : settingsSection} onModelSetupChange={acceptModelSetup} onSuggestionSettingsChange={setSuggestionSettings} onVoiceChanged={() => { refreshVoiceConfig(); voice.retry(); }} onHealthChange={invalidateHealth} availableUpdate={availableUpdate} onUpdate={offerUpdate} onError={setError} storageCopilot={storageCopilot} onOpenTerminal={openTerminal} onMakeInChat={startAppChat} archiveRead={archiveRead} showRow={settingsRow} /></Suspense> : view === "agent-fleet" ? <Suspense fallback={<AppScreenLoading app="terminals" />}><AgentFleet
         workspaces={state.workspaces}
         initialWorkspaceId={workspace?.id ?? welcomeWorkspaceId}
         focus={fleetFocus}
@@ -6030,12 +6047,12 @@ function AppContent() {
       onDismissHint={() => setGithubJumpHint(undefined)}
     />
     {/* Last: an update can wait behind anything happening now. */}
-    {availableUpdate && (
+    {availableUpdate && !updateDismissed && (
       <UpdateToast
-        key={`${availableUpdate.channel}:${availableUpdate.version}`}
+        key={updateKey(availableUpdate)}
         update={availableUpdate}
         onInstall={installUpdateAndRestart}
-        onDismiss={() => setAvailableUpdate(undefined)}
+        onDismiss={() => setDismissedUpdate(updateKey(availableUpdate))}
       />
     )}
     </NoticeTray>
@@ -6180,6 +6197,10 @@ function AppShellSkeleton() {
       <Skeleton className="h-28 w-full max-w-2xl rounded-card" />
     </div>
   </SkeletonRegion>;
+}
+
+function updateKey(update: UpdateInfo): string {
+  return `${update.channel}:${update.version}`;
 }
 
 function localAccountName(...paths: Array<string | null | undefined>): string {
