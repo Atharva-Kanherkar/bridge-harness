@@ -13001,6 +13001,9 @@ fn with_current_check_revision<T>(
 }
 
 pub fn start_learning_maintenance(core: Arc<BridgeCore>) {
+    if crate::paused::ROUTING_LEARNING {
+        return;
+    }
     thread::spawn(move || loop {
         let ran = {
             let state = core.clone();

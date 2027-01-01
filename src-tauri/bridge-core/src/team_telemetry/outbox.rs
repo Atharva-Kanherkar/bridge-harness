@@ -83,7 +83,7 @@ pub(crate) fn install_failed_turns(transaction: &Transaction<'_>) -> Result<(), 
     Ok(())
 }
 
-/// Migration 157: since when a capture waits for its person to sign in again.
+/// Migration 158: since when a capture waits for its person to sign in again.
 pub(crate) fn install_holds(transaction: &Transaction<'_>) -> Result<(), BridgeError> {
     crate::store::add_column_if_missing(transaction, "team_telemetry_state", "held_since", "TEXT")
 }

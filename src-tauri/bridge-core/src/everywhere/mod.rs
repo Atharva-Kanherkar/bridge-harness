@@ -28,7 +28,7 @@ use std::time::{Duration, Instant};
 
 use bridge_protocol::messages::{
     DeleteEverywhereHistoryResult, EverywhereAskParams, EverywhereAskResult, EverywhereAssistKind,
-    EverywhereAssistOutcome, EverywhereCaptureLevel, EverywhereCompleteParams, EverywhereCompleteResult,
+    EverywhereAssistOutcome, EverywhereCompleteParams, EverywhereCompleteResult,
     EverywhereConnectorLookups, EverywhereFieldSnapshot, EverywhereHistoryScope, EverywhereMode,
     EverywhereOverview, EverywhereSettings, EverywhereSettingsSnapshot, EverywhereSource,
     EverywhereSourceKind, EverywhereToolCall, ListEverywhereConnectorsParams, ListEverywhereConnectorsResult,
@@ -610,10 +610,7 @@ pub fn ask(core: &Arc<BridgeCore>, deps: &Deps<'_>, params: &EverywhereAskParams
         None => (String::new(), Vec::new()),
     };
 
-    let text_kept = match front {
-        Some((_, access)) => policy::remembers_text(settings.capture_level, access),
-        None => settings.capture_level == EverywhereCaptureLevel::Everything,
-    };
+    // Questions and answers are never kept, whatever the capture level allows.
     record(
         core,
         &AssistRow {
@@ -622,9 +619,9 @@ pub fn ask(core: &Arc<BridgeCore>, deps: &Deps<'_>, params: &EverywhereAskParams
             bundle_id: front_field.map(|field| field.bundle_id.trim().to_owned()).unwrap_or_default(),
             app_name: front_field.map(|field| field.app_name.trim().to_owned()).unwrap_or_else(|| "Ask".into()),
             place: front_field.map(style::place_of).unwrap_or_default(),
-            suggestion: if text_kept { answer.clone() } else { String::new() },
+            suggestion: String::new(),
             suggestion_chars: u32::try_from(answer.chars().count()).unwrap_or(u32::MAX),
-            text_kept,
+            text_kept: false,
             sources: chip_labels(&sources),
             outcome: None,
             accepted_chars: 0,
@@ -754,6 +751,7 @@ pub(crate) mod tests {
     use super::*;
     use crate::everywhere::connectors::{Found, Inventory, LookupRunner, LookupScope, LookupTranscript};
     use bridge_protocol::messages::{
+        EverywhereCaptureLevel,
         EverywhereAccess, EverywhereActivityEvent, EverywhereAppRule, EverywhereConnectorStatus, EverywhereNamedBy,
     };
     use std::sync::Mutex;
@@ -998,6 +996,26 @@ pub(crate) mod tests {
         assert!(prompts.iter().all(|(lane, _)| *lane == Lane::Writer));
         turn_on(&core, |s| s.ask_enabled = false);
         assert_eq!(ask_with(true, None).unwrap_err().to_string(), "Ask is turned off");
+    }
+
+    #[test]
+    fn ask_never_keeps_the_answer_even_when_all_text_may_be_kept() {
+        let (_scratch, core) = core();
+        turn_on(&core, |s| s.capture_level = EverywhereCaptureLevel::Everything);
+        let (inventory, lookup) = (no_connectors(), no_lookup());
+        let answer = "Tom wants the October total for Acme.";
+        let reply = format!(r#"{{"text": "{answer}", "sources": []}}"#);
+        let model = ScriptedModel::new(vec![Ok(reply.clone()), Ok(reply)]);
+        for front in [None, Some(field("com.apple.mail", "Mail", ""))] {
+            let params = EverywhereAskParams { question: "What does Tom want?".into(), include_front_app: front.is_some(), front_app: front };
+            assert_eq!(ask(&core, &deps(&model, &inventory, &lookup), &params).unwrap().answer, answer, "the person still sees it");
+        }
+        let rows = core.with_read(|db| store::recent_assists(db, 10)).unwrap();
+        assert_eq!(rows.len(), 2);
+        for row in rows {
+            assert_eq!((row.suggestion.as_str(), row.text_kept), ("", false));
+            assert_eq!(row.suggestion_chars as usize, answer.chars().count());
+        }
     }
 
     #[test]
