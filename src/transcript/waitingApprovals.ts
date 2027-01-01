@@ -7,6 +7,7 @@
  */
 
 import { agentSharingApprovalId } from "./agentArtifactChange";
+import { isStandingApproval } from "./grouping";
 import type { ConversationItem } from "./item";
 import { orgChangeApprovalId } from "./orgChange";
 
@@ -16,7 +17,7 @@ export type ApprovalAsk =
 
 function isOpenDecision(item: ConversationItem): boolean {
   if (item.type === "approval") return item.status === "pending";
-  return item.type === "permission" && (item.status === "pending" || item.status === "settling");
+  return item.type === "permission" && (item.status === "pending" || item.status === "settling") && !isStandingApproval(item);
 }
 
 /**

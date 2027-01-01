@@ -35,6 +35,12 @@ describe("approvalAsks", () => {
     expect(keys(approvalAsks(items, { latestTurn: 1, blocked: false }))).toEqual(["decision:settling"]);
   });
 
+  it("never lists a permission a setting or a workflow answers by itself", () => {
+    const items = ["policy", "workflow"].map(resolvedBy => item(resolvedBy, { type: "permission", status: "settling", data: { resolvedBy } }));
+    expect(approvalAsks(items, { latestTurn: 1, blocked: false })).toEqual([]);
+    expect(approvalAsks(items, { latestTurn: 1, blocked: true })).toEqual([]);
+  });
+
   it("leaves a request an earlier turn abandoned in the chat, unless the agent is blocked now", () => {
     const items = [item("old", { type: "permission", status: "pending", turn: 1 }), item("prompt", { turn: 2 })];
     expect(approvalAsks(items, { latestTurn: 2, blocked: false })).toEqual([]);
