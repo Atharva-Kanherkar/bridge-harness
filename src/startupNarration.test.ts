@@ -80,7 +80,6 @@ describe("computeTurnLiveState", () => {
     const view = computeTurnLiveState({ ...base, compactingSince: 0, latestPhase: "session_open" });
     expect(view.phase).toBe("compacting");
     expect(view.mounted).toBe(true);
-    expect(view.quiet).toBe(false);
     expect(view.label).toBe("Compacting context");
   });
 
@@ -108,7 +107,6 @@ describe("computeTurnLiveState", () => {
     const view = computeTurnLiveState({ ...base, stopping: true, runningTool: true });
     expect(view.phase).toBe("stopping");
     expect(view.mounted).toBe(true);
-    expect(view.quiet).toBe(false);
     expect(view.label).toBe("Stopping");
   });
 
@@ -118,19 +116,19 @@ describe("computeTurnLiveState", () => {
     expect(view.mounted).toBe(false);
   });
 
-  it("stays continuously mounted across an entire multi-step turn without gaps", () => {
-    const steps: Array<[Partial<TurnLiveInput>, { phase: string; mounted: boolean; quiet: boolean; label: string }]> = [
-      [{}, { phase: "thinking_gap", mounted: true, quiet: false, label: "Thinking" }],
-      [{ streamingThought: true, now: 1_000 }, { phase: "streaming_thought", mounted: true, quiet: false, label: "Thinking" }],
-      [{ now: 3_000 }, { phase: "thinking_gap", mounted: true, quiet: false, label: "Thinking" }],
-      [{ runningTool: true, now: 3_200 }, { phase: "running_tool", mounted: true, quiet: false, label: "Working" }],
-      [{ now: 9_800 }, { phase: "thinking_gap", mounted: true, quiet: false, label: "Thinking" }],
-      [{ streamingReply: true, now: 11_000 }, { phase: "streaming_reply", mounted: true, quiet: true, label: "" }],
-      [{ hasPendingWork: false, now: 14_000 }, { phase: "idle", mounted: false, quiet: false, label: "" }],
+  it("stays up through every gap of a turn, and steps aside only for the agent's words", () => {
+    const steps: Array<[Partial<TurnLiveInput>, { phase: string; mounted: boolean; label: string }]> = [
+      [{}, { phase: "thinking_gap", mounted: true, label: "Thinking" }],
+      [{ streamingThought: true, now: 1_000 }, { phase: "streaming_thought", mounted: true, label: "Thinking" }],
+      [{ now: 3_000 }, { phase: "thinking_gap", mounted: true, label: "Thinking" }],
+      [{ runningTool: true, now: 3_200 }, { phase: "running_tool", mounted: true, label: "Working" }],
+      [{ now: 9_800 }, { phase: "thinking_gap", mounted: true, label: "Thinking" }],
+      [{ streamingReply: true, now: 11_000 }, { phase: "streaming_reply", mounted: false, label: "" }],
+      [{ hasPendingWork: false, now: 14_000 }, { phase: "idle", mounted: false, label: "" }],
     ];
     for (const [override, expected] of steps) {
       const view = computeTurnLiveState({ ...base, ...override });
-      expect({ phase: view.phase, mounted: view.mounted, quiet: view.quiet, label: view.label }).toEqual(expected);
+      expect({ phase: view.phase, mounted: view.mounted, label: view.label }).toEqual(expected);
     }
   });
 
@@ -140,11 +138,11 @@ describe("computeTurnLiveState", () => {
   });
 
   // Contract: testing/feat-tool-calls-in-chat.md, T6.
-  it("stays and says Working while the turn works out of sight, and goes quiet for a drawn reply", () => {
+  it("stays and says Working while the turn works out of sight, and steps aside for a drawn reply", () => {
     const hidden = computeTurnLiveState({ ...base, hiddenWork: true, now: 60_000 });
-    expect([hidden.mounted, hidden.quiet, hidden.label, hidden.showElapsed]).toEqual([true, false, "Working", true]);
+    expect([hidden.mounted, hidden.label, hidden.showElapsed]).toEqual([true, "Working", true]);
     const drawn = computeTurnLiveState({ ...base, hiddenWork: true, streamingReply: true, now: 60_000 });
-    expect([drawn.phase, drawn.mounted, drawn.quiet, drawn.label]).toEqual(["streaming_reply", true, true, ""]);
+    expect([drawn.phase, drawn.mounted, drawn.label]).toEqual(["streaming_reply", false, ""]);
     expect(computeTurnLiveState({ ...base, hiddenWork: true, compactingSince: 0 }).label).toBe("Compacting context");
     expect(computeTurnLiveState({ ...base, hiddenWork: true, hasPendingWork: false }).mounted).toBe(false);
   });

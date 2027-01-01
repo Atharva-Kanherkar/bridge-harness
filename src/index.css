@@ -1430,24 +1430,10 @@ html[data-kit="next"] {
   animation: harness-breathe 2s cubic-bezier(0.4, 0, 0.2, 1) infinite;
 }
 
-/* The word beside the mark while the agent thinks. Opacity only, on the same
-   2s cadence, and it rests at full ink: the reduced-motion freeze at the bottom
-   of this file lands on the last keyframe, which must be the readable one. */
-@keyframes thinking-word {
-  0%, 100% { opacity: 1; }
-  50% { opacity: 0.4; }
-}
-
-.thinking-word {
-  animation: thinking-word 2s cubic-bezier(0.4, 0, 0.2, 1) infinite;
-}
-
 /* Text that shimmers while something is in flight. Now one caller: the startup
    narration row, which is session-level and says what Bridge is waiting on
-   before any item exists. The transcript's own thinking mark is
-   `.thinking-word` above, and it is the only animation an item-level row
-   uses to say "there is more of this coming" (see
-   `docs/transcript-behavior-contract.md`). */
+   before any item exists. The transcript's own sign of work is the breathing
+   `.harness-mark-live` above (see `docs/transcript-behavior-contract.md`). */
 .text-shimmer {
   background: linear-gradient(
     90deg,

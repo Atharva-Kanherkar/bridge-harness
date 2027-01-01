@@ -20,43 +20,83 @@ branch in the UI. The four golden fixtures in `src/transcript/fixtures/` are the
 proof: one logical turn per harness, reduced and rendered, asserted equal to
 each other.
 
+## One live row
+
+A running turn has one sign of life in the transcript, and only one. Everything
+else on screen is settled, or is a card with a state of its own.
+
+**A stretch of work is one row.** `joinRuns` (`src/transcript/liveRun.ts`) folds
+the thoughts around a run of tool calls into it, so thinking, acting and
+thinking again is one row, keyed by whatever opened it. While it is the turn's
+live row it shows the agent's mark, breathing, and names the step running now:
+`Thinking` with the thought's newest line, or the call in the harness's own
+words. Steps and elapsed time stand faint at the right. A command that prints
+gets a fixed three-line tail under the row. When the run ends, the same row in
+the same place says what it did: `Worked for 19s`, `Read 2 files, ran 1 command`.
+
+**Which row is live** is decided in one place, `liveRunKey`, as data:
+
+- The run at the foot of the turn is live, through the gaps between its steps.
+- Words, a card or an error under it end it. A foreground call still running
+  above them keeps its run live. Background work never is: the composer shelf
+  reports it.
+- When no run is live, the status row (`TurnStatusRow`, driven by
+  `computeTurnLiveState` in `src/startupNarration.ts`) stands in, in the same
+  shape: before the first step, through a model switch, while the chat is set
+  to hide its tool calls, and when a reply has added nothing for 1.2 seconds
+  but its turn goes on.
+- While the agent's words arrive there is no live row; the words are the sign.
+  While something waits on the reader there is none either; the card owns the
+  focus. A visual still being written draws its own placeholder.
+  The card of a cloud setup names the step it is on, so no row is live while
+  the setup runs.
+- `Stopping` and `Compacting context` outrank the step's name on whichever row
+  is live. Labels never name a model or harness; the mark already says who.
+
+**The mark is the only thing that moves.** No word pulses, and nothing inside an
+opened run or a plan does. Every live mark breathes on one clock, so a row that
+takes over from another carries on mid-breath. Under reduced motion it is still.
+
+**A step's name stays up at least 400 ms.** Reads finish in milliseconds; a step
+that came and went inside that time is counted and listed, never flashed.
+
+**How a run ended.** A failed step is counted in the line's own quiet ink
+(`1 failed`), because failures are the agent's to absorb. Red is for a run its
+turn ended on with an error (`Failed after 41s`). A run the reader stopped says
+`Stopped after 8s`.
+
+A surface outside the transcript (the composer, the sidebar, the worker roster)
+may have its own indicator for its own state; those are not governed here.
+
 ## Thinking
 
-### One component, two states
+### A thought is a step
 
-Transcript-level thinking is drawn by exactly one component (`Reasoning` in
-`src/components/AgentConversation.tsx`), and it reads exactly one input: the
-item's `status`. It has two states, and no third.
+A thought is drawn by one component (`Reasoning` in
+`src/components/AgentConversation.tsx`), as a step of the run it belongs to, and
+it reads exactly one input: the item's `status`. It has two states, and no
+third.
 
-**`streaming`.** The thought is still arriving. It draws the same borderless
-collapsible `<details>` shell as a completed thought, collapsed by default to
-one fixed-height summary row (`Brain` icon, `Thinking`, the thought's latest
-non-empty line truncated to one line beside it, and a chevron once text has
-arrived). Opening it keeps the title row fixed above a bounded scrollable body
-(`max-h-48`) that follows the tail as new text arrives, stops auto-scrolling as
-soon as the reader scrolls up, and resumes following when the reader scrolls
-back to the bottom. The live harness mark and pulsing status word live on the
-single persistent turn-status tail row (`TurnStatusRow` via `ThinkingRow`,
-pulsing on the `thinking-word` keyframe from `src/index.css`) so the transcript
-never draws two live harness marks at once or flashes across gaps between steps.
-Under reduced motion the word is static.
+**`streaming`.** The thought is still arriving. Its newest line stands beside
+`Thinking` on the live row. Opening the row shows its words in a bounded
+scrollable body (`max-h-48`) that follows the tail as new text arrives, stops as
+soon as the reader scrolls up, and resumes when they return to the bottom.
 
-**`completed`.** The thought is finished. The same `<details>` shell swaps its
-summary label to `Thought for …` (plus the thought's last line as a preview
-when collapsed) without jumping the layout. Collapsed is the default, always: a
-thought is secondary evidence a reader can go and look at, not something the
-transcript should keep spending vertical space on.
+**`completed`.** The thought is finished and its label becomes `Thought for …`.
+No provider frame says how long a thought took, so the reducer reads it off the
+thought's first frame and its completion. A stored thought has only its
+completion, so after a reload it may say `Thought for a moment`.
 
-**Expanding is a user action.** Nothing expands a thought on the reader's
-behalf, and nothing re-collapses one they opened — including when a live
-thought settles from `streaming` to `completed`.
+**Opening is the reader's action.** A run that has only thought opens straight
+onto the thought's words. They stay open when a tool call joins the run and when
+the thought settles. Nothing expands a thought on the reader's behalf, and
+nothing re-collapses one they opened.
 
 **Turning it off is a preference, not a third state.** `Appearance ›
-Transcript › Show thinking` hides the reasoning rows: neither streaming nor
-settled thoughts draw a row or gap, while the persistent tail row continues to
-show `Thinking` for the active turn. The item, its status and its durability
-are unchanged — the preference hides a transcript, it does not change what a
-thought is — so turning it back on draws the thoughts already stored.
+Transcript › Show thinking` drops thoughts from every run and leaves no row or
+gap for one on its own, while the live row still says `Thinking` for the active
+turn. The item, its status and its durability are unchanged, so turning it back
+on draws the thoughts already stored.
 
 ### What settles a thought
 
@@ -68,7 +108,7 @@ A thought leaves `streaming` when, and only when, one of these arrives:
 - the session going idle (`session.idle`).
 
 The last two exist because a provider can die mid-thought. They are a floor, not
-the normal path: a thought that only ever settles at end of turn shimmers for
+the normal path: a thought that only ever settles at end of turn streams for
 the length of the turn, which is the bug this contract was written after. Every
 adapter Bridge ships emits a terminal reasoning frame for a thought that ended.
 ACP has no such frame on the wire, so `acp_events.rs` assembles one
@@ -79,27 +119,6 @@ The consequence that matters to a reader: a thought is persisted. The session
 forest refuses to store a `.delta`, so a thought that only ever existed as
 deltas is a thought that disappears on reload. A thought that ends properly is
 one card live and the same card after a reload.
-
-### What is not the thinking presentation
-
-Two other marks exist, they mean different things, and they are deliberately not
-folded into the above:
-
-- **`PulseDot`** means *this item is in progress*: a live run of tool work, a
-  plan step being executed, a worker still going. It is a state of an item, not
-  a statement about the model's attention.
-- **The turn-status tail row** (`TurnStatusRow`, driven by
-  `computeTurnLiveState` in `src/startupNarration.ts`) is turn-level and
-  persistent. It mounts once when a turn, model switch, or compaction begins
-  and stays mounted in the same DOM slot until the turn settles or waits on a
-  user card, swapping its label in place (`Thinking`, `Working`, `Compacting
-  context`, `Switching to …`, `Stopping…`, or quiet mark-only while visible
-  prose is streaming). It draws `ThinkingRow` and is the sole owner of the live
-  harness mark in the transcript. Its labels never name a model or harness for
-  cold-start phases; the mark already says who.
-  A surface outside the transcript (the composer, the sidebar, the worker
-  roster) may have its own indicator for its own state; those are not the
-  transcript's thinking presentation and are not governed by this section.
 
 ## Grouping and density
 
@@ -132,7 +151,7 @@ something.
    wants the broken step, not the hundred that were fine.
 5. **A live group is legible while it is live.** It says what is happening now,
    and it settles into its summary without the row changing identity or the
-   scroll position jumping.
+   scroll position jumping. See [One live row](#one-live-row).
 6. **A visual is something to read, not tool work.** A call to the `bridge`
    server's `html_render` tool closes the run it interrupts and stands on its
    own row, whether it is still being written, shown, or refused. Checking a
@@ -140,9 +159,9 @@ something.
    by server and tool name, never by harness. A refused call is one quiet line
    that opens to the server's reasons; it never takes the alert tone, because
    the model is expected to fix it on its next call.
-6. **An interleaved thought does not shatter a run.** A thought between two tool
-   calls is a thought, not a boundary: the tool work either side of it belongs to
-   one run of work.
+6. **A thought does not shatter a run.** A thought before, between or after tool
+   calls is part of the work, not a boundary. On the phone, which draws
+   `groupItems` directly, a thought outside the calls keeps its own row.
 7. **Nothing disappears into a group.** An approval, a question, an error, a
    plan, a delegation, a checkpoint and a diff each keep their own row. Only
    ordinary tool work folds. The one exception is the setup of a cloud project
@@ -162,9 +181,10 @@ name. This is a presentation delay for known tool events, not a reinterpretation
 of startup intent or an instruction to discard unknown frames.
 
 Invariant 6 holds. The rules live in `src/transcript/grouping.ts`, as pure data
-with no React in them: a turn is the outer bound of a run, a thought or a plan
-update that falls between two tool calls travels with the run rather than
-closing it, and anything the reader has to read or answer ends the run and takes
+with no React in them, and `src/transcript/liveRun.ts` adds the thoughts around
+the calls: a turn is the outer bound of a run, a thought or a plan update that
+falls between two tool calls travels with the run rather than closing it, and
+anything the reader has to read or answer ends the run and takes
 its own row. An earlier implementation flushed the open group the moment a
 thought arrived, so an agent that thinks between every pair of calls shattered a
 long turn into one-call groups; that is the failure this invariant is written
@@ -185,7 +205,7 @@ what settles it, per item type:
 | `error` | `failed` | the turn hit something it could not continue past | nothing; an error is terminal |
 | `delegation` | the worker's status | the worker's own lifecycle | the worker's result |
 | `checkpoint`, `compaction`, `branch-summary` | the operation's status | durable history events | their own completion or failure |
-| `context.compacting` (live only) | `inProgress` | the harness is compacting its context | the boundary, or the end of the turn; it draws no row of its own, only the status row's label |
+| `context.compacting` (live only) | `inProgress` | the harness is compacting its context | the boundary, or the end of the turn; it draws no row of its own, only the live row's label |
 | `model-change` | the switch's status (normally `ready`) | the model/harness switch milestone divider | nothing; a switch is terminal history |
 | `raw` | none | a frame kept for inspection | nothing |
 
@@ -206,7 +226,7 @@ Three rules over that table:
   tracked processes are the exception below.
 - **`streaming` and `inProgress` are not synonyms.** `streaming` means text is
   accumulating into this item. `inProgress` means an operation is running.
-  A reader sees the shimmer for the first and a pulse for the second.
+  The live row names both, in one shape.
 - **A status is never inferred from text.** An item is `failed` because a frame
   said so, not because its body contains the word "error".
 

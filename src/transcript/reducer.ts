@@ -15,7 +15,7 @@
 import { stripBridgeFences } from "../humanize";
 import { hasAttached } from "./attachments";
 import { orderTranscript, type TranscriptEvent } from "./events";
-import { itemIdentity, type ConversationItem, type ConversationItemType } from "./item";
+import { itemIdentity, withThoughtDuration, type ConversationItem, type ConversationItemType } from "./item";
 import { readToolCall } from "./toolCall";
 
 /**
@@ -333,6 +333,7 @@ export function applyEvent(fold: Fold, event: TranscriptEvent): void {
       const item = fold.items.get(key) ?? joinedReasoning(fold, envelope.itemId) ?? place(fold, {
         key, type: "reasoning", eventId: envelope.eventId, status: "streaming",
         text: "", data: {}, sequence: envelope.sequence, entryId: envelope.entryId,
+        createdAt: envelope.createdAt,
       });
       item.text += event.text;
       item.status = "streaming";
@@ -355,6 +356,7 @@ export function applyEvent(fold: Fold, event: TranscriptEvent): void {
         else if (!target.text && event.summary) target.text = event.summary;
         if (event.type === "thinking.completed" && event.title) target.title = event.title;
         target.data = { ...target.data, ...envelope.providerData };
+        if (event.type === "thinking.completed") target.data = withThoughtDuration(target, target.createdAt, envelope.createdAt);
         target.eventId = envelope.eventId;
         if (adopted && envelope.itemId && target.key !== key) rekey(fold, target, key);
         if (envelope.itemId) indexReasoning(fold, target, envelope.itemId);
@@ -366,7 +368,7 @@ export function applyEvent(fold: Fold, event: TranscriptEvent): void {
         key, type: "reasoning", eventId: envelope.eventId, status: event.status,
         title: event.type === "thinking.completed" ? event.title : undefined,
         text, data: { ...envelope.providerData }, sequence: envelope.sequence,
-        entryId: envelope.entryId,
+        entryId: envelope.entryId, createdAt: envelope.createdAt,
       });
       if (envelope.itemId) indexReasoning(fold, item, envelope.itemId);
       return;

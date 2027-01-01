@@ -1,11 +1,13 @@
 import { recordStreamCommit, recordStreamPaintProxy } from "../streamTiming";
 import { composeTranscript, planSteps } from "../transcript/compose";
 import { summarizeRun } from "../transcript/runSummary";
+import { endsOnUnfinishedCard, failedRuns, joinRuns, lastRunMark, liveRunKey, replyMark } from "../transcript/liveRun";
+import { useMoving, useSteady } from "../useSteady";
 import { offeredPermissionActions, resolutionCopy, type PermissionAction } from "../permissionActions";
 import { Component, createContext, isValidElement, memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { flushSync } from "react-dom";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
-import { AlertTriangle, AppWindow, ArrowDown, ArrowUpRight, BookmarkPlus, Brain, Check, ChevronDown, ChevronRight, Circle, Copy, CornerDownRight, FileText, Gauge, GitFork, Info, Navigation, PanelRight, PenLine, Reply, RotateCcw, ShieldAlert, ShieldQuestion, X } from "lucide-react";
+import { AlertTriangle, AppWindow, ArrowDown, ArrowUpRight, BookmarkPlus, Brain, Check, ChevronRight, Circle, Copy, CornerDownRight, FileText, Gauge, GitFork, Info, Navigation, PanelRight, PenLine, Reply, RotateCcw, ShieldAlert, ShieldQuestion, Square, X } from "lucide-react";
 import { APP_GLYPHS } from "../apps/registry";
 import { answeredPending, attachedWindowLabels, attachmentUris, compactionInFlight, delegationChildSessionId, deliveryNotes, delegationFacet, followUpQueueId, isToolItem, mergeConversationProjections, projectActiveProcesses, projectSessionConversation, sameItem, sameItems, subagentLabel, subagentSource, toolCallDisplay, type ConversationItem, type DeliveryNote, type PendingMessage, type Rendered } from "../conversation";
 import { isToolLive } from "../transcript/toolCall";
@@ -45,7 +47,6 @@ import { ApprovalDock, DockedApprovals, useWaitingApprovals } from "./ApprovalDo
 import { WaitingBelow } from "./approvalParts";
 import { isShellRunItem } from "../transcript/shellRun";
 import { cloudSetupRun, foldCloudSetup } from "../transcript/cloudSetup";
-import { isCloudSetupItem } from "../transcript/cloudSetupItem";
 import { isOver } from "../../shared/cloud-projects/setup-progress";
 import { SetupCard } from "./cloud/setup/SetupCard";
 import { ShellRunCard } from "./ShellRunCard";
@@ -82,7 +83,7 @@ import { QuestionCard, type ResolveQuestion } from "./QuestionCard";
 import { useProviderUsageOverviews } from "./UsageDot";
 import { UsageResetRow } from "./UsageResetRow";
 import { MarkedReview, TurnChangesCard, TurnEndBlock, TurnLine } from "./TurnChangesCard";
-import { describeTurnEnds, keepStable as keepStableTurnEnds, type TurnEnd } from "../turnChanges";
+import { describeTurnEnds, keepStable as keepStableTurnEnds, workedMs, type TurnEnd } from "../turnChanges";
 import { keepStable, keepStableBlocks, sameRendered, transcriptBlocks, type TranscriptBlock } from "../transcript/blocks";
 import type { InteractionResolutionResult, SessionEntryWindowSummary } from "../protocol/generated/protocol";
 import type { EarlierHistory } from "../earlierHistory";
@@ -220,36 +221,6 @@ function Disclosure({ open, className, children }: { open: boolean; className?: 
   );
 }
 
-/// The one glyph that says what a tool call is doing right now.
-///
-/// Swapped through `AnimatePresence mode="wait"` so a run finishing reads as the
-/// spinner giving way to the tick, rather than one glyph being overwritten by
-/// another between two frames.
-function StatusGlyph({ live, failed, succeeded }: { live: boolean; failed: boolean; succeeded: boolean }) {
-  const enter = useEntrance();
-  const transition = useMotionTransition(MOTION_DURATION.tick);
-  const state = live ? "live" : failed ? "failed" : succeeded ? "ok" : "idle";
-  return (
-    <AnimatePresence mode="wait" initial={false}>
-      {state !== "idle" && (
-        <motion.span
-          key={state}
-          className="flex shrink-0 items-center"
-          initial={enter({ opacity: 0, scale: 0.7 })}
-          animate={{ opacity: 1, scale: 1 }}
-          exit={{ opacity: 0, scale: 0.7 }}
-          transition={transition}
-        >
-          {state === "live" && <SkeletonDot />}
-          {state === "ok" && <Check size={12} className="text-success" aria-hidden="true"/>}
-          {state === "failed" && <X size={12} className="text-destructive" aria-hidden="true"/>}
-        </motion.span>
-      )}
-    </AnimatePresence>
-  );
-}
-
-
 function formatThoughtDuration(ms: number): string {
   const total = Math.max(1, Math.round(ms / 1000));
   const minutes = Math.floor(total / 60);
@@ -348,7 +319,8 @@ function checkState(call: ReturnType<typeof toolCallDisplay>, turnActive: boolea
 }
 
 /// The same vocabulary the Verifying card uses for its checks: a tick, an X,
-/// a spinner in the waiting tone, or an open circle, and a word to match.
+/// a full dot or an open circle, and a word to match. The dot keeps still: the
+/// live row above is where a running turn moves.
 const CHECK_STATE: Record<CheckState, { word: string; tone: string }> = {
   running: { word: "Running", tone: "text-warning" },
   passed: { word: "Passed", tone: "text-success" },
@@ -361,7 +333,7 @@ function CheckGlyph({ state }: { state: CheckState }) {
   const transition = useMotionTransition(MOTION_DURATION.tick);
   return <AnimatePresence mode="wait" initial={false}>
     <motion.span key={state} className="flex size-3 shrink-0 items-center justify-center" initial={enter({ opacity: 0, scale: 0.7 })} animate={{ opacity: 1, scale: 1 }} exit={{ opacity: 0, scale: 0.7 }} transition={transition} aria-hidden="true">
-      {state === "running" && <SkeletonDot />}
+      {state === "running" && <span data-check-running className="size-1.5 rounded-full bg-warning"/>}
       {state === "passed" && <Check size={12} className="text-success"/>}
       {state === "failed" && <X size={12} className="text-destructive"/>}
       {state === "pending" && <Circle size={10} className="text-muted-foreground"/>}
@@ -369,7 +341,7 @@ function CheckGlyph({ state }: { state: CheckState }) {
   </AnimatePresence>;
 }
 
-const ActionRow = memo(function ActionRow({ item, turnActive = true }: { item: ConversationItem; turnActive?: boolean }) {
+const ActionRow = memo(function ActionRow({ item, turnActive = true, onRail = false }: { item: ConversationItem; turnActive?: boolean; /** A step of an open run, whose dot already says its state. */ onRail?: boolean }) {
   const call = toolCallDisplay(item);
   const runtimeActive = useContext(RuntimeActive);
   // A call can report itself running forever: the provider may never send its
@@ -422,12 +394,12 @@ const ActionRow = memo(function ActionRow({ item, turnActive = true }: { item: C
             {check ? <>
               {/* A check reads like a Verifying row: state, the command as typed,
                   what kind of check it is, and what the output said. */}
-              <CheckGlyph state={check.state}/>
+              {!onRail && <CheckGlyph state={check.state}/>}
               <span data-check={check.kind} className="truncate font-mono text-meta text-foreground">{label}</span>
               <span className="shrink-0 text-muted-foreground">{CHECK_LABEL[check.kind]}</span>
               {check.summary && <span className="hidden truncate font-mono text-caption leading-5 text-faint sm:inline">{check.summary}</span>}
             </> : <>
-              <span className="shrink-0 text-muted-foreground" aria-hidden="true">{toolIcon(call)}</span>
+              {call.server && <span className="shrink-0 text-muted-foreground" aria-hidden="true">{toolIcon(call)}</span>}
               <span data-tool-title className={cn("truncate", (live || open) && "text-foreground")}>{label}</span>
               {call.effect && <EffectChip effect={call.effect} className="hidden sm:inline-flex"/>}
               {/* Zero basis, so the command gives up room before the title does. */}
@@ -456,9 +428,7 @@ const ActionRow = memo(function ActionRow({ item, turnActive = true }: { item: C
             )}
             {call.durationMs !== undefined && <span className="text-muted-foreground">{formatThoughtDuration(call.durationMs)}</span>}
             {check && <span className={cn("text-caption", CHECK_STATE[check.state].tone)}>{call.statusLabel ?? CHECK_STATE[check.state].word}</span>}
-            {/* Only what needs a look earns a glyph: running, or failed. A tick
-                on every settled row was noise the eye had to skip. */}
-            {!check && (live || failed) && <StatusGlyph live={live} failed={failed} succeeded={false}/>}
+            {!check && failed && <span className="text-caption text-destructive">failed</span>}
             {body && <ChevronRight size={12} className={cn("text-muted-foreground transition-transform", open && "rotate-90")} aria-hidden="true"/>}
           </Button>
         </div>
@@ -474,7 +444,7 @@ const ActionRow = memo(function ActionRow({ item, turnActive = true }: { item: C
       </div>
     </motion.div>
   );
-}, (previous, next) => previous.turnActive === next.turnActive && sameItem(previous.item, next.item));
+}, (previous, next) => previous.turnActive === next.turnActive && previous.onRail === next.onRail && sameItem(previous.item, next.item));
 
 /// A run short enough to take in at a glance opens itself when it carries a
 /// patch when the reader enables automatic edit expansion. Past this the run
@@ -482,42 +452,123 @@ const ActionRow = memo(function ActionRow({ item, turnActive = true }: { item: C
 /// to prevent.
 const SELF_OPENING_STEPS = 3;
 
-/// A turn's tool work as one row: what it did, how many steps it took, and —
-/// only if the reader asks — every call in order.
-///
-/// Collapsed by default, and it stays that way when the run finishes. The old
-/// behaviour latched a group open the moment it was ever live, which is
-/// pleasant for a three-step turn and unusable for a hundred-step one: the
-/// reader came back to a wall of a hundred open cards and no turn. Live, the
-/// group names the step running right now, which is the one thing worth
-/// watching; finished, it is a single line. A click is what opens it, and that
-/// click sticks — through the rest of the run and past the moment it ends.
-///
-/// A settled run that failed opens on its failures: the reader clicking
-/// "needs the agent" wants the broken step, not the ninety-nine that were
-/// fine. "Show all" reveals the whole timeline from there.
+/// How long a step's name stays up at least. Reads finish in a few
+/// milliseconds; named one by one they were a strobe nobody could read.
+const STEP_SHOWN_MS = 400;
+/// A run shorter than this needs no counter.
+const RUN_TIMED_AFTER_MS = 3_000;
+const TAIL_LINES = 3;
+
 function currentCallTitle(call: ReturnType<typeof toolCallDisplay>): string {
   return call.passive ? `Watching${call.target ? ` ${call.target}` : ""}` : call.intent ?? `${call.doing}${call.target ? ` ${call.target}` : ""}`;
 }
 
-const NOW_CARD_DELAY_MS = 350;
+/// The newest few lines a running command has printed, blank lines dropped.
+function outputTail(output: string | undefined): string[] {
+  if (!output) return [];
+  return output.slice(-4000).split("\n").map(line => line.trimEnd()).filter(Boolean).slice(-TAIL_LINES);
+}
 
-const ActivityGroup = memo(function ActivityGroup({ items, turnActive, openRun = false, autoExpandEditActivity }: { items: ConversationItem[]; turnActive: boolean; openRun?: boolean; autoExpandEditActivity: boolean }) {
+/// Seconds since a run started, ticking once a second while it is on screen.
+function Elapsed({ since }: { since: number }) {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const id = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, []);
+  const elapsed = now - since;
+  return elapsed < RUN_TIMED_AFTER_MS ? null : <span data-run-elapsed className="min-w-7 text-right">{formatThoughtDuration(elapsed)}</span>;
+}
+
+/// What the live row says: the step running now, or the thought between steps.
+/// Work left running in the background is the composer shelf's to report.
+interface LiveStep {
+  label: string;
+  sub?: string;
+  tail: string[];
+}
+
+function liveStep(items: ConversationItem[], isLive: (item: ConversationItem) => boolean): LiveStep {
+  const running = items.filter(item => isToolItem(item) && isLive(item)).at(-1);
+  if (running) {
+    const call = toolCallDisplay(running);
+    const label = currentCallTitle(call);
+    const command = call.command && !label.includes(call.command) ? call.command : undefined;
+    return { label, sub: call.progress ?? command, tail: outputTail(call.output) };
+  }
+  const last = items.at(-1);
+  return { label: "Thinking", sub: last?.type === "reasoning" ? thoughtLines(last).at(-1) : undefined, tail: [] };
+}
+
+function thoughtLines(item: ConversationItem): string[] {
+  return (item.text || stringList(item.data.summary)).split("\n").map(line => line.trim()).filter(Boolean);
+}
+
+/// How a run that is over ended, when that is news.
+type RunOutcome = "failed" | "stopped";
+
+/// The glyph a finished run leaves where the agent's mark was.
+function RunGlyph({ outcome, thought, open }: { outcome?: RunOutcome; thought: boolean; open: boolean }) {
+  if (open) return <Circle size={7} className="text-faint" aria-hidden="true"/>;
+  if (outcome === "failed") return <X size={12} className="text-destructive" aria-hidden="true"/>;
+  if (outcome === "stopped") return <Square size={10} className="text-faint" aria-hidden="true"/>;
+  return thought ? <Brain size={13} className="text-faint" aria-hidden="true"/> : <Check size={12} className="text-faint" aria-hidden="true"/>;
+}
+
+/// One step on an open run's rail. The dot is the step's whole state: hollow
+/// for a thought, full ink for the step running now, red for one that failed.
+/// Nothing in here moves, because the line above already does.
+function RailStep({ state, children }: { state: "thought" | "done" | "now" | "failed"; children: ReactNode }) {
+  return (
+    <div data-rail-step={state} className="relative min-w-0 pl-6">
+      <span
+        aria-hidden="true"
+        className={cn(
+          "absolute left-1 top-3.5 size-1.5 rounded-full ring-3 ring-background",
+          state === "thought" ? "border border-faint bg-background" : state === "now" ? "bg-foreground" : state === "failed" ? "bg-destructive" : "bg-faint",
+        )}
+      />
+      {children}
+    </div>
+  );
+}
+
+/// A stretch of the agent's work as one row.
+///
+/// `live` makes it the turn's one sign of life: the agent's mark breathes, the
+/// line names the step running now, and nothing else in the transcript moves.
+/// When the run ends the same row, in the same place, says what it did. It
+/// stays one line either way: a hundred steps are a hundred steps only for a
+/// reader who opens it, and what a reader opened or closed stays that way
+/// through the rest of the run and past its end.
+///
+/// A settled run that failed opens on its failures: that reader wants the
+/// broken step, not the ninety-nine that were fine. "Show all" has the rest.
+const ActivityGroup = memo(function ActivityGroup({ items, turnActive, live = false, liveLabel, liveSince, outcome, autoExpandEditActivity }: {
+  items: ConversationItem[];
+  turnActive: boolean;
+  /** This row speaks for the running turn. At most one does: see `liveRunKey`. */
+  live?: boolean;
+  /** What the turn is doing when that outranks the step, such as stopping. */
+  liveLabel?: string;
+  /** When that began. */
+  liveSince?: number;
+  outcome?: RunOutcome;
+  autoExpandEditActivity: boolean;
+}) {
   const runtimeActive = useContext(RuntimeActive);
+  const harness = useContext(TranscriptHarness);
+  const reducedMotion = useReducedMotion() ?? false;
   const tools = useMemo(() => items.filter(isToolItem), [items]);
-  // Live is a claim about the *work*, not about the transcript. A thought left
-  // streaming by a provider that never settles it must not keep a finished run
-  // spinning forever, and neither must a tool call whose completion never
-  // arrived: the turn is the outer bound of both.
-  const live = tools.some(item => isToolLive(toolCallDisplay(item), turnActive, runtimeActive));
-  // Keep an open trailing run in Working mode across mid-turn thinking gaps so
-  // it does not flip to "Worked for 1s" and back between tool bursts.
-  const active = live || openRun;
-  const watching = live && tools.filter(item => isToolLive(toolCallDisplay(item), turnActive, runtimeActive)).every(item => toolCallDisplay(item).passive);
-  // A failed call is the agent's work, not the reader's. The marker names who
-  // has to act instead of raising a human-attention alarm over a failure the
-  // orchestrator exists to absorb.
-  const needsAgent = tools.some(failedCall);
+  const thoughtOnly = tools.length === 0;
+  const isLive = (item: ConversationItem) => isToolLive(toolCallDisplay(item), turnActive, runtimeActive);
+  // Calls can outlive the row's turn at the front: a watcher left running, or
+  // a call held up by a question. The row says so and keeps still.
+  const running = tools.filter(isLive);
+  const active = live || running.length > 0;
+  const watching = running.length > 0 && running.every(item => toolCallDisplay(item).passive);
+  const failedItems = useMemo(() => tools.filter(failedCall), [tools]);
+  const failures = countCalls(failedItems);
   // The checks this run made, shown even while the group is folded: the latest
   // run of each distinct command, newest last, at most four. A model that runs
   // the suite ten times has one result worth reading, the last one.
@@ -540,109 +591,85 @@ const ActivityGroup = memo(function ActivityGroup({ items, turnActive, openRun =
   // alone, until "Show all" says otherwise.
   const [failuresOnly, setFailuresOnly] = useRemembered(`failures:${groupKey}`, false);
   const expanded = toggled ?? (autoExpandEditActivity && glance);
-  const failedItems = useMemo(() => items.filter(item => isToolItem(item) && failedCall(item)), [items]);
   // A live run is never failure-only: the reader opened it to watch the work.
-  const focusFailures = failuresOnly && expanded && !active && needsAgent;
+  const focusFailures = failuresOnly && expanded && !active && failures > 0;
   const onToggle = () => {
-    if (expanded) {
-      setToggled(false);
-      setFailuresOnly(false);
-      return;
-    }
-    setToggled(true);
-    setFailuresOnly(!active && needsAgent);
+    setToggled(!expanded);
+    setFailuresOnly(!expanded && !active && failures > 0);
   };
   const enter = useEntrance();
+  const tick = useMotionTransition(MOTION_DURATION.tick);
   // Rows revealed together arrive one after another at the same 40ms cadence the
   // CSS entrance used, so an expanding group unfolds instead of appearing whole.
   const stagger = useMotionStagger();
-  // One collapsed line for the whole run: the summary, then a mono step count on
-  // the right. The count is the number of tool calls folded away, faint because
-  // it is a measure of the work rather than the work itself.
-  const stepCount = new Set(tools.map(item => toolCallDisplay(item).sourceCallId ?? item.identity ?? item.key)).size;
-  // What the run is doing right now, for a reader watching it work. One line,
-  // not the whole timeline: the point of collapsing is that the tail is where
-  // the news is.
-  const currentItem = [...tools].reverse().find(item => isToolLive(toolCallDisplay(item), turnActive, runtimeActive));
-  const current = currentItem ? toolCallDisplay(currentItem) : undefined;
-  const progress = current?.progress ?? [...tools].reverse().map(toolCallDisplay).find(call => call.progress)?.progress;
-  // Delay NowCard expansion for silent sub-second tool calls (like 250ms file
-  // reads) so they do not flash an 80px card in and out; calls that already
-  // have output, progress, or a plan show immediately.
-  const currentKey = currentItem?.key;
-  const immediateNowCard = !!current && (Boolean(current.output?.trim()) || Boolean(current.progress) || latestPlan(items).length > 0);
-  const [delayedNowKey, setDelayedNowKey] = useState<string | null>(null);
-  useEffect(() => {
-    if (!currentKey || immediateNowCard) return;
-    const id = window.setTimeout(() => setDelayedNowKey(currentKey), NOW_CARD_DELAY_MS);
-    return () => window.clearTimeout(id);
-  }, [currentKey, immediateNowCard]);
-  const showNowCard = !!currentItem && !!current && !current.check && !expanded && (immediateNowCard || delayedNowKey === currentKey);
-  // Wall-clock the run occupied, not the sum of call durations: overlapping
-  // tool calls would otherwise be counted twice. Each item contributes the
-  // window [start, start+duration]; the trailer reports the union's span, which
-  // also folds in the reasoning gaps between calls. Falls back to nothing when
-  // the projection carries no timestamps, rather than showing a wrong number.
-  const spans = tools
-    .map(item => {
-      const start = item.createdAt ? Date.parse(item.createdAt) : NaN;
-      return { start, end: start + (toolCallDisplay(item).durationMs ?? 0) };
-    })
-    .filter(span => Number.isFinite(span.start));
-  const workedMs = spans.length ? Math.max(...spans.map(s => s.end)) - Math.min(...spans.map(s => s.start)) : 0;
-  const summary = summarizeRun(items, live);
-  // While NowCard waits out the 350ms burst delay for a silent tool call,
-  // show the active call's title beside the summary on the single header line
-  // (zero extra height, immediate visibility of what is running).
-  const inlineCallTitle = current && !current.check && !expanded && !showNowCard ? currentCallTitle(current) : undefined;
-  // One faint line, Codex-style: how long the run took, then what it did. With
-  // no timestamps the summary is the headline rather than a wrong duration.
-  const headline = active ? watching ? "Watching" : "Working" : workedMs > 0 ? `Worked for ${formatThoughtDuration(workedMs)}` : summary;
+  const stepCount = countCalls(tools);
+  const steps = `${stepCount} step${stepCount === 1 ? "" : "s"}`;
+  const step = liveStep(items, item => isLive(item) && !toolCallDisplay(item).background);
+  const steady = useSteady(step.label, step, STEP_SHOWN_MS);
+  const shown: LiveStep = liveLabel ? { label: liveLabel, tail: [] } : steady;
+  const startedAt = Math.min(...items.map(item => Date.parse(item.createdAt ?? "")).filter(Number.isFinite));
+  const since = liveSince ?? startedAt;
+  const settled = settledLine(items, { active, watching, outcome, failures });
+  const line = live ? shown : settled;
   return (
-    <div data-activity-group className="min-w-0">
-      <Tip label={summary}><RowButton
+    <div data-activity-group data-live-row={live ? "" : undefined} data-thought-run={thoughtOnly ? "" : undefined} className="min-w-0">
+      <Tip label={thoughtOnly ? line.label : summarizeRun(items, active)}><RowButton
         size="bare"
         tone="plain"
         className="group min-h-8"
         aria-expanded={expanded}
         onClick={onToggle}
-      >
-        {active && (watching ? <Circle size={7} className="shrink-0"/> : <PulseDot size={7}/>)}
-        {!active && needsAgent && <AlertTriangle size={12} className="shrink-0 text-destructive" aria-hidden="true"/>}
-        <span className="shrink-0">{headline}</span>
-        {!active && needsAgent && <span className="shrink-0 text-destructive">· needs the agent</span>}
-        {headline !== summary && <span className="shrink-0 text-meta text-faint">{summary}</span>}
-        {inlineCallTitle && inlineCallTitle !== summary && <span className="min-w-0 truncate text-meta text-faint">· {inlineCallTitle}</span>}
-        <span className="sr-only">{stepCount} step{stepCount === 1 ? "" : "s"}</span>
-        <ChevronDown size={13} className={cn("shrink-0 text-faint transition-transform", expanded && "rotate-180")} aria-hidden="true"/>
-      </RowButton></Tip>
-      {/* Collapsed and still working: the step running right now, and nothing
-          else. A reader watching a run wants the head of it, not its history. */}
-      {checks.length > 0 && !expanded && <div data-check-list className="grid min-w-0 gap-px">
+      ><span className="flex min-w-0 flex-1 items-center gap-2.5">
+        <span className="grid size-3.5 shrink-0 place-items-center">
+          {live ? <HarnessMark harness={harness} live={!reducedMotion}/> : <RunGlyph outcome={outcome} thought={thoughtOnly} open={active}/>}
+        </span>
+        <motion.span
+          key={live ? line.label : "settled"}
+          className="flex min-w-0 flex-1 items-baseline gap-2"
+          initial={live ? enter({ opacity: 0, y: 3 }) : false}
+          animate={{ opacity: 1, y: 0 }}
+          transition={tick}
+        >
+          <span data-run-label className={cn("truncate", live ? "text-foreground" : "shrink-0 text-muted-foreground")}>{line.label}</span>
+          {line.sub && !(expanded && thoughtOnly) && <span data-run-detail className="min-w-0 flex-1 truncate text-meta text-faint">{line.sub}</span>}
+        </motion.span>
+        {live && liveLabel && <span role="status" className="sr-only">{liveLabel}</span>}
+        <span className="flex shrink-0 items-center gap-2 text-caption tabular-nums text-faint">
+          {!thoughtOnly && <span className={live ? undefined : "sr-only"}>{steps}</span>}
+          {live && Number.isFinite(since) && <Elapsed since={since}/>}
+        </span>
+        <ChevronRight size={12} className={cn("shrink-0 text-faint transition-transform group-hover:text-foreground", expanded && "rotate-90")} aria-hidden="true"/>
+      </span></RowButton></Tip>
+      <Disclosure open={live && shown.tail.length > 0} className="ml-6">
+        <div data-run-tail className="mb-1 mt-0.5 h-18 overflow-hidden rounded-lg bg-code px-3 py-2 font-mono text-caption leading-relaxed text-muted-foreground">
+          {shown.tail.map((text, index) => <span key={index} className={cn("block truncate", index === shown.tail.length - 1 && "text-foreground")}>{text}</span>)}
+        </div>
+      </Disclosure>
+      {!live && checks.length > 0 && !expanded && <div data-check-list className="ml-4.5 grid min-w-0 gap-px">
         {checks.map(item => <ActionRow key={item.key} item={item} turnActive={turnActive}/>)}
       </div>}
-      {showNowCard && <NowCard item={currentItem} items={items}/>}
-      {!expanded && progress && <p role="status" className="truncate px-1.5 pb-1 text-meta text-muted-foreground">{progress}</p>}
       <Disclosure open={expanded}>
         <motion.div
-          className="grid min-w-0 gap-px pb-1"
+          data-run-rail
+          className="relative grid min-w-0 gap-px pb-1 before:absolute before:bottom-4 before:left-1.75 before:top-0 before:w-px before:bg-border"
           initial={enter("hidden")}
           animate="shown"
           variants={{ hidden: {}, shown: {} }}
           transition={stagger}
         >
           {(focusFailures ? failedItems : items).map(item => isToolItem(item)
-            ? <ActionRow key={item.key} item={item} turnActive={turnActive}/>
-            : <div key={item.key} className="min-w-0 px-1.5">
-                {item.type === "plan" ? <PlanCard item={item}/> : <Reasoning item={item}/>}
-              </div>)}
+            ? <RailStep key={item.key} state={isLive(item) ? "now" : failedCall(item) ? "failed" : "done"}><ActionRow item={item} turnActive={turnActive} onRail/></RailStep>
+            : item.type === "reasoning"
+            ? <RailStep key={item.key} state={live && isStreamingText(item.status) ? "now" : "thought"}><Reasoning item={item} alone={thoughtOnly}/></RailStep>
+            : <RailStep key={item.key} state="done"><PlanCard item={item}/></RailStep>)}
           {focusFailures && failedItems.length < items.length && (
             <RowButton
               size="sm"
               tone="muted"
+              className="ml-6 w-auto"
               data-show-all-steps
               onClick={() => setFailuresOnly(false)}
-            >Show all {stepCount} step{stepCount === 1 ? "" : "s"}</RowButton>
+            >Show all {steps}</RowButton>
           )}
         </motion.div>
       </Disclosure>
@@ -651,102 +678,35 @@ const ActivityGroup = memo(function ActivityGroup({ items, turnActive, openRun =
   // The reducer rebuilds every item on every fold, so reference equality would
   // never hold and a live turn would re-render all hundred rows on every 50ms
   // flush. The signature says which rows a frame actually touched.
-}, (previous, next) => previous.turnActive === next.turnActive && previous.openRun === next.openRun && previous.autoExpandEditActivity === next.autoExpandEditActivity && sameItems(previous.items, next.items));
+}, (previous, next) => previous.turnActive === next.turnActive && previous.live === next.live && previous.liveLabel === next.liveLabel && previous.liveSince === next.liveSince
+  && previous.outcome === next.outcome && previous.autoExpandEditActivity === next.autoExpandEditActivity && sameItems(previous.items, next.items));
 
-type NowStep = { step: string; state: "done" | "active" | "pending" };
-
-function stepState(status: unknown): NowStep["state"] {
-  const word = String(status ?? "").toLowerCase().replace(/[_\s-]/g, "");
-  if (word === "completed" || word === "complete" || word === "done") return "done";
-  if (word === "inprogress" || word === "active" || word === "running") return "active";
-  return "pending";
+/// Calls, not frames: a start and a completion that stayed two rows are one.
+function countCalls(tools: ConversationItem[]): number {
+  return new Set(tools.map(item => toolCallDisplay(item).sourceCallId ?? item.identity ?? item.key)).size;
 }
 
-/// The plan a live run is working through: the newest plan update in it, or
-/// the newest TodoWrite a Claude or OpenCode turn kept its tasks in.
-function latestPlan(items: ConversationItem[]): NowStep[] {
-  for (let index = items.length - 1; index >= 0; index--) {
-    const item = items[index];
-    if (item.type === "plan") {
-      const steps = Array.isArray(item.data.plan) ? item.data.plan : Array.isArray(item.data.steps) ? item.data.steps : [];
-      const read = steps.flatMap(entry => (entry && typeof entry === "object" && typeof (entry as { step?: unknown }).step === "string"
-        ? [{ step: (entry as { step: string }).step, state: stepState((entry as { status?: unknown }).status) }]
-        : []));
-      if (read.length) return read;
-    }
-    if (isToolItem(item) && String(item.data.name ?? item.data.tool ?? "").toLowerCase() === "todowrite") {
-      const state = item.data.state && typeof item.data.state === "object" ? item.data.state as Record<string, unknown> : {};
-      const input = { ...(item.data.input as Record<string, unknown> | undefined), ...(state.input as Record<string, unknown> | undefined) };
-      const todos = Array.isArray(input.todos) ? input.todos : [];
-      const read = todos.flatMap(entry => (entry && typeof entry === "object" && typeof (entry as { content?: unknown }).content === "string"
-        ? [{ step: (entry as { content: string }).content, state: stepState((entry as { status?: unknown }).status) }]
-        : []));
-      if (read.length) return read;
-    }
-  }
-  return [];
+/// What a run that is not the live row says: how long it took, then what it
+/// did. A failed step is counted in the same quiet ink, since failures are the
+/// agent's to absorb; only the turn failing is the reader's news. With no
+/// timestamps the summary leads rather than a wrong duration.
+function settledLine(items: ConversationItem[], { active, watching, outcome, failures }: { active: boolean; watching: boolean; outcome?: RunOutcome; failures: number }): { label: string; sub?: string } {
+  const failed = failures > 0 ? `${failures} failed` : undefined;
+  const verb = outcome === "failed" ? "Failed" : outcome === "stopped" ? "Stopped" : undefined;
+  const thought = items.at(-1);
+  if (thought && !items.some(isToolItem)) return { label: verb ?? thoughtLabel(thought), sub: thoughtLines(thought).at(-1) };
+  const summary = summarizeRun(items, active);
+  const detail = [summary, failed].filter(Boolean).join(", ");
+  if (active) return { label: watching ? "Watching" : "Working", sub: detail };
+  const worked = workedMs(items);
+  if (worked > 0) return { label: `${verb ? `${verb} after` : "Worked for"} ${formatThoughtDuration(worked)}`, sub: detail };
+  return verb ? { label: verb, sub: detail } : { label: summary, sub: failed };
 }
 
-/// The newest few lines a running command has printed, blank lines dropped.
-function outputTail(output: string | undefined, lines = 3): string[] {
-  if (!output) return [];
-  return output.slice(-4000).split("\n").map(line => line.trimEnd()).filter(Boolean).slice(-lines);
-}
-
-/// Seconds since a call started, ticking once a second while it is on screen.
-function Elapsed({ since, className }: { since: number; className?: string }) {
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    const id = window.setInterval(() => setNow(Date.now()), 1000);
-    return () => window.clearInterval(id);
-  }, []);
-  return <span className={className}>{formatThoughtDuration(Math.max(0, now - since))}</span>;
-}
-
-const SHOWN_PLAN_STEPS = 6;
-
-/// What a live run is doing right now, and where it is in its plan. The
-/// folded group's one-line current step, grown into the card a reader
-/// watching the work actually wants: the call in the harness's words, how long
-/// it has been running, the newest output, and the plan around it.
-function NowCard({ item, items }: { item: ConversationItem; items: ConversationItem[] }) {
-  const call = toolCallDisplay(item);
-  const title = currentCallTitle(call);
-  const command = call.command && !title.includes(call.command) ? call.command : undefined;
-  const tail = useMemo(() => outputTail(call.output), [call.output]);
-  const plan = useMemo(() => latestPlan(items), [items]);
-  const started = item.createdAt ? Date.parse(item.createdAt) : NaN;
-  const shown = plan.slice(0, SHOWN_PLAN_STEPS);
-  return (
-    <div data-now-card className="my-1 min-w-0 rounded-panel border border-border bg-card px-3 py-2.5">
-      <div className="flex min-w-0 items-center gap-2 text-ui">
-        <SkeletonDot className="size-[13px]" />
-        <span className="min-w-0 truncate font-medium text-foreground">{title}</span>
-        {call.effect && <EffectChip effect={call.effect} className="hidden sm:inline-flex"/>}
-        {Number.isFinite(started) && <Elapsed since={started} className="ml-auto shrink-0 text-caption tabular-nums text-muted-foreground"/>}
-      </div>
-      {command && <p className="mt-0.5 truncate pl-5.25 font-mono text-caption text-faint">{command}</p>}
-      {tail.length > 0 && <div data-now-tail className="ml-[21px] mt-2 rounded-lg bg-code px-2.5 py-1.5 font-mono text-caption leading-relaxed text-muted-foreground">
-        {tail.map((line, index) => <span key={index} className={cn("block truncate", index === tail.length - 1 && "text-foreground")}>{line}</span>)}
-      </div>}
-      {shown.length > 0 && <ol data-now-plan className="mt-2.5 flex flex-wrap gap-1.5 pl-5.25">
-        {shown.map((step, index) => <li
-          key={`${step.step}-${index}`}
-          data-state={step.state}
-          className={cn(
-            "inline-flex max-w-full items-center gap-1.5 rounded-full border px-2 py-0.5 text-caption",
-            step.state === "active" ? "border-transparent bg-accent text-foreground" : "border-border",
-            step.state === "done" ? "text-foreground" : step.state === "pending" && "text-muted-foreground",
-          )}
-        >
-          {step.state === "done" && <Check size={11} className="shrink-0 text-success" aria-hidden="true"/>}
-          {step.state === "active" && <SkeletonDot className="size-[11px]" />}
-          <span className="truncate">{step.step}</span>
-        </li>)}
-        {plan.length > SHOWN_PLAN_STEPS && <li className="inline-flex items-center px-1 text-caption text-muted-foreground">+{plan.length - SHOWN_PLAN_STEPS} more</li>}
-      </ol>}
-    </div>
-  );
+function thoughtLabel(item: ConversationItem): string {
+  if (isStreamingText(item.status)) return "Thinking";
+  const { durationMs } = item.data;
+  return typeof durationMs === "number" ? `Thought for ${formatThoughtDuration(durationMs)}` : "Thought for a moment";
 }
 
 /// Variants an `ActionRow` inherits from the group that reveals it. Declared
@@ -844,10 +804,9 @@ function useSilentSince(silent: boolean, sessionId?: string): number | null {
   return since;
 }
 
-/// The last answer as of when the chat was last at rest, held through a run.
+/// A reading from when the chat was last at rest, held through a run.
 /// Undefined for a chat opened mid-run: nothing in it was seen to settle.
-function useSettledAnswer(items: readonly ConversationItem[], turnActive: boolean): string | undefined {
-  const latest = useMemo(() => lastAnswer(items), [items]);
+function useAtRest(latest: string | undefined, turnActive: boolean): string | undefined {
   const [settled, setSettled] = useState(turnActive ? undefined : latest);
   if (turnActive) return settled;
   if (settled !== latest) setSettled(latest);
@@ -883,61 +842,29 @@ function useRemembered<T>(key: string, initial: T): [T, (value: T) => void] {
   return [value, set];
 }
 
-/// The one "the agent is thinking" row: the harness mark and a pulsing word.
-/// The cold-start wait, a reply whose first token has not landed, and a
-/// streaming thought all draw this, so one statement has one look. No model
-/// name: the mark already says who.
-function ThinkingRow({ harness, label = "Thinking", elapsedMs, collapsed, inline, preview, previewClassName, children }: {
-  harness?: string | null;
-  label?: string;
-  elapsedMs?: number;
-  /** Mark only: the handoff to streaming keeps it mounted so it does not restart. */
-  collapsed?: boolean;
-  /** Render inline inside `<summary>` so a collapsible thought shares one row. */
-  inline?: boolean;
-  /** Latest single-line preview shown beside the label. */
-  preview?: string;
-  previewClassName?: string;
-  children?: ReactNode;
-}) {
+/// The agent is at work and no run says so: the harness mark and a word, in the
+/// live row's own shape, so a run that takes over changes the word and nothing
+/// else. No model name: the mark already says who.
+function ThinkingRow({ harness, label = "Thinking", elapsedMs }: { harness?: string | null; label?: string; elapsedMs?: number }) {
   const reducedMotion = useReducedMotion() ?? false;
   const context = useContext(TranscriptHarness);
-  const mark = harness ?? context;
-  const labelNode = !collapsed && (
-    <span className="flex min-w-0 flex-1 items-baseline gap-2">
-      <span data-pulse={reducedMotion ? undefined : ""} className={cn(preview ? "shrink-0" : "truncate", !reducedMotion && "thinking-word")}>{label}</span>
-      {elapsedMs !== undefined && <span className="shrink-0 text-meta tabular-nums text-faint">{formatThoughtDuration(elapsedMs)}</span>}
-      {preview && <span className={cn("min-w-0 flex-1 truncate text-meta font-normal text-faint", previewClassName)}>{preview}</span>}
-    </span>
-  );
-  if (inline) {
-    return (
-      <span data-thinking-row className="flex min-w-0 flex-1 items-center gap-2.5 text-ui text-muted-foreground">
-        <HarnessMark harness={mark} live={!reducedMotion}/>
-        {labelNode}
-      </span>
-    );
-  }
   return (
-    <div data-thinking-row className="min-w-0">
-      <div className="flex min-h-8 min-w-0 items-center gap-2.5 text-ui text-muted-foreground">
-        <HarnessMark harness={mark} live={!reducedMotion}/>
-        {labelNode}
-      </div>
-      {children}
+    <div data-thinking-row className="flex min-h-8 min-w-0 flex-1 items-center gap-2.5 text-ui text-foreground">
+      <HarnessMark harness={harness ?? context} live={!reducedMotion}/>
+      <span className="min-w-0 flex-1 truncate">{label}</span>
+      {elapsedMs !== undefined && <span className="shrink-0 text-caption tabular-nums text-faint">{formatThoughtDuration(elapsedMs)}</span>}
     </div>
   );
 }
 
-/// The single persistent tail indicator for an active turn. Mounted once for
-/// the turn's duration and updated in place across phases so the live mark
-/// never duplicates, disappears in gaps, or triggers mount/unmount jitter.
+/// The turn's live row while no run of work is: before the first step, after
+/// words the agent has not followed up on yet, and through a model switch.
 function TurnStatusRow({ view, harness }: { view: TurnLiveView; harness?: string | null }) {
-  if (!view.mounted) return null;
   const stopping = view.phase === "stopping";
   return (
     <div
       data-turn-status={view.phase}
+      data-live-row=""
       role={stopping ? "status" : undefined}
       aria-label={stopping ? "Stopping" : undefined}
       className="flex min-h-8 justify-start"
@@ -945,7 +872,6 @@ function TurnStatusRow({ view, harness }: { view: TurnLiveView; harness?: string
       <ThinkingRow
         harness={harness}
         label={view.label}
-        collapsed={view.quiet}
         elapsedMs={view.showElapsed ? view.elapsedSeconds * 1000 : undefined}
       />
     </div>
@@ -970,6 +896,7 @@ function StallNotice({ onStop }: { onStop?: () => void }) {
 /// asks "is the turn over?" to settle rows a provider never settled, and the
 /// session's own status is the fallback for surfaces that do not pass
 /// `working`; both answer the same question.
+const REPLY_PAUSED_MS = 1_200;
 const ACTIVE_SESSION_STATUSES = new Set(["starting", "working", "waiting", "checkpointing", "resuming", "warm"]);
 
 // Stable defaults. A literal default array or function is a new identity on
@@ -1037,7 +964,7 @@ export const AgentConversation = memo(function AgentConversation({ session, even
   // `drawnItems`; everything else keeps reading the whole list, so hiding a
   // call never hides the process it left running or the files it changed.
   const [toolCallsInChat] = useToolCallsInChat();
-  const settledAnswer = useSettledAnswer(visibleItems, turnActive);
+  const settledAnswer = useAtRest(useMemo(() => lastAnswer(visibleItems), [visibleItems]), turnActive);
   const folded = useMemo(() => foldCloudSetup(visibleItems), [visibleItems]);
   const settingUp = folded !== visibleItems && folded.some(item => { const run = cloudSetupRun(item); return !!run && !run.left && !isOver(run.progress); });
   const drawn = useMemo(
@@ -1091,11 +1018,18 @@ export const AgentConversation = memo(function AgentConversation({ session, even
     onOpenAgents,
     onStopWorkers: readOnly || !onStopWorker ? undefined : ids => Promise.all(ids.map(id => onStopWorker(id))).then(() => undefined),
   }), [fanOuts, workerSessions, workerRuntimes, readOnly, onOpenAgents, onStopWorker, latestResult]);
-  // When the reader hides thinking, reasoning rows leave no wrapper or gap at
-  // all: the persistent TurnStatusRow owns the live "Thinking" indicator.
-  const shownItems = useStableRows(showThinking
-    ? renderedItems
-    : renderedItems.filter(entry => entry.kind !== "item" || entry.item.type !== "reasoning"));
+  // Each stretch of work is one row, its thoughts inside it. With thinking
+  // hidden, thoughts leave no wrapper or gap at all.
+  const runs = useMemo(() => joinRuns(renderedItems, showThinking), [renderedItems, showThinking]);
+  // A chat that hides its tool calls leaves live work to the status row. A
+  // thought at the foot of the running turn would be a second sign of it, and
+  // would vanish with the next call.
+  const hidesWork = toolCallsInChat !== "showAll";
+  const withheld = hidesWork && turnActive ? runs.at(-1) : undefined;
+  const shownItems = useStableRows(useMemo(() => withheld?.kind === "group" && !withheld.items.some(isToolItem) && withheld.items[0]?.turn === latestTurn
+    ? runs.slice(0, -1)
+    : runs, [runs, withheld, latestTurn]));
+  const settledRun = useAtRest(useMemo(() => lastRunMark(shownItems), [shownItems]), turnActive);
   // Selecting a chat swaps `session` a commit before its forest snapshot
   // follows, so this is also the guard `ScrollFollow` places against: it keys
   // its remembered offset by the same id, and the row window resets with it.
@@ -1171,7 +1105,6 @@ export const AgentConversation = memo(function AgentConversation({ session, even
   const runningTool = latestTurnItems.some(item => isToolItem(item) && isToolLive(toolCallDisplay(item), turnActive, runtimeActive));
   const streamingReply = latestTurnItems.some(item => item.type === "message" && item.role === "assistant" && isStreamingText(item.status) && item.text.trim().length > 0);
   const streaming = streamingThought || runningTool || streamingReply;
-  const hidesWork = toolCallsInChat !== "showAll";
   // What closes each settled turn: its changes card and its caption, keyed by
   // the row they follow. The running turn has neither until it settles.
   // Unchanged ends keep the object the last render held, so a live flush
@@ -1292,6 +1225,9 @@ export const AgentConversation = memo(function AgentConversation({ session, even
   // The only reason to keep re-rendering while idle: the elapsed counter and
   // the stall check read the clock.
   const liveNow = useNow(hasPendingWork || !!modelSwitch?.label || compaction?.since != null ? 250 : null);
+  // A reply that stops arriving while its turn goes on is the agent writing a
+  // long call or thinking again; the status row comes back to say so.
+  const replying = useMoving(turnActive && !pendingMessages.length ? replyMark(shownItems, latestTurn) : undefined, REPLY_PAUSED_MS);
   const turnLive = useTurnLiveState({
     sessionId: session?.id,
     switchingToLabel: modelSwitch?.label ?? null,
@@ -1301,10 +1237,22 @@ export const AgentConversation = memo(function AgentConversation({ session, even
     waitingForUser,
     streamingThought,
     runningTool,
-    streamingReply,
+    streamingReply: replying,
     hiddenWork: hidesWork && turnActive && hasWorkSince(visibleItems, settledAnswer),
     now: liveNow,
   });
+  // The one live row: a run of work when the turn is in one, else the status
+  // row under the transcript. A card still being written is its own sign, and a
+  // setup under way says in its own card what the agent does.
+  const liveKey = turnActive && !settingUp && !waitingForUser && !modelSwitch?.label
+    ? liveRunKey(shownItems, { turn: latestTurn, working: (!!working || streamingThought) && !hidesWork, settledRun, runtimeActive })
+    : undefined;
+  const statusRow = turnLive.mounted && !settingUp && !liveKey && (turnLive.phase !== "running_tool" || !endsOnUnfinishedCard(shownItems, latestTurn));
+  const outranked = liveKey && (turnLive.phase === "stopping" || turnLive.phase === "compacting") ? turnLive : undefined;
+  const liveSince = outranked?.phase === "compacting" ? compaction?.since ?? undefined : undefined;
+  const [stoppedRun, setStoppedRun] = useState<string>();
+  if (liveKey && turnLive.phase === "stopping" && stoppedRun !== liveKey) setStoppedRun(liveKey);
+  const failed = useMemo(() => failedRuns(shownItems), [shownItems]);
   // A turn waiting on the reader, compacting or switching models is not silent:
   // its card or its status row already says what it is doing.
   const silentSince = useSilentSince(!!working && !stopping && !streaming && !waitingForUser && !modelSwitch?.label && compaction?.since == null, session?.id);
@@ -1357,7 +1305,7 @@ export const AgentConversation = memo(function AgentConversation({ session, even
   const tailLength = visibleItems.length ? visibleItems[visibleItems.length - 1].text.length : 0;
   // Hydration is a layout change above the reader: when they are pinned to the
   // bottom it must re-place them there, and when they scrolled up it must not.
-  const scrollSignature = `${visibleItems.length}:${tailLength}:${optimistic.length}:${working ? 1 : 0}:${turnLive.mounted ? turnLive.phase : "idle"}:${shownItems.length - windowStart}:${activitySignature}`;
+  const scrollSignature = `${visibleItems.length}:${tailLength}:${optimistic.length}:${working ? 1 : 0}:${liveKey ?? (statusRow ? turnLive.phase : "idle")}:${shownItems.length - windowStart}:${activitySignature}`;
   const populated = transcriptIsForThisSession && (visibleItems.length > 0 || optimisticBubbles.length > 0);
   // The reply whose action bar stays visible: the last settled assistant message.
   let latestReplyKey: string | undefined;
@@ -1384,28 +1332,10 @@ export const AgentConversation = memo(function AgentConversation({ session, even
     optimisticHandoff.current = { session: transcriptKey, shownTexts: new Map(), instantKeys: new Set() };
   }
   const handoff = optimisticHandoff.current;
-  // The trailing open activity run in an active turn stays in Working mode
-  // across mid-turn thinking gaps until prose, an error, a user gate, or
-  // turn completion closes it.
-  let openActivityKey: string | undefined;
-  if (working && !stopping && !waitingForUser) {
-    for (let index = shownItems.length - 1; index >= 0; index -= 1) {
-      const entry = shownItems[index];
-      const entryTurn = entry.kind === "group" ? entry.items.at(-1)?.turn : entry.kind === "item" ? entry.item.turn : undefined;
-      if (entryTurn !== latestTurn) break;
-      if (entry.kind === "group") { openActivityKey = entry.key; break; }
-      if (entry.kind === "item") {
-        if (entry.item.type === "reasoning" || entry.item.type === "plan") continue;
-        if (isToolItem(entry.item) && !isHtmlRenderItem(entry.item) && !isPersonalAppItem(entry.item) && !isThemeDraftItem(entry.item) && !isOutgoingItem(entry.item) && !agentSharingApprovalId(entry.item) && !orgChangeApprovalId(entry.item) && !isShellRunItem(entry.item) && !isCloudSetupItem(entry.item)) {
-          openActivityKey = entry.key;
-        }
-        break;
-      }
-      break;
-    }
-  }
   const rows = keepStable(heldRows, shownItems.slice(windowStart).map((entry, index): RowView => {
-    const item = entry.kind === "item" ? entry.item : undefined;
+    // A thought on its own is a row a search can land on, like any other.
+    const item = entry.kind === "item" ? entry.item : entry.kind === "group" && entry.items.length === 1 && entry.items[0].type === "reasoning" ? entry.items[0] : undefined;
+    const live = entry.key === liveKey;
     const retry = retryFor(entry);
     if (item?.type === "message" && item.role === "user" && !heldRows.current.has(entry.key) && !handoff.instantKeys.has(entry.key)) {
       const trimmed = item.text.trim();
@@ -1418,12 +1348,16 @@ export const AgentConversation = memo(function AgentConversation({ session, even
     }
     return {
       entry,
-      instant: windowStart + index < instantBefore || handoff.instantKeys.has(entry.key),
+      // A live run takes over from the status row where it stood.
+      instant: windowStart + index < instantBefore || handoff.instantKeys.has(entry.key) || live,
       highlighted: !!highlightEntryId && item?.entryId === highlightEntryId,
       delivery: item ? delivery.get(item.key) : undefined,
       latest: item?.key === latestReplyKey,
       turnActive: turnActive && (entry.kind === "group" ? entry.items.some(row => row.turn === latestTurn) : item?.turn === latestTurn),
-      openRun: entry.key === openActivityKey,
+      live,
+      liveLabel: live ? outranked?.label : undefined,
+      liveSince: live ? liveSince : undefined,
+      outcome: live ? undefined : entry.key === stoppedRun ? "stopped" : failed.has(entry.key) ? "failed" : undefined,
       rewindable: !!item && !!leafEntryIds?.includes(item.entryId ?? ""),
       // Only an error row reads it, and it moves with every usage frame.
       errorContext: item?.type === "error" ? errorContext : undefined,
@@ -1499,8 +1433,7 @@ export const AgentConversation = memo(function AgentConversation({ session, even
       <AnimatePresence initial={false} key={presenceKey}>
         {stalled && <TranscriptRow key="stalled"><StallNotice onStop={onInterrupt}/></TranscriptRow>}
       </AnimatePresence>
-      {/* A setup under way says in its own card what the agent does. */}
-      {!settingUp && <TurnStatusRow view={turnLive} harness={modelSwitch?.harness ?? compaction?.harness ?? session?.harness}/>}
+      {statusRow && <TurnStatusRow view={turnLive} harness={modelSwitch?.harness ?? compaction?.harness ?? session?.harness}/>}
       {cutOff && <InterruptedMarker
         onContinueNow={readOnly || preview ? undefined : onContinueNow}
         onContinue={readOnly || preview ? undefined : onContinue}
@@ -2507,7 +2440,7 @@ function CopyReplyButton({ text }: { text: string }) {
   </ReplyAction>;
 }
 
-const ItemView = memo(function ItemView({ item, sessionId, delivery, latest, readOnly, turnActive, openRun, autoExpandEditActivity, onResolve, onAnswerQuestion, onApproveAutoPlan, onLoadAutoSandbox, onRequestAutoPlanChanges, onRetryAutoPlan, onCancelAutoRun, onOpenSession, onRefreshBase, onRetryWorker, onOpenAgent, onRetryCompaction, onRemember, onReply, onRevealEntry, onForkSession, onRewind, rewindable, errorContext, retryPrompt, onRetryTurn, onEditTurn, turnEnd, onReviewChanges }: { item: ConversationItem; sessionId?: string; delivery?: DeliveryNote; latest?: boolean; readOnly?: boolean; turnActive: boolean; openRun?: boolean; autoExpandEditActivity: boolean; onResolve: ResolvePermission; onAnswerQuestion: ResolveQuestion; onApproveAutoPlan?: (planId: string, sandbox?: AutoSandboxSetup) => Promise<void> | void; onLoadAutoSandbox?: LoadSandbox; onRequestAutoPlanChanges?: (planId: string, revision: number) => void; onRetryAutoPlan?: (prompt: string) => Promise<void> | void; onCancelAutoRun?: () => Promise<void> | void; onOpenSession?: (sessionId: string) => void; onRefreshBase?: () => Promise<void>; onRetryWorker?: (childSessionId: string) => Promise<void>; onOpenAgent?: (childSessionId: string) => void; onRetryCompaction?: () => Promise<void>; onRemember?: (text: string) => void; onReply?: (item: ConversationItem) => void; onRevealEntry?: (entryId: string) => void; onForkSession?: (sessionId: string, entryId: string) => void; onRewind?: (sessionId: string, entryId: string) => void; rewindable?: boolean; errorContext?: ErrorContext; retryPrompt?: ConversationItem; onRetryTurn?: RetryTurn; onEditTurn?: (prompt: ConversationItem) => void; /** What closes the turn when this row is its last; a reply draws it, `TranscriptEntry` draws it after anything else. */ turnEnd?: TurnEnd; onReviewChanges?: () => void }) {
+const ItemView = memo(function ItemView({ item, sessionId, delivery, latest, readOnly, turnActive, live, liveLabel, liveSince, outcome, autoExpandEditActivity, onResolve, onAnswerQuestion, onApproveAutoPlan, onLoadAutoSandbox, onRequestAutoPlanChanges, onRetryAutoPlan, onCancelAutoRun, onOpenSession, onRefreshBase, onRetryWorker, onOpenAgent, onRetryCompaction, onRemember, onReply, onRevealEntry, onForkSession, onRewind, rewindable, errorContext, retryPrompt, onRetryTurn, onEditTurn, turnEnd, onReviewChanges }: { item: ConversationItem; sessionId?: string; delivery?: DeliveryNote; latest?: boolean; readOnly?: boolean; turnActive: boolean; live?: boolean; liveLabel?: string; liveSince?: number; outcome?: RunOutcome; autoExpandEditActivity: boolean; onResolve: ResolvePermission; onAnswerQuestion: ResolveQuestion; onApproveAutoPlan?: (planId: string, sandbox?: AutoSandboxSetup) => Promise<void> | void; onLoadAutoSandbox?: LoadSandbox; onRequestAutoPlanChanges?: (planId: string, revision: number) => void; onRetryAutoPlan?: (prompt: string) => Promise<void> | void; onCancelAutoRun?: () => Promise<void> | void; onOpenSession?: (sessionId: string) => void; onRefreshBase?: () => Promise<void>; onRetryWorker?: (childSessionId: string) => Promise<void>; onOpenAgent?: (childSessionId: string) => void; onRetryCompaction?: () => Promise<void>; onRemember?: (text: string) => void; onReply?: (item: ConversationItem) => void; onRevealEntry?: (entryId: string) => void; onForkSession?: (sessionId: string, entryId: string) => void; onRewind?: (sessionId: string, entryId: string) => void; rewindable?: boolean; errorContext?: ErrorContext; retryPrompt?: ConversationItem; onRetryTurn?: RetryTurn; onEditTurn?: (prompt: ConversationItem) => void; /** What closes the turn when this row is its last; a reply draws it, `TranscriptEntry` draws it after anything else. */ turnEnd?: TurnEnd; onReviewChanges?: () => void }) {
   const docked = useContext(DockedApprovals);
   if (readOnly) { onResolve = () => undefined; onAnswerQuestion = () => undefined; }
   if (item.type === "message") return <MessageRow item={item} sessionId={sessionId} delivery={delivery} latest={latest} onRemember={onRemember} onReply={onReply} onRevealEntry={onRevealEntry} onForkSession={onForkSession} onRewind={onRewind} rewindable={rewindable} turnEnd={turnEnd} onReviewChanges={onReviewChanges}/>;
@@ -2542,7 +2475,7 @@ const ItemView = memo(function ItemView({ item, sessionId, delivery, latest, rea
   const setup = cloudSetupRun(item);
   if (setup) return <SetupCard run={setup} sessionId={sessionId} readOnly={readOnly}/>;
   if (isShellRunItem(item)) return <ShellRunCard item={item} onStop={sessionId && !readOnly ? stopShellRun(sessionId) : undefined}/>;
-  return <ActivityGroup items={[item]} turnActive={turnActive} openRun={openRun} autoExpandEditActivity={autoExpandEditActivity}/>;
+  return <ActivityGroup items={[item]} turnActive={turnActive} live={live} liveLabel={liveLabel} liveSince={liveSince} outcome={outcome} autoExpandEditActivity={autoExpandEditActivity}/>;
 });
 
 /** What one row draws beyond the props every row shares (`RowCommon`). */
@@ -2553,14 +2486,17 @@ type RowView = {
   delivery?: DeliveryNote;
   latest: boolean;
   turnActive: boolean;
-  openRun: boolean;
+  live: boolean;
+  liveLabel?: string;
+  liveSince?: number;
+  outcome?: RunOutcome;
   rewindable: boolean;
   errorContext?: ErrorContext;
   retryPrompt?: ConversationItem;
   turnEnd?: TurnEnd;
 };
-type RowCommon = Omit<React.ComponentProps<typeof ItemView>, "item" | "delivery" | "latest" | "turnActive" | "openRun" | "rewindable" | "errorContext" | "retryPrompt" | "turnEnd">;
-const ROW_VIEW_FIELDS = ["entry", "instant", "highlighted", "delivery", "latest", "turnActive", "openRun", "rewindable", "errorContext", "retryPrompt", "turnEnd"] as const;
+type RowCommon = Omit<React.ComponentProps<typeof ItemView>, "item" | "delivery" | "latest" | "turnActive" | "live" | "liveLabel" | "liveSince" | "outcome" | "rewindable" | "errorContext" | "retryPrompt" | "turnEnd">;
+const ROW_VIEW_FIELDS = ["entry", "instant", "highlighted", "delivery", "latest", "turnActive", "live", "liveLabel", "liveSince", "outcome", "rewindable", "errorContext", "retryPrompt", "turnEnd"] as const;
 const sameRowView = (left: RowView, right: RowView) => ROW_VIEW_FIELDS.every(field => left[field] === right[field]);
 const rowViewKey = (row: RowView) => row.entry.key;
 
@@ -3019,6 +2955,9 @@ function MarkDrawn({ mark }: { mark: () => void }) {
   return null;
 }
 
+/// The row a search or a reply card jumped to.
+const HIGHLIGHTED = "rounded-panel bg-accent/60 ring-1 ring-ring/70";
+
 /// One row of the transcript. Memoized as a whole: an idle slice mounts a few
 /// older rows, and every row already on screen must not be re-rendered just
 /// because the parent mapped over a longer window. The entry object and every
@@ -3040,10 +2979,15 @@ const TranscriptEntry = memo(function TranscriptEntry({ entry, instant, highligh
   // An absorbed worker row can still be its turn's last row; the turn's end
   // (changes card and turn line) keeps its place instead of vanishing with it.
   if (entry.kind === "item" && fanOutView?.fanOuts.absorbed.has(entry.item.key)) return trailingEnd ? <TranscriptRow instant={instant} rowKey={entry.key}>{trailingEnd}</TranscriptRow> : null;
-  // A group names its first entry for retention: a collapsed group draws
-  // none of its own.
-  if (entry.kind === "group") return <TranscriptRow instant={instant} rowKey={entry.key}>
-    <ActivityGroup items={entry.items} turnActive={itemProps.turnActive} openRun={itemProps.openRun} autoExpandEditActivity={itemProps.autoExpandEditActivity}/>
+  const only = entry.kind === "group" && entry.items.length === 1 && entry.items[0].type === "reasoning" ? entry.items[0] : undefined;
+  if (entry.kind === "group") return <TranscriptRow
+    instant={instant}
+    rowKey={entry.key}
+    id={only?.entryId ? `forest-entry-${only.entryId}` : undefined}
+    entryId={only?.entryId}
+    className={highlighted ? HIGHLIGHTED : undefined}
+  >
+    <ActivityGroup items={entry.items} turnActive={itemProps.turnActive} live={itemProps.live} liveLabel={itemProps.liveLabel} liveSince={itemProps.liveSince} outcome={itemProps.outcome} autoExpandEditActivity={itemProps.autoExpandEditActivity}/>
     {trailingEnd}
   </TranscriptRow>;
   if (entry.kind === "raw-group") return <TranscriptRow instant={instant} rowKey={entry.key}><RawEventGroup items={entry.items}/></TranscriptRow>;
@@ -3054,7 +2998,7 @@ const TranscriptEntry = memo(function TranscriptEntry({ entry, instant, highligh
     tone={(entry.item.type === "error" && entry.item.status !== "retrying") || (entry.item.status === "failed" && !isHtmlRenderItem(entry.item) && !isOutgoingItem(entry.item) && !isPersonalAppItem(entry.item) && !isThemeDraftItem(entry.item) && !isShellRunItem(entry.item)) ? "alert" : "quiet"}
     id={entry.item.entryId ? `forest-entry-${entry.item.entryId}` : undefined}
     entryId={entry.item.entryId}
-    className={highlighted ? "rounded-panel bg-accent/60 ring-1 ring-ring/70" : undefined}
+    className={highlighted ? HIGHLIGHTED : undefined}
   >
     <ItemView {...itemProps} item={entry.item}/>
     {trailingEnd}
@@ -3328,38 +3272,35 @@ function RawEventGroup({ items }: { items: ConversationItem[] }) {
   </details>;
 }
 
-/// The transcript's one thinking presentation, in its two states.
+/// What a thought says, as a step of the run it belongs to.
 ///
 /// Driven by `item.status` and nothing else: never by which agent produced the
-/// turn, never by a wire kind. Both states share one collapsible `<details>`
-/// shell that starts collapsed to a single borderless line with the latest
-/// non-empty line as a preview: `ThinkingRow` while streaming, `Thought for …`
-/// once completed. Expanding keeps the title bar fixed above a capped-height
-/// scrollable body that follows the tail while streaming until the reader
-/// scrolls up, and re-pins when they return to the bottom. Expanded state is
-/// kept per item so settling never collapses a thought the reader opened. When
-/// the reader has turned thinking off (Appearance), streaming keeps the pulsing
-/// row and drops the text, and completed draws nothing at all: the preference
-/// hides a transcript, it does not change what a thought is.
+/// turn, never by a wire kind. Both states share one `<details>` shell that
+/// starts collapsed to a line with the thought's newest words beside it.
+/// Expanding keeps the title above a capped-height body that follows the tail
+/// while streaming until the reader scrolls up, and re-pins when they return to
+/// the bottom. Expanded state is kept per item so settling never collapses a
+/// thought the reader opened. A thought that is its run's only step (`alone`)
+/// has the run's line for a title, so opening that line opens its words, and
+/// they stay open when a tool call joins. With thinking turned off
+/// (Appearance) it draws nothing: the preference hides a transcript, it does
+/// not change what a thought is.
 ///
-/// `docs/transcript-behavior-contract.md` is the statement of this; every other
-/// row that means "still going" either draws `ThinkingRow` or is `PulseDot`,
-/// which means something else.
-const Reasoning = memo(function Reasoning({ item }: { item: ConversationItem }) {
+/// It never moves: the run's own line carries the live mark. See
+/// `docs/transcript-behavior-contract.md`.
+const Reasoning = memo(function Reasoning({ item, alone = false }: { item: ConversationItem; alone?: boolean }) {
   const showThinking = useContext(ShowThinking);
   const streaming = isStreamingText(item.status);
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(alone);
   const text = item.text || stringList(item.data.summary);
   const { containerRef, contentRef } = useStickToBottom({
     enabled: showThinking && streaming && open,
     contentKey: text,
   });
   if (!showThinking) return null;
-  const durationMs = typeof item.data.durationMs === "number" ? item.data.durationMs : undefined;
-  const lines = text.split("\n").map(line => line.trim()).filter(Boolean);
+  const lines = thoughtLines(item);
   const lastLine = lines.at(-1);
   const hasText = lines.length > 0;
-  const label = streaming ? "Thinking" : durationMs !== undefined ? `Thought for ${formatThoughtDuration(durationMs)}` : "Thought for a moment";
   return (
     <details
       open={open}
@@ -3368,7 +3309,7 @@ const Reasoning = memo(function Reasoning({ item }: { item: ConversationItem }) 
         if (next !== open) setOpen(next);
       }}
       data-thinking={streaming ? "streaming" : "completed"}
-      className="group my-1 min-w-0 [&_summary::-webkit-details-marker]:hidden"
+      className="group min-w-0 [&_summary::-webkit-details-marker]:hidden"
     >
       <summary
         onClick={event => {
@@ -3376,13 +3317,13 @@ const Reasoning = memo(function Reasoning({ item }: { item: ConversationItem }) 
           if (hasText || open) setOpen(previous => !previous);
         }}
         className={cn(
-          "flex min-h-8 items-center gap-2.5 text-meta text-muted-foreground transition-colors",
+          "flex min-h-8 items-center gap-2.5 pl-1.5 pr-4.5 text-meta text-muted-foreground transition-colors",
           hasText || open ? "cursor-pointer hover:text-foreground" : "cursor-default",
+          alone && "hidden",
         )}
       >
-        <Brain size={13} className="shrink-0 text-muted-foreground" aria-hidden="true"/>
         <span className="flex min-w-0 flex-1 items-baseline gap-2">
-          <span className="shrink-0 font-medium">{label}</span>
+          <span className="shrink-0">{thoughtLabel(item)}</span>
           {lastLine && <span className="min-w-0 flex-1 truncate font-normal text-muted-foreground group-open:hidden">{lastLine}</span>}
         </span>
         <SubagentChip item={item}/>
@@ -3395,7 +3336,7 @@ const Reasoning = memo(function Reasoning({ item }: { item: ConversationItem }) 
           ref={containerRef}
           data-thinking-body
           className={cn(
-            "max-h-48 overflow-y-auto overscroll-contain pb-2 pl-6 pr-1 data-[scrolled-from-top]:mask-t-from-85%",
+            "max-h-48 overflow-y-auto overscroll-contain px-1.5 pb-2 data-[scrolled-from-top]:mask-t-from-85%",
             streaming ? "text-faint" : "text-muted-foreground",
           )}
         >
@@ -3409,13 +3350,13 @@ const Reasoning = memo(function Reasoning({ item }: { item: ConversationItem }) 
       )}
     </details>
   );
-}, (previous, next) => sameItem(previous.item, next.item));
+}, (previous, next) => previous.alone === next.alone && sameItem(previous.item, next.item));
 
 function PlanCard({ item }: { item: ConversationItem }) {
   return <div className="my-[14px] min-w-0 border border-border rounded-lg bg-card overflow-hidden">
     <header className="flex items-center gap-2 px-3.5 py-2.5 border-b border-border text-muted-foreground sm:px-4"><FileText size={13} className="shrink-0" aria-hidden="true" /><b className="text-meta font-medium text-foreground">{item.title || "Plan"}</b></header>
     {planSteps(item.data).map((step, index) => <div className={`min-h-[30px] flex items-center gap-2.25 py-0.5 px-3.5 text-ui sm:px-4 ${step.status === "completed" ? "text-muted-foreground line-through decoration-border" : step.status === "inProgress" ? "text-foreground" : "text-muted-foreground"}`} key={`${step.step}-${index}`}>
-      {step.status === "completed" ? <Check size={12} className="flex-none text-muted-foreground" aria-hidden="true" /> : step.status === "inProgress" ? <PulseDot size={8}/> : <Circle size={8} className="flex-none text-muted-foreground" aria-hidden="true" />}
+      {step.status === "completed" ? <Check size={12} className="flex-none text-muted-foreground" aria-hidden="true" /> : step.status === "inProgress" ? <span className="size-2 flex-none rounded-full bg-foreground" aria-hidden="true"/> : <Circle size={8} className="flex-none text-muted-foreground" aria-hidden="true" />}
       <span className="min-w-0">{step.step}</span>
     </div>)}
   </div>;

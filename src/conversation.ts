@@ -12,7 +12,7 @@ import { normalizeAgentEvent, normalizeSessionEntry } from "./transcript/codec";
 import { reduceTranscript } from "./transcript/reducer";
 import type { TranscriptEvent } from "./transcript/events";
 import { readToolCall, type ToolCallDisplay, type ToolCallSource } from "./transcript/toolCall";
-import { itemIdentity, subagentSource, type ConversationItem } from "./transcript/item";
+import { itemIdentity, subagentSource, withThoughtDuration, type ConversationItem } from "./transcript/item";
 import type { FollowUpQueue } from "./sessionInput";
 import type { AgentEvent, SessionEntry } from "./types";
 
@@ -324,10 +324,20 @@ const STREAMED_PREFIX_FLOOR = 24;
 interface Shadow {
   sequence: number;
   identity: string;
+  startedAt?: string;
 }
 
 function shadowOf(item: ConversationItem): Shadow {
-  return { sequence: item.sequence, identity: item.identity ?? itemIdentity(item) };
+  return { sequence: item.sequence, identity: item.identity ?? itemIdentity(item), startedAt: item.createdAt };
+}
+
+/**
+ * A stored thought, starting when its live twin did. Only its completion is
+ * stored, so on its own it is a moment; the live row saw it begin.
+ */
+function startedWith(item: ConversationItem, startedAt: string | undefined): ConversationItem {
+  if (item.type !== "reasoning" || !startedAt || !item.createdAt || !(Date.parse(startedAt) < Date.parse(item.createdAt))) return item;
+  return { ...item, createdAt: startedAt, data: withThoughtDuration(item, startedAt, item.createdAt) };
 }
 
 /**
@@ -570,7 +580,8 @@ export function mergeConversationProjections(durableItems: ConversationItem[], l
 
   const items = durableItems.map((item, durableIdx) => {
     const pairedLiveIdx = pairedLiveForDurable.get(durableIdx);
-    const byIdentity = pairedLiveIdx !== undefined ? liveItems[pairedLiveIdx].sequence : undefined;
+    const paired = pairedLiveIdx !== undefined ? liveItems[pairedLiveIdx] : undefined;
+    const byIdentity = paired?.sequence;
     const textKey = durableTextKeys[durableIdx];
     // Paired on text, so the two ids never met. Handing the survivor the live
     // row's identity is what keeps the reader on the row they were already
@@ -585,7 +596,8 @@ export function mergeConversationProjections(durableItems: ConversationItem[], l
         : (textKey === undefined ? undefined : liveShadows.get(textKey));
     const anchor = byIdentity ?? shadow?.sequence;
     const anchored = anchor !== undefined && anchor < item.sequence ? { ...item, sequence: anchor } : item;
-    return shadow === undefined ? anchored : adopt(anchored, shadow);
+    const timed = startedWith(anchored, paired?.createdAt ?? shadow?.startedAt);
+    return shadow === undefined ? timed : adopt(timed, shadow);
   });
   for (let i = 0; i < liveItems.length; i += 1) {
     if (matchedLiveIndices.has(i)) continue;

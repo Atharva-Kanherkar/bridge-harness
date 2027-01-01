@@ -421,17 +421,21 @@ export function fileName(path: string): string {
 /* ── The turn line ────────────────────────────────────────────────────── */
 
 /**
- * Wall-clock the turn's tool work occupied: the union span of its calls, each
- * from its start to its start plus its duration. The same measure as the
- * "Worked for" header, so the caption and the header never disagree. Zero
- * when no call carries a timestamp.
+ * Wall-clock a stretch of work occupied: the union span of its calls and the
+ * thoughts around them, each from its start to its start plus its duration.
+ * The one measure behind the "Worked for" line, its live counter and the
+ * turn's caption, so they never disagree. Zero when no call carries a
+ * timestamp: thinking alone is not work with a clock on it.
  */
 export function workedMs(items: readonly ConversationItem[]): number {
-  const spans = items.filter(isToolItem).map(item => {
-    const start = item.createdAt ? Date.parse(item.createdAt) : NaN;
-    return { start, end: start + (toolCallDisplay(item).durationMs ?? 0) };
-  }).filter(span => Number.isFinite(span.start));
-  return spans.length ? Math.max(...spans.map(span => span.end)) - Math.min(...spans.map(span => span.start)) : 0;
+  if (!items.some(item => isToolItem(item) && Number.isFinite(Date.parse(item.createdAt ?? "")))) return 0;
+  const spans = items.flatMap(item => {
+    const start = Date.parse(item.createdAt ?? "");
+    if (!Number.isFinite(start) || !(isToolItem(item) || item.type === "reasoning")) return [];
+    const took = isToolItem(item) ? toolCallDisplay(item).durationMs : item.data.durationMs;
+    return [{ start, end: start + (typeof took === "number" ? took : 0) }];
+  });
+  return Math.max(...spans.map(span => span.end)) - Math.min(...spans.map(span => span.start));
 }
 
 /** `34s`, `2m 05s`, `1h 03m`: the same words the "Worked for" header uses. */

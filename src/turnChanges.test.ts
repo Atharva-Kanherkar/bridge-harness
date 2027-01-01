@@ -377,3 +377,24 @@ describe("formatTurnTime", () => {
     expect(formatTurnTime(at, tomorrow)).toContain(clock(at));
   });
 });
+
+describe("workedMs", () => {
+  const at = (second: number) => `2026-04-12T10:00:${String(second).padStart(2, "0")}.000Z`;
+  const event = (id: number, kind: string, second: number, fields: object) => ({
+    id, sessionId: "s", sequence: id, protocolVersion: 1, kind, itemId: `i-${id}`, role: null, status: "completed", title: null, text: null,
+    data: {}, providerMeta: {}, createdAt: at(second), ...fields,
+  }) as never;
+  const thinking = [
+    event(1, "reasoning.started", 1, { itemId: "r", status: "streaming", text: "Looking" }),
+    event(2, "reasoning.completed", 4, { itemId: "r", text: "Looking" }),
+  ];
+  const read = event(3, "tool.completed", 5, { title: "Read", data: { name: "Read", input: { file_path: "a.ts" }, durationMs: 2000 } });
+
+  it("counts from the thought that led to the work", () => {
+    expect(workedMs(reduceConversation([...thinking, read]))).toBe(6_000);
+  });
+
+  it("times nothing that only thought", () => {
+    expect(workedMs(reduceConversation(thinking))).toBe(0);
+  });
+});
