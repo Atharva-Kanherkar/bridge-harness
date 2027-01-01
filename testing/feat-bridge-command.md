@@ -18,6 +18,7 @@ Checked on Linux in throwaway config folders, with no login:
 - [x] Again with nothing new: the same Bridge chat, before and after its fork started.
 - [x] Again after the original grew: a new copy with the new messages. The first copy is unchanged.
 - [x] An archived copy is not reopened.
+- [x] `$bridge` sent again to Codex before its hook is trusted opens the same copy, though Codex wrote it into the chat. Anything else said there makes a new one.
 - [x] The sidebar lists the copy alone. A chat the person imported themselves stays listed.
 - [x] An agent turned off in Bridge is refused with the reason, and nothing is written.
 - [x] A session a Bridge chat runs itself opens that chat.
@@ -60,7 +61,7 @@ Checked on Linux in throwaway config folders, with no login:
 
 ## Mac checklist
 
-A person with a Mac does this before `ASKS` in `src-tauri/src/continue_command.rs` becomes `true`. Start Bridge with `BRIDGE_ASK_COMMAND=1` to see the question.
+Done by hand on a Mac before the question was switched on. A released Bridge asks by itself. A development build asks only with `BRIDGE_ASK_COMMAND=1`.
 
 Checked on macOS 26.7.1 (Apple silicon) with Claude Code 2.1.358, Codex 0.177.4 and OpenCode 1.18.33.
 
@@ -72,6 +73,6 @@ Checked on macOS 26.7.1 (Apple silicon) with Claude Code 2.1.358, Codex 0.177.4 
 | The command in the Claude Code tab and the Codex app | The same, or the skill does it a few seconds later | Pass, by the hook in both. `@bridge` was not completed: older chats pushed its row out of the Codex app's list. `$bridge` works there |
 | Bridge closed, then the command | Bridge starts and opens the chat | Pass |
 | Reply in Bridge | The old chat is unchanged | Pass, all three |
-| `$bridge` before trusting the hook | Codex asks to leave its sandbox, then Bridge opens | Failed: Codex asked and was approved, then Bridge refused. Fixed since, to be checked again |
+| `$bridge` before trusting the hook | Codex asks to leave its sandbox, then Bridge opens | Pass, with Bridge open and closed. It failed the first time and was fixed. Refusing the approval opens nothing |
 | Update the app | The command still works, and Codex does not ask again | Pass, with the same version installed again |
 | Turn it off in Settings | Only Bridge's files and entries go | Pass. `hooks.json` keeps its content, not its spacing |

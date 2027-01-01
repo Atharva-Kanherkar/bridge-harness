@@ -30,7 +30,7 @@ Finishing agent setup opens the new-chat screen with a short guide above the com
 
 On the new-chat screen, Bridge asks one time whether to add a command to the other coding agents on this computer: `/bridge` in Claude Code and OpenCode, `$bridge` in Codex. **Yes** adds it to every agent whose config folder is there, and shows what to type in each. **Not now**, or closing the dialog, adds nothing. Either way Bridge does not ask again.
 
-**Settings > Coding agents > Bridge command** turns it on or off at any time, shows each agent's state, and offers **Repair** when a file is missing or old. The desktop app does this for the computer it runs on, whichever machine the window shows, and the answer is kept in its data folder, so it never syncs. The question itself is off (`ASKS` in `src-tauri/src/continue_command.rs`) until the Mac checklist in the [test contract](../testing/feat-bridge-command.md) has passed; `BRIDGE_ASK_COMMAND=1` shows it before that. What is added is in [`/bridge` in other agents](bridge-command.md).
+**Settings > Coding agents > Bridge command** turns it on or off at any time, shows each agent's state, and offers **Repair** when a file is missing or old. The desktop app does this for the computer it runs on, whichever machine the window shows, and the answer is kept in its data folder, so it never syncs. A development build does not ask by itself; `BRIDGE_ASK_COMMAND=1` shows the question there. What is added is in [`/bridge` in other agents](bridge-command.md).
 
 ## A folder that becomes a repository
 

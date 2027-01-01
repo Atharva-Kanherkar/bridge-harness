@@ -10,10 +10,8 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-/// Whether Bridge asks about the command by itself. Off until the Mac
-/// checklist in `testing/feat-bridge-command.md` has passed; Settings and
-/// `BRIDGE_ASK_COMMAND=1` work either way.
-const ASKS: bool = false;
+/// Shows the question in a development build, which does not ask by itself: the
+/// command would start that build and not the installed app.
 const ASKS_ENV: &str = "BRIDGE_ASK_COMMAND";
 
 /// The data folder this app runs on.
@@ -94,7 +92,7 @@ fn here() -> Result<Places, String> {
 }
 
 fn asks() -> bool {
-    ASKS || std::env::var(ASKS_ENV).is_ok_and(|value| value == "1")
+    !cfg!(debug_assertions) || std::env::var(ASKS_ENV).is_ok_and(|value| value == "1")
 }
 
 #[tauri::command(async)]
