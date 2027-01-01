@@ -31,6 +31,7 @@ export const CloudOff = Icon
 export const Copy = Icon
 export const CornerDownRight = Icon
 export const ExternalLink = Icon
+export const Eye = Icon
 export const FileDiff = Icon
 export const FilePlus2 = Icon
 export const Folder = Icon
