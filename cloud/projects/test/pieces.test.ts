@@ -94,6 +94,14 @@ describe("sites", () => {
     expect(networkRules(null, []).filter(rule => rule.domain === "github.com")).toEqual([{ domain: "github.com", action: "allow", methods: ["GET", "HEAD"] }]);
   });
 
+  it("lets package managers read their registries, and nobody send anything there", () => {
+    const rules = networkRules("octo/shop", []);
+    for (const domain of ["index.crates.io", "repo.maven.apache.org", "services.gradle.org", "plugins-artifacts.gradle.org", "rubygems.org", "repo.packagist.org", "api.nuget.org"]) {
+      expect(rules.filter(rule => rule.domain === domain)).toEqual([{ domain, action: "allow", methods: ["GET", "HEAD"] }]);
+    }
+    expect(rules.filter(rule => rule.domain === "storage.googleapis.com")).toEqual([{ domain: "storage.googleapis.com", action: "allow", methods: ["GET", "HEAD"], paths: ["/chrome-for-testing-public/*", "/proxy-golang-org-prod/*"] }]);
+  });
+
   it("lets a computer read GitHub, fetch its own repository and push nowhere", () => {
     const rules = networkRules("octo/shop", ["api.example.com"]).filter(rule => rule.domain === "github.com");
     expect(rules).toEqual([
@@ -101,7 +109,8 @@ describe("sites", () => {
       { domain: "github.com", action: "allow", methods: ["POST"], paths: ["/octo/shop/git-upload-pack", "/octo/shop.git/git-upload-pack"] },
     ]);
     expect(networkRules("octo/shop", ["api.example.com"])).toContainEqual({ domain: "api.example.com", action: "allow" });
-    expect(networkRules("octo/shop", []).some(rule => rule.include === "source-hosting" || rule.domain === "api.github.com")).toBe(false);
+    expect(networkRules("octo/shop", []).some(rule => rule.include === "source-hosting")).toBe(false);
+    expect(networkRules("octo/shop", []).filter(rule => rule.domain === "api.github.com")).toEqual([{ domain: "api.github.com", action: "allow", methods: ["GET", "HEAD"], paths: ["/repos/*"] }]);
   });
 });
 
@@ -165,7 +174,7 @@ describe("the pull request gate", () => {
 });
 
 describe("what the agent is told", () => {
-  const all = [firstPrompt(null, false, ""), firstPrompt(SETUP, true, ""), carryOnPrompt, givenPrompt("key", ""), refusedPrompt("site", ""), failedBuildPrompt(1, ""), bridge, prepare].join("\n");
+  const all = [firstPrompt(null, false, ""), firstPrompt(SETUP, true, ""), carryOnPrompt, givenPrompt("key", ""), refusedPrompt("site", ""), failedBuildPrompt(1, ""), bridge.replaceAll("@openai/codex", "an agent's own package"), prepare].join("\n");
 
   it("is the same for every project: it names no repository, framework or outside service", () => {
     const named = /\b(?:next\.?js|react|vue|django|rails|laravel|express|supabase|firebase|clerk|auth0|stripe|openai|gemini|cloudflare|wrangler|vercel|netlify|aws|postgres|mysql|redis|mongo\w*|docker|chrome extension)\b/gi;

@@ -31,7 +31,8 @@ const STATUSES: [&str; 3] = ["active", "superseded", "expired"];
 const MAX_PROVENANCE_BYTES: usize = 64;
 const MAX_CONFLICT_GROUP_CHARS: usize = 128;
 const REFUSED: &str = "A memory from another device could not be used by this version of Bridge, so it was not applied.";
-const NAMES_A_PATH: &str = "A memory names a file or folder on this Mac, so it was not synced. Edit it to leave the path out and it syncs.";
+/// How much of a memory its refusal quotes, in characters.
+const QUOTED_CHARS: usize = 60;
 const OTHER_SCOPE: &str ="A memory from another device has the same id as a project or workspace memory on this Mac, so it was not applied.";
 
 #[derive(Default)]
@@ -68,6 +69,29 @@ fn names_a_path(memory: &SyncedMemory) -> bool {
         .into_iter()
         .flatten()
         .any(super::workflows::has_absolute_path)
+}
+
+/// A closed memory that names a path. An edit keeps the old text as history
+/// and a retired memory has no edit, so the person cannot take the path out:
+/// it stays on this Mac without a refusal.
+fn stays_as_history(memory: &SyncedMemory) -> bool {
+    memory.status != "active" && travels(memory) == Some(true) && names_a_path(memory)
+}
+
+/// Why an active memory that names a path was not sent. It quotes the memory
+/// so the person can find it, unless the text holds a credential.
+fn path_refusal(memory: &SyncedMemory) -> String {
+    let body = memory.body.split_whitespace().collect::<Vec<_>>().join(" ");
+    let subject = if no_secret(&memory.body) {
+        let mut quoted: String = body.chars().take(QUOTED_CHARS).collect();
+        if quoted.len() < body.len() {
+            quoted = format!("{}…", quoted.trim_end());
+        }
+        format!("The memory “{quoted}”")
+    } else {
+        "A memory".to_owned()
+    };
+    format!("{subject} names a file or folder on this Mac, so it was not synced. Edit it to leave the path out and it syncs.")
 }
 
 /// Whether `text` holds nothing the credential detectors catch: the same
@@ -200,10 +224,18 @@ impl Collection for Memory {
     }
 
     fn changes_since(&self, db: &Connection, watermark: Option<&str>) -> Result<LocalChanges, BridgeError> {
-        let (ids, top) = match watermark.and_then(|mark| mark.parse::<i64>().ok()) {
+        let (mut ids, top) = match watermark.and_then(|mark| mark.parse::<i64>().ok()) {
             Some(after) => store::local_changes(db, NAME, after)?,
             None => (memory_ledger::memory_ids(db)?, store::latest_change(db, NAME)?),
         };
+        // Earlier versions refused closed memories too. Nothing edits those
+        // again, so look at them here or their refusal never clears.
+        for id in store::refused_records(db, NAME)? {
+            let history = memory_ledger::synced_memory(db, &id)?.is_some_and(|(_, memory)| stays_as_history(&memory));
+            if history && !ids.contains(&id) {
+                ids.push(id);
+            }
+        }
         let mut changes = Vec::new();
         let mut refused = Vec::new();
         for id in ids {
@@ -212,14 +244,17 @@ impl Collection for Memory {
                     if layer == MEMORY_LAYER && memory.scope_key == ACCOUNT_MEMORY_SCOPE =>
                 {
                     let Some(record) = travels(&memory) else { continue };
-                    if record && names_a_path(&memory) {
-                        refused.push(LocalRefusal { record_id: id, reason: NAMES_A_PATH.into() });
+                    // Sent as a delete, which the engine drops unless the
+                    // cloud has a copy from before it was refused.
+                    let history = stays_as_history(&memory);
+                    if record && !history && names_a_path(&memory) {
+                        refused.push(LocalRefusal { record_id: id, reason: path_refusal(&memory) });
                         continue;
                     }
                     changes.push(LocalChange {
                         record_id: id,
                         scope_key: ACCOUNT.into(),
-                        payload: record.then(|| memory_payload(&memory)),
+                        payload: (record && !history).then(|| memory_payload(&memory)),
                     });
                 }
                 // Gone, or moved out of the account memory layer: the engine

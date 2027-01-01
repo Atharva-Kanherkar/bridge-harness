@@ -23,7 +23,7 @@ import { ScrollArea } from "@/components/ui/scroll-area";
 import { SectionRail } from "@/components/ui/section-rail";
 import { SkeletonCards, SkeletonDot, SkeletonPanel, SkeletonRegion, SkeletonRows, SkeletonText } from "@/components/ui/skeleton";
 import { SwitchTrack } from "@/components/ui/switch";
-import { UndoBar, type UndoNotice } from "@/components/ui/undo-bar";
+import { ResultBar, UndoBar, type UndoNotice } from "@/components/ui/undo-bar";
 
 export function Menus() {
   const [range, setRange] = useState<"7" | "30">("30");
@@ -141,8 +141,12 @@ export function Blocks() {
 
 export function Waiting() {
   const [approved, approve] = useState(false);
-  return <ListRow rule="box" icon={Waypoints} title="Ship the release notes" description={approved ? "Approved" : "Waiting for approval"}
-    end={<Button variant="outline" onClick={() => approve(!approved)}>{approved ? "Undo" : "Approve"}</Button>} />;
+  const [told, setTold] = useState(false);
+  return <div className="space-y-4">
+    <ListRow rule="box" icon={Waypoints} title="Ship the release notes" description={approved ? "Approved" : "Waiting for approval"}
+      end={<Button variant="outline" onClick={() => { approve(!approved); setTold(!approved); }}>{approved ? "Undo" : "Approve"}</Button>} />
+    {told && <ResultBar message="The release notes were approved." onDismiss={() => setTold(false)} />}
+  </div>;
 }
 
 export function PaneExamples() {

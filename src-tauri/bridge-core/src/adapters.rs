@@ -545,6 +545,12 @@ if [ -n "$bridge_lifeline" ]; then
     # A signal ends the wait early; then the child is still there.
     kill -0 "$child" 2>/dev/null || break
   done
+  # A signal can end the wait just as the child exits, and then the status is
+  # the signal's. Asking again gives the child's own, or 127 if already given.
+  if [ "$status" -gt 128 ]; then
+    wait "$child" 2>/dev/null; own=$?
+    [ "$own" -eq 127 ] || status=$own
+  fi
   kill -KILL "$watcher" 2>/dev/null
   exit "$status"
 fi
@@ -4599,6 +4605,21 @@ mod tests {
             assert_eq!(output.stdout, b"one frame\n", "{}", shell.display());
             assert_eq!(output.stderr, b"", "{}", shell.display());
             assert!(started.elapsed() < Duration::from_secs(2), "the exit is reported without a poll");
+
+            // A status that looks like a signal's is still the child's own.
+            assert_eq!(wrap("exit 200").wait().unwrap().code(), Some(200), "{}", shell.display());
+
+            // Asked to stop, the child's own exit is reported, not the signal
+            // that interrupted the wrapper's wait. Only a child that exits at
+            // once meets the race; a shell is too slow.
+            for _ in 0..5 {
+                let mut stopped = wrap(r#"exec perl -e '$| = 1; $SIG{TERM} = sub { exit 0 }; print "up\n"; sleep 5 while 1'"#);
+                let mut up = [0; 3];
+                std::io::Read::read_exact(stopped.stdout.as_mut().unwrap(), &mut up).unwrap();
+                assert_eq!(unsafe { libc::killpg(stopped.id() as i32, libc::SIGTERM) }, 0);
+                let status = stopped.wait().unwrap();
+                assert_eq!(status.code(), Some(0), "{}: {status:?}", shell.display());
+            }
 
             let mut orphan = wrap("trap '' TERM; echo up; sleep 300 & sleep 300; sleep 300");
             let mut up = [0; 3];

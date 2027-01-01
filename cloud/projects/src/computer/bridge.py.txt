@@ -37,6 +37,9 @@ LINES_LIMIT = 1_000_000
 INSTALL_SECONDS = 90 * 60
 START_SECONDS = 300
 SERVERS = Path("/opt/bridge/servers")
+CODEX = Path("/opt/bridge/codex")
+# The most tokens OpenCode lets a model spend on one answer, where the model itself can do as many.
+ANSWER = "64000"
 DATA = STATE / "data"
 # What an agent may be started with besides the sign-in the person gave Bridge: nothing.
 SIGN_IN = ("ANTHROPIC_", "CLAUDE", "OPENAI_", "CODEX_", "AZURE_OPENAI_", "OPENCODE", "OPENROUTER_", "GOOGLE_", "GEMINI_", "AWS_", "CLOUD_ML_")
@@ -419,15 +422,66 @@ def install_server(server):
     return place
 
 
-def start_server(server):
-    """A connection to the server, started again when a sign-in or what the chat brought along changed."""
+def codex_version():
+    return read_json(CODEX / "node_modules/@openai/codex/package.json", {}).get("version")
+
+
+def plain_env():
+    """This program's own variables, without what Bridge sent and without any sign-in."""
+    return {key: value for key, value in os.environ.items() if not key.startswith(("BRIDGE_", *SIGN_IN))}
+
+
+def update_codex(server):
+    """
+    The newest Codex: an older one is not told about the newest models, and the computer came with an older one.
+    Only a 0.x, which is what this server speaks with, and only when it is not here already.
+    """
+    draft = CODEX.with_name(f".codex-{secrets.token_hex(4)}")
+    env = plain_env()
+    env["PATH"] = f"{install_server(server) / 'node' / 'bin'}:{env.get('PATH', os.defpath)}"
+    run = lambda *command: subprocess.run(command, cwd=HOME, env=env, check=True, capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=300).stdout.strip()
+    try:
+        newest = run("npm", "view", "@openai/codex", "version")
+        if newest == codex_version() or not newest.startswith("0."):
+            return
+        run("npm", "install", "--prefix", str(draft), "--ignore-scripts", "--no-audit", "--no-fund", f"@openai/codex@{newest}")
+        run(str(draft / "node_modules/.bin/codex"), "--version")
+        shutil.rmtree(CODEX, ignore_errors=True)
+        os.replace(draft, CODEX)
+    except (OSError, subprocess.SubprocessError):
+        raise Refused("The Codex on this computer does not know this model, and a newer one could not be installed.") from None
+    finally:
+        shutil.rmtree(draft, ignore_errors=True)
+
+
+def runs_agents(env):
+    """Whether the project's own Node can also run Claude Code: a project may bring an old one, or one that does not start."""
+    try:
+        said = subprocess.run(["node", "--version"], cwd=HOME, env=env, capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=20).stdout
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return bool(found := re.match(r"v(\d+)\.", said)) and int(found[1]) >= 18
+
+
+def start_server(server, model=None, installs=False):
+    """
+    A connection to the server, started again when a sign-in or what the chat brought along changed.
+    With `installs` it is one that installs agents, which never depends on the project's own Node and npm.
+    `model` is one that Claude Code does not list by itself here. It is kept on disk until another one takes its place,
+    since the computer stops between turns and a server that starts without it has to start twice.
+    """
     place = install_server(server)
-    agents, about = read_json(KEYS / "agents.json", {}), KEYS / "server.json"
+    agents, about, added = read_json(KEYS / "agents.json", {}), KEYS / "server.json", STATE / "added-model.json"
     files = agents.get("files", {})
     # Codex renews its own sign-in, and a server that runs has the newest.
     fixed = {**agents, "files": {name: text for name, text in files.items() if name != "codex-auth.json"}, "codex": agents.get("codexAt")}
-    mark = hashlib.sha256(json.dumps([str(place), fixed, read_json(KEYS / "pack.json")], sort_keys=True).encode()).hexdigest()
     running = read_json(about, {})
+    model = model or read_json(added)
+    env = plain_env()
+    # Bridge's Node is last for a project without any.
+    env["PATH"] = f"{CODEX / 'node_modules/.bin'}:{env.get('PATH', os.defpath)}:{place / 'node' / 'bin'}"
+    own = installs or not runs_agents(env)
+    mark = hashlib.sha256(json.dumps([str(place), fixed, read_json(KEYS / "pack.json"), model, codex_version(), own, ANSWER], sort_keys=True).encode()).hexdigest()
     if running.get("mark") == mark:
         try:
             return Server(server["protocol"])
@@ -443,19 +497,28 @@ def start_server(server):
             link.symlink_to(KEYS / name)
     for name, text in files.items():
         write(KEYS / name, text)
-    env = {key: value for key, value in os.environ.items() if not key.startswith(("BRIDGE_", *SIGN_IN))}
+    shell = KEYS / "keys.sh"
+    if own:
+        # What the agent runs in its shells is the project's, and finds the project's own Node there.
+        shell = KEYS / "shell.sh"
+        first = f"{place / 'node' / 'bin'}:"
+        env["PATH"] = first + env["PATH"]
+        write(shell, f'PATH="${{PATH#{first}}}"\n. {KEYS}/keys.sh\n')
     # Every bash an agent starts reads the project's keys. With SHLVL also one that a Node program starts:
     # its input is a socket, and an outermost bash takes that for a remote login and reads .bashrc instead.
-    env |= {"SHELL": "/bin/bash", "SHLVL": "1", "BASH_ENV": str(KEYS / "keys.sh"), "BRIDGE_CARRIED_PACK": str(KEYS / "pack.json"), "ENABLE_CLAUDEAI_MCP_SERVERS": "false", "DISABLE_AUTOUPDATER": "1"}
-    # The project's own Node comes first: this one is there for computers without any.
-    env["PATH"] = f"{env.get('PATH', os.defpath)}:{place / 'node' / 'bin'}"
+    env |= {"SHELL": "/bin/bash", "SHLVL": "1", "BASH_ENV": str(shell), "BRIDGE_CARRIED_PACK": str(KEYS / "pack.json"), "ENABLE_CLAUDEAI_MCP_SERVERS": "false", "DISABLE_AUTOUPDATER": "1"}
+    # OpenCode stops a model at 32,000 tokens an answer, thinking included, and ends the turn there.
+    env["OPENCODE_EXPERIMENTAL_OUTPUT_TOKEN_MAX"] = ANSWER
     env |= agents.get("env", {})
+    if model:
+        env["ANTHROPIC_CUSTOM_MODEL_OPTION"] = model
     (DATA / "bridged.sock").unlink(missing_ok=True)
     log = STATE / "logs" / "server.log"
     log.parent.mkdir(parents=True, exist_ok=True)
     with open(log, "wb") as out:
         job = subprocess.Popen([str(place / "bin" / "bridged"), "--data-dir", str(DATA), "--health-addr", "none", "--topology", "remote-runner"], cwd=HOME, env=env, stdin=subprocess.DEVNULL, stdout=out, stderr=out, start_new_session=True)
     write(about, json.dumps({"pid": job.pid, "mark": mark}))
+    write(added, json.dumps(model))
     end = time.time() + 60
     while job.poll() is None and time.time() < end:
         try:
@@ -472,6 +535,12 @@ def end_process(pid):
                 os.kill(pid, kind if at == 0 else 0)
             except (OSError, TypeError):
                 return
+            try:
+                # One this program started itself stays in the list of processes until its end is read.
+                if os.waitpid(pid, os.WNOHANG)[0]:
+                    return
+            except ChildProcessError:
+                pass
             time.sleep(0.1)
 
 
@@ -505,6 +574,14 @@ class Turn:
         self.server = start_server(self.ask["server"])
         self.prepare(self.ask["harness"])
         choice = {name: self.ask.get(name) for name in ("harness", "model", "effort")}
+        if choice["model"] and choice["harness"] == "opencode":
+            self.find(choice["model"])
+        elif choice["model"] and not self.lists(choice["harness"], choice["model"]):
+            # Claude Code names fewer models to a sign-in made for a server than to the person's own app, and runs them all the same.
+            if choice["harness"] == "codex":
+                update_codex(self.ask["server"])
+            self.server = start_server(self.ask["server"], choice["model"] if choice["harness"] == "claude" else None)
+            self.prepare(choice["harness"])
         if self.ask["fresh"] or not self.chat.get("session"):
             self.chat = {"session": self.create(choice), "choice": choice, "remembered": self.chat.get("remembered", [])}
         elif self.chat["choice"] != choice:
@@ -525,7 +602,8 @@ class Turn:
         while not (agent := self.agent(harness)).get("available"):
             reason = agent.get("unavailableReason") or "The agent did not start on this computer."
             if not installed and agent.get("unavailableKind") != "not_ready":
-                self.server("agents/install_managed_agent", 600, agentId=harness)
+                start_server(self.ask["server"], installs=True)("agents/install_managed_agent", 600, agentId=harness)
+                self.server = start_server(self.ask["server"])
                 installed = True
             elif not reason.endswith("has not finished starting") or time.time() > end:
                 raise Refused(reason)
@@ -534,6 +612,24 @@ class Turn:
         # Until an agent named its models, the server has a short built-in list and refuses every other one.
         while time.time() < end and ((self.agent(harness).get("modelCatalog") or {}).get("lastError") or "").endswith("discovery has not completed"):
             time.sleep(0.3)
+
+    def lists(self, harness, model):
+        return model in [entry["id"] for entry in self.agent(harness)["models"]]
+
+    def find(self, model):
+        """OpenCode offers the models it was built with until it has read today's list, so the first look can come too early."""
+        for _ in range(3):
+            if self.lists("opencode", model):
+                return
+            state = lambda: [self.agent("opencode")["modelCatalog"].get(name) for name in ("fetchedAt", "lastError")]
+            seen, end = state(), time.time() + 20
+            self.server("health/refresh_model_catalogs")
+            while state() == seen and time.time() < end:
+                time.sleep(0.3)
+            if problem := state()[1]:
+                raise Refused(f"OpenCode could not read today's list of models: {problem}")
+        if not self.lists("opencode", model):
+            raise Refused(f"OpenCode cannot use {model} with its sign-in for the cloud. Pick another model, or sign in to that provider.")
 
     def agent(self, harness):
         return next(entry for entry in self.server("health/health")["adapters"] if entry["id"] == harness)
