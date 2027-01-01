@@ -850,3 +850,94 @@ fn an_unknown_chat_agent_or_id_is_refused_and_writes_nothing() {
     assert!(continue_native_in(&fixture.core, "cursor", SESSION, &homes, &|_| Vec::new()).is_err());
     assert_eq!(sessions(&fixture), before);
 }
+
+/// A Codex home with one thread, as Codex writes it: one item to a line.
+struct Codex {
+    _root: tempfile::TempDir,
+    core: Arc<BridgeCore>,
+    home: PathBuf,
+    rollout: PathBuf,
+}
+
+const THREAD: &str = "33333333-4444-4555-8666-777777777777";
+
+impl Codex {
+    fn new() -> Self {
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path().canonicalize().unwrap().join("codex");
+        let cwd = root.path().canonicalize().unwrap().join("work/app");
+        fs::create_dir_all(&cwd).unwrap();
+        let rollout = home.join(format!("sessions/2026/11/01/rollout-2026-11-01T10-00-00-{THREAD}.jsonl"));
+        fs::create_dir_all(rollout.parent().unwrap()).unwrap();
+        let meta = json!({ "timestamp": "2026-11-01T10:00:00Z", "type": "session_meta", "payload": { "id": THREAD, "cwd": cwd, "timestamp": "2026-11-01T10:00:00Z", "source": "cli" } });
+        fs::write(&rollout, format!("{meta}\n")).unwrap();
+        let core = Arc::new(BridgeCore::for_tests(&root.path().join("data")));
+        Self { _root: root, core, home, rollout }
+    }
+    fn write(&self, kind: &str, text: &str) {
+        let held = fs::read_to_string(&self.rollout).unwrap();
+        let id = format!("i{}", held.lines().count());
+        let item = json!({ "type": kind, "id": id, "content": [{ "type": "text", "text": text }] });
+        let line = json!({ "timestamp": "2026-11-01T10:01:00Z", "type": "event_msg", "payload": { "type": "item_completed", "item": item } });
+        fs::write(&self.rollout, format!("{held}{line}\n")).unwrap();
+    }
+    fn person(&self, text: &str) {
+        self.write("UserMessage", text);
+    }
+    fn agent(&self, text: &str) {
+        self.write("AgentMessage", text);
+    }
+    fn open(&self) -> String {
+        let homes = SignInHomes { codex: vec![(None, self.home.clone())], ..SignInHomes::default() };
+        continue_native_in(&self.core, "codex", THREAD, &homes, &|_| vec![self.home.clone()]).unwrap().0
+    }
+    fn listed(&self) -> i64 {
+        self.core.db.lock().unwrap().query_row("SELECT COUNT(*) FROM sessions WHERE archived_at IS NULL", [], |row| row.get(0)).unwrap()
+    }
+}
+
+#[test]
+fn asking_codex_for_the_copy_again_is_not_something_new_in_the_chat() {
+    let chat = Codex::new();
+    chat.person("remember HERON-2");
+    chat.agent("OK");
+    chat.person("$bridge");
+    let copy = chat.open();
+    chat.agent("Opening this chat in Bridge.");
+    chat.person("[$bridge](/home/sam/.agents/skills/bridge/SKILL.md)");
+    assert_eq!(chat.open(), copy);
+    chat.agent("Opening this chat in Bridge.");
+    chat.person("$bridge");
+    assert_eq!(chat.open(), copy, "every time");
+    assert_eq!(chat.listed(), 1);
+}
+
+#[test]
+fn anything_else_said_in_codex_still_makes_a_new_copy() {
+    for said in ["and now the logout", "$bridge now"] {
+        let chat = Codex::new();
+        chat.person("remember HERON-2");
+        chat.agent("OK");
+        chat.person("$bridge");
+        let first = chat.open();
+        chat.agent("Opening this chat in Bridge.");
+        chat.person(said);
+        chat.agent("Done.");
+        chat.person("$bridge");
+        let second = chat.open();
+        assert_ne!(second, first, "{said}");
+        chat.agent("Opening this chat in Bridge.");
+        chat.person("$bridge");
+        assert_eq!(chat.open(), second, "the copy that has all of it");
+    }
+}
+
+#[test]
+fn a_reply_that_was_still_coming_is_something_new() {
+    let chat = Codex::new();
+    chat.person("remember HERON-2");
+    let first = chat.open();
+    chat.agent("OK, and here is the plan.");
+    chat.person("$bridge");
+    assert_ne!(chat.open(), first);
+}
