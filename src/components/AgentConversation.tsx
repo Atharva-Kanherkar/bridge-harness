@@ -44,6 +44,10 @@ import { orgChangeApprovalId } from "../transcript/orgChange";
 import { ApprovalDock, DockedApprovals, useWaitingApprovals } from "./ApprovalDock";
 import { WaitingBelow } from "./approvalParts";
 import { isShellRunItem } from "../transcript/shellRun";
+import { cloudSetupRun, foldCloudSetup } from "../transcript/cloudSetup";
+import { isCloudSetupItem } from "../transcript/cloudSetupItem";
+import { isOver } from "../../shared/cloud-projects/setup-progress";
+import { SetupCard } from "./cloud/setup/SetupCard";
 import { ShellRunCard } from "./ShellRunCard";
 import { openExternalUrl } from "../externalLinks";
 import { harnessLabel, modelLabel } from "../utils";
@@ -1034,9 +1038,11 @@ export const AgentConversation = memo(function AgentConversation({ session, even
   // call never hides the process it left running or the files it changed.
   const [toolCallsInChat] = useToolCallsInChat();
   const settledAnswer = useSettledAnswer(visibleItems, turnActive);
+  const folded = useMemo(() => foldCloudSetup(visibleItems), [visibleItems]);
+  const settingUp = folded !== visibleItems && folded.some(item => { const run = cloudSetupRun(item); return !!run && !run.left && !isOver(run.progress); });
   const drawn = useMemo(
-    () => drawnItems(visibleItems, toolCallsInChat, { liveTurn: turnActive ? latestTurn : null, settledAnswer, keepEntryId: highlightEntryId }),
-    [visibleItems, toolCallsInChat, turnActive, latestTurn, settledAnswer, highlightEntryId],
+    () => drawnItems(folded, toolCallsInChat, { liveTurn: turnActive ? latestTurn : null, settledAnswer, keepEntryId: highlightEntryId }),
+    [folded, toolCallsInChat, turnActive, latestTurn, settledAnswer, highlightEntryId],
   );
   // Settled turns keep their grouped rows; only the open turn is walked again.
   const [grouper] = useState(createGrouper);
@@ -1390,7 +1396,7 @@ export const AgentConversation = memo(function AgentConversation({ session, even
       if (entry.kind === "group") { openActivityKey = entry.key; break; }
       if (entry.kind === "item") {
         if (entry.item.type === "reasoning" || entry.item.type === "plan") continue;
-        if (isToolItem(entry.item) && !isHtmlRenderItem(entry.item) && !isPersonalAppItem(entry.item) && !isThemeDraftItem(entry.item) && !isOutgoingItem(entry.item) && !agentSharingApprovalId(entry.item) && !orgChangeApprovalId(entry.item) && !isShellRunItem(entry.item)) {
+        if (isToolItem(entry.item) && !isHtmlRenderItem(entry.item) && !isPersonalAppItem(entry.item) && !isThemeDraftItem(entry.item) && !isOutgoingItem(entry.item) && !agentSharingApprovalId(entry.item) && !orgChangeApprovalId(entry.item) && !isShellRunItem(entry.item) && !isCloudSetupItem(entry.item)) {
           openActivityKey = entry.key;
         }
         break;
@@ -1493,7 +1499,8 @@ export const AgentConversation = memo(function AgentConversation({ session, even
       <AnimatePresence initial={false} key={presenceKey}>
         {stalled && <TranscriptRow key="stalled"><StallNotice onStop={onInterrupt}/></TranscriptRow>}
       </AnimatePresence>
-      <TurnStatusRow view={turnLive} harness={modelSwitch?.harness ?? compaction?.harness ?? session?.harness}/>
+      {/* A setup under way says in its own card what the agent does. */}
+      {!settingUp && <TurnStatusRow view={turnLive} harness={modelSwitch?.harness ?? compaction?.harness ?? session?.harness}/>}
       {cutOff && <InterruptedMarker
         onContinueNow={readOnly || preview ? undefined : onContinueNow}
         onContinue={readOnly || preview ? undefined : onContinue}
@@ -2532,6 +2539,8 @@ const ItemView = memo(function ItemView({ item, sessionId, delivery, latest, rea
   if (sharingApproval) return <AgentSharingCard approvalId={sharingApproval} sessionId={sessionId} readOnly={readOnly} place={docked.has(item.key) ? "below" : "chat"}/>;
   const orgApproval = orgChangeApprovalId(item);
   if (orgApproval) return <OrgChangeCard approvalId={orgApproval} sessionId={sessionId} readOnly={readOnly} place={docked.has(item.key) ? "below" : "chat"}/>;
+  const setup = cloudSetupRun(item);
+  if (setup) return <SetupCard run={setup} sessionId={sessionId} readOnly={readOnly}/>;
   if (isShellRunItem(item)) return <ShellRunCard item={item} onStop={sessionId && !readOnly ? stopShellRun(sessionId) : undefined}/>;
   return <ActivityGroup items={[item]} turnActive={turnActive} openRun={openRun} autoExpandEditActivity={autoExpandEditActivity}/>;
 });

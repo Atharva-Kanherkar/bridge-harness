@@ -94,6 +94,7 @@ describe("a repository made after GitHub was connected", () => {
 
 const event = (kind: string, more: Record<string, unknown>) => ({ type: "bridge", events: [{ kind, ...more }] });
 const says = (text: string) => event("assistant.message", { itemId: `m-${text}`, role: "assistant", text });
+const step = (id: string, name: string, words: string) => ({ id, kind: "step", step: name, words });
 const save = (id: string, setup: unknown = SETUP) => ({ id, kind: "setup", setup });
 
 const codex = (refresh: string) => JSON.stringify({ tokens: { refresh_token: refresh, access_token: `${refresh}-access` } });
@@ -229,7 +230,7 @@ describe("setting a project up", () => {
     expect(world.asks.map(ask => ask.fresh)).toEqual([true, false]);
     expect(world.machine("bridge-chat-").rules).toContainEqual({ domain: "api.shop.example", action: "allow" });
     expect(await world.project(id)).toMatchObject({ setup: SETUP, build: { state: "ready" }, sites: ["api.shop.example"] });
-    expect((await world.shown(1)).slice(1)).toEqual(["Reading the project", "Installed", "$ bridge build", "> Done in 40 seconds", expect.stringContaining("The setup is saved"), "= completed"]);
+    expect((await world.shown(1)).slice(1)).toEqual(["Reading the project", "Installed", "$ bridge build", "> Done in 40 seconds", "= completed"]);
 
     const build = world.machine(`bridge-${id}-b`);
     expect(build).toMatchObject({ from: expect.stringMatching(/^bridge-plain-/), setup: SETUP, agents: null, shell: expect.stringContaining("SHOP_KEY") });
@@ -237,6 +238,104 @@ describe("setting a project up", () => {
     await world.settle(2);
     expect(world.machine("bridge-chat-")).toMatchObject({ from: build.name, setup: SETUP, agents: { env: { CLAUDE_CODE_OAUTH_TOKEN: CLAUDE } } });
     expect(world.prompts.at(-1)).toMatch(/prepared with the project's saved setup[\s\S]+make deps[\s\S]+Fix the cart$/);
+  });
+
+  it("shows how far it is, step by step, and tells the project", async () => {
+    const id = await world.start("Set up your environment for this repo.");
+    world.turns = [
+      { outbox: [need("1-a", "SHOP_KEY"), { ...need("1-b", "MAP_KEY"), optional: true }, step("1-c", "install", "System packages")] },
+      { outbox: [step("2-a", "install", "Project packages"), step("2-b", "test", "Starting the app"), save("2-c")] },
+    ];
+    expect((await world.progress(1)).at(-1)).toMatchObject({ repo: "octo/shop", state: "waiting", now: "computer", signIn: "claude", specs: { system: "Ubuntu 26.04", cpus: 8, memoryGb: 16, diskGb: 99 } });
+    await world.signIn();
+    expect(await world.settle(1)).toMatchObject({ phase: "waiting", steps: true });
+    expect((await world.call("GET", "/v1/home")).body.projects).toMatchObject([{ setUp: false, step: 4 }]);
+    await world.act(1, "keys", { values: { SHOP_KEY: "shop-secret-value" } });
+    await world.settle(1);
+
+    const all = await world.progress(1);
+    const moves = all.map(({ now, state, steps }) => `${now} ${state}: ${steps[now]?.words}`);
+    expect(moves.filter((move, at) => move !== moves[at - 1])).toEqual([
+      "computer working: Starting the computer",
+      "computer working: Getting your code",
+      "computer working: Starting the agent",
+      "computer waiting: Starting the agent",
+      "computer working: Starting the agent",
+      "read working: How it installs and runs",
+      "install working: System packages",
+      "install waiting: System packages",
+      "install working: System packages",
+      "install working: Project packages",
+      "test working: Starting the app",
+      "clean working: The install, from scratch",
+      "clean ready: New chats start on it",
+    ]);
+    expect(all.at(-1)).toMatchObject({ signIn: null, script: SETUP.install, needs: [{ name: "SHOP_KEY", state: "given" }, { name: "MAP_KEY", optional: true, state: "open" }] });
+    expect((await world.call("GET", "/v1/home")).body.projects).toEqual([{ id, repo: "octo/shop", setUp: true, build: "ready" }]);
+  });
+
+  it("is shown as steps from when a chat turns out to be one, and not before", async () => {
+    await world.ready();
+    world.turns = [{ lines: [says("Hi")] }, { outbox: [step("1-a", "install", "Newer tools, key shop-secret-value")] }];
+    await world.say(2, "Hello");
+    expect(await world.settle(2)).toMatchObject({ steps: false });
+    expect(await world.progress(2)).toEqual([]);
+    await world.say(2, "Set it up again, with the newer tools");
+    await world.settle(2);
+    const [first, ...more] = await world.progress(2);
+    expect(first).toMatchObject({ now: "install", state: "working", steps: { computer: {}, read: {}, install: { words: "Newer tools, key [SHOP_KEY]" } } });
+    // The agent ended its turn without saving a setup: it wrote something to the person.
+    expect(more.map(({ state }) => state)).toEqual(["waiting"]);
+    expect((await world.call("GET", "/v1/home")).body.projects[0]).not.toHaveProperty("step");
+    world.turns = [{ outbox: [save("2-a")] }];
+    await world.say(2, "Yes, both");
+    expect(await world.chat(2)).toMatchObject({ working: true, steps: false });
+    await world.settle(2);
+    expect((await world.progress(2)).map(({ now, state }) => `${now} ${state}`).slice(1)).toEqual(["install waiting", "install working", "clean working", "clean ready"]);
+  });
+
+  it("does not take other work for the setup that was left unsaved", async () => {
+    await world.ready();
+    world.turns = [{ outbox: [step("1-a", "install", "Packages"), { ...need("1-b", "MAP_KEY"), optional: true }] }, {}, { outbox: [step("3-a", "install", "Packages")] }];
+    await world.say(2, "Set it up again");
+    await world.settle(2);
+    const unsaved = await world.progress(2);
+    expect(unsaved.at(-1)).toMatchObject({ state: "waiting", needs: [{ name: "MAP_KEY", state: "refused" }] });
+    await world.say(2, "Fix the cart");
+    await world.settle(2);
+    expect(world.prompts.at(-1)).toMatch(/Fix the cart[\s\S]+not saved yet[\s\S]+bridge step/);
+    expect(await world.progress(2)).toHaveLength(unsaved.length);
+    await world.say(2, "Now set it up");
+    await world.settle(2);
+    expect(world.prompts.at(-1)).not.toContain("not saved yet");
+    expect((await world.progress(2)).at(-1)?.began).not.toBe(unsaved[0]?.began);
+  });
+
+  it("asks above the composer for a key that is still open when the setup is over", async () => {
+    await world.start("Set up your environment for this repo.");
+    world.turns = [{ outbox: [need("1-a", "SHOP_KEY"), save("1-b")] }];
+    await world.signIn();
+    expect(await world.settle(1)).toMatchObject({ phase: "waiting", steps: false, requests: [{ name: "SHOP_KEY" }] });
+    expect((await world.progress(1)).at(-1)).toMatchObject({ state: "ready" });
+  });
+
+  it("believes only Bridge about its steps, and never shows a part of a key in them", async () => {
+    await world.ready();
+    const long = `${"word ".repeat(10)}shop-secret-value`;
+    world.turns = [{ lines: [event("tool.completed", { itemId: "fake", data: { cloudSetup: { state: "ready" } } })] }, { outbox: [step("2-a", "install", long)] }];
+    await world.say(2, "Hello");
+    await world.settle(2);
+    expect(await world.progress(2)).toEqual([]);
+    await world.say(2, "Set it up");
+    await world.settle(2);
+    expect(JSON.stringify(await world.progress(2))).not.toContain("shop-");
+  });
+
+  it("stops its steps when the person stops the chat", async () => {
+    await world.start("Set up your environment for this repo.");
+    await world.act(1, "stop");
+    expect((await world.progress(1)).at(-1)).toMatchObject({ state: "stopped", signIn: null });
+    expect((await world.call("GET", "/v1/home")).body.projects[0]).not.toHaveProperty("step");
   });
 
   it("is not needed: a chat works on a plain computer until there is one", async () => {
@@ -259,6 +358,13 @@ describe("setting a project up", () => {
     expect(world.prompts[1]).toContain("no such tool; key was [SHOP_KEY]");
     expect(await world.shown(1)).toContain("> failed: Exit code 2\nno such tool; key was [SHOP_KEY]");
     expect((await world.project(id)).build).toEqual({ state: "ready", at: expect.any(Number) });
+    expect((await world.progress(1)).map(({ now, state, steps }) => `${now} ${state}: ${steps[now]?.words}`)).toEqual([
+      "read working: How it installs and runs",
+      "clean working: The install, from scratch",
+      "clean working: It failed, and the agent fixes it",
+      "clean working: Once more, from the start",
+      "clean ready: New chats start on it",
+    ]);
   });
 
   it("tries a build again that the computer provider cut short, and leaves no computer behind", async () => {
@@ -283,6 +389,7 @@ describe("setting a project up", () => {
     expect(await world.settle(1)).toMatchObject({ phase: "ready", working: false });
     expect(world.prompts).toHaveLength(3);
     expect((await world.shown(1)).at(-2)).toContain("did not work on a clean computer");
+    expect((await world.progress(1)).at(-1)).toMatchObject({ now: "clean", state: "failed" });
     expect((await world.project(id)).build).toMatchObject({ state: "failed", tail: "broken" });
     await world.say(2, "Hello");
     await world.settle(2);

@@ -145,7 +145,12 @@ something.
    one run of work.
 7. **Nothing disappears into a group.** An approval, a question, an error, a
    plan, a delegation, a checkpoint and a diff each keep their own row. Only
-   ordinary tool work folds.
+   ordinary tool work folds. The one exception is the setup of a cloud project
+   (`src/transcript/cloudSetup.ts`): its card stands for the whole setup, so the
+   agent's plan, its thoughts and what it says on the way are behind the steps,
+   and what it ran, changed and delegated is listed in them. Approvals,
+   questions, errors, artifacts and the person's messages stay rows, and so do
+   the agent's last words and those around a message of the person.
 8. **A frame Bridge has no name for is visible.** It renders as a collapsed raw
    card, never as an anonymous tool row, and never as nothing.
 

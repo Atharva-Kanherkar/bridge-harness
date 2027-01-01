@@ -8,10 +8,12 @@ import type { KeyValues } from "./redact";
 import { ComputerError, type ExecOptions, type Output, type Sprites } from "./sprites";
 import { PROTOCOL_VERSION } from "../../../src/protocol/generated/protocol";
 import type { AgentId } from "../../../shared/cloud-projects/agents";
+import type { ComputerSpecs } from "../../../shared/cloud-projects/setup-progress";
 import type { Setup } from "../../../shared/cloud-projects/view";
 
 export type Request =
   | { id: string; kind: "key" | "site"; name: string; why: string; optional?: boolean }
+  | { id: string; kind: "step"; step: string; words: string }
   | { id: string; kind: "setup"; setup: unknown }
   | { id: string; kind: "pr"; title: string; body: string; media: { path: string; name: string; of?: string | null; hidden?: boolean }[] }
   | { id: string; kind: "unreadable" };
@@ -157,6 +159,14 @@ git config user.email "$E"
     const env = { T: btoa(`x-access-token:${token}`), R: repo, S: sha, D: main, BR: branch, N: author.name, E: author.email, C: SETTINGS };
     const output = await this.sprites.run(this.name, command, { env, timeoutMs: 600_000 });
     if (output.code !== 0) throw new ComputerError(0, "checkout_failed");
+  }
+
+  /** What the computer is, or null when it does not say. */
+  async specs(): Promise<ComputerSpecs | null> {
+    const { out } = await this.must(`. /etc/os-release; echo "$NAME $VERSION_ID|$(nproc)|$(awk '/^MemTotal/ { printf "%.0f", $2 / 1048576 }' /proc/meminfo)|$(df -BG --output=size / | tail -1 | tr -dc 0-9)"`);
+    const [system = "", ...sizes] = out.trim().split("|");
+    const [cpus = 0, memoryGb = 0, diskGb = 0] = sizes.map(Number);
+    return system && cpus > 0 && memoryGb > 0 && diskGb > 0 ? { system, cpus, memoryGb, diskGb } : null;
   }
 
   /** The keys. For a computer an agent works on also the sign-ins of the person's agents, and the memory and rules the chat took along. In memory only. */

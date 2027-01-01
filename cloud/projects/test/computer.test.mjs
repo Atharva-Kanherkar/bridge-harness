@@ -39,11 +39,13 @@ test("asks reach Bridge once and leave the outbox when handled", async () => {
   assert.equal((await bridge(["need-key", "API_KEY", "to pay"])).code, 0);
   assert.equal((await bridge(["need-site", "api.example.com", "to pay"])).code, 0);
   assert.match((await bridge(["need-key", "--optional", "MAP_KEY", "to see the map"])).stdout, /does not wait for it/);
+  assert.equal((await bridge(["step", "install", " System\n packages "])).code, 0);
   const { outbox } = await look();
   assert.deepEqual(outbox.map(({ id: _id, ...request }) => request), [
     { kind: "key", name: "API_KEY", why: "to pay" },
     { kind: "site", name: "api.example.com", why: "to pay" },
     { kind: "key", name: "MAP_KEY", why: "to see the map", optional: true },
+    { kind: "step", step: "install", words: "System packages" },
   ]);
   for (const { id } of outbox) await bridge(["_reply", id]);
   assert.deepEqual((await look()).outbox, []);
@@ -63,7 +65,7 @@ test("browsers trust the certificate the computer has now, not the one it had wh
 });
 
 test("refuses malformed asks without telling Bridge", async () => {
-  for (const args of [["need-key", "a b", "x"], ["need-key", "A"], ["need-site", "http://x", "y"], ["need-site", "10.0.0.1", "y"], ["ask", "x"], ["save-setup", "missing.json"]]) {
+  for (const args of [["need-key", "a b", "x"], ["need-key", "A"], ["need-site", "http://x", "y"], ["need-site", "10.0.0.1", "y"], ["ask", "x"], ["step", "install"], ["step", "clean", "x"], ["step", "test", " "], ["save-setup", "missing.json"]]) {
     assert.notEqual((await bridge(args)).code, 0, args.join(" "));
   }
   assert.deepEqual((await look()).outbox, []);
