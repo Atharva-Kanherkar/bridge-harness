@@ -10,7 +10,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { SkeletonRows } from "@/components/ui/skeleton";
 import { friendlyError } from "../../errors";
-import type { CloudOwner, CloudOwners, SyncDevices, SyncManagedNotice, SyncStatus, SyncTelemetry } from "../../protocol/generated/protocol";
+import type { CloudOwner, CloudOwners, SyncDevice, SyncDevices, SyncManagedNotice, SyncStatus, SyncTelemetry } from "../../protocol/generated/protocol";
 import { relativeTime } from "../workflows/format";
 import { GhostButton, SettingsGroup, SettingsRow, StatusPill, Switch, TextButton } from "./kit";
 
@@ -32,7 +32,7 @@ const COLLECTION_COPY: Record<string, { label: string; description: string }> = 
   workflow: { label: "Workflows", description: "Workflow definitions and triggers. Runs, outputs, and workflows tied to a local project or path stay on this Mac." },
 };
 
-const PLATFORM_LABEL: Record<string, string> = { macos: "macOS", windows: "Windows", linux: "Linux" };
+const PLATFORM_LABEL: Record<string, string> = { macos: "macOS", windows: "Windows", linux: "Linux", web: "Browser" };
 
 const ROLE_LABEL: Record<string, string> = {
   org_owner: "Owner",
@@ -133,6 +133,28 @@ function seen(iso: string | null | undefined): string {
   return ago ? `Last seen ${ago}` : "Never seen";
 }
 
+/** Rows besides this Mac shown before "Show all". */
+const DEVICE_ROWS = 4;
+
+interface DeviceGroup { key: string; name: string; platform: string; current: boolean; lastSeenAt?: string | null; ids: string[] }
+
+/**
+ * One row per name and platform. The web console signs in again in every
+ * browser tab, and each Bridge data folder on a Mac signs in by itself, so a
+ * row per sign-in repeats the same name. This Mac always has its own row. The
+ * list arrives newest first, so a group's first sign-in is its latest.
+ */
+export function deviceGroups(devices: SyncDevice[]): DeviceGroup[] {
+  const groups = new Map<string, DeviceGroup>();
+  for (const device of devices) {
+    const key = device.current ? device.id : JSON.stringify([device.name, device.platform]);
+    const group = groups.get(key);
+    if (group) group.ids.push(device.id);
+    else groups.set(key, { key, name: device.name, platform: device.platform, current: device.current, lastSeenAt: device.lastSeenAt, ids: [device.id] });
+  }
+  return [...groups.values()];
+}
+
 function synced(iso: string | null | undefined): string {
   const ago = relativeTime(iso, Date.now());
   return ago ? `Synced ${ago}` : "Never synced";
@@ -141,6 +163,7 @@ function synced(iso: string | null | undefined): string {
 export function AccountSync({ api = bridgeApi }: { api?: AccountSyncApi }) {
   const [status, setStatus] = useState<SyncStatus>();
   const [devices, setDevices] = useState<SyncDevices>();
+  const [allDevices, setAllDevices] = useState(false);
   const [devicesShown, setDevicesShown] = useState(false);
   const [devicesLoading, setDevicesLoading] = useState(false);
   const [devicesFailure, setDevicesFailure] = useState<string>();
@@ -285,17 +308,18 @@ export function AccountSync({ api = bridgeApi }: { api?: AccountSyncApi }) {
     }
   }
 
-  async function remove(deviceId: string) {
+  async function remove({ key, ids }: DeviceGroup) {
     const mine = ++devicesTicket.current;
-    markPending(setPendingDevices, deviceId, true);
+    markPending(setPendingDevices, key, true);
     setDevicesFailure(undefined);
     try {
-      const next = await api.revokeSyncDevice(deviceId);
-      if (alive.current && mine === devicesTicket.current) setDevices(next);
+      let next: SyncDevices | undefined;
+      for (const id of ids) next = await api.revokeSyncDevice(id);
+      if (next && alive.current && mine === devicesTicket.current) setDevices(next);
     } catch (error) {
       if (alive.current) { setDevicesFailure(friendlyError(error, "Couldn't remove that device.")); readDevices(); }
     } finally {
-      if (alive.current) markPending(setPendingDevices, deviceId, false);
+      if (alive.current) markPending(setPendingDevices, key, false);
     }
   }
 
@@ -402,6 +426,8 @@ export function AccountSync({ api = bridgeApi }: { api?: AccountSyncApi }) {
   const confirmed = typed.trim() === CONFIRM_WORD;
   const anyEnabled = status.collections.some(item => item.enabled);
   const showingDevices = anyEnabled || devicesShown || Boolean(devices || devicesFailure);
+  const groups = deviceGroups(devices?.devices ?? []);
+  const foldAt = DEVICE_ROWS + groups.filter(group => group.current).length;
   const showingOwners = anyEnabled || ownersShown || Boolean(owners || ownersFailure);
 
   return <>
@@ -463,9 +489,9 @@ export function AccountSync({ api = bridgeApi }: { api?: AccountSyncApi }) {
       {owners && ownersFailure && <p role="alert" className="px-3 py-2 text-meta text-destructive">{ownersFailure}</p>}
     </SettingsGroup>
 
-    <SettingsGroup anchor="account-devices" label="Devices" note="The Macs signed in to your Bridge account.">
+    <SettingsGroup anchor="account-devices" label="Devices" note="The Macs and browsers signed in to your Bridge account.">
       {!showingDevices && <SettingsRow
-        label="Signed-in Macs"
+        label="Signed-in devices"
         description="Bridge does not contact Bridge Cloud while every collection is off."
         control={<GhostButton onClick={showDevices}>Show devices</GhostButton>}
       />}
@@ -475,14 +501,21 @@ export function AccountSync({ api = bridgeApi }: { api?: AccountSyncApi }) {
         description={<span role="alert" className="text-destructive">{devicesFailure}</span>}
         control={<GhostButton busy={devicesLoading} disabled={devicesLoading} onClick={showDevices}>Retry</GhostButton>}
       />}
-      {devices?.devices.map(device => <SettingsRow
-        key={device.id}
-        label={device.name}
-        description={`${PLATFORM_LABEL[device.platform] ?? device.platform}. ${seen(device.lastSeenAt)}`}
-        control={device.current
-          ? <StatusPill>This Mac</StatusPill>
-          : <TextButton tone="destructive" busy={pendingDevices.has(device.id)} disabled={pendingDevices.has(device.id)} ariaLabel={`Remove ${device.name}`} onClick={() => void remove(device.id)}>Remove</TextButton>}
-      />)}
+      {(allDevices ? groups : groups.slice(0, foldAt)).map(group => {
+        const many = group.ids.length > 1;
+        const busy = pendingDevices.has(group.key);
+        return <SettingsRow
+          key={group.key}
+          label={group.name}
+          description={[PLATFORM_LABEL[group.platform] ?? group.platform, many ? `${group.ids.length} sign-ins` : undefined, seen(group.lastSeenAt)].filter(Boolean).join(" · ")}
+          control={group.current
+            ? <StatusPill>This Mac</StatusPill>
+            : <TextButton tone="destructive" busy={busy} disabled={busy} ariaLabel={many ? `Remove all ${group.ids.length} ${group.name} sign-ins` : `Remove ${group.name}`} onClick={() => void remove(group)}>{many ? "Remove all" : "Remove"}</TextButton>}
+        />;
+      })}
+      {groups.length > foldAt && <div className="py-2">
+        <Button variant="ghost" aria-expanded={allDevices} onClick={() => setAllDevices(value => !value)}>{allDevices ? "Show fewer" : `Show all ${groups.length}`}</Button>
+      </div>}
       {devices && devicesFailure && <p role="alert" className="px-3 py-2 text-meta text-destructive">{devicesFailure}</p>}
     </SettingsGroup>
 
