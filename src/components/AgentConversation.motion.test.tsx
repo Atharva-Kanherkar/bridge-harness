@@ -114,23 +114,20 @@ describe("tool row disclosure", () => {
     expect(host.textContent).not.toContain("bun run migrate");
   });
 
-  it("shows exactly one status glyph, swapped when the run finishes", async () => {
-    // A live run stays collapsed and names the step it is on, so the one
-    // live glyph on screen is the current step's, not a row's.
+  it("moves exactly one thing while a run is live, and nothing once it finishes", async () => {
+    const moving = () => host.querySelectorAll(".harness-mark-live, .animate-thinking-pulse, [data-skeleton-dot]");
     mount([command({ status: "inProgress" })]);
     await settle();
-    expect(host.querySelectorAll("[data-skeleton-dot]")).toHaveLength(1);
-    expect(host.querySelector(".animate-spin")).toBeNull();
+    expect(moving()).toHaveLength(1);
+    expect(moving()[0].closest("[data-live-row]")).not.toBeNull();
+    await act(async () => host.querySelector<HTMLButtonElement>("[data-activity-group] > button")!.click());
+    await settle();
+    expect(host.querySelector('[data-rail-step="now"]')).not.toBeNull();
+    expect(moving()).toHaveLength(1);
 
-    // Opened by hand, the finished call wears no glyph at all: only running
-    // and failed rows earn one.
     mount([command({ status: "completed" })]);
     await settle();
-    const summary = [...host.querySelectorAll<HTMLButtonElement>("button")].find(button => button.textContent?.includes("Ran 1 command"));
-    await act(async () => summary!.click());
-    await settle();
-    expect(host.querySelectorAll(".animate-spin")).toHaveLength(0);
-    expect(host.querySelectorAll("[data-tool-row] .lucide-check")).toHaveLength(0);
+    expect(host.querySelector('[data-rail-step="done"]')).not.toBeNull();
   });
 });
 

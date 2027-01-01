@@ -149,6 +149,17 @@ export function subagentLabel(item: Pick<ConversationItem, "data">): string | un
   return source.agent ?? source.title ?? "subagent";
 }
 
+/**
+ * A thought's data with how long it took, read off the clock when the provider
+ * did not say. No frame names a thought's length, so its first frame and its
+ * completion are the only evidence there is.
+ */
+export function withThoughtDuration(item: ConversationItem, startedAt: string | undefined, endedAt: string | undefined): ConversationItem["data"] {
+  if (typeof item.data.durationMs === "number") return item.data;
+  const ms = Date.parse(endedAt ?? "") - Date.parse(startedAt ?? "");
+  return ms > 0 ? { ...item.data, durationMs: ms } : item.data;
+}
+
 /** Whether two rows are the same row, saying the same thing. */
 export function sameItem(left: ConversationItem, right: ConversationItem): boolean {
   return left === right || itemSignature(left) === itemSignature(right);

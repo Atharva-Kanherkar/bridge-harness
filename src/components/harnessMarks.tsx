@@ -19,7 +19,7 @@
 // facet greys, which invert between Graphite and Paper through the
 // `--cursor-facet-*` tokens in `src/index.css`.
 
-import { useId, useSyncExternalStore } from "react";
+import { useId, useLayoutEffect, useRef, useSyncExternalStore } from "react";
 import { cn } from "@/lib/utils";
 import { levelToneProps, type LevelTone, type LogoTone } from "@/components/ui/level-slider";
 import { BRIDGE_ICON_PATH } from "../brand/bridgeIcon";
@@ -226,8 +226,16 @@ export function HarnessMark({ harness, size = 14, live = false, className }: {
   const uid = useId().replace(/[^a-zA-Z0-9_-]/g, "");
   const filterId = `harness-ink-${uid}`;
   const gradientId = `harness-grad-${uid}`;
+  const frame = useRef<SVGSVGElement>(null);
+  // Every live mark breathes on the page's clock, so a mark that takes over
+  // from another in the same place carries on mid-breath.
+  useLayoutEffect(() => {
+    if (!live) return;
+    for (const breath of frame.current?.getAnimations?.() ?? []) breath.startTime = 0;
+  }, [live]);
   return (
     <svg
+      ref={frame}
       width={size}
       height={size}
       viewBox="0 0 24 24"

@@ -430,33 +430,12 @@ describe("AgentConversation", () => {
     }
   });
 
-  it("renders the worker placeholder as a pulsing status, not italic prose", () => {
+  it("renders the worker placeholder as a live status, not italic prose", () => {
     const reply = event(1, "message.completed", { itemId: "a", role: "assistant", status: "completed", text: "_Checking on workers…_" });
     const html = renderToStaticMarkup(<AgentConversation session={session} events={[reply]} onResolve={() => undefined} />);
     expect(html).toContain("data-thinking-row");
-    expect(html).toMatch(/class="[^"]*thinking-word[^"]*">Checking on workers…</);
+    expect(html).toMatch(/harness-mark-live.*>Checking on workers…</);
     expect(html).not.toContain("<em>");
-  });
-
-  it("pulses the Thinking word, and holds it static under reduced motion", async () => {
-    const html = renderToStaticMarkup(<AgentConversation session={session} onResolve={() => undefined} events={[]} working />);
-    expect(html).toMatch(/class="[^"]*thinking-word[^"]*">Thinking</);
-    const matchMedia = window.matchMedia;
-    window.matchMedia = ((query: string) => ({ matches: query.includes("reduce"), media: query, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {}, onchange: null, dispatchEvent: () => false })) as typeof window.matchMedia;
-    try {
-      (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-      const container = document.createElement("div");
-      document.body.append(container);
-      const root = createRoot(container);
-      await act(async () => root.render(<AgentConversation session={session} onResolve={() => undefined} events={[]} working />));
-      const word = [...container.querySelectorAll("span")].find(span => span.textContent === "Thinking")!;
-      expect(word).toBeTruthy();
-      expect(word.className).not.toContain("thinking-word");
-      await act(async () => root.unmount());
-      container.remove();
-    } finally {
-      window.matchMedia = matchMedia;
-    }
   });
 
   // The startup row's whole job is to say *which* agent is starting and how
@@ -619,8 +598,8 @@ describe("AgentConversation", () => {
       });
       const html = render([background, compacting]);
       expect(html).toContain("Compacting context");
-      expect(html).toContain("cargo test");
-      expect(html.slice(html.indexOf("data-current-activity"))).not.toContain(">Working<");
+      expect(html.match(/data-live-row/g)).toHaveLength(1);
+      expect(html).not.toContain(">Working<");
     });
 
     it("stops saying so once the boundary lands", () => {

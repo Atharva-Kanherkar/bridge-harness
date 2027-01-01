@@ -15,7 +15,7 @@ OpenCode replies that survive a reload.
 - [x] Thinking off: a streaming thought keeps the pulsing `[data-thinking-row]` and drops its text.
 - [x] Thinking off: a settled thought draws no row at all, so it leaves no empty wrapper or gap.
 - [x] A command's exit code is never printed, for zero, nonzero, or an unreported code.
-- [x] A failed run is marked `needs the agent`; the transcript never claims the reader's attention.
+- [x] A failed run counts its failures (`1 failed`) in quiet ink; the transcript never claims the reader's attention.
 - [x] A settled failed run opens on its failed rows only, and "Show all N steps" reveals the rest.
 - [x] A healthy run still opens whole.
 - [x] A live check reads `Running` while the turn is active, and `Pending` with no

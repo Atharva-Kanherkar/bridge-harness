@@ -12,9 +12,9 @@ import type { AgentEvent, Session } from "../types";
  *
  * The reported defect: a turn that opens a fresh thought between every tool
  * call arrived as two hundred rows, every one of them expanded, and the pane
- * stopped responding. What a reader should get instead is five rows — their
- * message, the thought the model opened with, the run, the thought it closed
- * with, and the reply — with the hundred calls one click away.
+ * stopped responding. What a reader should get instead is three rows:
+ * their message, the work, and the reply, with the hundred calls and every
+ * thought between them one click away.
  */
 
 const session: Session = {
@@ -52,9 +52,9 @@ afterEach(() => {
 });
 
 describe("a hundred-step turn", () => {
-  it("draws five top-level rows, not two hundred", () => {
+  it("draws three top-level rows, not two hundred", () => {
     mount(floodStream());
-    expect(rows()).toHaveLength(5);
+    expect(rows()).toHaveLength(3);
   });
 
   it("says what the run did rather than only how long it was", () => {
@@ -77,15 +77,14 @@ describe("a hundred-step turn", () => {
     expect(host.textContent).toContain("cargo test -p bridge-core");
   });
 
-  it("keeps the thoughts that fell inside the run inside it, in order", () => {
+  it("keeps every thought of the run inside it, in order", () => {
     mount(floodStream());
-    // The opening thought is a row of its own; the ninety-nine that followed a
-    // call are in the group, and only visible once it is open.
-    expect(host.textContent).toContain("Step 1: deciding what to do next.");
+    expect(host.textContent).not.toContain("Step 1: deciding what to do next.");
     expect(host.textContent).not.toContain("Step 50: deciding what to do next.");
     act(() => buttonWith(FLOOD_SUMMARY)!.click());
     const text = host.textContent ?? "";
     expect(text).toContain("Step 50: deciding what to do next.");
+    expect(text.indexOf("Step 1:")).toBeLessThan(text.indexOf("cargo test -p bridge-core"));
     expect(text.indexOf("Step 50:")).toBeLessThan(text.indexOf("Step 51:"));
   });
 
@@ -102,6 +101,6 @@ describe("a hundred-step turn", () => {
 
   it("bounds the rows however many more steps arrive", () => {
     mount(floodStream(400));
-    expect(rows()).toHaveLength(5);
+    expect(rows()).toHaveLength(3);
   });
 });
