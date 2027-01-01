@@ -69,7 +69,7 @@ used for access.
 | `POST /v1/owners/{owner_id}/records:push` | `{device_id, changes:[{collection, id, scope_key, schema_version, payload, base_rev, deleted}]}`; each change answers `applied`, `stale` or `refused` |
 | `GET /v1/owners/{owner_id}/records?after=&limit=` | Records with `seq > after`, tombstones included, `next_after`, `has_more` |
 | `DELETE /v1/owners/{owner_id}` | Delete my cloud data: personal owner outside any organization, sole member only |
-| `GET /v1/organizations/{org_id}/people` | `{people}`: each member of the organization with `role`, `managed`, `directory_managed`, and their live teams (`owner_id`, `name`, `role`, `directory_managed`). `directory_managed` means the directory owns the membership, so role changes and removal are refused; `managed` alone refuses removal only. Org owner or org admin; anyone else 404 |
+| `GET /v1/organizations/{org_id}/people` | `{people}`: each member of the organization with `role` and their live teams (`owner_id`, `name`, `role`), for any member. An org owner or org admin also gets `source`, `managed`, `directory_managed` and `created_at`, and each team's `source` and `directory_managed`. `directory_managed` means the directory owns the membership, so role changes and removal are refused; `managed` alone refuses removal only. Anyone outside the organization gets 404 |
 | `GET /v1/organizations/{org_id}/sign_in` | `{domains, connections, directories}`: domains with `verified`, and each WorkOS SSO connection and directory with `type`, `state` and `name`. A list is `null` when WorkOS is not set up or that call failed; each is asked for on its own. Org owner or org admin; anyone else 404 |
 | `PATCH /v1/organizations/{org_id}` | `{name}`: rename the organization, in WorkOS first (its invitation emails carry the name), then in Bridge. Org owner or org admin (another member `403 role_required`); a WorkOS failure is `502 workos_error` and nothing changes. Writes `organization.rename` |
 | `POST /v1/organizations/{org_id}/teams/{team_owner_id}/members` | `{person_id, role?}` (`team_admin` or `member`, default `member`): add someone already in the organization to a team. Anyone who can write the team; `400 not_in_organization`, `409 already_member`, `409 directory_managed` for a directory team. Writes `membership.add` |
@@ -175,7 +175,7 @@ sync and record no agent telemetry.
 | `share_needs_team_admin` | Sharing into a team needs its team admin, for teams without their own `share_requires_approval` | `false` |
 | `telemetry_level` | How much of a managed person's agent work is recorded: `0` Off, `1` Usage, `2` Activity, `3` Prompts, `4` Transcripts. Each level records everything below it | `0` |
 | `telemetry_scope` | `{repositories}`: `owner/name` globs (`acme/*`, at most 50, saved lowercased) that levels 2 to 4 apply in, or `null` for every repository. Level 1 is never scoped, so spend is always complete. `*` stays within one side and matching ignores case | `{"repositories": null}` |
-| `telemetry_member_visibility` | `own`, `team_totals` or `org_totals`: what a member sees beyond their own usage | `own` |
+| `telemetry_member_visibility` | `own`, `team_totals` or `org_totals`: what a member sees beyond their own usage: the totals of their teams, or of the organization too, in Overview, Team usage, Repositories, Outcomes, Budgets and Insights, with nobody else named | `own`, and `org_totals` stored for an organization when it is created |
 | `telemetry_content_readers` | `org_admins`, or `org_and_team_admins` to let team admins read prompts and transcripts in their own teams | `org_admins` |
 | `telemetry_retention_days` | Days recorded telemetry is kept, 30 to 730. Only an org owner may shorten it (403 `role_required`) | `180` |
 | `telemetry_self_delete` | A person may delete their own recorded events, prompts and transcripts; their daily totals stay. Only an org owner may turn it on or off (403 `role_required`) | `false` |
@@ -531,6 +531,8 @@ to `to`). A parent counts its own and its child teams' people once each; a
 person in two teams counts fully in each. For org owners and admins each
 row adds `seats_microusd` (today's members' seats over the range, never
 added to billed) and `organization` holds the whole organization once.
+A member reads their own teams' rows once `telemetry_member_visibility`
+shares totals, without `not_reporting` (a 404 before that).
 
 **`team-usage/{team_id}`** takes the same keys and returns the team (`id`,
 `name`, `parent` when in scope), `figures`, `children`, `trend` (per day and
@@ -548,8 +550,10 @@ the figures whom a team admin may no longer name. A team out of scope is a
 adds `tool_calls`, `tool_failures` and `prs` (distinct linked pull
 requests). Work with no repository is left out. **`repository-usage/{owner}/{name}`**
 (any case) returns `figures` (zeros when nobody in scope worked there),
-`harnesses`, `trend` and a page of `people`. A path that is not
-`owner/name` is a 404.
+`harnesses`, `trend`, a page of the `people` the caller may name, and
+`unlisted`, how many more are in the figures. A path that is not
+`owner/name` is a 404. A member gets their own work in each repository, or
+everyone's in the totals the organization shares, and no name but their own.
 
 **Billed** is API-key turns: per day, person, harness, model and repository,
 the provider's reported cost when a turn reported one, else the list-price
@@ -671,7 +675,7 @@ and per-person figures are deliberately not reported.
 
 | Route | Does |
 | --- | --- |
-| `GET /v1/organizations/{org_id}/outcomes?from=&to=` | For org owners, org admins and team admins (a team admin sees their people and teams only; anyone else 404). Below Activity it answers `{ "state": "needs_activity", level, from, to }`. Otherwise `totals`, `by_team`, `by_repo` and `by_harness`, each with `prs`, `merged`, `closed`, `open`, `merge_rate`, `median_hours_to_merge`, `billed_per_merged_microusd`, `api_equivalent_per_merged_microusd`, `reviewed` and `findings_per_reviewed` |
+| `GET /v1/organizations/{org_id}/outcomes?from=&to=` | For anyone whose telemetry the organization records or who runs it (a team admin sees their people and teams only, a member themselves and the totals shared with them; anyone else 404). Below Activity it answers `{ "state": "needs_activity", level, from, to }`. Otherwise `totals`, `by_team`, `by_repo` and `by_harness`, each with `prs`, `merged`, `closed`, `open`, `merge_rate`, `median_hours_to_merge`, `billed_per_merged_microusd`, `api_equivalent_per_merged_microusd`, `reviewed` and `findings_per_reviewed` |
 | `GET /v1/organizations/{org_id}/seats/roi` | Org owners and admins, like the rest of the seat ledger. Each open seat's `verdict` over the last 30 days, its `reason`, `best_guess`, `suggested_plan`, `monthly_impact_microusd`, `api_equivalent_microusd`, `seat_cost_microusd` and `value_multiple`, with `totals` |
 
 - **Which pull requests.** A pull request (`repo#number`, any case) counts
@@ -750,7 +754,7 @@ Every write is an audit row, never with a URL or secret.
 
 | Route | Does |
 | --- | --- |
-| `GET /v1/organizations/{org_id}/budgets` | This month's active budgets the caller may read, each with spend, percent, forecast, the thresholds reached (`fired`) and those whose current crossing had an alert delivered (`sent`), daily spend, channels (a URL hint only) and `can_edit`, plus the people and teams the caller may target |
+| `GET /v1/organizations/{org_id}/budgets` | This month's active budgets the caller may read, each with spend, percent, forecast, the thresholds reached (`fired`) and those whose current crossing had an alert delivered (`sent`), daily spend, channels (a URL hint only) and `can_edit`, plus the people and teams the caller may target. A member reads the budgets that cover them, as far as totals are shared, with no channels, failures, author or split of the spend, and every write is a 404 |
 | `POST /v1/organizations/{org_id}/budgets` | `target_kind` (`org`, `team`, `person`), `target_id`, `month_microusd`, optional `thresholds` and `channels`. A second active budget on a target is `409 budget_exists`; a team admin targeting the org or a team is `403 budget_target_forbidden`. Returns the budget and each new webhook's `signing_secrets` once |
 | `PATCH /v1/organizations/{org_id}/budgets/{budget_id}` | Changes the amount, thresholds or channels. A channel sent back as `{ "channel_id" }` keeps its URL and secret |
 | `POST /v1/organizations/{org_id}/budgets/{budget_id}:archive` | Stops the budget; its pending deliveries are dropped |
@@ -1083,7 +1087,7 @@ summary}`. Team and person reports are not sent.
 | --- | --- |
 | `GET /v1/organizations/{org_id}/telemetry/insights_context?scope&from&to` | `{context_id, scope, period, previous, level, digest, labels}`. 404 for a scope the caller may not use, 409 at level 0, 400 for a malformed scope or a period over 31 days or past today |
 | `POST /v1/organizations/{org_id}/insights` | `{context_id, harness, model, report}`. `201 {insight, delivering}`. `404 insight_context_not_found` for a context that is not the caller's, expired, used, or whose scope the caller lost; `422 insight_unsupported` with `numbers`, `people` and `reason` when the check fails. Audit `insight.generate` |
-| `GET /v1/organizations/{org_id}/insights?scope&cursor&limit` | The reports the caller may read, newest period first, 20 a page by default and at most 50, each with `names` for the labels the caller may see |
+| `GET /v1/organizations/{org_id}/insights?scope&cursor&limit` | The reports the caller may read, newest period first, 20 a page by default and at most 50, each with `names` for the labels the caller may see. A member also gets the reports on their teams and the organization that the shared totals cover, except any that mentions a person |
 | `GET /v1/organizations/{org_id}/insights/{insight_id}` | One report, or 404 |
 | `GET /v1/organizations/{org_id}/insights/settings` | Org owners and admins: the digest channels (hints only), the last failed delivery, and the people an email channel may name |
 | `PUT /v1/organizations/{org_id}/insights/settings` | `{channels}` replaces the list; `{ "channel_id" }` keeps a channel. Returns each new webhook's `signing_secrets` once. Audit `insight.settings` |
@@ -1173,8 +1177,10 @@ events above, and Directory Provisioning turned on for the WorkOS environment.
 
 ## Admin console
 
-`admin/` is a React app for organization owners and admins: teams, people,
-sign-in and directory status, policy, locked rules and the audit log. It holds
+`admin/` is a React app for everyone in an organization. Its owners and admins
+run it there: teams, people, sign-in and directory status, policy, locked rules
+and the audit log. A member reads what is theirs to know: who is in it, its
+rules, skills and policy, their own usage, and the totals it shares. It holds
 no power of its own. It signs in with AuthKit (authorization code with PKCE, a
 public client, tokens in memory only), registers as a `web` device, and calls
 the same `/v1` routes as the desktop, so every check above applies to it.

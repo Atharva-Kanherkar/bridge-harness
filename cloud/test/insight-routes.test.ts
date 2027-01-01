@@ -217,6 +217,34 @@ describe("who reads reports (C7, C8)", () => {
     expect((await callJson(`/v1/organizations/${org.id}/insights/${orgReport.insight_id}`, as(org.owner))).status).toBe(200);
   });
 
+  it("gives a member the reports of what is shared with them, but none that mentions a person", async () => {
+    const { org, ada } = await world();
+    const write = async (who: Person, scope: string, summary: string) => {
+      const posted = await post(org, who, (await context(org, who, scope)).body.context_id, report(summary));
+      expect(posted.status, JSON.stringify(posted.body)).toBe(201);
+      return posted.body.insight?.insight_id ?? "";
+    };
+    const scopes = async () => (await list(org, ada)).body.insights.map((item) => item.scope).toSorted();
+    const open = async (id: string) => (await callJson(`/v1/organizations/${org.id}/insights/${id}`, as(ada))).status;
+    const whole = await write(org.owner, "org", "Billed spend was $3.50.");
+    const team = await write(org.owner, `team:${org.teamA}`, "Work was steady.");
+    await write(org.owner, `team:${org.teamB}`, "Work was steady.");
+    await patchPolicy(org, { telemetry_member_visibility: "own" });
+    expect(await scopes()).toEqual([]);
+    expect([await open(whole), await open(team)]).toEqual([404, 404]);
+    await patchPolicy(org, { telemetry_member_visibility: "team_totals" });
+    expect(await scopes()).toEqual([`team:${org.teamA}`]);
+    expect((await list(org, ada, "?scope=org")).status).toBe(404);
+    await patchPolicy(org, { telemetry_member_visibility: "org_totals" });
+    expect(await scopes()).toEqual(["org", `team:${org.teamA}`].toSorted());
+    expect([await open(whole), await open(team)]).toEqual([200, 200]);
+
+    const named = await write(org.owner, "org", "Person 1 spent $2.50 of the $3.50 billed.");
+    expect(await scopes()).toEqual([`team:${org.teamA}`]);
+    expect(await open(named)).toBe(404);
+    expect((await list(org, org.owner, "?scope=org")).body.insights).toHaveLength(1);
+  });
+
   it("pages newest period first", async () => {
     const { org } = await world();
     for (const day of ["2026-11-01", "2026-11-02", "2026-11-03"]) {

@@ -347,9 +347,14 @@ describe("people", () => {
     expect(by.get(managed.sub)).toMatchObject({ source: "manual", managed: true, directory_managed: false });
     }
     const outsider = await person("outsider");
-    for (const who of [org.teamAdmin, org.member, outsider]) {
-      const refused = await call(`/v1/organizations/${org.id}/people`, { token: who.token, device: who.device });
-      expect(refused.status).toBe(404);
+    expect((await call(`/v1/organizations/${org.id}/people`, { token: outsider.token, device: outsider.device })).status).toBe(404);
+    // Any member reads who is here, never how they got here or who manages them.
+    for (const who of [org.teamAdmin, org.member]) {
+      const listed = await callJson<PeopleBody>(`/v1/organizations/${org.id}/people`, { token: who.token, device: who.device });
+      expect(listed.status).toBe(200);
+      expect(listed.body.people).toHaveLength(6);
+      for (const row of listed.body.people) expect(Object.keys(row).toSorted()).toEqual(["email", "name", "person_id", "role", "teams"]);
+      expect(listed.body.people.find((row) => row.person_id === synced.sub)?.teams).toEqual([{ owner_id: org.teamId, name: "Platform", role: "member" }]);
     }
     expect((await call(`/v1/organizations/${org.id}/people?x=1`, { token: org.owner.token, device: org.owner.device })).status).toBe(400);
   });

@@ -6,7 +6,7 @@ import { env } from "cloudflare:workers";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { OrgTelemetry } from "../src/org-telemetry";
 import { callJson, FakeWorkOS, makeKey, type SigningKey } from "./helpers";
-import { join, orgFixture, type Org, type Person } from "./org-fixture";
+import { join, manage, orgFixture, type Org, type Person } from "./org-fixture";
 import { WorkosDirectoryFake } from "./workos-fake";
 
 let key: SigningKey;
@@ -187,7 +187,7 @@ describe("outcomes", () => {
     expect(body.totals).toMatchObject({ prs: 1, merged: 0, open: 1, billed_per_merged_microusd: null });
   });
 
-  it("scopes a team admin to their people and teams, and gives a member 404", async () => {
+  it("scopes a team admin to their people and teams, and answers 404 to guests and outsiders", async () => {
     const { org, tess, bea } = await world();
     await tenLinked(org, tess);
     await session(org, bea.sub, "s_bea", at(3), 9_000, null);
@@ -203,10 +203,31 @@ describe("outcomes", () => {
     expect(teamAdmin.body.totals.prs).toBe(10);
     expect(teamAdmin.body.by_team.map((group) => group.team_id)).toEqual([org.teamA]);
     expect(teamAdmin.body.by_repo.map((group) => group.repo)).toEqual(["acme/api"]);
+    // Neither is managed by the organization, so it records nothing of theirs.
     expect((await read(org, org.member)).status).toBe(404);
     expect((await read(org, tess)).status).toBe(404);
     const outsider = await person("outsider");
     expect((await read(org, outsider)).status).toBe(404);
+  });
+
+  it("gives a member their own outcomes, and the totals the organization shares", async () => {
+    const { org, tess, bea } = await world();
+    await manage(tess, org.id);
+    await tenLinked(org, tess);
+    await session(org, bea.sub, "s_bea", at(3), 9_000, null);
+    await linked(org, [{ person: bea.sub, team: org.teamB, session: "s_bea", number: 50, repo: "acme/web", at: at(3), state: "merged" }]);
+    const share = (telemetry_member_visibility: string) =>
+      callJson(`/v1/organizations/${org.id}/policy`, { method: "PATCH", ...as(org.owner), body: { telemetry_member_visibility } });
+    await share("own");
+    const own = await read(org, tess);
+    expect(own.status).toBe(200);
+    expect(own.body.totals.prs).toBe(10);
+    expect(own.body.by_repo.map((group) => group.repo)).toEqual(["acme/api"]);
+    await share("org_totals");
+    const shared = (await read(org, tess)).body;
+    expect(shared.totals).toEqual((await read(org, org.owner)).body.totals);
+    expect(shared.by_team.map((group) => group.team_id)).toEqual([org.teamA]);
+    expect(JSON.stringify(shared)).not.toContain(bea.sub);
   });
 
   it("says Outcomes needs Activity below level 2, with no figures", async () => {

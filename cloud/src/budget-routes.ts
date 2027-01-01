@@ -16,15 +16,16 @@ import { badRequest, HttpError, json, notFound } from "./http";
 import type { BudgetRefusal, OtherOrganization } from "./org-telemetry";
 import { publicPolicy } from "./policy";
 import type { Context } from "./routes";
-import { inScope, type TelemetryAccess } from "./telemetry-access";
-import { isOrgMember, peopleNames, runnerStore, teamNames } from "./telemetry-read";
+import { inScope, openTeams, runsTelemetry, type TelemetryAccess } from "./telemetry-access";
+import { isOrgMember, orgStore, peopleNames, runnerStore, teamNames } from "./telemetry-read";
 import { readJson, strictObject, strictQuery } from "./validate";
 
 /**
  * Budgets and spend alerts (#1434). Org owners and admins set budgets for the
  * organization, a team or a person; a team admin sets them for people in their
- * teams and reads their teams' budgets. Members, guests and other
- * organizations get a 404, as for seats. Every write is an `audit_events`
+ * teams and reads their teams' budgets. A member reads the budgets that cover
+ * them, as far as the organization shares totals, and changes none. Guests and
+ * other organizations get a 404, as for seats. Every write is an `audit_events`
  * row without a URL or secret in it.
  */
 
@@ -53,7 +54,7 @@ const isOrgAdmin = (access: TelemetryAccess) => access.scope === "org";
 
 /** Whether the caller may create, change or archive a budget on this target. */
 const mayEdit = (access: TelemetryAccess, kind: BudgetTarget, targetId: string) =>
-  isOrgAdmin(access) || (kind === "person" && inScope(access, targetId));
+  isOrgAdmin(access) || (runsTelemetry(access) && kind === "person" && inScope(access, targetId));
 
 /** Whether the caller may read a budget on this target. */
 function mayRead(access: TelemetryAccess, kind: BudgetTarget, targetId: string): boolean {
@@ -131,18 +132,38 @@ export async function choicesFor(db: D1Database, orgId: string, access: Telemetr
   };
 }
 
+/**
+ * A budget as a member it covers reads it: where it stands, as their Mac
+ * shows it. Who is alerted, who set it and how the spend splits stay with
+ * whoever manages it.
+ */
+const memberView = (status: BudgetStatus) => ({
+  budget_id: status.budget_id,
+  target_kind: status.target_kind,
+  target_id: status.target_id,
+  month_microusd: status.month_microusd,
+  thresholds: status.thresholds,
+  month: status.month,
+  spent: { total_microusd: status.spent.total_microusd, unpriced_turns: status.spent.unpriced_turns },
+  percent: status.percent,
+  forecast_microusd: status.forecast_microusd,
+  fired: status.fired,
+  days: status.days,
+});
+
 /** GET /v1/organizations/:org_id/budgets */
 export async function listBudgetsHandler(ctx: Context): Promise<Response> {
   strictQuery(ctx.url, []);
-  const { access, orgId, store } = await runnerStore(ctx);
+  const { access, orgId, store } = await orgStore(ctx);
+  const runs = runsTelemetry(access);
   const scope = isOrgAdmin(access)
     ? { org: true, teams: null, people: null }
-    : { org: false, teams: typeof access.scope === "object" ? access.scope.teams : [], people: access.people ?? [] };
+    : { org: !runs && access.totals === "org_totals", teams: openTeams(access) ?? [], people: access.people ?? [] };
   const statuses = answered(await store.budgetList(orgId, ctx.now, scope));
   const owner = await orgOwnerOf(ctx.env.DB, orgId);
   const { targetName, people } = await namesFor(ctx.env.DB, orgId, owner.name, statuses);
   const budgets = statuses
-    .map((status) => ({ ...status, target_name: targetName(status), can_edit: mayEdit(access, status.target_kind, status.target_id) }))
+    .map((status) => ({ ...(runs ? status : memberView(status)), target_name: targetName(status), can_edit: mayEdit(access, status.target_kind, status.target_id) }))
     .toSorted(
       (a, b) =>
         KIND_ORDER[a.target_kind] - KIND_ORDER[b.target_kind] ||
@@ -150,10 +171,10 @@ export async function listBudgetsHandler(ctx: Context): Promise<Response> {
         a.budget_id.localeCompare(b.budget_id),
     );
   const today = new Date(ctx.now).toISOString().slice(0, 10);
-  const choices = await choicesFor(ctx.env.DB, orgId, access);
+  const choices = runs ? await choicesFor(ctx.env.DB, orgId, access) : { people: [], teams: [] };
   return json(
     200,
-    { month: monthOf(today), today, level: access.level, may_create: { org: isOrgAdmin(access), team: isOrgAdmin(access), person: true }, budgets, people, choices },
+    { month: monthOf(today), today, level: access.level, may_create: { org: isOrgAdmin(access), team: isOrgAdmin(access), person: runs }, budgets, people: runs ? people : {}, choices },
     undefined,
     NO_STORE,
   );

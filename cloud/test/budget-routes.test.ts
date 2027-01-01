@@ -126,8 +126,8 @@ describe("who sets and reads budgets", () => {
     const outside = await create(org, org.teamAdmin, { target_kind: "person", target_id: org.member.sub, month_microusd: USD });
     expect([outside.status, outside.body.detail]).toEqual([400, "body.target_id: a person in your teams"]);
 
+    expect((await list(org, other.owner)).status).toBe(404);
     for (const who of [org.member, other.owner]) {
-      expect((await list(org, who)).status).toBe(404);
       expect((await create(org, who, { target_kind: "person", target_id: who.sub, month_microusd: USD })).status).toBe(404);
     }
 
@@ -152,6 +152,42 @@ describe("who sets and reads budgets", () => {
     const orgBudget = admin.body.budgets[0] as BudgetBody;
     const hidden = await call(`/v1/organizations/${org.id}/budgets/${orgBudget.budget_id}:archive`, { method: "POST", ...as(org.teamAdmin) });
     expect(hidden.status).toBe(404);
+  });
+
+  it("shows a member the budgets that cover them, as far as totals are shared, and lets them change none", async () => {
+    const { org, ada } = await world();
+    for (const [kind, id] of [
+      ["org", org.id],
+      ["team", org.teamA],
+      ["team", org.teamB],
+      ["person", ada.sub],
+      ["person", org.member.sub],
+    ] as const) {
+      const made = await create(org, org.owner, { target_kind: kind, target_id: id, month_microusd: 50 * USD, channels: [{ kind: "email", people: [org.admin.sub] }] });
+      expect(made.status).toBe(201);
+    }
+    const targets = async () => (await list(org, ada)).body.budgets.map((budget) => [budget.target_kind, budget.target_id]);
+    const own = ["person", ada.sub];
+    await patchPolicy(org, { telemetry_member_visibility: "own" });
+    expect(await targets()).toEqual([own]);
+    await patchPolicy(org, { telemetry_member_visibility: "team_totals" });
+    expect(await targets()).toEqual([["team", org.teamA], own]);
+    await patchPolicy(org, { telemetry_member_visibility: "org_totals" });
+    expect(await targets()).toEqual([["org", org.id], ["team", org.teamA], own]);
+
+    const { body } = await list(org, ada);
+    expect(body).toMatchObject({ may_create: { org: false, team: false, person: false }, people: {}, choices: { people: [], teams: [] } });
+    for (const budget of body.budgets) {
+      expect(budget.can_edit).toBe(false);
+      expect(Object.keys(budget).toSorted()).toEqual(
+        ["budget_id", "can_edit", "days", "fired", "forecast_microusd", "month", "month_microusd", "percent", "spent", "target_id", "target_kind", "target_name", "thresholds"],
+      );
+      expect(Object.keys((budget as unknown as { spent: object }).spent).toSorted()).toEqual(["total_microusd", "unpriced_turns"]);
+      const path = `/v1/organizations/${org.id}/budgets/${budget.budget_id}`;
+      expect((await call(path, { method: "PATCH", ...as(ada), body: { month_microusd: USD } })).status).toBe(404);
+      expect((await call(`${path}:archive`, { method: "POST", ...as(ada) })).status).toBe(404);
+    }
+    expect(JSON.stringify(body)).not.toContain(org.admin.sub);
   });
 
   it("checks every field and refuses a second budget for the same target", async () => {

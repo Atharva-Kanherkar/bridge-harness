@@ -46,6 +46,7 @@ import {
   INSIGHT_TABLES,
   insightRecord,
   insightSettingsView,
+  mayReadInsight,
   NO_INSIGHT_SETTINGS,
   withoutPerson,
   type InsightContextRow,
@@ -5147,29 +5148,33 @@ export class OrgTelemetry extends DurableObject<Env> {
     limit: number,
   ): Promise<{ insights: InsightRecord[]; next: InsightCursor | null } | OtherOrganization> {
     if (!this.claim(orgId)) return otherOrganization;
-    const allowed = filter.all ? null : JSON.stringify(filter.scopes);
-    const rows = this.ctx.storage.sql
-      .exec<InsightRow>(
-        `SELECT * FROM insights
-         WHERE (? IS NULL OR scope IN (SELECT value FROM json_each(?)))
-           AND (? IS NULL OR scope = ?)
-           AND (? IS NULL OR period_to < ? OR (period_to = ? AND (created_at < ? OR (created_at = ? AND insight_id > ?))))
-         ORDER BY period_to DESC, created_at DESC, insight_id
-         LIMIT ?`,
-        allowed,
-        allowed,
-        scope,
-        scope,
-        after === null ? null : 1,
-        after?.[0] ?? null,
-        after?.[0] ?? null,
-        after?.[1] ?? null,
-        after?.[1] ?? null,
-        after?.[2] ?? null,
-        limit + 1,
-      )
-      .toArray();
-    const page = rows.slice(0, limit).map(insightRecord);
+    const allowed = filter.all ? null : JSON.stringify([...filter.scopes, ...filter.unnamed]);
+    const found = this.ctx.storage.sql.exec<InsightRow>(
+      `SELECT * FROM insights
+       WHERE (? IS NULL OR scope IN (SELECT value FROM json_each(?)))
+         AND (? IS NULL OR scope = ?)
+         AND (? IS NULL OR period_to < ? OR (period_to = ? AND (created_at < ? OR (created_at = ? AND insight_id > ?))))
+       ORDER BY period_to DESC, created_at DESC, insight_id`,
+      allowed,
+      allowed,
+      scope,
+      scope,
+      after === null ? null : 1,
+      after?.[0] ?? null,
+      after?.[0] ?? null,
+      after?.[1] ?? null,
+      after?.[1] ?? null,
+      after?.[2] ?? null,
+    );
+    // Whether a report mentions anyone is in its words, so rows are read until the page is full.
+    const rows: InsightRecord[] = [];
+    for (const row of found) {
+      const insight = insightRecord(row);
+      if (!mayReadInsight(filter, insight)) continue;
+      rows.push(insight);
+      if (rows.length > limit) break;
+    }
+    const page = rows.slice(0, limit);
     const last = page.at(-1);
     return { insights: page, next: rows.length > limit && last ? [last.period.to, last.created_at, last.insight_id] : null };
   }

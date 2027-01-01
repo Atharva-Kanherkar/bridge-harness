@@ -9,8 +9,8 @@ import { publicPolicy, type PublicPolicy, type TelemetryLevel } from "./policy";
  * Roles decide, with two policy switches (#1425): org owners and admins see
  * the whole organization; a team admin sees their teams and every team inside
  * them; a member the organization manages sees themselves, and the totals
- * `telemetry_member_visibility` allows. A guest sees nothing. A person always
- * sees their own data, content included.
+ * `telemetry_member_visibility` allows, with nobody else named. A guest sees
+ * nothing. A person always sees their own data, content included.
  */
 
 export type TotalsVisibility = PublicPolicy["telemetry_member_visibility"];
@@ -207,6 +207,20 @@ export function mayReadContent(access: TelemetryAccess, personId: string): boole
 export function inScope(access: TelemetryAccess, personId: string): boolean {
   return access.people === null || access.people.includes(personId);
 }
+
+/** Whether the caller runs telemetry here and so sees people by name: an org owner or admin, or a team admin. */
+export const runsTelemetry = (access: TelemetryAccess): boolean => access.scope === "org" || typeof access.scope === "object";
+
+/**
+ * The people whose work a figure may add up when it names nobody: everyone in
+ * scope for a caller who runs telemetry, and for a member themselves plus
+ * whoever the organization's shared totals cover. `null` is everyone.
+ */
+export const countedPeople = (access: TelemetryAccess): string[] | null => (runsTelemetry(access) ? access.people : access.summed);
+
+/** The teams whose rows the caller may open; `null` is every one. A member's are their own, once totals are shared. */
+export const openTeams = (access: TelemetryAccess): string[] | null =>
+  access.scope === "org" ? null : typeof access.scope === "object" ? access.scope.teams : (access.teams ?? []);
 
 /** The access as the console reads it. */
 export function accessView(access: TelemetryAccess) {
