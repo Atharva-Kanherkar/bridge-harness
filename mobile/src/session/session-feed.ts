@@ -32,15 +32,20 @@ import {
 } from '@bridge/shared'
 import { systemClock, type Clock, type TimerHandle } from '../transport/clock'
 import type { HostConnection } from '../transport/connection/host-connection'
-import { isRequestError } from '../transport/rpc/errors'
-import { MacApi, type WorkerRuntime } from '../transport/rpc/methods'
+import { isMissingMethod, isRequestError } from '../transport/rpc/errors'
+import { MacApi, type HistoryPage, type WorkerRuntime } from '../transport/rpc/methods'
 import { branchTips, type BranchTip } from './branches'
 import { Coalesced } from './coalesced'
 
 /** Entries the first read asks for: several screens, and quick on a weak link. */
-
 export const WINDOW_ENTRIES = 120
 export const EARLIER_ENTRIES = 200
+/**
+ * Bytes one page of history may bring. A few pasted images or long tool
+ * outputs filled 120 entries with 2 MB or more; the Mac ends a page early
+ * at this size and shortens any one entry past it.
+ */
+export const PAGE_BYTES = 512 * 1024
 /** Enough of another branch's end to find the last thing said on it. */
 const TIP_ENTRIES = 40
 const FLUSH_MS = 100
@@ -125,6 +130,11 @@ export class SessionFeed {
   private readonly tipPaths = new Map<string, readonly SessionEntry[]>()
   private storedItems: ConversationItem[] = []
   private digest: string | null = null
+  private historyDigest: string | null = null
+  /** The Mac's cursor for the page before each history page, by that page's oldest entry. */
+  private readonly cursors = new Map<string, string>()
+  /** A Mac from before phones could read history pages: the forest carries the entries too. */
+  private historyMissing = false
   private live: AgentEvent[] = []
   private queued: AgentEvent[] = []
   private lastSequence = 0
@@ -160,7 +170,7 @@ export class SessionFeed {
 
   /** Try the first read again. */
   retry(): void {
-    this.digest = null
+    this.forget()
     this.reload?.request(0)
   }
 
@@ -173,7 +183,7 @@ export class SessionFeed {
     if (item.entryId) {
       return item.entryId
     }
-    this.digest = null
+    this.forget()
     await this.read()
     const same = (one: ConversationItem): boolean =>
       one.type === item.type && one.role === item.role && (item.itemId ? one.itemId === item.itemId : one.text === item.text)
@@ -185,7 +195,7 @@ export class SessionFeed {
     await this.api.activateEntry(this.sessionId, entryId)
     // A message the Mac stored belongs to the branch it was sent on, which may no longer be shown.
     this.publish({ sent: this.snapshot.sent.filter((message) => message.status !== 'sent') })
-    this.digest = null
+    this.forget()
     await this.read()
   }
 
@@ -199,7 +209,7 @@ export class SessionFeed {
     this.publish({ earlier: { ...earlier, loading: true, failed: false } })
     let failed = false
     try {
-      const page = await this.api.earlier(this.sessionId, anchor, EARLIER_ENTRIES)
+      const page = await this.earlierPage(anchor)
       if (page.entries.length === 0) {
         this.roots.add(anchor)
       }
@@ -405,15 +415,18 @@ export class SessionFeed {
       // The digest first: a change between the two reads costs one more read,
       // never a missed one.
       const digest = await this.api.forestDigest(this.sessionId)
-      if (digest !== this.digest) {
-        const forest = await this.api.forest(this.sessionId, WINDOW_ENTRIES)
-        this.digest = digest
-        this.worker = forest.workerRuntimes?.find((runtime) => runtime.sessionId === this.sessionId) ?? null
-        this.store({
-          entries: mergeEntries(this.stored.entries, forest.entries),
-          leaf: forest.head?.activeEntryId ?? null
-        })
-        this.leaves = forest.leaves ?? []
+      const history = digest.history ?? digest.all
+      const reads: Promise<void>[] = []
+      if (history !== this.historyDigest) {
+        reads.push(this.readHistory())
+      }
+      if (digest.all !== this.digest) {
+        reads.push(this.readForest())
+      }
+      if (reads.length > 0) {
+        await Promise.all(reads)
+        this.historyDigest = history
+        this.digest = digest.all
         await this.readTips()
       }
       if (turnOver && this.turnOver) {
@@ -436,6 +449,67 @@ export class SessionFeed {
         this.publish({ phase: 'failed', error })
       }
     }
+  }
+
+  /** The newest whole turns, in bytes a phone can carry. */
+  private async readHistory(): Promise<void> {
+    const page = await this.historyPage()
+    this.store({ entries: mergeEntries(this.stored.entries, page.entries), leaf: page.head?.activeEntryId ?? null })
+  }
+
+  private async historyPage(): Promise<Pick<HistoryPage, 'entries' | 'head'>> {
+    if (!this.historyMissing) {
+      try {
+        const page = await this.api.history(this.sessionId, { maxEntries: WINDOW_ENTRIES, maxBytes: PAGE_BYTES })
+        this.keepCursor(page)
+        return page
+      } catch (error) {
+        if (!isMissingMethod(error)) {
+          throw error
+        }
+        this.historyMissing = true
+      }
+    }
+    return this.api.forest(this.sessionId, WINDOW_ENTRIES)
+  }
+
+  /** What the history leaves out: the other branches' tips and this chat's worker record. */
+  private async readForest(): Promise<void> {
+    const forest = await this.api.forest(this.sessionId, 1)
+    this.worker = forest.workerRuntimes?.find((runtime) => runtime.sessionId === this.sessionId) ?? null
+    this.leaves = forest.leaves ?? []
+  }
+
+  /**
+   * The page before `anchor`. Past a history page the Mac's cursor bounds it
+   * in bytes; on another branch, which history never read, it goes by entries.
+   */
+  private async earlierPage(anchor: string): Promise<{ entries: readonly SessionEntry[]; hasMore: boolean }> {
+    const cursor = this.cursors.get(anchor)
+    if (cursor === undefined) {
+      return this.api.earlier(this.sessionId, anchor, EARLIER_ENTRIES)
+    }
+    const page = await this.api.history(this.sessionId, { cursor, maxEntries: EARLIER_ENTRIES, maxBytes: PAGE_BYTES })
+    this.keepCursor(page)
+    return { entries: page.entries, hasMore: !!page.olderCursor }
+  }
+
+  private keepCursor(page: HistoryPage): void {
+    const oldest = page.entries[0]
+    if (oldest === undefined) {
+      return
+    }
+    if (page.olderCursor) {
+      this.cursors.set(oldest.id, page.olderCursor)
+    } else {
+      this.roots.add(oldest.id)
+    }
+  }
+
+  /** The next read brings everything again, whatever the digests say. */
+  private forget(): void {
+    this.digest = null
+    this.historyDigest = null
   }
 
   private async readTips(): Promise<void> {

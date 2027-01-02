@@ -419,6 +419,7 @@ fn the_allowlists_leave_management_out() {
     for needed in [
         MethodName::GetAppStateDelta,
         MethodName::GetSessionForest,
+        MethodName::GetSessionHistory,
         MethodName::ResolveChatSettings,
         MethodName::CreateConfiguredChatSession,
         MethodName::UpdateChatModel,

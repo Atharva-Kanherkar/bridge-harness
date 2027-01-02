@@ -270,8 +270,41 @@ export class MockChats {
       case 'state/get_app_state_delta':
         return this.delta(input['since'])
       case 'sessions/get_session_forest_digest': {
-        const { entries } = this.chat(sessionId)
-        return { digest: `${entries.length}:${entries.at(-1)?.id ?? ''}:${JSON.stringify(entries.at(-1)?.payload ?? null)}` }
+        const { entries, worker, leaves, head } = this.chat(sessionId)
+        const history = `${entries.length}:${head ?? ''}:${entries.at(-1)?.id ?? ''}:${JSON.stringify(entries.at(-1)?.payload ?? null)}`
+        return { digest: `${history}:${JSON.stringify(worker ?? null)}:${(leaves ?? []).join(',')}`, historyDigest: history }
+      }
+      case 'sessions/get_session_history': {
+        const { entries, head } = this.chat(sessionId)
+        const activeEntryId = head ?? entries.at(-1)?.id ?? null
+        const cursor = input['cursor'] === undefined ? null : String(input['cursor'])
+        if (cursor !== null && !cursor.startsWith(HISTORY_CURSOR)) {
+          throw new MacRefusal('history cursor is not one this daemon issued')
+        }
+        const path = branchTo(entries, cursor === null ? activeEntryId : cursor.slice(HISTORY_CURSOR.length))
+        const before = cursor === null ? path : path.slice(0, -1)
+        const maxEntries = Number(input['maxEntries'] ?? 300)
+        const maxBytes = Number(input['maxBytes'] ?? 2 * 1024 * 1024)
+        // Newest first, as the Mac walks: the page ends at either limit, and always holds one entry.
+        let start = before.length
+        let bytes = 0
+        while (start > 0 && before.length - start < maxEntries) {
+          const size = JSON.stringify(before[start - 1]?.payload ?? null).length
+          if (start < before.length && bytes + size > maxBytes) {
+            break
+          }
+          bytes += size
+          start -= 1
+        }
+        const page = before.slice(start)
+        return {
+          sessionId,
+          head: { sessionId, activeEntryId },
+          revision: String(entries.length),
+          entries: page,
+          ...(start > 0 && page[0] ? { olderCursor: `${HISTORY_CURSOR}${page[0].id}` } : {}),
+          trimmedPayloads: 0
+        }
       }
       case 'sessions/get_session_forest': {
         const { entries, worker, leaves, head } = this.chat(sessionId)
@@ -1139,6 +1172,8 @@ function entryText(entry: SessionEntry): string {
 }
 
 /** The entries from the root to `tip`, oldest first; none when the tip is not stored. */
+const HISTORY_CURSOR = 'h1:'
+
 function branchTo(entries: readonly SessionEntry[], tip: string | null): SessionEntry[] {
   const byId = new Map(entries.map((entry) => [entry.id, entry]))
   const path: SessionEntry[] = []
