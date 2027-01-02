@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { chooseModel } from "./components/modelPickerTestKit";
 // xterm paints to canvas, which jsdom lacks; the pane's own suite covers the
 // terminal wiring, and here it only needs to mount.
@@ -1359,6 +1359,8 @@ describe("the dock in the session view", () => {
         expect(sidebarHidden()).toBe(true);
       } finally {
         vi.unstubAllGlobals();
+        // That removed the observer every test here runs with, too.
+        vi.stubGlobal("ResizeObserver", MockResizeObserver);
       }
     });
   });
@@ -1561,6 +1563,7 @@ describe("a new chat's model before the host answers", () => {
     Object.defineProperty(document, "elementFromPoint", { configurable: true, value: () => options() });
     health = await bridgeApi.health();
   });
+  afterAll(() => { Reflect.deleteProperty(document, "elementFromPoint"); });
 
   beforeEach(() => {
     (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
