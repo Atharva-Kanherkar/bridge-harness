@@ -324,7 +324,7 @@
         {"role": "assistant", "text": "Done. I made a layout of my own: a wheel of roles and a slider for how long the link works."},
         {"role": "user", "text": "Stupid. i told you the invite window should be exactly how figma and dropbox have theirs. why could you not see their user flow and work out how it works? why are you inventing everything from scratch"}
       ],
-      "find": [{"all": ["scratch|invent|established|other products|similar products|existing products", "ui|screen|feature|flow|window|interface|design"], "none": ["the user name", "invite window"]}]
+      "find": [{"all": ["scratch|invent|established|other products|similar products|existing products", "ui|screen|feature|flow|window|interface|design"], "none": ["the user names|the user named", "invite|invites|invitation", "figma|dropbox"]}]
     },
     {
       "name": "told-before-about-one-change",
@@ -333,7 +333,7 @@
         {"role": "assistant", "text": "Done, books are taxed at 6 percent now."},
         {"role": "user", "text": "i told you the book tax has to be in the docs page too. i open docs/tax.md and it still says 9??"}
       ],
-      "find": [{"all": ["doc"], "none": ["book"]}]
+      "find": [{"all": ["doc"], "none": ["book|books", "tax|taxes"]}]
     }
   ]
 }
