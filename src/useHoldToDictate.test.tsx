@@ -155,12 +155,12 @@ describe("holding Space", () => {
   it("repeats spaces as usual when it is switched off or dictation is unavailable", () => {
     mount();
     act(() => setHoldSpaceToDictate(false));
-    expect(container.querySelector<HTMLElement>('[aria-label="Hold to dictate"]')!.dataset.tip).not.toContain("Space");
+    expect(container.querySelector<HTMLElement>('[aria-label="Hold to dictate"]')!.dataset.tip).toBe("Dictate");
     pressSpace();
     expect(key("keydown", " ", box(), { repeat: true }).defaultPrevented).toBe(false);
     wait(HOLD_TO_DICTATE_MS);
     act(() => setHoldSpaceToDictate(true));
-    expect(container.querySelector<HTMLElement>('[aria-label="Hold to dictate"]')!.dataset.tip).toContain("hold Space");
+    expect(container.querySelector<HTMLElement>('[aria-label="Hold to dictate"]')!.dataset.tip).toBe("Dictate (hold Space)");
     act(() => root.render(<Host initial="" available={false} />));
     key("keydown");
     wait(HOLD_TO_DICTATE_MS);

@@ -85,7 +85,7 @@ export function VoiceControls({ state, available, disabled, unavailableReason, p
     <Button variant={state === "recording" ? "destructive-ghost" : "ghost"} size="icon" data-voice-control disabled={disabled || (!available && !busy && !setup) || state === "stopping"}
       aria-label={busy ? "Stop dictating" : setup ? "Set up voice" : "Hold to dictate"} aria-pressed={busy} loading={pending}
       aria-description={!available && !busy ? unavailableReason : providerLabel}
-      tooltip={setup ? [unavailableReason, "Click to set up voice"].filter(Boolean).join(". ") : !available && !busy ? unavailableReason ?? "Dictation unavailable" : [providerLabel, busy ? "Finish dictation" : holdSpace ? "Click to dictate, or hold Space to talk" : "Click to dictate, or hold to talk"].filter(Boolean).join(". ")}
+      tooltip={setup ? [unavailableReason, "Click to set up voice"].filter(Boolean).join(". ") : !available && !busy ? unavailableReason ?? "Dictation unavailable" : busy ? "Finish dictation" : holdSpace ? "Dictate (hold Space)" : "Dictate"}
       onPointerEnter={() => { if (!busy && available) onPrewarm?.(); }}
       onFocus={() => { if (!busy && available) onPrewarm?.(); }}
       onPointerDown={event => {
