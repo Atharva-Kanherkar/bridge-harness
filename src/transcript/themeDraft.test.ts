@@ -14,6 +14,8 @@ describe("a theme draft in the transcript", () => {
       row({ type: "mcpToolCall", server: "bridge", tool: "themes_draft", result: { content: [{ type: "text", text }] } }),
       row({ tool: "bridge_themes_draft", state: { output: text } }),
       row({ update: { status: "completed", rawOutput: { content: [{ type: "text", text }] } } }, { title: "bridge: themes_draft" }),
+      row({ bridgeMcp: { server: "bridge", tool: "themes_draft" }, content: [{ type: "content", content: { type: "text", text } }] }),
+      row({ update: { sessionUpdate: "tool_call", rawInput: { ServerName: "bridge", ToolName: "themes_draft", Arguments: {} } }, content: [{ type: "content", content: { type: "text", text } }] }, { title: "MCP Tool themes_draft" }),
     ];
     for (const call of calls) expect(themeDraftReference(call)).toEqual(answer);
   });

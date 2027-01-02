@@ -554,10 +554,30 @@ function namedToolFacet(source: ToolCallSource, data: Record<string, unknown>): 
   const path = readPath(data);
   const file = path ? basename(path) : undefined;
 
+  // Canonical Bridge MCP metadata stamped by `bridge-core` at ingestion.
+  const bridgeMcp = objectValue(data.bridgeMcp);
+  const bridgeMcpServer = text(bridgeMcp.server);
+  const bridgeMcpTool = text(bridgeMcp.tool);
+  if (bridgeMcpServer && bridgeMcpTool) {
+    return mcpFacet(bridgeMcpServer, bridgeMcpTool.replaceAll("_", " "));
+  }
+
   // Codex names an MCP call's server and tool on the item itself. Ahead of the
   // name branch: its `tool` field would otherwise read as OpenCode's tool name.
   if (dataType === "mcpToolCall" && text(data.server)) {
     return mcpFacet(text(data.server)!, (text(data.tool) ?? "").replaceAll("_", " "));
+  }
+
+  // Structured MCP wrapper inside ACP `rawInput` (e.g. `{ ServerName, ToolName, Arguments }`),
+  // checked ahead of `ACP_TOOL_KINDS` so MCP calls with `kind: "execute"` wear the MCP glyph.
+  const acpRawInput = { ...objectValue(objectValue(data.update).rawInput), ...objectValue(data.rawInput) };
+  const acpMcpServer = text(acpRawInput.server) ?? text(acpRawInput.serverName) ?? text(acpRawInput.server_name) ?? text(acpRawInput.ServerName);
+  const acpMcpTool = text(acpRawInput.tool) ?? text(acpRawInput.toolName) ?? text(acpRawInput.tool_name) ?? text(acpRawInput.ToolName);
+  const hasAcpShellCommand = Boolean(
+    text(data.command) ?? text(acpRawInput.command) ?? text(acpRawInput.commandLine) ?? text(acpRawInput.CommandLine),
+  );
+  if (!hasAcpShellCommand && acpMcpServer && acpMcpTool) {
+    return mcpFacet(acpMcpServer, acpMcpTool.replaceAll("_", " "));
   }
 
   if (name) {

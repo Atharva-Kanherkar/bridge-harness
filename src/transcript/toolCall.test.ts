@@ -234,6 +234,26 @@ describe("tool marks", () => {
     const tool = readToolCall({ text: "", status: "completed", surface: "activity", data: { type: "mcpToolCall", server: "linear", tool: "list_issues" } });
     expect(tool).toMatchObject({ glyph: "mcp", server: "linear", target: "list issues" });
   });
+
+  it("reads canonical bridgeMcp and structured ACP MCP wrappers with the MCP glyph instead of a shell icon", () => {
+    const canonical = readToolCall({
+      title: "MCP Tool notes_create",
+      text: "",
+      status: "completed",
+      surface: "activity",
+      data: { kind: "execute", bridgeMcp: { server: "bridge", tool: "notes_create", arguments: { title: "Plan" } } },
+    });
+    expect(canonical).toMatchObject({ glyph: "mcp", server: "bridge", doing: "Using bridge", done: "Used bridge", target: "notes create" });
+
+    const wrapped = readToolCall({
+      title: "MCP Tool get_pr",
+      text: "",
+      status: "completed",
+      surface: "activity",
+      data: { kind: "execute", update: { rawInput: { ServerName: "github", ToolName: "get_pr", Arguments: { id: 1 } } } },
+    });
+    expect(wrapped).toMatchObject({ glyph: "github", server: "github", doing: "Using github", done: "Used github", target: "get pr" });
+  });
 });
 
 describe("ACP rawInput and rawOutput payloads", () => {

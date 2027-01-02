@@ -14,24 +14,32 @@ describe("html_render calls", () => {
     expect(isHtmlRenderData({ name: "mcp__bridge__html_render" })).toBe(true);
     expect(isHtmlRenderData({ type: "mcpToolCall", server: "bridge", tool: "html_render" })).toBe(true);
     expect(isHtmlRenderData({ tool: "bridge_html_render" })).toBe(true);
+    expect(isHtmlRenderData({ bridgeMcp: { server: "bridge", tool: "html_render", arguments: page } })).toBe(true);
+    expect(isHtmlRenderData({ update: { sessionUpdate: "tool_call", rawInput: { ServerName: "bridge", ToolName: "html_render", Arguments: page } } })).toBe(true);
+    expect(isHtmlRenderItem({ ...item({ update: { sessionUpdate: "tool_call", rawInput: page } }), title: "bridge: html_render" })).toBe(true);
     expect(isHtmlRenderData({ type: "mcpToolCall", server: "other", tool: "html_render" })).toBe(false);
     expect(isHtmlRenderData({ name: "mcp__other__html_render" })).toBe(false);
+    expect(isHtmlRenderData({ rawInput: { ServerName: "other", ToolName: "html_render", Arguments: page } })).toBe(false);
     expect(isHtmlRenderData({ name: "mcp__bridge__html_preview" })).toBe(false);
     expect(isHtmlRenderData({ name: "mcp__bridge__visualize" })).toBe(false);
     expect(isHtmlRenderItem(item({ name: "mcp__bridge__html_render" }, "completed", "message"))).toBe(false);
   });
 
-  it("carry their page on input, arguments or state.input", () => {
+  it("carry their page on input, arguments, state.input, ACP rawInput, or canonical bridgeMcp", () => {
     for (const data of [
       { name: "mcp__bridge__html_render", input: page },
       { type: "mcpToolCall", server: "bridge", tool: "html_render", arguments: JSON.stringify(page) },
       { tool: "bridge_html_render", state: { status: "completed", input: page } },
+      { bridgeMcp: { server: "bridge", tool: "html_render", arguments: page } },
+      { kind: "execute", update: { sessionUpdate: "tool_call", rawInput: { ServerName: "bridge", ToolName: "html_render", Arguments: page } } },
     ]) {
       expect(htmlRenderInput(item(data))).toEqual(page);
     }
+    expect(htmlRenderInput({ ...item({ kind: "other", update: { sessionUpdate: "tool_call", rawInput: page } }), title: "bridge: html_render" })).toEqual(page);
     expect(htmlRenderInput(item({ name: "mcp__bridge__html_render", input: { html: "x" } }))).toEqual({ html: "x", title: "HTML page", height: undefined });
     expect(htmlRenderInput(item({ name: "mcp__bridge__html_render", input: { title: "Only a title" } }))).toBeUndefined();
     expect(htmlRenderTitle(item({ name: "mcp__bridge__html_render", input: { title: " Spend " } }))).toBe("Spend");
+    expect(htmlRenderTitle(item({ bridgeMcp: { server: "bridge", tool: "html_render", arguments: { title: " Spend " } } }))).toBe("Spend");
   });
 
   it("are writing, shown or refused, and a refusal reported as completed still counts", () => {
@@ -42,6 +50,12 @@ describe("html_render calls", () => {
     const quiet = item({ type: "mcpToolCall", server: "bridge", tool: "html_render", result: { content: [{ type: "text", text: `${REFUSAL_PREFIX} Fix every item` }] } });
     expect(htmlRenderState(quiet)).toBe("refused");
     expect(htmlRenderRefusal(quiet)).toBe(`${REFUSAL_PREFIX} Fix every item`);
+    const acpRefused = item({
+      bridgeMcp: { server: "bridge", tool: "html_render", arguments: page },
+      content: [{ type: "content", content: { type: "text", text: `${REFUSAL_PREFIX} Missing title` } }],
+    });
+    expect(htmlRenderState(acpRefused)).toBe("refused");
+    expect(htmlRenderRefusal(acpRefused)).toBe(`${REFUSAL_PREFIX} Missing title`);
   });
 });
 
