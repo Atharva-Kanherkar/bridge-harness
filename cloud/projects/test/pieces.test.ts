@@ -10,7 +10,8 @@ import { carryOnPrompt, failedBuildPrompt, firstPrompt, givenPrompt, refusedProm
 import { checkPullRequest, mediaSection, type PullRequest } from "../src/pull-request";
 import { keyIn, redact } from "../src/redact";
 import { parseSetup, shellExports } from "../src/setup";
-import { networkRules, parseSite } from "../src/sites";
+import { networkRules } from "../src/sites";
+import { parseSite } from "../../../shared/cloud-projects/site";
 import { PNG, pkcs1, SETUP } from "./world";
 
 const SECRET = btoa("0123456789abcdef0123456789abcdef");

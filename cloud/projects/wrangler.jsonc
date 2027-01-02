@@ -1,7 +1,8 @@
 {
   // bridge-projects-<env>: Bridge Cloud projects. A person connects a
   // repository, an agent sets it up on a computer Bridge runs, and a bot opens
-  // the pull requests. It shares no data with the Bridge Cloud API.
+  // the pull requests. Who is in which organization, and what it allows, it asks
+  // the Bridge Cloud API through a service binding, so that one deploys first.
   // Secrets, set with `wrangler secret put --config projects/wrangler.jsonc --env <env>`:
   //   SPRITES_TOKEN    makes the computers
   //   KEY_SECRET       base64 of 32 random bytes; stored keys cannot be read without it
@@ -36,6 +37,7 @@
         "WORKOS_CLIENT_IDS": "client_01M8G5755TG899Y2HVX4JZYZG2",
         "PUBLIC_ORIGIN": "https://bridge-projects-preview.agentclash.dev"
       },
+      "services": [{ "binding": "CLOUD", "service": "bridge-cloud-staging", "entrypoint": "CloudAccess" }],
       "durable_objects": {
         "bindings": [
           { "name": "ACCOUNT", "class_name": "Account" },

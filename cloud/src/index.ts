@@ -14,6 +14,7 @@ import { rateLimit } from "./rate-limit";
 import { countThemes } from "./theme-lists";
 import { sweepThemePictures } from "./theme-pictures";
 
+export { CloudAccess } from "./cloud-access";
 export { CompanionHub } from "./companion-hub";
 export { OrgTelemetry } from "./org-telemetry";
 export { OwnerCatalog } from "./owner-catalog";

@@ -16,10 +16,11 @@ import { checkPullRequest, publish, Refused, type Media, type Published } from "
 import { keyIn, redact } from "./redact";
 import { replyTo, type Reply } from "./reply";
 import { isKeyName, parseSetup } from "./setup";
-import { networkRules, parseSite, type NetworkRule } from "./sites";
+import { networkRules, type NetworkRule } from "./sites";
 import { AWAKE_MS, cannotCopy, ComputerError, GONE, Sprites, UNPAID } from "./sprites";
 import { CLOUD_AGENTS, type AgentId } from "../../../shared/cloud-projects/agents";
 import { COMPUTER_PARTS, isOver, SET_UP_MESSAGE, SETUP_ORDER, type SetupProgress } from "../../../shared/cloud-projects/setup-progress";
+import { parseSite } from "../../../shared/cloud-projects/site";
 import type { ChatView, Phase } from "../../../shared/cloud-projects/view";
 
 export const chat = (env: Env, person: string, id: string) => env.CHAT.getByName(`${person}/${id}`);

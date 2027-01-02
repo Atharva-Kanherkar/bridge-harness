@@ -11,8 +11,9 @@ import { CLEAN, operator } from "./operator";
 import { redact } from "./redact";
 import { replyTo, type Reply } from "./reply";
 import { isKeyName, parseSetup } from "./setup";
-import { networkRules, parseSite } from "./sites";
+import { networkRules } from "./sites";
 import { AWAKE_MS, cannotCopy, ComputerError, MAX_DEPTH, Sprites } from "./sprites";
+import { parseSite } from "../../../shared/cloud-projects/site";
 import type { BuildView, HomeView, ProjectView, Setup } from "../../../shared/cloud-projects/view";
 
 export const project = (env: Env, id: string) => env.PROJECT.getByName(id);

@@ -4,12 +4,14 @@ import {
   effectiveTelemetry,
   publicPolicy,
   teamShareNeedsAdmin,
+  teamCloud,
   teamTelemetryCeiling,
   type EffectiveTelemetry,
   type PublicPolicy,
   type TelemetryLevel,
 } from "./policy";
-import type { DisplayHints } from "./validate";
+import type { TeamChoices } from "../../shared/cloud-projects/rights";
+import type { DisplayHints, TeamCloudPatch } from "./validate";
 
 /**
  * Directory reads and writes in D1. Access is decided here, by membership,
@@ -554,6 +556,35 @@ function teamTelemetryStatements(
   ];
 }
 
+/** Set or clear a team's own choices for its cloud projects, with the `team.update` row that says so. */
+function teamCloudStatements(
+  db: D1Database,
+  orgId: string,
+  teamOwnerId: string,
+  patch: TeamCloudPatch,
+  before: TeamChoices,
+  after: TeamChoices,
+  actor: Actor,
+  now: string,
+): D1PreparedStatement[] {
+  return [
+    db
+      .prepare(
+        `UPDATE organizations SET policy = json_patch(policy, ?3)
+         WHERE id = ?1 AND deleted_at IS NULL
+           AND EXISTS (SELECT 1 FROM owners WHERE id = ?2 AND org_id = ?1 AND deleted_at IS NULL)`,
+      )
+      .bind(orgId, teamOwnerId, JSON.stringify({ team_cloud: { [teamOwnerId]: patch } })),
+    auditStatement(
+      db,
+      { action: "team.update", targetId: teamOwnerId, detail: { cloud: { before, after } } },
+      actor,
+      now,
+      "changes() = 1",
+    ),
+  ];
+}
+
 /** The roles each kind of owner takes. A personal owner has one member, made on first sign-in. */
 const ROLES_FOR: Record<"org" | "team", readonly Role[]> = {
   org: ["org_owner", "org_admin", "member"],
@@ -712,6 +743,8 @@ export interface OrgPolicy {
   team_share_approval?: Record<string, boolean>;
   /** Each team's own telemetry ceiling (`0..4`); absent follows the organization. */
   team_telemetry_level?: Record<string, number>;
+  /** Each team's stricter choices for its cloud projects (`teamCloud`). */
+  team_cloud?: unknown;
   [key: string]: unknown;
 }
 
@@ -855,6 +888,8 @@ export interface TeamView {
   share_requires_approval: boolean;
   /** The team's own telemetry ceiling; `null` follows the organization. */
   telemetry_level: TelemetryLevel | null;
+  /** The team's own choices for its cloud projects, each at least as strict as the organization's. */
+  cloud: TeamChoices;
   /** A directory group owns it: renames, deletions and invites go through the identity provider. */
   directory_managed: boolean;
   created_at: string;
@@ -881,6 +916,7 @@ export async function listOrgTeams(db: D1Database, orgId: string, policy: OrgPol
     ...row,
     share_requires_approval: teamShareNeedsAdmin(policy, row.id),
     telemetry_level: teamTelemetryCeiling(policy, row.id),
+    cloud: teamCloud(policy, row.id),
     directory_managed: directory_group_id !== null,
   }));
 }
@@ -949,6 +985,7 @@ export async function createTeamChecked(
       share_requires_approval:
         input.shareRequiresApproval ?? publicPolicy(input.currentPolicy).share_needs_team_admin,
       telemetry_level: input.telemetryLevel ?? null,
+      cloud: {},
       directory_managed: false,
       created_at: now,
     },
@@ -977,6 +1014,8 @@ export async function updateTeam(
     shareRequiresApproval?: boolean;
     /** `null` clears the ceiling. */
     telemetryLevel?: TelemetryLevel | null;
+    /** `null` clears a choice. */
+    cloud?: TeamCloudPatch;
     currentPolicy: OrgPolicy;
   },
   actor: Actor,
@@ -1039,6 +1078,13 @@ export async function updateTeam(
   if (nextCeiling !== currentCeiling) {
     statements.push(...teamTelemetryStatements(db, input.orgId, existing.id, currentCeiling, nextCeiling, actor, now));
   }
+  const currentCloud = teamCloud(input.currentPolicy, existing.id);
+  const nextCloud = Object.fromEntries(
+    Object.entries({ ...currentCloud, ...input.cloud }).filter(([, level]) => level !== null),
+  ) as TeamChoices;
+  if (input.cloud && JSON.stringify(nextCloud) !== JSON.stringify(currentCloud)) {
+    statements.push(...teamCloudStatements(db, input.orgId, existing.id, input.cloud, currentCloud, nextCloud, actor, now));
+  }
   if (statements.length > 0) await db.batch(statements);
   return {
     id: existing.id,
@@ -1047,6 +1093,7 @@ export async function updateTeam(
     parent_owner_id: existing.parent_owner_id,
     share_requires_approval: nextApproval,
     telemetry_level: nextCeiling,
+    cloud: nextCloud,
     directory_managed: existing.directory_group_id !== null,
     created_at: existing.created_at,
   };
@@ -1096,6 +1143,11 @@ export async function markTeamsDeleted(
            policy,
            '$.team_share_approval', json_patch(COALESCE(json_extract(policy, '$.team_share_approval'), '{}'), ?2),
            '$.team_telemetry_level', json_patch(COALESCE(json_extract(policy, '$.team_telemetry_level'), '{}'), ?2),
+           '$.team_cloud', json_patch(COALESCE(json_extract(policy, '$.team_cloud'), '{}'), ?2),
+           '$.cloud_use_teams', (
+             SELECT json_group_array(chosen.value) FROM json_each(policy, '$.cloud_use_teams') chosen
+             WHERE NOT EXISTS (SELECT 1 FROM json_each(?2) teams WHERE teams.key = chosen.value)
+           ),
            '$.pending_invites', (
              SELECT json_group_array(json(invites.value)) FROM json_each(policy, '$.pending_invites') invites
              WHERE NOT EXISTS (SELECT 1 FROM json_each(?2) teams WHERE teams.key = json_extract(invites.value, '$.team_owner_id'))

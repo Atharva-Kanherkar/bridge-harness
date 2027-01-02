@@ -1,5 +1,5 @@
 import { CLOUD_AGENTS, PLAN, wayOf, type AgentId } from "../../../shared/cloud-projects/agents";
-import { parseSite } from "./sites";
+import { parseSite } from "../../../shared/cloud-projects/site";
 
 /** A sign-in the person gave, as it is kept. */
 export interface SignIn {

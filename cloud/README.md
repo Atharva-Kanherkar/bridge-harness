@@ -163,7 +163,7 @@ An organization's policy governs the owners inside it: its org owner, its
 teams, and the own owner of each person it manages. A guest's own owner sits
 outside the organization and is never governed. Stored in
 `organizations.policy` beside internal keys (`pending_invites`,
-`team_share_approval`, `team_telemetry_level`) that are never returned or
+`team_share_approval`, `team_telemetry_level`, `team_cloud`) that are never returned or
 overwritten through it. Missing keys read as their defaults, which allow every
 sync and record no agent telemetry.
 
@@ -184,11 +184,26 @@ sync and record no agent telemetry.
 | `artifact_people_outside_org` | Members may invite email addresses outside the organization | `false` |
 | `artifact_agent_publish` | `off`, `ask`, `always_ask` or `allowed`: whether agents may publish pages (enforced from A6) | `ask` |
 | `artifact_agent_comments` | `off`, `owner_approve` or `page_only`: agent comments on shared pages (enforced from A8) | `owner_approve` |
+| `cloud_use` | `everyone`, `teams` or `nobody`: who may use cloud projects | `everyone` |
+| `cloud_use_teams` | The teams `teams` means, with the teams inside them (at most 200, this organization's own) | `[]` |
+| `cloud_setup`, `cloud_keys`, `cloud_sites`, `cloud_groups`, `cloud_large_computers` | `everyone`, `ask` or `admins`: who may set a project up, add shared keys, allow websites, make groups and use a larger computer | `everyone` |
+| `cloud_personal_keys` | `on` or `off`: whether people may use keys of their own | `on` |
+| `cloud_blocked_sites` | Host names no cloud project may open, with everything below them (at most 200) | `[]` |
 
 A stored value that is not valid reads as its default, except a damaged
 `telemetry_scope`, which reads as `[]` (no repository) so it never widens what
 is recorded, and damaged artifact keys, which read as their narrowest (`off`,
-`[]`, `false`). Changing any artifact key bumps `organizations.policy_epoch`.
+`[]`, `false`), and damaged cloud keys, which read as their strictest. Changing
+any artifact key bumps `organizations.policy_epoch`.
+
+**Cloud projects.** What each answer means is [`docs/cloud-rights.md`](../docs/cloud-rights.md).
+A team may be stricter than the organization: `cloud` on
+`PATCH /v1/organizations/{org_id}/teams/{team_owner_id}` takes any of the five
+`everyone`, `ask` or `admins` keys, or `null` to follow the organization again
+(its team admin, or an org owner or org admin; anything looser than the
+organization is `400 team_choice_looser`). The projects Worker reads a person's
+role, teams and these choices through the `CloudAccess` entrypoint
+(`src/cloud-access.ts`), which only a service binding reaches.
 
 **Agent telemetry for one person** is the organization's `telemetry_level`,
 lowered by the ceiling of each team they are in and each team those sit in. A

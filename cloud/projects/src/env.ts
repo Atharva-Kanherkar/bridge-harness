@@ -1,3 +1,4 @@
+import type { Membership } from "../../../shared/cloud-projects/rights";
 import type { Account } from "./account";
 import type { Chat } from "./chat";
 import type { Operator } from "./operator";
@@ -12,6 +13,8 @@ export interface Env {
   CHAT: DurableObjectNamespace<Chat>;
   /** Exactly one: the GitHub App this deployment acts as, and the plain computer it copies. */
   OPERATOR: DurableObjectNamespace<Operator>;
+  /** The Bridge Cloud API, which knows organizations (`CloudAccess` in `cloud/src/cloud-access.ts`). Unset, nobody has rights in one. */
+  CLOUD?: { membership(person: string, org: string): Promise<Membership | null> };
   /** Comma-separated WorkOS client ids whose tokens this Worker accepts. */
   WORKOS_CLIENT_IDS: string;
   /** This Worker's own origin, which GitHub sends people back to. */

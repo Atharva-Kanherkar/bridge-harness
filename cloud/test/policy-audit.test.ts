@@ -297,6 +297,7 @@ interface PolicyView {
   artifact_agent_comments: string;
   artifact_retention_days_private: number | null;
   artifact_retention_days_shared: number | null;
+  [cloud: `cloud_${string}`]: unknown;
 }
 
 const DEFAULT_POLICY: PolicyView = {
@@ -319,6 +320,15 @@ const DEFAULT_POLICY: PolicyView = {
   artifact_agent_comments: "owner_approve",
   artifact_retention_days_private: null,
   artifact_retention_days_shared: null,
+  cloud_use: "everyone",
+  cloud_use_teams: [],
+  cloud_setup: "everyone",
+  cloud_keys: "everyone",
+  cloud_sites: "everyone",
+  cloud_groups: "everyone",
+  cloud_large_computers: "everyone",
+  cloud_personal_keys: "on",
+  cloud_blocked_sites: [],
 };
 
 /** What a `policy.update` row holds: the policy without its telemetry keys. */
