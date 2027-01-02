@@ -160,6 +160,12 @@ describe("the check", () => {
     });
     expect(made).toMatchObject({ problems: [], accents: 1, boxes: [{ inside: -1 }, { inside: -1 }, { inside: 1 }] });
   });
+
+  it("reports an arrow typed as characters, not one inside a sentence", async () => {
+    const note = (words: string) => drawn(s => { s.box(0, 0, 200, 80, { title: "API" }); s.note(0, 140, words); });
+    expect((await note("●────▶")).problems).toEqual(['"●────▶" draws a line with characters; give each step its own box and join them with s.arrow']);
+    expect((await note("10% → 100% of users")).problems).toEqual([]);
+  });
 });
 
 describe("a sketch on the page", () => {
@@ -173,6 +179,12 @@ describe("a sketch on the page", () => {
     expect(paper.querySelector("p")!.textContent).toBe("The line");
     expect(paper.querySelector("svg")!.getAttribute("aria-label")).toBe('Ana & <i>co</i>. Bank: may say no. Ana & <i>co</i> to Bank: "pay"');
     expect(paper.querySelector("b, i")).toBeNull();
+  });
+
+  it("is read with its headings and notes too, which may be all that names a group", async () => {
+    await drawn(s => { s.heading(0, 0, "Our VPC"); s.box(0, 60, 200, 80, { title: "API" }); s.note(0, 180, "Nothing else\nis public."); });
+    expect(document.querySelector(".sk-paper svg")!.getAttribute("aria-label")).toBe("API. Our VPC. Nothing else. is public.");
+    expect(pen().made.at(-1)).toMatchObject({ marks: ["Our VPC", "Nothing else", "is public."] });
   });
 
   it("is as tall as what is drawn, with room for a heading at the top", async () => {

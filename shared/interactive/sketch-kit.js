@@ -267,8 +267,10 @@
     // As tall as what is drawn.
     const from = Math.floor(top === Infinity ? 0 : top) - 4;
     const tall = Math.max(1, Math.ceil(bottom) + 8 - from);
+    const marks = words.filter(word => !word.owner && word.of === "text").map(word => word.value);
     const shown = boxes.map(box => [box.name, box.text].filter(Boolean).join(": "))
-      .concat(arrows.map(({ from, to, label, both }) => `${from.name} ${both === true ? "and" : "to"} ${to.name}${label ? `: ${lines(label).join(" ")}` : ""}`));
+      .concat(arrows.map(({ from, to, label, both }) => `${from.name} ${both === true ? "and" : "to"} ${to.name}${label ? `: ${lines(label).join(" ")}` : ""}`))
+      .concat(marks);
     const page = document.createElement("div");
     page.className = "sk-paper";
     page.innerHTML = `<h2>${esc(title)}</h2>${line ? `<p>${esc(line)}</p>` : ""}<div class="sk-wide"><svg viewBox="-3 ${from} ${WIDTH + 6} ${tall}" role="img" aria-label="${esc(shown.join(". "))}">${boxArt}${arrowArt}${markArt}</svg></div>`;
@@ -280,12 +282,14 @@
       title: String(title), line: String(line ?? ""), width: WIDTH, height: tall, problems,
       boxes: boxes.map(({ x, y, w, h, name, text: body }, i) => ({ x, y, w, h, name, text: body, inside: boxes.findIndex((other, j) => j !== i && inside(boxes[i], other)) })),
       arrows: arrows.map(({ from, to, label, tone: color, both }) => ({ from: boxes.indexOf(from), to: boxes.indexOf(to), label: lines(label).join(" "), both: both === true, accent: color === "accent" })),
+      marks,
       accents: page.querySelectorAll(".sk-fill-accent").length + arrows.filter(arrow => arrow.tone).length,
     };
     sketch.made.push(record);
 
     if (arrows.length === 0 && boxes.length === 0) say("nothing is drawn; add boxes with s.box and join them with s.arrow");
     if (record.accents > 2) say(`${record.accents} boxes and arrows have the accent; keep it on the one thing to remember, and at most its arrow`);
+    for (const mark of marks) if (/[\u2500-\u257f\u25b2\u25b6\u25ba\u25bc\u25c0\u25c4]/.test(mark)) say(`"${mark}" draws a line with characters; give each step its own box and join them with s.arrow`);
     boxes.forEach((a, i) => {
       if (a.x < 0 || a.x + a.w > WIDTH) say(`"${a.name}" is outside the picture, which is ${WIDTH} wide`);
       for (const b of boxes) if (inside(a, b) && !inside(grown(a, 6), b)) say(`"${a.name}" touches the edge of "${b.name}" around it; leave 12 or more`);

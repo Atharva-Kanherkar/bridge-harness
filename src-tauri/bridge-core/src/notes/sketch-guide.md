@@ -19,5 +19,6 @@ What makes one good:
 - The title is the point, not the topic: "Every blocked button becomes a question", not "Permissions flow".
 - One accent, on the thing to remember, and at most its arrow. Dashed means outside, later or optional.
 - 2 to 4 words in a title, at most two short lines under it. A box 150 wide fits 15 letters of title or 19 of text.
-- Rows and columns, left to right or top to bottom, over the full width. A note says what the lines cannot: the catch, the rule, the number.
+- Steps in order: a box each, titled with who acts, and arrows. Never draw lines with characters.
+- Rows and columns, over the full width. A note says what the lines cannot: the catch, the rule.
 A console error that starts with "sketch:" is something a reader would see wrong. Fix each one.
