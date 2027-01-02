@@ -454,7 +454,7 @@ fn every_request_has_its_own_id() {
     let ids: std::collections::HashSet<&str> = cases.iter().map(|case| case.id).collect();
     assert_eq!((ids.len(), cases.len()), (12, 12));
     let count = |form: Form| cases.iter().filter(|case| case.form == form).count();
-    assert_eq!([Form::Mixed, Form::Alone, Form::Drawing, Form::Words].map(count), [5, 2, 2, 3]);
+    assert_eq!([Form::Mixed, Form::Alone, Form::Sketch, Form::Words].map(count), [5, 2, 2, 3]);
 }
 
 /// Runs against a real Chrome-family browser when one is installed.
