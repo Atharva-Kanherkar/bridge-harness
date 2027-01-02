@@ -35,6 +35,14 @@ come from CodexBar's `Sources/CodexBar/Resources/ProviderIcon-*.svg` at revision
 adapted to Bridge's shared Rust snapshots. See
 [the included MIT license](docs/third-party/CodexBar-LICENSE.txt).
 
+## Sketches in notes
+
+`shared/interactive/sketch-kit.css` holds two Latin subsets of Newsreader, Copyright
+2020 The Newsreader Project Authors, under
+[the SIL Open Font License 1.1](docs/third-party/Newsreader-OFL.txt). The ink strokes in
+`shared/interactive/sketch-kit.js` follow the line and curve method of roughjs,
+Copyright (c) 2019 Preet Shihn, MIT License, https://github.com/rough-stuff/rough.
+
 ## T3 Code provider accounts
 
 Extra Claude Code and Codex accounts (`src-tauri/bridge-core/src/provider_accounts.rs`,

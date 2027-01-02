@@ -235,9 +235,22 @@ pub fn visible_text(body: &str) -> std::borrow::Cow<'_, str> {
     }
 }
 
-/// The words an HTML document shows: no head, style, script, template or
-/// comment, tags as spaces, the common entities decoded, whitespace folded.
+/// The words an HTML document shows: those of its markup, then those its
+/// sketches draw.
 pub(crate) fn shown_text(html: &str) -> String {
+    let mut text = markup_text(html);
+    for words in super::sketch::words(html) {
+        if !text.is_empty() {
+            text.push(' ');
+        }
+        text.push_str(&words);
+    }
+    text
+}
+
+/// The words of an HTML document's markup: no head, style, script, template or
+/// comment, tags as spaces, the common entities decoded, whitespace folded.
+fn markup_text(html: &str) -> String {
     use std::sync::OnceLock;
     static HIDDEN: OnceLock<regex::Regex> = OnceLock::new();
     static TAG: OnceLock<regex::Regex> = OnceLock::new();

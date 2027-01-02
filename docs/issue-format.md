@@ -43,8 +43,7 @@ Start from a template in [`.github/ISSUE_TEMPLATE/`](../.github/ISSUE_TEMPLATE)
 | Contains | TL;DR, system design, high-level architecture, the decision and its rationale | Repro steps, root cause, files and symbols, wire/protocol changes, acceptance criteria, tests, out-of-scope |
 | Does not contain | Line-level implementation detail | Re-explanation of why the work matters |
 
-Diagrams use Bridge's own grammar — a `diagram` fenced block with
-`nodes`/`edges`, achromatic except for one accent. Not Mermaid.
+Diagrams are a `mermaid` fenced block, which GitHub draws.
 
 ## How the gate works
 

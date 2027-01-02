@@ -192,13 +192,27 @@ const storage=Object.freeze({get:async()=>({value:null,rev:0}),set:async()=>({re
 Object.defineProperty(window,"bridge",{value:Object.freeze({storage,download:async()=>({saved:false}),copy:async()=>({copied:false}),resize:()=>undefined})});
 })();"#;
 
+/// A block that draws with `sketch("...")`. The same pattern as `SKETCH_CALL`
+/// in `shared/interactive/sketch.ts`; a test holds them equal.
+pub const SKETCH_CALL: &str = r#"(?:^|[^\w$.])sketch\(\s*["'`]"#;
+const SKETCH_KIT: &str = include_str!("../../../../shared/interactive/sketch-kit.js");
+const SKETCH_CSS: &str = include_str!("../../../../shared/interactive/sketch-kit.css");
+
+/// Where the title of the first `sketch("...")` in `source` starts: its quote.
+pub fn sketch_call(source: &str) -> Option<usize> {
+    static CALL: std::sync::OnceLock<Option<regex::Regex>> = std::sync::OnceLock::new();
+    CALL.get_or_init(|| regex::Regex::new(SKETCH_CALL).ok()).as_ref()?.find(source).map(|call| call.end() - 1)
+}
+
 /// A note's HTML block as the preview loads it: the policy, theme and base
-/// style its frame in the note has, on the note's own background.
+/// style its frame in the note has, on the note's own background, and the pen
+/// for a block that draws with `sketch`.
 pub fn block_document(html: &str, appearance: Appearance) -> String {
     let aliases: String = BLOCK_ALIASES.iter().map(|(name, source)| format!("{name}:var({source});")).collect();
     let head = format!(
-        "<meta charset=\"utf-8\"><meta http-equiv=\"Content-Security-Policy\" content=\"{BLOCK_CSP}\"><style>{}:root{{{aliases}}}html{{background:var(--background)}}{BLOCK_BODY_CSS}</style><script>{BLOCK_SANDBOX}</script>",
-        theme_rule(appearance)
+        "<meta charset=\"utf-8\"><meta http-equiv=\"Content-Security-Policy\" content=\"{BLOCK_CSP}\"><style>{}:root{{{aliases}}}html{{background:var(--background)}}{BLOCK_BODY_CSS}</style><script>{BLOCK_SANDBOX}</script>{}",
+        theme_rule(appearance),
+        if sketch_call(html).is_some() { format!("<style>{SKETCH_CSS}</style><script>{SKETCH_KIT}</script>") } else { String::new() }
     );
     with_head(html, &head)
 }

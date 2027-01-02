@@ -261,6 +261,8 @@ pub(crate) fn error_body(error: &ToolError) -> Value {
     json!({"error": error.message})
 }
 
+/// An agent that has just written the words often stops there.
+const PICTURE_REMINDER: &str = "If the person asked for a drawing, a sketch, or how something works or happens in order, this page still lacks its picture: add it with notes_html. Otherwise it is done.";
 const SHARED_NOTE: &str = "This page is shared: others can change it. Pass rev as ifRev to notes_edit, notes_set, notes_draw and notes_html. A stale answer means someone changed what you were changing: read the page again, keep their wording, and retry on the new rev.";
 
 /// `rev` and `isShared` for an answer about a page, read after the call.
@@ -462,7 +464,11 @@ pub fn run(notes: &NotesService, access: Access, actor: &str, tool: &str, args: 
                 )
                 .map_err(service_error)?;
             let mut created = json!({"created": summary(&note), "path": note.path});
-            with_html_problems(&mut created, text(args, "content").as_deref().unwrap_or(""));
+            let content = text(args, "content").unwrap_or_default();
+            with_html_problems(&mut created, &content);
+            if database.is_none() && super::html_block::find(&content).is_empty() && super::drawing::find(&content).is_empty() {
+                created["reminder"] = json!(PICTURE_REMINDER);
+            }
             if let Some(database) = &database {
                 let values = notes.read(&note.id).map_err(service_error)?.values.unwrap_or_default();
                 created["properties"] = tool_db::named_cells(notes, database, &values);
@@ -524,14 +530,22 @@ pub fn run(notes: &NotesService, access: Access, actor: &str, tool: &str, args: 
 }
 
 /// The preview `notes_html` checks a block in. Tests never start a browser:
-/// there the preview is missing, and the tool's own tests pass a fake.
+/// there the preview is missing, and the tool's own tests pass a fake. Only a
+/// live eval asks for the real one, with [`LIVE_PREVIEW`], so its agents see
+/// what an agent in the app sees.
 #[cfg(not(test))]
 fn preview_capture(document: &str, width: u32, appearance: crate::html_render::Appearance) -> Result<crate::html_render::preview::Capture, String> {
     crate::html_render::preview::capture(document, width, appearance)
 }
 
 #[cfg(test)]
-fn preview_capture(_document: &str, _width: u32, _appearance: crate::html_render::Appearance) -> Result<crate::html_render::preview::Capture, String> {
+pub(super) static LIVE_PREVIEW: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[cfg(test)]
+fn preview_capture(document: &str, width: u32, appearance: crate::html_render::Appearance) -> Result<crate::html_render::preview::Capture, String> {
+    if LIVE_PREVIEW.load(std::sync::atomic::Ordering::Relaxed) {
+        return crate::html_render::preview::capture(document, width, appearance);
+    }
     Err("no preview browser in tests".to_owned())
 }
 
@@ -1269,6 +1283,14 @@ mod tests {
         assert!(run(&notes, Access::Write, actor, "notes_draw", &json!({"id": id})).unwrap_err().message.contains("nothing to change"));
         assert!(run(&notes, Access::Write, actor, "notes_draw", &json!({"id": id, "new": true, "drawing": 1})).unwrap_err().message.contains("not both"));
         assert_eq!(run(&notes, Access::ReadOnly, actor, "notes_draw", &json!({"id": id, "add": [{"label": "x"}]})).unwrap_err().status, 403);
+    }
+
+    #[test]
+    fn a_page_made_of_words_reminds_the_agent_of_the_picture() {
+        let (_dir, notes) = service();
+        let create = |content: &str| run(&notes, Access::Write, "agent:claude:chat-1", "notes_create", &json!({"title": "Login", "content": content})).unwrap();
+        assert_eq!(create("1. Ana clicks")["reminder"], PICTURE_REMINDER);
+        assert!(create("```html\n<p>hi</p>\n```")["reminder"].is_null());
     }
 
     #[test]

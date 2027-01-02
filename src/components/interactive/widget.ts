@@ -6,6 +6,7 @@
 // answers with `{ bridge: 1, id, result }` or `{ bridge: 1, id, error }`.
 
 import { FRAME_POLICY } from "../../../shared/interactive/frame";
+import { sketchHead } from "../../../shared/interactive/sketch";
 import { themeVariables } from "../../html-render/themeVariables";
 import { styleVariables } from "../../mcp-apps/styleVariables";
 
@@ -62,11 +63,12 @@ function initialStyle(theme: FrameTheme): string {
 
 /**
  * The block's HTML with the frame policy first (the inner frame also inherits
- * it from the relay), Bridge's theme, and the client. The block's own markup
+ * it from the relay), Bridge's theme, the client, and the pen for a block
+ * that draws with `sketch`. The block's own markup
  * follows; its own CSS still wins.
  */
 export function widgetDocument(html: string, theme: FrameTheme, policy: string = FRAME_POLICY, client: string = CLIENT_SCRIPT): string {
-  const head = `<meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${policy}"><meta name="color-scheme" content="light dark">${initialStyle(theme)}<script>${client}</script>`;
+  const head = `<meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${policy}"><meta name="color-scheme" content="light dark">${initialStyle(theme)}<script>${client}</script>${sketchHead(html)}`;
   const doctype = html.match(/^\s*(<!doctype\s+html\s*>)/i)?.[0] ?? "<!doctype html>";
   return `${doctype}${head}${html.replace(/^\s*<!doctype\s+html\s*>/i, "")}`;
 }

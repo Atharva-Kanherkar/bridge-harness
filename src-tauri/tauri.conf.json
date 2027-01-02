@@ -66,6 +66,7 @@
     ],
     "resources": {
       "../docs/third-party/CodexBar-LICENSE.txt": "licenses/CodexBar-LICENSE.txt",
+      "../docs/third-party/Newsreader-OFL.txt": "licenses/Newsreader-OFL.txt",
       "../browser-extension/": "browser-extension/",
       "../browser-skills/": "browser-skills/",
       "resources/sidecar/claude-agent/": "sidecar/claude-agent/",
