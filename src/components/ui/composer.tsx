@@ -155,8 +155,17 @@ export interface ComposerFieldProps
   /** Optional mirror-aligned overlay (dictation segments or inline typeahead ghost text). */
   overlay?: React.ReactNode;
   overlayProps?: React.HTMLAttributes<HTMLDivElement> & Record<`data-${string}`, string | undefined>;
+  /** Text arriving on its own, such as dictation, whose newest words stay in view. */
+  follow?: ComposerFollow;
   /** The caret to draw. Defaults to the person's choice in Settings. */
   caret?: CaretPreference;
+}
+
+export interface ComposerFollow {
+  /** Where in `value` the newest word on show ends. */
+  at: number;
+  /** How much of `value` comes after the arriving text. */
+  rest: number;
 }
 
 /** How long the caret stays solid after it moves before it blinks again. */
@@ -232,6 +241,81 @@ function caretMirrorParts(mirror: HTMLDivElement): { before: Text; marker: HTMLS
   return { before, marker, after };
 }
 
+/** Puts the mirror's marker at `at` in `text`, over the character there if it has one. */
+function markInMirror(mirror: HTMLDivElement, text: string, at: number, placeholder = ""): { marker: HTMLSpanElement; holdsChar: boolean } {
+  const next = text.charAt(at);
+  const holdsChar = next !== "" && next !== "\n";
+  const { before, marker, after } = caretMirrorParts(mirror);
+  before.data = text.slice(0, at);
+  marker.textContent = holdsChar ? next : "\u200b";
+  after.data = (text.length === 0 ? placeholder : text.slice(at + (holdsChar ? 1 : 0))) + "\u200b";
+  return { marker, holdsChar };
+}
+
+/** How much of the followed line may be cut off before it counts as scrolled away. */
+const FOLLOW_SLACK = 16;
+
+/**
+ * Keeps the line `follow` points at in view, moving the textarea and its
+ * overlay together and only as far as needed. Scrolling that line out of view
+ * pauses it, and scrolling it back resumes it.
+ */
+function useFollowText(
+  value: string,
+  follow: ComposerFollow | undefined,
+  textareaRef: React.RefObject<HTMLTextAreaElement>,
+  overlayRef: React.RefObject<HTMLDivElement>,
+  mirrorRef: React.RefObject<HTMLDivElement>,
+): () => void {
+  const state = React.useRef({ active: false, paused: false, top: 0, rest: 0, line: { top: 0, bottom: 0 } });
+  const active = follow !== undefined;
+  const at = follow?.at;
+  const rest = follow?.rest;
+
+  React.useLayoutEffect(() => {
+    const now = state.current;
+    if (active) {
+      now.active = true;
+      now.paused = false;
+      return;
+    }
+    if (!now.active) return;
+    // The finished text can reach the field a render after following ends, still before the next frame.
+    const frame = requestAnimationFrame(() => { now.active = false; });
+    return () => cancelAnimationFrame(frame);
+  }, [active]);
+
+  React.useLayoutEffect(() => {
+    const now = state.current;
+    const textarea = textareaRef.current;
+    const mirror = mirrorRef.current;
+    if (!now.active || !textarea || !mirror) return;
+    if (rest !== undefined) now.rest = rest;
+    const { marker } = markInMirror(mirror, value, Math.max(0, at ?? value.length - now.rest));
+    const box = marker.getBoundingClientRect();
+    const style = getComputedStyle(mirror);
+    const leading = Math.max(0, (Number.parseFloat(style.lineHeight) || box.height) - box.height) / 2;
+    const top = box.top - mirror.getBoundingClientRect().top;
+    now.line = {
+      top: Math.floor(top - leading - (Number.parseFloat(style.paddingTop) || 0)),
+      bottom: Math.ceil(top + box.height + leading + (Number.parseFloat(style.paddingBottom) || 0)),
+    };
+    if (!now.paused) now.top = Math.min(now.line.top, Math.max(now.top, now.line.bottom - textarea.clientHeight));
+    // WebKit sends a textarea back to the top when its value is replaced, so a paused one is put back too.
+    textarea.scrollTop = now.top;
+    now.top = textarea.scrollTop;
+    if (overlayRef.current) overlayRef.current.scrollTop = now.top;
+  }, [value, at, rest, active, textareaRef, overlayRef, mirrorRef]);
+
+  return React.useCallback(() => {
+    const now = state.current;
+    const textarea = textareaRef.current;
+    if (!textarea || Math.abs(textarea.scrollTop - now.top) <= 1) return;
+    now.top = textarea.scrollTop;
+    now.paused = now.line.bottom - now.top - textarea.clientHeight > FOLLOW_SLACK || now.top - now.line.top > FOLLOW_SLACK;
+  }, [textareaRef]);
+}
+
 /**
  * Auto-growing composer text field coupled to its invisible height mirror and
  * optional overlay. Lives in `src/components/ui/` so feature code never renders
@@ -254,6 +338,7 @@ export const ComposerField = React.forwardRef<HTMLTextAreaElement, ComposerField
       hideInputText = false,
       overlay,
       overlayProps,
+      follow,
       caret: caretProp,
       onScroll,
       className,
@@ -280,6 +365,9 @@ export const ComposerField = React.forwardRef<HTMLTextAreaElement, ComposerField
       else if (forwardedRef) forwardedRef.current = node;
     }, [forwardedRef]);
 
+    // Before the caret is placed, which reads where the field is scrolled to.
+    const noteScroll = useFollowText(value, follow, textareaRef, overlayRef, caretMirrorRef);
+
     /** Everything the measuring pass reads, kept current without re-subscribing. */
     const live = React.useRef({ value, placeholder, caret, hideInputText, disabled: Boolean(disabled) });
 
@@ -305,12 +393,7 @@ export const ComposerField = React.forwardRef<HTMLTextAreaElement, ComposerField
         shown.current = false;
         return;
       }
-      const next = text.charAt(start);
-      const holdsChar = next !== "" && next !== "\n";
-      const { before, marker, after } = caretMirrorParts(mirror);
-      before.data = text.slice(0, start);
-      marker.textContent = holdsChar ? next : "\u200b";
-      after.data = (text.length === 0 ? (hint ?? "") : text.slice(start + (holdsChar ? 1 : 0))) + "\u200b";
+      const { marker, holdsChar } = markInMirror(mirror, text, start, hint);
       const fontSize = Number.parseFloat(getComputedStyle(marker).fontSize) || 15;
       // Rects, not offsetTop/offsetHeight: those round to whole pixels and set the caret a pixel low.
       const markerRect = marker.getBoundingClientRect();
@@ -439,6 +522,7 @@ export const ComposerField = React.forwardRef<HTMLTextAreaElement, ComposerField
           placeholder={placeholder}
           disabled={disabled}
           onScroll={event => {
+            noteScroll();
             if (overlayRef.current) overlayRef.current.scrollTop = event.currentTarget.scrollTop;
             onScroll?.(event);
           }}
