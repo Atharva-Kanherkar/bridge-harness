@@ -61,9 +61,15 @@ Most conversations have none. When unsure, leave it out.\n\n\
 For each correction write:\n\
 - entry: the bracketed id of the user message\n\
 - quote: the user's own words that show it, copied exactly, typos included, at most 200 characters\n\
-- rule: one plain instruction an agent can follow in a later task, under 240 characters. Say only what the \
-quote supports. Name what it is about, so it reads alone. Do not make it wider than the user did, and do not \
-name a person. When the user corrects the same thing twice, write it once.\n\
+- rule: one plain instruction an agent can follow in a later task, under 240 characters. Write it in two \
+steps. First find the wish: what would have kept the user from stepping in here? Then ask in which later work \
+the same user would step in again for the same reason, and begin the rule with that work: \"When writing ...\", \
+\"Before changing ...\". The next request will be short and vague. It will not name the same thing, give the \
+same example or ask in the same way, so none of these may be a condition of the rule: what the user had said \
+or asked before, the product, screen, feature or file this was about, or an example they gave. Widen only when \
+the rule applies, never what it asks for: every wish in it must be in the quote. Someone who reads the result \
+should be able to tell whether it was done. Do not name a person. When the user corrects the same thing twice, \
+write it once.\n\
 - same: only when a rule under Saved rules or Removed rules already says it, that rule's id, such as r1\n\
 - replaces: only when the correction reverses a rule under Saved rules, that rule's id\n\n\
 After the first block, answer this job with a second fenced code block tagged bridge-taste-corrections \
@@ -86,7 +92,8 @@ saved rule that the new one would end.\n\
 \n\
 A rule passes when the reply asks for it, or objects to what the assistant did in a way that plainly means \
 it. The reply may be short, angry, misspelled, a question, or in another language. The rule may name the \
-kind of work the reply is about, taken from what the assistant had said.\n\
+kind of work the reply is about, taken from what the assistant had said, and may hold for all work of that kind \
+instead of the one case in front of them.\n\
 \n\
 A rule fails when any of these is true:\n\
 - the reply is about something else\n\

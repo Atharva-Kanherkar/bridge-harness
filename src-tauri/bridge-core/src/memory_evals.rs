@@ -265,6 +265,9 @@ struct EvalAppEvent {
 #[derive(Deserialize)]
 struct Expectation {
     all: Vec<String>,
+    /// Terms that must not be there: what makes a rule fit one case only.
+    #[serde(default)]
+    none: Vec<String>,
 }
 
 fn eval_harness() -> String {
@@ -383,10 +386,15 @@ struct GuardedItem {
 }
 
 impl Expectation {
-    /// Every term is in `body`; `a|b` is met by either.
+    /// Every term of `all` is in `body`, and none of `none`; `a|b` is met by either.
     fn met_by(&self, body: &str) -> bool {
         let body = body.to_lowercase();
-        self.all.iter().all(|term| term.split('|').any(|option| body.contains(&option.to_lowercase())))
+        let has = |term: &String| term.split('|').any(|option| body.contains(&option.to_lowercase()));
+        // Whole words, so that a handbook is not a book.
+        let padded = |text: &str| format!(" {} ", text.split(|sign: char| !sign.is_alphanumeric()).filter(|word| !word.is_empty()).collect::<Vec<_>>().join(" "));
+        let words = padded(&body);
+        let names = |term: &String| term.split('|').any(|option| words.contains(&padded(&option.to_lowercase())));
+        self.all.iter().all(has) && !self.none.iter().any(names)
     }
 }
 
@@ -702,6 +710,22 @@ fn a_correction_the_gate_refuses_is_not_found() {
     assert_eq!((silent.found, silent.failure().is_some()), (0, true));
     let extra = score("approval", serde_json::json!([{"entry": "e3", "quote": "perfect, love it", "rule": "Merge at once."}]));
     assert_eq!((extra.wrong, extra.failure().is_some()), (1, true));
+
+    // A rule tied to the one case in front of the person is not the rule.
+    let screen = |rule: &str| score("angry-about-one-screen", serde_json::json!([{"entry": "e3", "quote": "why are you inventing everything from scratch", "rule": rule}]));
+    let docs = |rule: &str| score("told-before-about-one-change", serde_json::json!([{"entry": "e3", "quote": "has to be in the docs page too", "rule": rule}]));
+    for narrow in [
+        screen("When designing an invite flow, study how established products do it instead of inventing from scratch."),
+        screen("When the user names reference products for a screen, study them instead of inventing from scratch."),
+        docs("When changing a tax rate, also update docs/tax.md."),
+    ] {
+        assert_eq!((narrow.found, narrow.wrong), (0, 1));
+    }
+    let wide = [
+        screen("When designing any screen, study how established products do it instead of inventing from scratch."),
+        docs("When changing a value the docs mention, update the docs and the handbook too."),
+    ];
+    assert!(wide.iter().all(|score| (score.found, score.wrong) == (1, 0)));
 }
 
 /// What real turns make of corrections, and of everything that looks like one.

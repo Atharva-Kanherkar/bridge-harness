@@ -18,6 +18,8 @@ vite.config.d.ts
 testing/evals/personal-apps/results/
 # Theme eval runs: whole chats of the person's agents.
 testing/evals/themes/results/
+# Taste-follow eval runs: whole chats of the person's agents.
+testing/evals/taste-follow/results/
 
 # The admin console build (bun run admin:build)
 cloud/admin/dist/
