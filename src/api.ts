@@ -3047,6 +3047,15 @@ export const bridgeApi = {
     mockState.sessions.unshift({ ...source, id, kind: "direct", status: "idle", forkParentSessionId: sessionId });
     return { sessionId: id, mode: "history", reason: "Mock mode has no Claude Code sessions to resume." };
   },
+  /** Continue another agent's chat, named by that agent's id, as a copy. */
+  continueNativeSession: async (harness: string, nativeSessionId: string): Promise<ContinuedImportedChat> => {
+    if (hasBackend()) return call("imports/continue_native_session", { harness, nativeSessionId });
+    const source = mockState.sessions.find(session => session.harness === harness);
+    if (!source) throw new Error("Bridge couldn't find this chat.");
+    const id = crypto.randomUUID();
+    mockState.sessions.unshift({ ...source, id, kind: "direct", status: "idle", parentSessionId: null, activeTurnId: null, title: "Fix the login redirect", providerSessionId: nativeSessionId });
+    return { sessionId: id, mode: "fork" };
+  },
   detectImportSources: (): Promise<ImportSourcesDetection> => {
     if (hasBackend()) return call("imports/detect_import_sources");
     return Promise.resolve(mockImportSources());

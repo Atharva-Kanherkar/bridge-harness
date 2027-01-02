@@ -855,9 +855,9 @@ pub struct ResumeRequest<'a> {
     pub session_id: Option<&'a str>,
     pub provider_session_id: &'a str,
     /// Fork `provider_session_id` into a NEW thread instead of resuming it in
-    /// place. Codex-only (`thread/fork`); other adapters ignore it — which is
-    /// why the native-fork restoration plan refuses adapters without native
-    /// fork support before ever building this request.
+    /// place. The native-fork restoration plan refuses an adapter without
+    /// [`HarnessAdapter::supports_native_fork`] before ever building this
+    /// request.
     pub fork: bool,
     pub cwd: &'a str,
     pub model: Option<&'a str>,
@@ -1169,7 +1169,8 @@ pub trait HarnessAdapter: Send + Sync + Any {
     fn supports_native_resume(&self) -> bool;
     /// Whether [`ResumeRequest::fork`] can fork a stored provider thread into
     /// a new one. Defaults to false: only harnesses with an explicit fork verb
-    /// (Codex `thread/fork`) opt in.
+    /// (Codex `thread/fork`, Claude's `forkSession`, OpenCode's
+    /// `session/{id}/fork`) opt in.
     fn supports_native_fork(&self) -> bool {
         false
     }
@@ -2309,6 +2310,9 @@ impl HarnessAdapter for OpenCodeAdapter {
     fn supports_native_resume(&self) -> bool {
         self.catalog.read().unwrap().is_some()
     }
+    fn supports_native_fork(&self) -> bool {
+        true
+    }
     fn supports_native_compaction(&self) -> bool {
         true
     }
@@ -2853,6 +2857,9 @@ impl HarnessAdapter for ClaudeAdapter {
     }
     fn supports_native_resume(&self) -> bool {
         claude_adapter::supports_native_resume()
+    }
+    fn supports_native_fork(&self) -> bool {
+        true
     }
     fn supports_native_compaction(&self) -> bool {
         true

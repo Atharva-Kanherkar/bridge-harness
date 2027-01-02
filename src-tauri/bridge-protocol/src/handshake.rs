@@ -713,10 +713,17 @@ pub const HANDSHAKE_METHOD: &str = "protocol/handshake";
 /// `autoReviewRepositories` in the review job settings. Additive: a 1.150
 /// client still pairs and sends both fields back as it read them; a 1.150
 /// daemon refuses a 1.151 client, whose choice it would drop.
+///
+/// **1.152 continues another agent's chat by its own id**:
+/// `imports/continue_native_session`. Additive: a 1.151 client still pairs and
+/// never calls it; a 1.151 daemon refuses a 1.152 client.
 pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {
     major: 1,
-    minor: REVIEW_REPOSITORIES_MINOR,
+    minor: CONTINUE_NATIVE_MINOR,
 };
+
+/// The minor that added continuing another agent's chat by its own id.
+pub const CONTINUE_NATIVE_MINOR: u32 = 152;
 
 /// The minor that added picking which repositories auto-review watches.
 pub const REVIEW_REPOSITORIES_MINOR: u32 = 151;
@@ -2606,6 +2613,16 @@ mod tests {
         assert!(actions.accepts(before), "a 1.149 client never names a queued row");
         assert!(!before.accepts(actions), "a 1.150 client calls sessions/discard_queued_input");
         assert!(MethodName::parse("sessions/discard_queued_input").is_some());
+    }
+
+    #[test]
+    fn continuing_a_native_session_is_additive_over_1_151() {
+        let before = ProtocolVersion { major: 1, minor: REVIEW_REPOSITORIES_MINOR };
+        let continues = ProtocolVersion { major: 1, minor: CONTINUE_NATIVE_MINOR };
+        assert_eq!(CONTINUE_NATIVE_MINOR, REVIEW_REPOSITORIES_MINOR + 1);
+        assert!(continues.accepts(before), "a 1.151 client never names another agent's chat");
+        assert!(!before.accepts(continues), "a 1.152 client calls imports/continue_native_session");
+        assert!(MethodName::parse("imports/continue_native_session").is_some());
     }
 
     #[test]
