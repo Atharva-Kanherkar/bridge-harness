@@ -7,12 +7,17 @@ use crate::launch::ContinueFrom;
 use bridge_core::import_continue::is_codex_command;
 use serde_json::{json, Value};
 use std::io::Read;
+use std::net::UdpSocket;
+use std::path::Path;
 use std::process::{Command, Stdio};
 
 /// A hook's input carries the whole prompt, so it can be long. Past this the
 /// prompt is not a bare command.
 const MAX_INPUT: u64 = 4 * 1024 * 1024;
 
+const UNKNOWN_CHAT: &str = "Bridge couldn't tell which chat this is.";
+const IN_SANDBOX: &str = "Bridge can't open from inside this sandbox. Run the same command again outside it.";
+const ALREADY_HERE: &str = "You're already in Bridge.";
 const OPENING: &str = "Opening this chat in Bridge. You can carry on there.";
 
 /// What to do with one prompt.
@@ -39,7 +44,7 @@ pub fn decide(harness: &str, input: &str) -> Verdict {
     }
     match ContinueFrom::new(harness, text("session_id")) {
         Some(from) => Verdict::Open(from),
-        None => Verdict::Refuse("Bridge couldn't tell which chat this is.".into()),
+        None => Verdict::Refuse(UNKNOWN_CHAT.into()),
     }
 }
 
@@ -50,11 +55,7 @@ fn answer(reason: &str) -> String {
 
 /// Start Bridge on `from` and let go of it, so the agent's prompt returns.
 fn open(from: &ContinueFrom) -> std::io::Result<()> {
-    let program = match std::env::var_os("APPIMAGE") {
-        Some(appimage) => appimage.into(),
-        None => std::env::current_exe()?,
-    };
-    let mut command = Command::new(program);
+    let mut command = Command::new(crate::continue_command::program()?);
     command
         .args(["--continue", from.harness(), from.native_session_id()])
         .stdin(Stdio::null())
@@ -88,6 +89,21 @@ fn is_agent_marker(key: &str) -> bool {
     ) || ["CLAUDE_CODE_CHILD_", "CLAUDE_CODE_MESSAGING_", "CODEX_SANDBOX"].iter().any(|prefix| key.starts_with(prefix))
 }
 
+/// Whether an app started from here would be inside Codex's sandbox. macOS's
+/// sandbox has a mark of its own. The mark for a blocked network also stays on
+/// a command the person let out, so that one only says to try what the app needs.
+fn is_confined(marks: &[String], data_dir: Option<&Path>) -> bool {
+    marks.iter().any(|mark| mark == "CODEX_SANDBOX")
+        || marks.iter().any(|mark| mark.starts_with("CODEX_SANDBOX_"))
+            && (UdpSocket::bind(("127.0.0.1", 0)).is_err() || data_dir.is_some_and(|folder| !can_write(folder)))
+}
+
+fn can_write(folder: &Path) -> bool {
+    let trial = folder.join(format!(".write-check-{}", std::process::id()));
+    let wrote = std::fs::create_dir_all(folder).and_then(|()| std::fs::write(&trial, b"")).is_ok();
+    wrote && std::fs::remove_file(&trial).is_ok()
+}
+
 /// Run the hook; returns the process's exit code. Always 0: any other code is
 /// a hook failure to the agent.
 pub fn run(harness: &str) -> i32 {
@@ -98,12 +114,39 @@ pub fn run(harness: &str) -> i32 {
     match decide(harness, &input) {
         Verdict::Pass => {}
         Verdict::Refuse(reason) => println!("{}", answer(&reason)),
-        Verdict::Open(from) => match open(&from) {
-            Ok(()) => println!("{}", answer(OPENING)),
-            Err(error) => println!("{}", answer(&format!("Bridge couldn't be opened: {error}"))),
-        },
+        Verdict::Open(from) => println!("{}", answer(&hand_over(&from))),
     }
     0
+}
+
+/// `--continue-hook <agent> <id>`: the same for an agent that names its chat
+/// itself, answered in plain words. An app started inside the agent's sandbox
+/// cannot open its window or its data, so that is refused and is an error.
+pub fn run_for(harness: &str, native_session_id: &str) -> i32 {
+    let marks: Vec<String> = std::env::vars_os().filter_map(|(key, _)| key.into_string().ok()).collect();
+    if is_confined(&marks, crate::default_data_dir().as_deref()) {
+        println!("{IN_SANDBOX}");
+        return 1;
+    }
+    println!(
+        "{}",
+        match ContinueFrom::new(harness, native_session_id) {
+            Some(from) => hand_over(&from),
+            None => UNKNOWN_CHAT.into(),
+        }
+    );
+    0
+}
+
+/// Open `from`, and say what happened.
+fn hand_over(from: &ContinueFrom) -> String {
+    if std::env::var_os(bridge_core::continue_command::CHAT_ENV).is_some() {
+        return ALREADY_HERE.into();
+    }
+    match open(from) {
+        Ok(()) => OPENING.into(),
+        Err(error) => format!("Bridge couldn't be opened: {error}"),
+    }
 }
 
 #[cfg(test)]
@@ -198,6 +241,22 @@ mod tests {
     fn the_answer_stops_the_turn() {
         let answer: Value = serde_json::from_str(&answer("why \"quoted\"")).unwrap();
         assert_eq!(answer, json!({ "decision": "block", "reason": "why \"quoted\"" }));
+    }
+
+    #[test]
+    fn a_command_let_out_of_the_codex_sandbox_is_not_confined() {
+        let folder = tempfile::tempdir().unwrap();
+        let marks = |names: &[&str]| names.iter().map(|name| (*name).to_owned()).collect::<Vec<_>>();
+        let blocked_network = marks(&["PATH", "CODEX_SANDBOX_NETWORK_DISABLED"]);
+        assert!(!is_confined(&blocked_network, Some(folder.path())));
+        assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 0, "the check leaves nothing behind");
+
+        let file = folder.path().join("file");
+        std::fs::write(&file, b"").unwrap();
+        let unwritable = file.join("data");
+        assert!(is_confined(&blocked_network, Some(&unwritable)));
+        assert!(is_confined(&marks(&["CODEX_SANDBOX"]), Some(folder.path())));
+        assert!(!is_confined(&marks(&["PATH"]), Some(&unwritable)), "no sandbox, nothing to refuse");
     }
 
     #[test]

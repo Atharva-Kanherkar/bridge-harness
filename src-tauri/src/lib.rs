@@ -5,6 +5,7 @@ pub use bridge_core::{
 
 pub mod agent_batch;
 pub mod daemon_host;
+mod continue_command;
 mod continue_hook;
 mod dev_capture;
 mod dock_badge;
@@ -5471,15 +5472,19 @@ fn deliver_launch<R: tauri::Runtime>(app: &tauri::AppHandle<R>, launch: launch::
     }
 }
 
-/// Where Tauri keeps app data on Linux (`app_data_dir`), computed before
-/// Tauri exists so `--omarchy retint` can check for a running copy cheaply.
-fn linux_default_data_dir() -> Option<PathBuf> {
-    if let Some(dir) = std::env::var_os("BRIDGE_DATA_DIR") {
-        return Some(PathBuf::from(dir));
+/// Where Tauri keeps app data (`app_data_dir`), computed before Tauri exists
+/// for the flags that never open a window.
+fn default_data_dir() -> Option<PathBuf> {
+    let folder = |name| std::env::var_os(name).map(PathBuf::from);
+    if let Some(dir) = folder("BRIDGE_DATA_DIR") {
+        return Some(dir).filter(|dir| dir.is_absolute());
     }
-    let base = std::env::var_os("XDG_DATA_HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/share")))?;
+    let home = folder("HOME");
+    let base = if cfg!(target_os = "macos") {
+        home?.join("Library/Application Support")
+    } else {
+        folder("XDG_DATA_HOME").filter(|dir| dir.is_absolute()).or_else(|| home.map(|home| home.join(".local/share")))?
+    };
     Some(base.join("dev.bridge.deck"))
 }
 
@@ -5501,6 +5506,7 @@ fn select_host(
     // also closes simultaneous-launch races before either copy starts a backend.
     app.manage(daemon_host::DesktopLease::acquire(&data)?);
     app.manage(machines::Machines::new(&data));
+    continue_command::refresh_in_background(data.clone());
     // Config windows normally build before our setup hook, where a failure
     // becomes a Tauri panic in did_finish_launching. Build explicitly so the
     // same startup-error handling covers the window and the runtime host.
@@ -5922,10 +5928,11 @@ fn start_embedded(
 
 pub fn run() -> i32 {
     let launch_args: Vec<String> = std::env::args().skip(1).collect();
-    if let [flag, harness] = launch_args.as_slice() {
-        if flag == "--continue-hook" {
-            return continue_hook::run(harness);
-        }
+    match launch_args.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
+        ["--continue-hook", harness] => return continue_hook::run(harness),
+        ["--continue-hook", harness, id] => return continue_hook::run_for(harness, id),
+        ["--bridge-command", action] => return continue_command::run_cli(action),
+        _ => {}
     }
     // Before Tauri touches GTK or WebKit: app id and the NVIDIA workaround.
     linux_desktop::prepare_process();
@@ -5939,7 +5946,7 @@ pub fn run() -> i32 {
             // The theme hook fires whether or not Bridge is open; only a
             // running copy has anything to retint.
             launch::OmarchyAction::Retint => {
-                if !linux_default_data_dir().is_some_and(|dir| launch::desktop_running(&dir)) {
+                if !default_data_dir().is_some_and(|dir| launch::desktop_running(&dir)) {
                     return 0;
                 }
             }

@@ -423,6 +423,7 @@ fn collect_skill_files(root: &Path) -> Vec<(String, PathBuf)> {
             if entry.file_name().to_string_lossy().starts_with('.')
                 || file_type.is_symlink()
                 || !file_type.is_dir()
+                || crate::continue_command::is_command_folder(&path)
             {
                 continue;
             }

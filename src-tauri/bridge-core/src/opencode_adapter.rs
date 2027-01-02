@@ -489,6 +489,7 @@ impl<'a> Launcher<'a> {
             crate::credential_broker::apply_proxy_pass(&mut command);
         }
         crate::adapters::configure_process_group(&mut command);
+        command.env(crate::continue_command::CHAT_ENV, "1");
         Ok(command)
     }
 
@@ -3329,6 +3330,13 @@ mod tests {
             sandbox_homes: None,
             commit_rules: None,
         }
+    }
+
+    #[test]
+    fn a_chat_knows_it_is_in_bridge() {
+        let folder = tempfile::tempdir().unwrap();
+        let command = launcher(chat_request(folder.path().to_str().unwrap())).command(4096, "secret").unwrap();
+        assert!(command.get_envs().any(|(name, value)| name == crate::continue_command::CHAT_ENV && value == Some("1".as_ref())));
     }
 
     #[test]

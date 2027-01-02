@@ -685,7 +685,7 @@ fn load_expandable_body(harness: &str, name: &str, project: Option<&Path>) -> Op
         candidates.extend(skill_roots.iter().map(|root| root.join(&relative).join("SKILL.md")));
     };
     for path in candidates {
-        if path.is_file() {
+        if path.is_file() && !path.parent().is_some_and(crate::continue_command::is_command_folder) {
             return std::fs::read_to_string(path).ok();
         }
     }
@@ -761,7 +761,7 @@ fn collect_skills(base: &Path) -> Vec<(String, PathBuf)> {
             if name.starts_with('.') {
                 continue;
             }
-            if path.is_dir() {
+            if path.is_dir() && !crate::continue_command::is_command_folder(&path) {
                 let skill = path.join("SKILL.md");
                 if skill.is_file() {
                     if let Ok(relative) = path.strip_prefix(base) {
