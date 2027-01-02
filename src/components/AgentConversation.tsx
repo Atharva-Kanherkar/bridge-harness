@@ -92,7 +92,7 @@ import { createGrouper } from "../transcript/grouping";
 import { useNow } from "../useNow";
 import { useLatest } from "../useLatest";
 import { useResetOnChange } from "../useResetOnChange";
-import { READING_BACK, chatViewState } from "../chatViewState";
+import { READING_BACK, chatViewState, onFollowRequest } from "../chatViewState";
 import { fitHeight, imageSize } from "../imageSize";
 
 /** What the transcript needs to page in history past the snapshot window. */
@@ -2073,6 +2073,10 @@ function ScrollFollow({ sessionKey, populated, signature, live = false, sending 
     rememberReadPosition(sessionKey, { top, pinned: true });
     chatViewState.set(sessionKey, READING_BACK, undefined);
   }, [toNewest, sessionKey]);
+
+  // The reader sent a message, a steer or a queued follow-up: follow it now,
+  // even mid-turn and even when it lands as a real row at once.
+  useEffect(() => onFollowRequest(sessionKey, jump), [sessionKey, jump]);
 
   // A jump to an entry (search, a reply card) whose row was not mounted: it is
   // centred at once, so the smooth scroll the caller asks for next has nowhere
