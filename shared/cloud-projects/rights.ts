@@ -11,8 +11,9 @@ export const ACTIONS = [
   /** Set a project up, or change its setup. */
   "setup",
   "add_key",
-  /** Replace or remove a shared key. */
-  "change_key",
+  /** Give a shared key another value. */
+  "replace_key",
+  "remove_key",
   "allow_site",
   "make_group",
   "larger_computer",
@@ -96,12 +97,19 @@ export interface Resource {
 const KEY_OF = {
   setup: "cloud_setup",
   add_key: "cloud_keys",
+  replace_key: "cloud_keys",
   allow_site: "cloud_sites",
   make_group: "cloud_groups",
   larger_computer: "cloud_large_computers",
 } as const satisfies Partial<Record<Action, LevelKey>>;
 
-const strictest = (levels: Level[]): Level => LEVELS[Math.max(...levels.map(level => LEVELS.indexOf(level)))] ?? "admins";
+/** How strict a level is. One this build does not know counts as the strictest. */
+const strictness = (level: Level): number => (LEVELS.includes(level) ? LEVELS.indexOf(level) : LEVELS.length - 1);
+
+/** Whether `level` allows more than `than`. */
+export const isLooser = (level: Level, than: Level): boolean => strictness(level) < strictness(than);
+
+const strictest = (levels: Level[]): Level => levels.reduce((kept, level) => (isLooser(kept, level) ? level : kept));
 
 /** Whether allowing `site` would open something on the blocked list. */
 export function isBlocked(blocked: readonly string[], site: string): boolean {
@@ -119,7 +127,7 @@ function mayUse({ role, teams }: Standing, { cloud_use, cloud_use_teams }: Cloud
 /** Whether this person may do `action`. `standing` is null for someone who is not in the organization. */
 export function can(standing: Standing | null, action: Action, resource: Resource, rules: CloudRules): Answer {
   if (!standing) return "no";
-  if ((action === "remove" || action === "change_key") && resource.madeBy === standing.person) return "yes";
+  if ((action === "remove" || action === "remove_key") && resource.madeBy === standing.person) return "yes";
 
   const team = resource.team ? standing.teams.find(({ id }) => id === resource.team) : undefined;
   if (resource.team && !team && standing.role === "member") return "no";
@@ -128,7 +136,7 @@ export function can(standing: Standing | null, action: Action, resource: Resourc
 
   if (action === "lock") return admin ? "yes" : "no";
   if (action === "remove") return admin ? "yes" : "ask";
-  if (action === "change_key") return admin ? "yes" : level("cloud_keys") === "admins" ? "no" : "ask";
+  if (action === "remove_key") return admin ? "yes" : level("cloud_keys") === "admins" ? "no" : "ask";
 
   if (!mayUse(standing, rules)) return "no";
   if (action === "use") return "yes";
@@ -136,5 +144,6 @@ export function can(standing: Standing | null, action: Action, resource: Resourc
   if (action === "allow_site" && resource.site && isBlocked(rules.cloud_blocked_sites, resource.site)) return "no";
   if (admin) return "yes";
   const chosen = action === "setup" && resource.locked ? "admins" : level(KEY_OF[action]);
+  if (action === "replace_key" && resource.madeBy !== standing.person && chosen === "everyone") return "ask";
   return chosen === "everyone" ? "yes" : chosen === "ask" ? "ask" : "no";
 }

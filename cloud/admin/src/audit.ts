@@ -8,6 +8,7 @@ export const AUDIT_ACTION_LABELS: Record<string, string> = {
   "organization.rename": "Renamed the organization",
   "team.create": "Created a team",
   "team.update": "Changed a team's sharing rule",
+  "team.cloud_change": "Changed what a team allows in the cloud",
   "team.rename": "Renamed a team",
   "team.delete": "Deleted a team",
   "team.archive": "Archived a directory team",

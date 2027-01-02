@@ -54,9 +54,10 @@ import {
   type TelemetryLevel,
   artifactPart,
   cloudPart,
+  teamCloud,
   retentionShortened,
 } from "./policy";
-import { LEVEL_KEYS, LEVELS } from "../../shared/cloud-projects/rights";
+import { isLooser, LEVEL_KEYS } from "../../shared/cloud-projects/rights";
 import { badRequest, HttpError, json, notFound } from "./http";
 import { enqueuePurge, purgePeople } from "./artifact-tokens";
 import type { Context } from "./routes";
@@ -160,10 +161,16 @@ function refuseLooserTeam(policy: OrgPolicy, patch: TeamCloudPatch): void {
   const org = publicPolicy(policy);
   for (const key of LEVEL_KEYS) {
     const level = patch[key];
-    if (level && LEVELS.indexOf(level) < LEVELS.indexOf(org[key])) {
+    if (level && isLooser(level, org[key])) {
       throw new HttpError(400, "team_choice_looser", `body.cloud.${key}: a team cannot allow more than its organization`);
     }
   }
+}
+
+/** Whether `patch` lets a team's members do more than the team's own choices do now. */
+function loosensTeam(policy: OrgPolicy, teamOwnerId: string, patch: TeamCloudPatch): boolean {
+  const now = teamCloud(policy, teamOwnerId);
+  return LEVEL_KEYS.some((key) => patch[key] !== undefined && isLooser(patch[key] ?? "everyone", now[key] ?? "everyone"));
 }
 
 /** Every team named for the first time is a live team of the organization. */
@@ -581,7 +588,11 @@ export async function updateTeamHandler(ctx: Context): Promise<Response> {
     requireOrgAdmin(orgAccess.role);
     refuseRaisedTeamLevel(orgAccess.org.policy, input.telemetry_level);
   }
-  if (input.cloud) refuseLooserTeam(orgAccess.org.policy, input.cloud);
+  // A team admin may be stricter, but not take back what an organization admin decided.
+  if (input.cloud) {
+    if (loosensTeam(orgAccess.org.policy, teamOwnerId, input.cloud)) requireOrgAdmin(orgAccess.role);
+    refuseLooserTeam(orgAccess.org.policy, input.cloud);
+  }
   // A directory team's name and sharing come from the identity provider; how
   // much it records, and what it allows in the cloud, are still set here.
   const directoryOwned = input.name !== undefined || input.share_requires_approval !== undefined;

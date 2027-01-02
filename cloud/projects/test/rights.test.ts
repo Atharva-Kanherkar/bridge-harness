@@ -22,7 +22,8 @@ const MEMBER: Record<Action, { others: ByLevel; own: ByLevel }> = {
   use: { others: always("yes"), own: always("yes") },
   setup: { others: AS_CHOSEN, own: AS_CHOSEN },
   add_key: { others: AS_CHOSEN, own: AS_CHOSEN },
-  change_key: { others: { everyone: "ask", ask: "ask", admins: "no" }, own: always("yes") },
+  replace_key: { others: { everyone: "ask", ask: "ask", admins: "no" }, own: AS_CHOSEN },
+  remove_key: { others: { everyone: "ask", ask: "ask", admins: "no" }, own: always("yes") },
   allow_site: { others: AS_CHOSEN, own: AS_CHOSEN },
   make_group: { others: AS_CHOSEN, own: AS_CHOSEN },
   larger_computer: { others: AS_CHOSEN, own: AS_CHOSEN },
@@ -42,7 +43,7 @@ describe("who may do what", () => {
       const rules = open({ ...every(company), teams: own ? { [TEAM]: every(own) } : {} });
       const stricter = team && own && LEVELS.indexOf(own) > LEVELS.indexOf(company) ? own : company;
       const member = MEMBER[action][madeBy === "ben" ? "own" : "others"][stricter];
-      const outside = madeBy === "ben" && (action === "remove" || action === "change_key") ? "yes" : "no";
+      const outside = madeBy === "ben" && (action === "remove" || action === "remove_key") ? "yes" : "no";
       const people: [string, Standing | null, Answer][] = [
         ["organization owner", person("org_owner"), "yes"],
         ["organization admin", person("org_admin"), "yes"],
@@ -62,15 +63,16 @@ describe("who may do what", () => {
 
   it("lets a plain member do everything but an admin's work while nobody chose anything", () => {
     const answers = Object.fromEntries(ACTIONS.map(action => [action, can(person("member"), action, {}, open())]));
-    expect(answers).toEqual({ use: "yes", setup: "yes", add_key: "yes", change_key: "ask", allow_site: "yes", make_group: "yes", larger_computer: "yes", personal_key: "yes", lock: "no", remove: "ask" });
+    expect(answers).toEqual({ use: "yes", setup: "yes", add_key: "yes", replace_key: "ask", remove_key: "ask", allow_site: "yes", make_group: "yes", larger_computer: "yes", personal_key: "yes", lock: "no", remove: "ask" });
   });
 
   it("keeps cloud to the chosen teams, the teams inside them and admins", () => {
     const rules = open({ cloud_use: "teams", cloud_use_teams: [TEAM] });
-    for (const action of ["use", "setup", "add_key", "allow_site", "make_group", "larger_computer", "personal_key"] as const) {
-      expect(can(person("member"), action, {}, rules), action).toBe("no");
-      expect(can(person("member", inTeam(false)), action, {}, rules), action).toBe("yes");
-      expect(can(person("member", inTeam(false, "own_inside", TEAM)), action, {}, rules), action).toBe("yes");
+    for (const action of ["use", "setup", "add_key", "replace_key", "allow_site", "make_group", "larger_computer", "personal_key"] as const) {
+      const own = { madeBy: "ben" };
+      expect(can(person("member"), action, own, rules), action).toBe("no");
+      expect(can(person("member", inTeam(false)), action, own, rules), action).toBe("yes");
+      expect(can(person("member", inTeam(false, "own_inside", TEAM)), action, own, rules), action).toBe("yes");
       expect(can(person("org_admin"), action, {}, rules), action).toBe("yes");
       expect(can(person("org_owner", inTeam(true)), action, {}, open({ cloud_use: "nobody" })), action).toBe("no");
     }
@@ -82,6 +84,12 @@ describe("who may do what", () => {
     const rules = open({ teams: { [TEAM]: { cloud_setup: "admins" }, own_inside: { cloud_setup: "ask" } } });
     expect(can(inside, "setup", { team: "own_inside" }, rules)).toBe("no");
     expect(can(inside, "setup", {}, rules)).toBe("yes");
+  });
+
+  it("treats a level it does not know as the strictest", () => {
+    const unknown = "two_admins" as Level;
+    expect(can(person("member"), "setup", {}, open({ cloud_setup: unknown }))).toBe("no");
+    expect(can(person("member", inTeam(false)), "setup", { team: TEAM }, open({ teams: { [TEAM]: { cloud_setup: unknown } } }))).toBe("no");
   });
 
   it("leaves a locked setup to admins, and personal keys and blocked websites to nobody", () => {

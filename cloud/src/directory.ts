@@ -556,7 +556,7 @@ function teamTelemetryStatements(
   ];
 }
 
-/** Set or clear a team's own choices for its cloud projects, with the `team.update` row that says so. */
+/** Set or clear a team's own choices for its cloud projects, with the `team.cloud_change` row that says so. */
 function teamCloudStatements(
   db: D1Database,
   orgId: string,
@@ -577,7 +577,7 @@ function teamCloudStatements(
       .bind(orgId, teamOwnerId, JSON.stringify({ team_cloud: { [teamOwnerId]: patch } })),
     auditStatement(
       db,
-      { action: "team.update", targetId: teamOwnerId, detail: { cloud: { before, after } } },
+      { action: "team.cloud_change", targetId: teamOwnerId, detail: { before, after } },
       actor,
       now,
       "changes() = 1",

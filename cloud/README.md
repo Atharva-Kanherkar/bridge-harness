@@ -200,8 +200,9 @@ any artifact key bumps `organizations.policy_epoch`.
 A team may be stricter than the organization: `cloud` on
 `PATCH /v1/organizations/{org_id}/teams/{team_owner_id}` takes any of the five
 `everyone`, `ask` or `admins` keys, or `null` to follow the organization again
-(its team admin, or an org owner or org admin; anything looser than the
-organization is `400 team_choice_looser`). The projects Worker reads a person's
+(anything looser than the organization is `400 team_choice_looser`). A team
+admin may only make a choice stricter: loosening or clearing one is for an org
+owner or org admin (`403 role_required`). The projects Worker reads a person's
 role, teams and these choices through the `CloudAccess` entrypoint
 (`src/cloud-access.ts`), which only a service binding reaches.
 
@@ -292,6 +293,7 @@ fails when code writes one that is not here):
 | --- | --- |
 | `organization.create`, `organization.rename` | An organization is created or renamed |
 | `team.create`, `team.rename`, `team.update`, `team.delete`, `team.archive` | A team is made, renamed, has its sharing rule changed, is deleted, or its directory group is deleted |
+| `team.cloud_change` | A team's own choices for cloud projects change: what they were and are |
 | `membership.add`, `membership.remove`, `membership.role_change`, `membership.leave` | Someone joins, is removed, changes role, or leaves |
 | `invitation.create`, `invitation.resend`, `invitation.revoke` | Someone is invited, an invitation is sent again, or one is cancelled |
 | `records.push`, `record.share` | Records change in an owner inside an organization, or a personal record is shared with a team |

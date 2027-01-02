@@ -27,7 +27,8 @@ An admin is an owner or admin of the organization. The admin of a team counts as
 | Start a chat on a project | Yes, if cloud is on for them | Yes, unless cloud is off for everyone |
 | Set up a project or change its setup | As chosen. A locked project: no | Yes |
 | Add a shared key | As chosen | Yes |
-| Replace or remove a shared key | Their own: yes. Someone else's: ask, or no with "Admins only" | Yes |
+| Replace a shared key | Their own: as chosen for adding one. Someone else's: ask, or no with "Admins only" | Yes |
+| Remove a shared key | Their own: yes. Someone else's: ask, or no with "Admins only" | Yes |
 | Allow a website | As chosen. A blocked one: no | Yes. A blocked one: no |
 | Make a group | As chosen | Yes |
 | Use a larger computer | As chosen | Yes |
@@ -39,7 +40,8 @@ An admin is an owner or admin of the organization. The admin of a team counts as
 
 - **GitHub comes first.** Nothing here opens a repository that GitHub does not let the person open.
 - **A team's project** is only for its members and the organization's admins.
-- **A team can be stricter than the company, never looser.** What it chooses also holds for the teams inside it.
+- **A team can be stricter than the company, never looser.** What it chooses also holds for the teams inside it. The team's admin can make it stricter; only an admin of the organization can loosen it again.
+- **You can always take your own things away:** projects, groups and keys you made, also after the rules changed. Giving a key a new value follows the rules.
 - **Chosen teams** include the teams inside them. The organization's admins can use cloud too.
 - **Nobody** means nobody, admins included. Projects can still be removed.
 - **Blocking a website** blocks everything below it.

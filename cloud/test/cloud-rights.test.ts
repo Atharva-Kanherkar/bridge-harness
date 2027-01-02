@@ -130,14 +130,18 @@ describe("a team's choices", () => {
     expect((await patchTeam(org, org.member, org.teamA, { cloud: { cloud_setup: "admins" } })).status).toBe(403);
     expect((await patchTeam(org, org.teamAdmin, org.teamB, { cloud: { cloud_setup: "admins" } })).status).toBe(404);
     expect((await patchTeam(org, org.teamAdmin, org.teamA, { cloud: { cloud_setup: "admins", cloud_keys: "ask" } })).body.team.cloud).toEqual({ cloud_setup: "admins", cloud_keys: "ask" });
+    // What is strict now, a team admin cannot take back.
+    for (const cloud of [{ cloud_setup: null }, { cloud_setup: "ask" }, { cloud_keys: "everyone" }, { cloud_keys: "admins", cloud_setup: null }]) {
+      expect(await patchTeam(org, org.teamAdmin, org.teamA, { cloud }), JSON.stringify(cloud)).toMatchObject({ status: 403, body: { error: "role_required" } });
+    }
     expect((await patchTeam(org, org.admin, org.teamA, { cloud: { cloud_setup: null } })).body.team.cloud).toEqual({ cloud_keys: "ask" });
     // The same choice again changes nothing and writes nothing.
     expect((await patchTeam(org, org.admin, org.teamA, { cloud: { cloud_keys: "ask", cloud_setup: null } })).status).toBe(200);
     const teams = await callJson<{ teams: { id: string; cloud: TeamChoices }[] }>(`/v1/organizations/${org.id}/teams`, { token: org.member.token, device: org.member.device });
     expect(teams.body.teams.map(({ id, cloud }) => [id, cloud])).toContainEqual([org.teamA, { cloud_keys: "ask" }]);
-    expect(await auditOf(org, "team.update")).toMatchObject([
-      { by: org.teamAdmin.sub, target: org.teamA, detail: { cloud: { before: {}, after: { cloud_setup: "admins", cloud_keys: "ask" } } } },
-      { by: org.admin.sub, target: org.teamA, detail: { cloud: { before: { cloud_setup: "admins", cloud_keys: "ask" }, after: { cloud_keys: "ask" } } } },
+    expect(await auditOf(org, "team.cloud_change")).toMatchObject([
+      { by: org.teamAdmin.sub, target: org.teamA, detail: { before: {}, after: { cloud_setup: "admins", cloud_keys: "ask" } } },
+      { by: org.admin.sub, target: org.teamA, detail: { before: { cloud_setup: "admins", cloud_keys: "ask" }, after: { cloud_keys: "ask" } } },
     ]);
   });
 });
