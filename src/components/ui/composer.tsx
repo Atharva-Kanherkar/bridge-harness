@@ -105,17 +105,21 @@ export function ComposerFrame({
             "@container/composer relative flex flex-col rounded-composer",
             // Resting surface: its own fill a step above the canvas, no blur,
             // with the input tone as its hairline.
-            "border border-composer-border bg-composer shadow-control picture:bg-composer/50 picture:backdrop-blur-lg",
+            "border border-composer-border bg-composer shadow-control picture:border-transparent picture:bg-transparent",
+            // Over a picture the fill and hairline are a blurred layer behind the
+            // content. On the form itself the filter would make a stacking context,
+            // and its menus would paint under whatever follows the composer.
+            "picture:before:pointer-events-none picture:before:absolute picture:before:-inset-px picture:before:rounded-[inherit] picture:before:border picture:before:border-composer-border picture:before:bg-composer/50 picture:before:backdrop-blur-lg",
             "transition-colors duration-200",
           )}
           onSubmit={onSubmit}
           onKeyDownCapture={onKeyDownCapture}
         >
-          {header}
+          {header && <div className="relative">{header}</div>}
           <div
             data-composer-body=""
             className={cn(
-              "flex flex-col",
+              "relative flex flex-col",
               isHero
                 ? "gap-2 px-4 py-3.5 sm:px-5 sm:py-4"
                 : isInline
