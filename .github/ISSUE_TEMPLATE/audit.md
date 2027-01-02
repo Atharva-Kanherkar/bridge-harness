@@ -15,8 +15,9 @@ labels: ""
 
 **What we compared against:**
 
-```diagram
-{"nodes":[],"edges":[],"caption":"","ariaLabel":""}
+```mermaid
+flowchart LR
+  A[ ] --> B[ ]
 ```
 
 **Verdict:**

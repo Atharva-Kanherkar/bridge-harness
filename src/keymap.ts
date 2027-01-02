@@ -144,6 +144,32 @@ export const SHORTCUTS: Shortcut[] = [
   { id: "show-shortcuts", label: "Keyboard shortcuts", group: "View", chord: { key: "/", meta: true }, displayKey: "/", menu: "Help", accelerator: "CmdOrCtrl+/" },
 ];
 
+/** The chords this person chose instead of the table's own. */
+export type CustomChords = Partial<Record<CommandId, Chord>>;
+
+let customChords: CustomChords = {};
+let activeShortcuts: readonly Shortcut[] = SHORTCUTS;
+
+/** A digit family is nine keys behind one row, so it keeps its chord. */
+export function isRebindable(shortcut: Shortcut): boolean {
+  return !shortcut.digits;
+}
+
+/** Replace the custom chords. Matching, tooltips, the sheet and the menu all
+ *  read the result; `shortcutSettings.ts` is what stores them. */
+export function setCustomChords(next: CustomChords): void {
+  customChords = next;
+  activeShortcuts = SHORTCUTS.map(shortcut => {
+    const chord = isRebindable(shortcut) ? next[shortcut.id] : undefined;
+    if (!chord) return shortcut;
+    return { ...shortcut, chord, displayKey: undefined, accelerator: shortcut.accelerator && acceleratorFor(chord) };
+  });
+}
+
+export function isCustomized(id: CommandId): boolean {
+  return customChords[id] !== undefined;
+}
+
 export const SHORTCUT_GROUPS: ShortcutGroup[] = ["Chat", "Navigation", "View"];
 
 /** The event name the shell emits a menu selection on. Not a protocol method:
@@ -188,7 +214,7 @@ export function isTypingTarget(target: EventTarget | null): boolean {
 }
 
 export function matchShortcut(stroke: KeyStroke, typing = false): ShortcutMatch | undefined {
-  for (const shortcut of SHORTCUTS) {
+  for (const shortcut of activeShortcuts) {
     if (typing && !shortcut.whileTyping) continue;
     if (!modifiersMatch(stroke, shortcut.chord)) continue;
     if (shortcut.digits) {
@@ -198,6 +224,54 @@ export function matchShortcut(stroke: KeyStroke, typing = false): ShortcutMatch 
       return { shortcut, index: digit - 1 };
     }
     if (keyMatches(stroke, shortcut.chord)) return { shortcut };
+  }
+  return undefined;
+}
+
+/** Keys addressed by position: Option and Shift rewrite what they print. */
+const PHYSICAL_KEYS: Record<string, string> = {
+  Comma: ",", Period: ".", Slash: "/", Semicolon: ";", Quote: "'", BracketLeft: "[", BracketRight: "]",
+  Backslash: "\\", Minus: "-", Equal: "=", Backquote: "`",
+  ArrowUp: "ArrowUp", ArrowDown: "ArrowDown", ArrowLeft: "ArrowLeft", ArrowRight: "ArrowRight", Enter: "Enter",
+};
+
+/** The chord a pressed stroke spells, or undefined for a key that cannot carry one. */
+export function chordFromStroke(stroke: KeyStroke): Chord | undefined {
+  const modifiers = { ...(metaHeld(stroke) && { meta: true }), ...(stroke.altKey && { alt: true }), ...(stroke.shiftKey && { shift: true }) };
+  // Without Option the printed letter is the one the layout means.
+  if (!stroke.altKey && /^[a-z]$/i.test(stroke.key)) return { key: stroke.key.toLowerCase(), ...modifiers };
+  const key = /^Key([A-Z])$/.exec(stroke.code)?.[1].toLowerCase() ?? /^Digit([0-9])$/.exec(stroke.code)?.[1] ?? PHYSICAL_KEYS[stroke.code];
+  return key === undefined ? undefined : { key, code: stroke.code, ...modifiers };
+}
+
+/** A chord as the native menu spells it. */
+export function acceleratorFor(chord: Chord): string {
+  const raw = chord.key ?? "";
+  const key = raw.startsWith("Arrow") ? raw.slice("Arrow".length) : raw.length === 1 ? raw.toUpperCase() : raw;
+  return [chord.alt && "Alt", chord.shift && "Shift", chord.meta && "CmdOrCtrl", key].filter(Boolean).join("+");
+}
+
+/** Chords macOS or a text field already answers; taking one would break editing or quitting. */
+const RESERVED = new Set([
+  ..."ACHMQSVWXZ".split("").map(key => `CmdOrCtrl+${key}`),
+  "Shift+CmdOrCtrl+Z", "Shift+CmdOrCtrl+V", "Alt+CmdOrCtrl+H", "CmdOrCtrl+Enter", "CmdOrCtrl+Up", "CmdOrCtrl+Down", "CmdOrCtrl+Left", "CmdOrCtrl+Right",
+]);
+
+export type ChordProblem = { kind: "modifier" } | { kind: "reserved" } | { kind: "taken"; by: Shortcut };
+
+/** Why `id` cannot answer to `chord`, or undefined when it can. */
+export function chordProblem(id: CommandId, chord: Chord): ChordProblem | undefined {
+  if (!chord.meta) return { kind: "modifier" };
+  if (RESERVED.has(acceleratorFor(chord))) return { kind: "reserved" };
+  const keys = chord.keys ?? [chord.key ?? ""];
+  for (const shortcut of activeShortcuts) {
+    if (shortcut.id === id) continue;
+    for (const key of keys) for (const shiftKey of chord.shiftOptional ? [false, true] : [!!chord.shift]) {
+      const stroke: KeyStroke = { key, code: chord.code ?? "", metaKey: true, ctrlKey: false, altKey: !!chord.alt, shiftKey };
+      const digit = strokeDigit(stroke);
+      if (!modifiersMatch(stroke, shortcut.chord)) continue;
+      if (shortcut.digits ? digit !== undefined && digit > 0 : keyMatches(stroke, shortcut.chord)) return { kind: "taken", by: shortcut };
+    }
   }
   return undefined;
 }
@@ -227,11 +301,11 @@ export function isWindowLevel(id: CommandId): boolean {
 }
 
 export function shortcutsInGroup(group: ShortcutGroup): Shortcut[] {
-  return SHORTCUTS.filter(shortcut => shortcut.group === group);
+  return activeShortcuts.filter(shortcut => shortcut.group === group);
 }
 
 export function shortcutFor(id: CommandId): Shortcut {
-  const found = SHORTCUTS.find(shortcut => shortcut.id === id);
+  const found = activeShortcuts.find(shortcut => shortcut.id === id);
   if (!found) throw new Error(`No shortcut declared for ${id}`);
   return found;
 }

@@ -82,8 +82,12 @@ pub(super) fn block_number(args: &Value) -> Result<Option<usize>, ToolError> {
         .transpose()
 }
 
-/// The document's `<title>`, if it has one.
+/// The document's `<title>`, or else the title of its first sketch.
 pub fn title(source: &str) -> Option<String> {
+    document_title(source).or_else(|| super::sketch::words(source).into_iter().next().map(|words| clip(&words, TITLE_CHARS)))
+}
+
+fn document_title(source: &str) -> Option<String> {
     use std::sync::OnceLock;
     static TITLE: OnceLock<regex::Regex> = OnceLock::new();
     let pattern = super::publish::regex(&TITLE, r"(?is)<title\b[^>]*>(.*?)</title\s*>");

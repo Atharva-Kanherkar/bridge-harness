@@ -335,6 +335,20 @@ describe("ComposerPill", () => {
     expect(label.querySelector("span")!.className.split(/\s+/)).toContain("truncate");
   });
 
+  it("keeps the spoken words in view, not the draft after them", () => {
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      const line = this.dataset.composerCaretMarker === undefined ? 0 : (this.previousSibling?.textContent ?? "").split("\n").length - 1;
+      return new DOMRect(0, line * 24, 0, 24);
+    });
+    vi.spyOn(Element.prototype, "clientHeight", "get").mockReturnValue(48);
+    const voiceSegments = { before: "a\nb\nc", lead: "\n", finalized: "spoken", separator: "", provisional: "", trail: "\n", after: "d\ne\nf" };
+    const voiceDraftPreview = Object.values(voiceSegments).join("");
+    render({ value: "a\nb\nc\nd\ne\nf", voiceAvailable: true, voiceState: "recording", voicePreview: "spoken", voiceDraftPreview, voiceSegments, onVoiceStart: vi.fn(), onVoiceStop: vi.fn() });
+    expect(textarea().scrollTop).toBe(48);
+    expect(container.querySelector("[data-voice-overlay]")!.scrollTop).toBe(48);
+    vi.restoreAllMocks();
+  });
+
   it.each(["starting", "recording", "stopping"] as const)("protects the draft and blocks Send while %s", voiceState => {
     const onSubmit = vi.fn();
     render({ value: "original draft", voiceAvailable: true, voiceState, voicePreview: "spoken preview", onSubmit, onAttachFiles: vi.fn(), onVoiceStart: vi.fn(), onVoiceStop: vi.fn(), onVoiceCancel: vi.fn() });

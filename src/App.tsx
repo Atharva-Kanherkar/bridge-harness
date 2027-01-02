@@ -29,6 +29,8 @@ import { Activity, Bot, Braces, Bug, Check, Clock3, FileCode2, FileDiff, FolderG
 import { BUILT_IN_HARNESSES, registryAgentName } from "./acpRegistry";
 import { asksBeforeWarmStart, mayWarmStart, useWarmStart } from "./warmStart";
 import { WarmStartDialog } from "./components/WarmStartDialog";
+import { BridgeCommandDialog } from "./components/BridgeCommandDialog";
+import { useBridgeCommandQuestion } from "./bridgeCommand";
 import { FolderTrustToast } from "./components/FolderTrustToast";
 import { useFolderTrust } from "./folderTrust";
 import { watchLinkCards } from "./linkCard";
@@ -145,6 +147,8 @@ import { decide, TOAST_QUEUE_MAX, type Presence } from "./attentionPolicy";
 import { useAttentionFeed } from "./useAttentionFeed";
 import { useBannerOwner } from "./useBannerOwner";
 import { LimitRecoveryBanner } from "./components/LimitRecoveryBanner";
+import { HandoffNotice, HandoffToast, type HandoffArrival } from "./components/HandoffNotice";
+import type { HandoffCopy } from "./handoff";
 import { useUnreadSummary } from "./useUnreadSummary";
 import { useWindowFocused } from "./useWindowFocused";
 import { attentionCopy, attentionToastKey } from "./attentionCopy";
@@ -251,6 +255,7 @@ import { approvalTarget, type LaunchRequest } from "./launch";
 import { WEB_NOTIFICATION_OPEN } from "./webNotify";
 import { ACTION_EVENT, parseNotificationAction } from "./nativeNotify";
 import { installZoom, nudgeZoom, ownsZoom, resetZoom } from "./zoom";
+import { isRecordingChord, menuAccelerators, useShortcutRevision } from "./shortcutSettings";
 import { ShortcutsSheet } from "./components/ShortcutsSheet";
 import { cn } from "@/lib/utils";
 import { extractUsageSnapshot, type UsageProvider, type UsageSnapshot } from "./usage";
@@ -1312,6 +1317,8 @@ function AppContent() {
   }, [session?.id, session?.kind]);
   const continuation = session?.kind === "imported" && importContinuation?.sessionId === session.id
     ? continuationNotice(importContinuation.plan, importedSource?.tool) : undefined;
+  const [handoffCopies, setHandoffCopies] = useState<HandoffCopy[]>([]);
+  const handoffCopy = handoffCopies.find(copy => copy.sessionId === session?.id);
 
   // The dock is a workspace possession: width, active pane, and expand state
   // belong to the tree being worked on, so direct chats key by session instead.
@@ -1596,6 +1603,7 @@ function AppContent() {
   const [trailOffer, setTrailOffer] = useState<TrailGroupingPreview>();
   const [trailId, setTrailId] = useState<string | null>(null);
   const [linkedTheme, setLinkedTheme] = useState<LinkedTheme | null>(null);
+  const [handoffArrival, setHandoffArrival] = useState<HandoffArrival | null>(null);
   const [trailToasts, setTrailToasts] = useState<TrailToast[]>([]);
   // A chat (its menu) or a note (its page's menu) on its way onto a trail.
   const [addToTrail, setAddToTrail] = useState<{ member: TrailMemberRef; title: string; workspaceId: string | null } | null>(null);
@@ -2166,6 +2174,8 @@ function AppContent() {
   const askWarmStart = draftOpen && asksBeforeWarmStart(prewarmHarness) && warmStart.choices !== undefined
     && warmStart.choices[prewarmHarness] === undefined && !warmStartDismissed.has(prewarmHarness) ? prewarmHarness : undefined;
   const askWarmStartName = askWarmStart ? adapters.find(adapter => adapter.id === askWarmStart)?.label ?? registryAgentName(askWarmStart) ?? askWarmStart : "";
+  // Asked on the new-chat screen, once it is known that the warm-start question isn't coming.
+  const bridgeCommand = useBridgeCommandQuestion(draftOpen && !draftSettings.loading && warmStart.choices !== undefined && !askWarmStart && !newProjectOpen);
   const folderTrust = useFolderTrust(
     draftOpen && prewarmHarness === "claude" ? resolvedWelcomeWorkspaceId : null,
     (prewarmOverrides.model ?? draftSettings.settings?.model)?.account,
@@ -4710,10 +4720,31 @@ function AppContent() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [dispatchDock]);
 
+  // `/bridge` in another agent: bring that chat over and open the copy.
+  async function openHandoff({ harness, nativeSessionId }: HandoffArrival) {
+    const arrival = { harness, nativeSessionId };
+    const isThis = (current: HandoffArrival | null) => current?.harness === harness && current.nativeSessionId === nativeSessionId;
+    setHandoffArrival(arrival);
+    try {
+      const continued = await bridgeApi.continueNativeSession(harness, nativeSessionId);
+      setState(await bridgeApi.state());
+      openSessionRef.current(continued.sessionId);
+      if (continued.mode !== "native") {
+        const copy: HandoffCopy = { sessionId: continued.sessionId, harness, nativeSessionId, reason: continued.reason ?? undefined };
+        setHandoffCopies(current => [...current.filter(item => item.sessionId !== copy.sessionId), copy]);
+      }
+      setHandoffArrival(current => isThis(current) ? null : current);
+    } catch (reason) {
+      const error = friendlyError(reason, "Bridge couldn't open this chat.");
+      setHandoffArrival(current => isThis(current) ? { ...arrival, error } : current);
+    }
+  }
+
   // Command-line launches (desktop actions, notifications, the Omarchy bar).
   const launchRef = useRef<(launch: LaunchRequest) => void>(() => {});
   launchRef.current = launch => {
     if (launch.kind === "open") openSession(launch.sessionId);
+    else if (launch.kind === "continue") void openHandoff(launch);
     else if (launch.kind === "approvals") {
       const waiting = approvalTarget(visibleSessions);
       if (waiting) openSession(waiting);
@@ -4735,12 +4766,15 @@ function AppContent() {
     return () => { cancelled = true; unlisten?.(); };
   }, []);
 
+  const shortcutRevision = useShortcutRevision();
+  useEffect(() => { bridgeApi.setMenuAccelerators(menuAccelerators()); }, [shortcutRevision]);
+
   // A menu pick carries the same command id a chord does, so both land on the
   // same handler. Outside the desktop shell there is no menu and no listener.
   useEffect(() => {
     let unlisten: (() => void) | undefined;
     let cancelled = false;
-    void bridgeApi.onMenuCommand(id => commandRef.current(id)).then(dispose => {
+    void bridgeApi.onMenuCommand(id => { if (!isRecordingChord()) commandRef.current(id); }).then(dispose => {
       if (cancelled) dispose();
       else unlisten = dispose;
     });
@@ -5627,6 +5661,7 @@ function AppContent() {
                   </div>
                 </div>}
                 {!isWorkerView && <LimitRecoveryBanner sessionId={session.id} sessionStatus={session.status} adapters={adapters} onError={message => setError(message)} />}
+                {handoffCopy && <HandoffNotice key={session.id} copy={handoffCopy} session={session} entries={forest?.entries ?? []} onDismiss={() => setHandoffCopies(current => current.filter(item => item !== handoffCopy))} />}
                 {continuation && <div data-own-look="" className="mx-auto mb-2 flex max-w-conversation justify-center px-4 sm:px-6">
                   <div data-import-continuation={importContinuation?.plan.mode} className="u-glass-soft flex max-w-full items-start gap-2 rounded-card px-3.5 py-2 text-xs text-muted-foreground" role="status">
                     <History size={12} className="mt-0.5 shrink-0" aria-hidden="true" />
@@ -6088,6 +6123,11 @@ function AppContent() {
       }}
       onDismiss={() => setLinkedTheme(null)}
     />}
+    {handoffArrival && <HandoffToast
+      arrival={handoffArrival}
+      onRetry={() => void openHandoff(handoffArrival)}
+      onDismiss={() => setHandoffArrival(null)}
+    />}
     {importToast && <ImportToast
       job={importToast}
       onOpen={() => { setImportToast(null); setSettingsSection("import"); setView("settings"); }}
@@ -6145,6 +6185,7 @@ function AppContent() {
       onChoose={on => warmStart.choose(askWarmStart, on)}
       onDismiss={() => setWarmStartDismissed(dismissed => new Set(dismissed).add(askWarmStart))}
     />}
+    {bridgeCommand.overview && <BridgeCommandDialog overview={bridgeCommand.overview} onClose={bridgeCommand.close} />}
     <NewProjectDialog
       open={newProjectOpen}
       busy={busy}
@@ -6164,7 +6205,7 @@ function AppContent() {
       onFork={(title, worktree) => void runFork(title, worktree)}
       onClose={() => { if (!forkBusy) { setForkDraft(null); setForkError(null); } }}
     />
-    <ShortcutsSheet open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
+    <ShortcutsSheet open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} onCustomize={() => { setShortcutsOpen(false); setSettingsSection("shortcuts"); setView("settings"); }} />
     <AppLauncher
       open={launcherOpen}
       onClose={() => setLauncherOpen(false)}

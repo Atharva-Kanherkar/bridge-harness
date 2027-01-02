@@ -543,6 +543,7 @@ impl<'a> Launcher<'a> {
             crate::credential_broker::apply_proxy_pass(&mut command);
         }
         crate::adapters::configure_process_group(&mut command);
+        command.env(crate::continue_command::CHAT_ENV, "1");
         Ok(command)
     }
 
@@ -2052,6 +2053,14 @@ done
             commit_hook: None,
             switches: Vec::new(),
         }
+    }
+
+    #[test]
+    fn a_chat_knows_it_is_in_bridge() {
+        let folder = tempfile::tempdir().unwrap();
+        let cwd = folder.path().to_string_lossy().into_owned();
+        let command = text_only_launcher(folder.path(), chat_request(&cwd)).command(None, false).unwrap();
+        assert!(command.get_envs().any(|(name, value)| name == crate::continue_command::CHAT_ENV && value == Some("1".as_ref())));
     }
 
     #[test]

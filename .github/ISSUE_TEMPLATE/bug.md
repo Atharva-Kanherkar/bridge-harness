@@ -18,11 +18,11 @@ labels: ""
 
 **Where it lives:**
 
-```diagram
-{"nodes":[],"edges":[],"caption":"","ariaLabel":""}
+```mermaid
+flowchart LR
+  A[ ] --> B[ ]
 ```
-<!-- Bridge's diagram grammar: docs/ and the bridge-diagram skill. Delete the
-     block if a diagram genuinely adds nothing. -->
+<!-- Delete the block if a diagram genuinely adds nothing. -->
 
 ## For agents
 

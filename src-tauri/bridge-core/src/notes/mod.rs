@@ -30,6 +30,7 @@ pub mod query;
 pub mod realtime;
 pub mod revision;
 pub mod service;
+pub(crate) mod sketch;
 pub mod store;
 pub mod structure;
 pub(crate) mod sync;

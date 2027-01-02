@@ -37,7 +37,6 @@ var NAV_GROUPS = [
   ]},
   { label: 'Reference', items: [
     { id: 'cli-exec', label: 'bridge exec --json' },
-    { id: 'diagrams', label: 'Diagrams' },
     { id: 'protocol', label: 'Protocol / RPC' },
     { id: 'env-vars', label: 'Environment variables' },
   ]},

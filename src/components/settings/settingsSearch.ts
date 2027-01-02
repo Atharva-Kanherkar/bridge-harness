@@ -55,9 +55,12 @@ export const SETTINGS_ROWS: RegistryRow[] = [
 
   { page: "composer", id: "inline-suggestions", label: "Inline suggestions", description: "Ghost-text continuations of your draft, accepted with Tab" },
   { page: "composer", id: "suggestion-model", label: "Suggestion model", description: "Which model writes the inline continuation" },
-  { page: "composer", id: "escape-to-stop", label: "Stop with Esc", description: "Press Escape twice, once, or never to stop or interrupt the agent" },
   { page: "composer", id: "search-deeper", label: "Search deeper", description: "Let chat search ask a small model when the index is unsure" },
   { page: "composer", id: "search-model", label: "Search model", description: "Which Claude model chat search uses" },
+
+  { page: "shortcuts", id: "hold-space", label: "Hold Space to dictate", description: "Press and hold the space bar to talk, let go to finish" },
+  { page: "shortcuts", id: "escape-to-stop", label: "Stop with Esc", description: "Press Escape twice, once, or never to stop or interrupt the agent" },
+  { page: "shortcuts", id: "chords", label: "Change a shortcut", description: "Rebind, customize or reset the keys for new chat, search, the sidebar, zoom and other commands" },
 
   { page: "everywhere", id: "everywhere-status", label: "Bridge Everywhere", description: "Turn suggestions in every app on or off, and pause them" },
   { page: "everywhere", id: "everywhere-last-try", label: "Last try", description: "Why a suggestion did or did not appear the last time you paused" },
@@ -96,6 +99,7 @@ export const SETTINGS_ROWS: RegistryRow[] = [
   { page: "chatDefaults", id: "limit-recovery", label: "When a usage limit stops a chat", description: "Resume automatically when the limit resets, or switch to a backup model" },
 
   { page: "codingAgents", id: "installed-agents", label: "Installed coding agents", description: "Coding agents Bridge can start right now, and ones it can install" },
+  { page: "codingAgents", id: "bridge-command", label: "Bridge command in other agents", description: "Type /bridge in Claude Code or OpenCode, or $bridge in Codex, to open that chat in Bridge" },
   { page: "codingAgents", id: "early-compaction", label: "Early compaction", description: "Smaller context for an idle chat above 300,000 tokens, on by default" },
 
   { page: "models", id: "model-catalog", label: "Available models", description: "Provider model catalogs and their freshness, for chats, background tasks and verification" },

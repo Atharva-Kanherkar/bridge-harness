@@ -42,6 +42,7 @@ import { KeysPage } from "./settings/KeysPage";
 import { BENCH_ROWS, PAGE_ROWS, SETTINGS_ROWS, SYNC_ROWS, type SearchableRow } from "./settings/settingsSearch";
 import { canonicalSection, PAGES, type PageId, type Section } from "./settings/sections";
 import { ChatDefaultsPage } from "./settings/ChatDefaultsPage";
+import { ShortcutsPage } from "./settings/ShortcutsPage";
 import { VoiceSettingsPage } from "./settings/VoiceSettingsPage";
 import { useResetOnChange } from "../useResetOnChange";
 import { useAppOn } from "../apps/store";
@@ -302,6 +303,7 @@ export function SettingsScreen({ adapters, projects, autoApprovals = [], initial
       />}
 
       {section === "composer" && <ComposerPage adapters={adapters} onChange={onSuggestionSettingsChange} onError={onError} />}
+      {section === "shortcuts" && <ShortcutsPage />}
       {section === "everywhere" && <EverywherePage adapters={adapters} onError={onError} />}
       {section === "voice" && <VoiceSettingsPage onError={onError} onChanged={onVoiceChanged} />}
 

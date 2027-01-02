@@ -3,7 +3,6 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { bridgeApi } from "../../api";
-import { ESCAPE_STOP_STORAGE_KEY, readEscapeStop } from "../../escapeStopSettings";
 import type { AdapterDescriptor } from "../../types";
 import { ComposerPage } from "./ComposerPage";
 
@@ -39,21 +38,5 @@ describe("Composer chat search settings", () => {
     expect(toggle.getAttribute("aria-checked")).toBe("true");
     await act(async () => { toggle.dispatchEvent(new MouseEvent("click", { bubbles: true })); });
     expect(save).toHaveBeenCalledWith({ deepSearch: false, model: null });
-  });
-});
-
-describe("Stop with Esc", () => {
-  it("asks for two presses until the person chooses otherwise, and keeps the choice", async () => {
-    const store = new Map<string, string>();
-    vi.stubGlobal("localStorage", { getItem: (key: string) => store.get(key) ?? null, setItem: (key: string, value: string) => { store.set(key, value); } });
-    await act(async () => { root.render(<ComposerPage adapters={[claude]} onChange={() => {}} onError={() => {}} />); });
-    expect(readEscapeStop()).toBe("confirm");
-    const once = [...container.querySelectorAll("button")].find(button => button.textContent === "Press once")!;
-    await act(async () => once.click());
-    expect(store.get(ESCAPE_STOP_STORAGE_KEY)).toBe("stop");
-    expect(readEscapeStop()).toBe("stop");
-    store.set(ESCAPE_STOP_STORAGE_KEY, "nonsense");
-    expect(readEscapeStop()).toBe("confirm");
-    vi.unstubAllGlobals();
   });
 });

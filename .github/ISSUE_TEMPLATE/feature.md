@@ -16,8 +16,9 @@ labels: ""
 
 **How it fits the existing architecture:**
 
-```diagram
-{"nodes":[],"edges":[],"caption":"","ariaLabel":""}
+```mermaid
+flowchart LR
+  A[ ] --> B[ ]
 ```
 
 ## For agents
