@@ -207,12 +207,22 @@ pub fn start(request: StartRequest<'_>) -> Result<StartedClaude, BridgeError> {
     launch(request, None, None)
 }
 
+/// The stored session a launch continues.
+#[derive(Clone, Copy)]
+pub(crate) struct Continued<'a> {
+    session_id: &'a str,
+    /// Copy it into a new session and never write to it.
+    fork: bool,
+}
+
+impl<'a> Continued<'a> {
+    fn of(request: &ResumeRequest<'a>) -> Self {
+        Self { session_id: request.provider_session_id, fork: request.fork }
+    }
+}
+
 pub fn resume(request: ResumeRequest<'_>) -> Result<StartedClaude, BridgeError> {
-    launch(
-        request.as_start(),
-        Some(request.provider_session_id),
-        None,
-    )
+    launch(request.as_start(), Some(Continued::of(&request)), None)
 }
 
 /// `start` for an interactive chat, with the tool launch of the chat.
@@ -222,7 +232,7 @@ pub fn start_chat(request: StartRequest<'_>, tools: Option<&ToolLaunch>) -> Resu
 
 /// `resume` for an interactive chat, with the tool launch of the chat.
 pub fn resume_chat(request: ResumeRequest<'_>, tools: Option<&ToolLaunch>) -> Result<StartedClaude, BridgeError> {
-    launch(request.as_start(), Some(request.provider_session_id), tools)
+    launch(request.as_start(), Some(Continued::of(&request)), tools)
 }
 
 /// The discovery parts one launch needs, from the authority it runs under.
@@ -281,6 +291,8 @@ struct SidecarConfig<'a> {
     model: &'a str,
     cwd: &'a str,
     resume: bool,
+    /// The session this launch copies into `session_id`.
+    fork_from: Option<&'a str>,
     instructions: Option<&'a str>,
     write_mode: Option<WriteMode>,
     network_allowed: bool,
@@ -349,6 +361,9 @@ fn sidecar_config(launch: &SidecarConfig<'_>) -> Value {
     if let (true, Some(fields)) = (launch.incognito, config.as_object_mut()) {
         fields.insert("incognito".into(), Value::Bool(true));
     }
+    if let (Some(source), Some(fields)) = (launch.fork_from, config.as_object_mut()) {
+        fields.insert("forkFrom".into(), Value::String(source.into()));
+    }
     // Only for a folder the person trusted in Bridge. The sidecar reads Claude
     // Code's own record itself (see trust.mjs).
     if let (true, Some(fields)) = (launch.folder_trusted, config.as_object_mut()) {
@@ -359,11 +374,11 @@ fn sidecar_config(launch: &SidecarConfig<'_>) -> Value {
 
 fn launch(
     request: StartRequest<'_>,
-    resume_session_id: Option<&str>,
+    continued: Option<Continued<'_>>,
     tools: Option<&ToolLaunch>,
 ) -> Result<StartedClaude, BridgeError> {
     let on_progress = request.on_progress;
-    let prepared = prepare_command(request, resume_session_id, tools)?;
+    let prepared = prepare_command(request, continued, tools)?;
     spawn_prepared(prepared, on_progress)
 }
 
@@ -534,7 +549,7 @@ pub(crate) struct PreparedCommand {
 /// and never calls `on_progress`.
 pub(crate) fn prepare_command(
     request: StartRequest<'_>,
-    resume_session_id: Option<&str>,
+    continued: Option<Continued<'_>>,
     tools: Option<&ToolLaunch>,
 ) -> Result<PreparedCommand, BridgeError> {
     let StartRequest {
@@ -567,8 +582,9 @@ pub(crate) fn prepare_command(
     )?;
     let node = node_executable().ok_or_else(|| BridgeError::Invalid(NODE_MISSING.into()))?;
     let sidecar = sidecar_entry()?;
-    let session_id = resume_session_id
-        .map(str::to_owned)
+    let session_id = continued
+        .filter(|continued| !continued.fork)
+        .map(|continued| continued.session_id.to_owned())
         .unwrap_or_else(|| Uuid::new_v4().to_string());
     let chosen_model = model
         .map(str::trim)
@@ -640,7 +656,7 @@ pub(crate) fn prepare_command(
         // An account chat lists its own folder's plugins and connector health.
         |discovery| crate::marketplace::cached_claude_sdk_configuration_on(discovery, account),
     );
-    let lifecycle_phase = if resume_session_id.is_some() {
+    let lifecycle_phase = if continued.is_some() {
         ContextLifecyclePhase::Resume
     } else {
         ContextLifecyclePhase::Start
@@ -684,7 +700,8 @@ pub(crate) fn prepare_command(
         session_id: &session_id,
         model: chosen_model,
         cwd,
-        resume: resume_session_id.is_some(),
+        resume: continued.is_some(),
+        fork_from: continued.filter(|continued| continued.fork).map(|continued| continued.session_id),
         instructions,
         write_mode,
         network_allowed,
@@ -706,7 +723,7 @@ pub(crate) fn prepare_command(
         session_id,
         model: chosen_model.to_owned(),
         cwd: cwd.to_owned(),
-        resumed: resume_session_id.is_some(),
+        resumed: continued.is_some(),
         context_inventory,
         diagnostics: sdk_configuration.diagnostics,
     })
@@ -793,6 +810,7 @@ fn sidecar_command(
         crate::credential_broker::apply_proxy_pass(&mut command);
     }
     crate::adapters::configure_process_group(&mut command);
+    command.env(crate::continue_command::CHAT_ENV, "1");
     Ok(command)
 }
 
@@ -2417,6 +2435,7 @@ mod tests {
             model: "claude-sonnet-5",
             cwd: "/work/repo",
             resume: true,
+            fork_from: None,
             instructions: Some("  Answer briefly.  "),
             write_mode: Some(WriteMode::Shared),
             network_allowed: true,
@@ -2539,6 +2558,7 @@ mod tests {
             model: "claude-sonnet-5",
             cwd: "/data/chats/chat-1",
             resume: false,
+            fork_from: None,
             instructions: Some("Bridge prompt."),
             write_mode,
             network_allowed: true,
@@ -2554,6 +2574,30 @@ mod tests {
             incognito: false,
             folder_trusted: false,
         })
+    }
+
+    #[test]
+    fn a_fork_names_its_source_and_runs_under_an_id_of_its_own() {
+        let request = ResumeRequest {
+            session_id: None,
+            provider_session_id: "source-session",
+            fork: true,
+            cwd: "/work/repo",
+            model: None,
+            effort: None,
+            speed: None,
+            instructions: None,
+            write_mode: None,
+            interactive: true,
+            read_only_sandbox: None,
+            briefing: None,
+            account: None,
+            on_progress: None,
+        };
+        let forked = Continued::of(&request);
+        assert_eq!((forked.session_id, forked.fork), ("source-session", true));
+        assert!(!Continued::of(&ResumeRequest { fork: false, ..request }).fork);
+        assert!(top_level_chat_config(None, None).get("forkFrom").is_none(), "every other launch keeps its bytes");
     }
 
     #[test]
@@ -2581,6 +2625,7 @@ mod tests {
                 model: "claude-sonnet-5",
                 cwd: "/work/repo",
                 resume: false,
+                fork_from: None,
                 instructions: None,
                 write_mode: Some(WriteMode::Shared),
                 network_allowed: true,
@@ -2668,14 +2713,15 @@ mod tests {
             assert_eq!(command.get_current_dir(), Some(Path::new(&cwd)));
         }
 
-        // The user's own login: the SDK module choice and the proxy pass, the
-        // hydrated PATH and the compile cache when they apply, nothing else.
+        // The user's own login: the SDK module choice, the proxy pass and the mark
+        // that this chat is Bridge's, the hydrated PATH and the compile cache when they apply, nothing else.
         let delta = env_delta(&own);
         assert!(delta.contains_key("BRIDGE_CLAUDE_SDK_ENTRY"), "{delta:?}");
         assert_eq!(delta.get(crate::credential_broker::PROXY_PASS_ENV), Some(&Some(crate::credential_broker::proxy_pass().to_owned())));
+        assert_eq!(delta.get(crate::continue_command::CHAT_ENV), Some(&Some("1".to_owned())));
         for key in delta.keys() {
             assert!(
-                ["BRIDGE_CLAUDE_SDK_ENTRY", crate::credential_broker::PROXY_PASS_ENV, "PATH", "NODE_COMPILE_CACHE"].contains(&key.as_str()),
+                ["BRIDGE_CLAUDE_SDK_ENTRY", crate::credential_broker::PROXY_PASS_ENV, crate::continue_command::CHAT_ENV, "PATH", "NODE_COMPILE_CACHE"].contains(&key.as_str()),
                 "unexpected variable {key}"
             );
         }

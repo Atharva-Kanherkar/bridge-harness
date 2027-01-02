@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { defaultsFromSettings, harnessLaunchOverrides, layerChatDefaults, sameDefaultsRevision } from "./chatDefaults";
+import { defaultsFromSettings, harnessLaunchOverrides, layerChatDefaults, sameDefaultsRevision, settingSourceLabel } from "./chatDefaults";
 import type { ChatDefaults, ResolvedChatSettings } from "./protocol/generated/protocol";
 
 const settings: ResolvedChatSettings = { workspaceId:"a",projectId:"p",revision:{application:2,project:4},target:{kind:"direct"},model:{harness:"codex",model:null},effort:null,access:"ask",createWorktree:false,activeTurnInput:"queue",sources:{model:"project"} };
@@ -16,6 +16,9 @@ describe("personal chat defaults",()=>{
     expect(sameDefaultsRevision({application:2,project:4},{project:4,application:2})).toBe(true);
     expect(sameDefaultsRevision({application:2,project:4},{application:2,project:5})).toBe(false);
     expect(sameDefaultsRevision({application:2,project:4},{application:3,project:4})).toBe(false);
+  });
+  it("says a copied chat's model came from the original chat",()=>{
+    expect(settingSourceLabel("imported")).toBe("the original chat");
   });
   it("seeded fuzz: per-project overlays never mutate or leak into another project",()=>{
     let seed=0x8402026;

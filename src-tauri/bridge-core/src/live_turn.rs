@@ -2715,7 +2715,8 @@ fn start_chat_claimed_when(core: &Arc<BridgeCore>, session_id: String, when: Sta
     if when == StartWhen::ResumesNatively && !state.adapter_registry.supports_native_resume(&dispatch_id) {
         return Ok(false);
     }
-    let LaunchRow { harness, provider_id, head_mode, purpose, draft, .. } = row;
+    let LaunchRow { harness, mut provider_id, head_mode, purpose, draft, .. } = row;
+    let mut head_says_fork = head_mode.as_deref() == Some(RestorationMode::NativeFork.as_str());
     let adapter_id: &str = harness.as_str();
     let (in_cloud, cloud_is_working) = {
         let db = state.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -2787,6 +2788,16 @@ fn start_chat_claimed_when(core: &Arc<BridgeCore>, session_id: String, when: Sta
             adapters::ShutdownReason::Replaced,
         )?;
     }
+    let unmade_copy = crate::import_continue::unmade_claude_copy(&state.db.lock().unwrap(), &session_id)?;
+    if let Some(copy) = unmade_copy {
+        if when == StartWhen::ResumesNatively {
+            return Ok(false);
+        }
+        (provider_id, head_says_fork) = match copy {
+            crate::import_continue::ClaudeCopy::Fork(source) => (Some(source), true),
+            crate::import_continue::ClaudeCopy::History => (None, false),
+        };
+    }
     // An agent that died unused left its mark, which is not this one's.
     if when == StartWhen::Always {
         core.unused_starts.forget(&session_id);
@@ -2806,7 +2817,6 @@ fn start_chat_claimed_when(core: &Arc<BridgeCore>, session_id: String, when: Sta
     // resuming it — resuming would continue the source conversation the aside
     // must never write to, so the raw instruction is passed un-gated and the
     // ladder vetoes plain resume for it in every branch.
-    let head_says_fork = head_mode.as_deref() == Some(RestorationMode::NativeFork.as_str());
     // An incognito chat's harness kept no thread to resume (see
     // `crate::incognito`), so it always restores from Bridge's own copy.
     let native = !crate::incognito::is_incognito(&session_id);

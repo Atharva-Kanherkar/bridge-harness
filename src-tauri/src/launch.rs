@@ -27,6 +27,29 @@ pub enum OmarchyAction {
     Retint,
 }
 
+/// A chat of another agent, named by that agent's own id. Only
+/// [`ContinueFrom::new`] makes one, so both parts are always checked.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ContinueFrom {
+    harness: String,
+    native_session_id: String,
+}
+
+impl ContinueFrom {
+    pub fn new(harness: &str, native_session_id: &str) -> Option<Self> {
+        let known = matches!(harness, "claude" | "codex" | "opencode");
+        (known && bridge_core::import_continue::is_native_session_id(native_session_id))
+            .then(|| Self { harness: harness.into(), native_session_id: native_session_id.into() })
+    }
+    pub fn harness(&self) -> &str {
+        &self.harness
+    }
+    pub fn native_session_id(&self) -> &str {
+        &self.native_session_id
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
 pub enum Launch {
@@ -39,6 +62,9 @@ pub enum Launch {
         /// Text to start the chat with (the quick prompt's submit).
         prompt: Option<String>,
     },
+    /// `/bridge` in another agent. Never taken from a `bridge://` link: a
+    /// website must not make Bridge read a chat.
+    Continue(ContinueFrom),
     Quick,
     Approvals,
     MissionControl,
@@ -111,6 +137,13 @@ pub fn parse<S: AsRef<str>>(args: &[S]) -> Option<Launch> {
                     return Some(Launch::Open { session_id });
                 }
             }
+            "--continue" => {
+                let harness = value_after("--continue");
+                let session = args.iter().position(|arg| *arg == "--continue").and_then(|index| args.get(index + 2));
+                if let Some(from) = harness.zip(session).and_then(|(harness, session)| ContinueFrom::new(&harness, session)) {
+                    return Some(Launch::Continue(from));
+                }
+            }
             "--new-chat" => return Some(Launch::NewChat { project: value_after("--project"), prompt: None }),
             "--quick" => return Some(Launch::Quick),
             "--approvals" => return Some(Launch::Approvals),
@@ -168,6 +201,24 @@ mod tests {
         assert_eq!(parse(&["--omarchy", "setup", "--hyprland"]), Some(Launch::Omarchy { action: OmarchyAction::Setup, hyprland: true }));
         assert_eq!(parse(&["--omarchy", "remove"]), Some(Launch::Omarchy { action: OmarchyAction::Remove, hyprland: false }));
         assert_eq!(parse(&["--omarchy", "retint"]), Some(Launch::Omarchy { action: OmarchyAction::Retint, hyprland: false }));
+    }
+
+    #[test]
+    fn a_chat_of_another_agent_needs_a_known_agent_and_a_plain_id() {
+        let id = "9b6f0a52-1c2d-4e3f-8a9b-0c1d2e3f4a5b";
+        let from = ContinueFrom::new("claude", id).unwrap();
+        assert_eq!(parse(&["--continue", "claude", id]), Some(Launch::Continue(from.clone())));
+        assert_eq!(
+            serde_json::to_value(Launch::Continue(from)).unwrap(),
+            serde_json::json!({ "kind": "continue", "harness": "claude", "nativeSessionId": id })
+        );
+        assert!(parse(&["--continue", "opencode", "ses_0Ab"]).is_some());
+        let long = "a".repeat(129);
+        for args in [&["--continue"][..], &["--continue", "claude"], &["--continue", "claude", "--quick2"], &["--continue", "claude", ""],
+            &["--continue", "claude", "../secrets"], &["--continue", "claude", "a/b"], &["--continue", "claude", &long], &["--continue", "cursor", id]] {
+            assert_eq!(parse(args), None, "{args:?}");
+        }
+        assert_eq!(parse(&["bridge://continue/claude/abc"]), None, "a website cannot ask for a chat");
     }
 
     #[test]

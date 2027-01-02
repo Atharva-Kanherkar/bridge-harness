@@ -5,7 +5,7 @@
 //! about what is available.
 
 use crate::BridgeError;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::{
     collections::HashSet,
     env, fs,
@@ -38,7 +38,8 @@ impl CapabilityHarness {
     }
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct CapabilityEnvironment {
     pub claude_config_dir: Option<PathBuf>,
     pub codex_home: Option<PathBuf>,

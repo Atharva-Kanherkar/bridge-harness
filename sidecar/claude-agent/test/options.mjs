@@ -23,6 +23,15 @@ test("resumed queries use resume without requesting a new session id", () => {
   assert.equal(options.sessionId, undefined);
 });
 
+test("a forked query copies the source session into the allocated id", () => {
+  const source = "22222222-2222-4222-8222-222222222222";
+  const options = buildOptions({ ...base, resume: true, forkFrom: source });
+  assert.equal(options.resume, source);
+  assert.equal(options.forkSession, true);
+  assert.equal(options.sessionId, base.sessionId);
+  for (const plain of [{ resume: true }, { resume: false }]) assert.equal(buildOptions({ ...base, ...plain }).forkSession, undefined);
+});
+
 test("query options load explicit Claude plugins and credential-free connectors", () => {
   const mcpServers = { "claude.ai Notion": { type: "http", url: "https://mcp.example/notion" } };
   const options = buildOptions({ ...base, writeMode: "Shared", resume: false, plugins: ["/tmp/claude-plugins/notion"], mcpServers, projectTrusted: true });

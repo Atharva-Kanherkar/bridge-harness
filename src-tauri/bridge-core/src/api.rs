@@ -305,6 +305,15 @@ pub fn continue_imported_chat(
     Ok(wire::ContinuedImportedChat { session_id, mode: plan.mode.into(), reason: plan.reason })
 }
 
+/// Continue a chat of another agent, named by that agent's own id, as a copy.
+pub fn continue_native_session(
+    core: &Arc<BridgeCore>,
+    params: &wire::ContinueNativeSessionParams,
+) -> Result<wire::ContinuedImportedChat, BridgeError> {
+    let (session_id, plan) = crate::import_continue::continue_native(core, &params.harness, &params.native_session_id)?;
+    Ok(wire::ContinuedImportedChat { session_id, mode: plan.mode.into(), reason: plan.reason })
+}
+
 /// The latest background import, running or finished.
 pub fn import_status(core: &Arc<BridgeCore>) -> Result<wire::ImportJobStatus, BridgeError> {
     Ok(wire::ImportJobStatus { job: crate::import_job::status(core)?, jobs: crate::import_job::status_by_tool(core)? })

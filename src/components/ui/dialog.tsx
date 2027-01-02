@@ -117,16 +117,20 @@ export function DialogPopup({
   );
 }
 
+/** `centered`: a picture with its words under it, in a dialog with no close button. */
 export function DialogHeader({
   className,
+  centered = false,
   render,
   ...props
-}: useRender.ComponentProps<"div">): React.ReactElement {
+}: useRender.ComponentProps<"div"> & { centered?: boolean }): React.ReactElement {
   const defaultProps = {
     className: cn(
       "flex flex-col gap-2 p-4 sm:p-6 in-[[data-slot=dialog-popup]:has([data-slot=dialog-panel])]:pb-3 max-sm:pb-4",
+      centered && "items-center text-center",
       className,
     ),
+    "data-centered": centered || undefined,
     "data-slot": "dialog-header",
   };
 
@@ -170,7 +174,7 @@ export function DialogTitle({
   return (
     <DialogPrimitive.Title
       className={cn(
-        "pr-8 font-display font-semibold text-heading leading-tight tracking-tight",
+        "pr-8 in-data-centered:pr-0 font-display font-semibold text-heading leading-tight tracking-tight",
         className,
       )}
       data-slot="dialog-title"

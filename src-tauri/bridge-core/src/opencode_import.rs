@@ -405,6 +405,23 @@ pub fn job_work(roots: &[PathBuf]) -> Result<crate::claude_import::JobWork, Brid
     Ok(crate::claude_import::JobWork { roots: roots.to_vec(), artifacts, left_out })
 }
 
+/// The work for one session a person asked for by id, wherever it ran. A store
+/// that cannot be read matters only when no other one holds the session.
+pub fn job_work_for_session(roots: &[PathBuf], session: &str) -> Result<crate::claude_import::JobWork, BridgeError> {
+    let mut artifacts = Vec::new();
+    let mut unreadable = None;
+    for store in stores_under(roots) {
+        match read_store(&store) {
+            Ok(rows) => artifacts.extend(rows.iter().filter(|row| row.id == session).map(|row| artifact_for(&store, row))),
+            Err(error) => unreadable = Some(error),
+        }
+    }
+    match unreadable {
+        Some(error) if artifacts.is_empty() => Err(error),
+        _ => Ok(crate::claude_import::JobWork { roots: roots.to_vec(), artifacts, left_out: 0 }),
+    }
+}
+
 /// The order a job reads in, and its resume cursor: by store, then by when
 /// the session started, then by id. A subagent starts after its parent, and
 /// a session started later sorts after the cursor.
