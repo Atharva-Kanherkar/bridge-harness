@@ -1,7 +1,7 @@
 // Messages the chat holds until the agent's step ends. A queue the agent
 // stopped before reading can be sent at once.
 
-import { Clock3 } from 'lucide-react-native'
+import { Clock3 } from '../icons'
 import { useState } from 'react'
 import { StyleSheet, View } from 'react-native'
 import { AppText } from '../components/AppText'

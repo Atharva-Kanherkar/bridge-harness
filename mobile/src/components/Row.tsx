@@ -1,4 +1,5 @@
-import { ChevronRight, type LucideIcon } from 'lucide-react-native'
+import type { LucideIcon } from 'lucide-react-native'
+import { ChevronRight } from '../icons'
 import type { ReactNode } from 'react'
 import { Pressable, StyleSheet, View } from 'react-native'
 import { space, useTheme } from '../theme'

@@ -3,7 +3,7 @@
 // code or answer it asks for. Closing it stops the sign-in.
 
 import { PROVIDER_LOGIN_SESSION, plainProviderLoginOutput, providerLoginCode, providerLoginTerminalId, providerLoginUrl } from '@bridge/shared'
-import { ExternalLink } from 'lucide-react-native'
+import { ExternalLink } from '../../icons'
 import { useEffect, useRef, useState } from 'react'
 import { Linking, StyleSheet, View } from 'react-native'
 import { AppText } from '../../components/AppText'

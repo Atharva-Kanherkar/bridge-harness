@@ -24,7 +24,7 @@ import {
   type WorkspaceFileDiffResult,
   type WorkspaceSourceControlResult
 } from '@bridge/shared'
-import { ChevronDown, ChevronRight, GitBranch } from 'lucide-react-native'
+import { ChevronDown, ChevronRight, GitBranch } from '../icons'
 import { useQuery } from '@tanstack/react-query'
 import { useState, type ReactNode } from 'react'
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native'

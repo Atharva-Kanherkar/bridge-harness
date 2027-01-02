@@ -42,7 +42,7 @@ import {
   Reply,
   RotateCcw,
   TextCursorInput
-} from 'lucide-react-native'
+} from '../../icons'
 import { createContext, memo, useContext, useMemo, useState } from 'react'
 import { Image, Pressable, StyleSheet, Text, View } from 'react-native'
 import { AppText } from '../../components/AppText'

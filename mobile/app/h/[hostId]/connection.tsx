@@ -3,7 +3,7 @@
 
 import { useQueryClient } from '@tanstack/react-query'
 import { Stack, useLocalSearchParams, useRouter } from 'expo-router'
-import { RefreshCw, ScanLine, Trash2 } from 'lucide-react-native'
+import { RefreshCw, ScanLine, Trash2 } from '../../../src/icons'
 import { StyleSheet, View } from 'react-native'
 import { AppText } from '../../../src/components/AppText'
 import { Button } from '../../../src/components/Button'

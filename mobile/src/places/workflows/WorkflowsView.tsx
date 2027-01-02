@@ -4,7 +4,7 @@
 
 import { ACTIVE_RUN_STATUSES, costLine, harnessLabel, nextRunLabel, runAgo, runStamp, runStatusLabel, runTone, shortTrigger } from '@bridge/shared'
 import { Stack, useRouter } from 'expo-router'
-import { ChevronDown, ChevronRight, Play } from 'lucide-react-native'
+import { ChevronDown, ChevronRight, Play } from '../../icons'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Pressable, StyleSheet, Switch, View } from 'react-native'
 import { AppText } from '../../components/AppText'

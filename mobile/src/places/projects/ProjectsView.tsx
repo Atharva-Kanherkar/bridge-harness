@@ -3,7 +3,7 @@
 
 import { chatListTime, harnessLabel, shortPath } from '@bridge/shared'
 import { Stack, useRouter } from 'expo-router'
-import { FolderGit2, MessageSquarePlus, Plus } from 'lucide-react-native'
+import { FolderGit2, MessageSquarePlus, Plus } from '../../icons'
 import { useMemo, useState } from 'react'
 import { StyleSheet } from 'react-native'
 import { AppText } from '../../components/AppText'

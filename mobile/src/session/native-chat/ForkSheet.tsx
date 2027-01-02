@@ -2,7 +2,7 @@
 // and goes on alone. The desktop's Fork dialog, as a sheet.
 
 import { friendlyError } from '@bridge/shared'
-import { GitBranch, GitFork, ShieldExclamationPoint } from 'lucide-react-native'
+import { GitBranch, GitFork, ShieldExclamationPoint } from '../../icons'
 import { useState } from 'react'
 import { StyleSheet, TextInput, View } from 'react-native'
 import { AppText } from '../../components/AppText'

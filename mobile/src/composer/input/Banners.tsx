@@ -2,7 +2,7 @@
 // message, run a command, or take the suggested words.
 
 import { replyPreview, type ReplyTarget, type VoiceDraftSegments } from '@bridge/shared'
-import { Reply, SquareTerminal, X } from 'lucide-react-native'
+import { Reply, SquareTerminal, X } from '../../icons'
 import type { ReactNode } from 'react'
 import { Pressable, StyleSheet, Text, View } from 'react-native'
 import { AppText } from '../../components/AppText'

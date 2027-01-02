@@ -19,7 +19,7 @@ import {
   type UsageWindowDays
 } from '@bridge/shared'
 import { Stack } from 'expo-router'
-import { RefreshCw } from 'lucide-react-native'
+import { RefreshCw } from '../../icons'
 import { useCallback, useMemo, useState } from 'react'
 import { StyleSheet, View } from 'react-native'
 import { AppText } from '../../components/AppText'

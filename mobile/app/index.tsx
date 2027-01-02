@@ -1,7 +1,7 @@
 // Home: the paired Macs and how each one is doing.
 
 import { Stack, useRouter } from 'expo-router'
-import { ClipboardPaste, Laptop, Plus, ScanLine, Settings } from 'lucide-react-native'
+import { ClipboardPaste, Laptop, Plus, ScanLine, Settings } from '../src/icons'
 import { StyleSheet, View } from 'react-native'
 import { AppText } from '../src/components/AppText'
 import { Button } from '../src/components/Button'

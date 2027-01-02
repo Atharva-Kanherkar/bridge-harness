@@ -2,7 +2,7 @@
 // reads like a terminal: the command, then what it printed.
 
 import { shellDuration, shellRunView, type ConversationItem } from '@bridge/shared'
-import { SquareTerminal } from 'lucide-react-native'
+import { SquareTerminal } from '../../icons'
 import { useState } from 'react'
 import { ActivityIndicator, ScrollView, StyleSheet, View } from 'react-native'
 import { AppText } from '../../components/AppText'

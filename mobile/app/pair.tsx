@@ -3,7 +3,7 @@
 
 import * as Clipboard from 'expo-clipboard'
 import { useLocalSearchParams, useRouter } from 'expo-router'
-import { ClipboardPaste } from 'lucide-react-native'
+import { ClipboardPaste } from '../src/icons'
 import { useEffect, useState } from 'react'
 import { StyleSheet, TextInput, View } from 'react-native'
 import { AppText } from '../src/components/AppText'

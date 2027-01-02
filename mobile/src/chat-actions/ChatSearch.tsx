@@ -12,7 +12,7 @@ import {
   type ChatSearchHit,
   type SearchChatsResult
 } from '@bridge/shared'
-import { Archive, Search, X } from 'lucide-react-native'
+import { Archive, Search, X } from '../icons'
 import { useEffect, useRef, useState } from 'react'
 import { ActivityIndicator, Pressable, StyleSheet, TextInput, View } from 'react-native'
 import { AppText } from '../components/AppText'

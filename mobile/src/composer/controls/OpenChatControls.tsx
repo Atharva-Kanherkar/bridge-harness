@@ -26,7 +26,7 @@ import {
   type ToolChoice
 } from '@bridge/shared'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { SlidersHorizontal } from 'lucide-react-native'
+import { SlidersHorizontal } from '../../icons'
 import { useState, useSyncExternalStore, type ReactNode } from 'react'
 import { failureText } from '../../components/failure'
 import { t } from '../../i18n'

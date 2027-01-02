@@ -1,6 +1,7 @@
 // The small pieces the composer's controls are built from.
 
-import { Check, ChevronDown, type LucideIcon } from 'lucide-react-native'
+import type { LucideIcon } from 'lucide-react-native'
+import { Check, ChevronDown } from '../../icons'
 import type { ReactNode } from 'react'
 import { Pressable, StyleSheet, Switch, View } from 'react-native'
 import { AppText } from '../../components/AppText'

@@ -4,7 +4,7 @@
 import { CameraView, useCameraPermissions, type BarcodeScanningResult } from 'expo-camera'
 import * as Haptics from 'expo-haptics'
 import { useFocusEffect, useRouter } from 'expo-router'
-import { ClipboardPaste, Settings as SettingsIcon } from 'lucide-react-native'
+import { ClipboardPaste, Settings as SettingsIcon } from '../src/icons'
 import { useCallback, useRef, useState } from 'react'
 import { Linking, StyleSheet, View } from 'react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'

@@ -2,7 +2,7 @@
 
 import { useQueryClient } from '@tanstack/react-query'
 import { useRouter } from 'expo-router'
-import { Laptop, ScrollText } from 'lucide-react-native'
+import { Laptop, ScrollText } from '../src/icons'
 import { AppText } from '../src/components/AppText'
 import { confirmForget, forgetFailed } from '../src/components/confirm-forget'
 import { Group } from '../src/components/Group'

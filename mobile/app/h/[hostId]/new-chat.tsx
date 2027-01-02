@@ -3,7 +3,7 @@
 
 import { INCOGNITO_TEXT, harnessKeepsLine } from '@bridge/shared'
 import { Stack, useLocalSearchParams, useRouter } from 'expo-router'
-import { HatGlasses } from 'lucide-react-native'
+import { HatGlasses } from '../../../src/icons'
 import { useState } from 'react'
 import { StyleSheet, View } from 'react-native'
 import { AppText } from '../../../src/components/AppText'

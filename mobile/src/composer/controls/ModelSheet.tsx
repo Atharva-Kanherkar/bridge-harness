@@ -20,7 +20,7 @@ import {
   type AdapterDescriptor,
   type ModelFavorite
 } from '@bridge/shared'
-import { RefreshCw, Star } from 'lucide-react-native'
+import { RefreshCw, Star } from '../../icons'
 import { useState } from 'react'
 import { ActivityIndicator, Pressable, StyleSheet, TextInput, View } from 'react-native'
 import { Group } from '../../components/Group'

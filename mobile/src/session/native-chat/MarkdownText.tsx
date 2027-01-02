@@ -1,7 +1,7 @@
 // Markdown drawn with native text: selectable, and sized like the app.
 
 import { commandFromFence, friendlyError } from '@bridge/shared'
-import { Check, ChevronDown, ChevronRight, Copy, Maximize2, Play } from 'lucide-react-native'
+import { Check, ChevronDown, ChevronRight, Copy, Maximize2, Play } from '../../icons'
 import { createContext, memo, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { Linking, Pressable, ScrollView, StyleSheet, Text, View, type TextStyle } from 'react-native'
 import { AppText } from '../../components/AppText'

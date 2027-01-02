@@ -3,7 +3,7 @@
 // reported shows why the box is gone instead.
 
 import type { Session } from '@bridge/shared'
-import { Navigation } from 'lucide-react-native'
+import { Navigation } from '../icons'
 import { useState } from 'react'
 import { ActivityIndicator, Pressable, StyleSheet, TextInput, View } from 'react-native'
 import { AppText } from '../components/AppText'

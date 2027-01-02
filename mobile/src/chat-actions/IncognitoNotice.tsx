@@ -2,7 +2,7 @@
 // IncognitoNotice).
 
 import { INCOGNITO_TEXT, harnessKeepsLine } from '@bridge/shared'
-import { HatGlasses } from 'lucide-react-native'
+import { HatGlasses } from '../icons'
 import { StyleSheet, View } from 'react-native'
 import { AppText } from '../components/AppText'
 import { TextButton } from '../components/TextButton'

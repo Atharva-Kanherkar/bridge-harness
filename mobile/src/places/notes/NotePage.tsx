@@ -3,7 +3,7 @@
 // agent, the Mac) changed the page meanwhile, and the page reads again.
 
 import { Stack } from 'expo-router'
-import { Pencil } from 'lucide-react-native'
+import { Pencil } from '../../icons'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { StyleSheet, View } from 'react-native'
 import { AppText } from '../../components/AppText'

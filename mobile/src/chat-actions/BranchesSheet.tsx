@@ -2,7 +2,7 @@
 // Switching moves what the agent reads next; history and files stay.
 
 import { chatListTime } from '@bridge/shared'
-import { Check } from 'lucide-react-native'
+import { Check } from '../icons'
 import { useState } from 'react'
 import { Pressable, StyleSheet, View } from 'react-native'
 import { AppText } from '../components/AppText'

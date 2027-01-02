@@ -3,7 +3,7 @@
 
 import { Stack, useLocalSearchParams, useRouter } from 'expo-router'
 import { agentOptions } from '@bridge/shared'
-import { HatGlasses, Laptop, LayoutGrid, SlidersHorizontal, SquarePen } from 'lucide-react-native'
+import { HatGlasses, Laptop, LayoutGrid, SlidersHorizontal, SquarePen } from '../../../src/icons'
 import { useMemo, useState } from 'react'
 import { ActivityIndicator, Platform, Pressable, SectionList, StyleSheet, View } from 'react-native'
 import { useChatMenu } from '../../../src/chat-actions/ChatMenu'

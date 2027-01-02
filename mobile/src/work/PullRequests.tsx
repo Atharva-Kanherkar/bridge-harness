@@ -26,7 +26,7 @@ import {
   type ShelfTone
 } from '@bridge/shared'
 import { useQuery } from '@tanstack/react-query'
-import { CircleCheck, CircleDashed, CircleDot, CircleMinus, CircleX, CloudOff, GitMerge, GitPullRequest, GitPullRequestClosed, Link2 } from 'lucide-react-native'
+import { CircleCheck, CircleDashed, CircleDot, CircleMinus, CircleX, CloudOff, GitMerge, GitPullRequest, GitPullRequestClosed, Link2 } from '../icons'
 import { useEffect, useReducer, useState, type ReactNode } from 'react'
 import { Alert, Linking, Pressable, StyleSheet, Switch, Text, TextInput, View } from 'react-native'
 import { AppText } from '../components/AppText'

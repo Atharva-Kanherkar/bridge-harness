@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { PenLine, Pin } from 'lucide-react-native'
+import { PenLine, Pin } from '../../icons'
 import { expect, it, vi } from 'vitest'
 import { render } from '../../testing/render'
 import { ActionMenu } from './ActionMenu'

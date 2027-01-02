@@ -4,7 +4,7 @@
 
 import { attentionCopy, type AttentionCopy } from '@bridge/shared'
 import { usePathname, useRouter } from 'expo-router'
-import { CircleAlert, CircleCheck, Hand, X } from 'lucide-react-native'
+import { CircleAlert, CircleCheck, Hand, X } from '../icons'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Pressable, StyleSheet, View } from 'react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'

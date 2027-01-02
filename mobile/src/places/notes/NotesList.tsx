@@ -2,7 +2,7 @@
 
 import { chatListTime } from '@bridge/shared'
 import { Stack, useFocusEffect, useRouter } from 'expo-router'
-import { FilePlus2, NotebookPen, Table2, CircleCheck } from 'lucide-react-native'
+import { FilePlus2, NotebookPen, Table2, CircleCheck } from '../../icons'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { FlatList, StyleSheet, View } from 'react-native'
 import { AppText } from '../../components/AppText'
