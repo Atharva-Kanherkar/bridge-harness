@@ -4,7 +4,7 @@
 import { attachmentUris, chatName, harnessLabel, isWorkerSession, parseReplyPrompt, type ConversationItem, type ReplyTarget } from '@bridge/shared'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Stack, useLocalSearchParams, useRouter } from 'expo-router'
-import { FileDiff, MoreHorizontal } from 'lucide-react-native'
+import { FileDiff, MoreHorizontal } from '../../../../src/icons'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { ActivityIndicator, Alert, StyleSheet, View } from 'react-native'
 import { AskPanel } from '../../../../src/approvals/AskPanel'

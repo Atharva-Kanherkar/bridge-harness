@@ -14,7 +14,7 @@ import {
   type BackgroundTaskView,
   type SessionPullRequest
 } from '@bridge/shared'
-import { ChevronUp, CloudOff, Eye, GitPullRequest, Loader } from 'lucide-react-native'
+import { ChevronUp, CloudOff, Eye, GitPullRequest, Loader } from '../../icons'
 import { useState, type ReactNode } from 'react'
 import { Pressable, StyleSheet, View } from 'react-native'
 import { AppText } from '../../components/AppText'

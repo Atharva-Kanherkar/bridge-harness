@@ -3,7 +3,7 @@
 
 import { chatName } from '@bridge/shared'
 import { Stack, useRouter } from 'expo-router'
-import { RefreshCw } from 'lucide-react-native'
+import { RefreshCw } from '../../icons'
 import { useCallback, useState } from 'react'
 import { Group } from '../../components/Group'
 import { HeaderButton } from '../../components/HeaderButton'

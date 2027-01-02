@@ -9,7 +9,7 @@ import {
   type QuestionAction,
   type QuestionField
 } from '@bridge/shared'
-import { CircleCheck, Circle, Square, SquareCheck } from 'lucide-react-native'
+import { CircleCheck, Circle, Square, SquareCheck } from '../icons'
 import { useMemo, useState } from 'react'
 import { Pressable, ScrollView, StyleSheet, TextInput, useWindowDimensions, View } from 'react-native'
 import { AppText } from '../components/AppText'

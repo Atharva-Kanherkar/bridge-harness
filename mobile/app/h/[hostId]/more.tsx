@@ -1,7 +1,8 @@
 // Everything on this Mac outside one chat, as the desktop's sidebar lists it.
 
 import { useRouter, type Href } from 'expo-router'
-import { Bot, Brain, FolderGit2, Gauge, GitPullRequest, NotebookPen, Route, Store, Workflow, type LucideIcon } from 'lucide-react-native'
+import type { LucideIcon } from 'lucide-react-native'
+import { Bot, Brain, FolderGit2, Gauge, GitPullRequest, NotebookPen, Route, Store, Workflow } from '../../../src/icons'
 import { Group } from '../../../src/components/Group'
 import { Row } from '../../../src/components/Row'
 import { Screen } from '../../../src/components/Screen'

@@ -15,7 +15,7 @@ import {
   type ReplyTarget,
   type SlashCommand
 } from '@bridge/shared'
-import { ArrowUp, ImagePlus, Mic, Paperclip, Square, X } from 'lucide-react-native'
+import { ArrowUp, ImagePlus, Mic, Paperclip, Square, X } from '../icons'
 import { useEffect, useImperativeHandle, useMemo, useRef, useState, type ReactNode, type Ref } from 'react'
 import { Image, Pressable, StyleSheet, TextInput, View, type TextInputInstance } from 'react-native'
 import { AppText } from '../components/AppText'

@@ -3,7 +3,7 @@
 
 import * as Clipboard from 'expo-clipboard'
 import { Stack } from 'expo-router'
-import { Check, Copy } from 'lucide-react-native'
+import { Check, Copy } from '../src/icons'
 import { useState } from 'react'
 import { FlatList, StyleSheet, View } from 'react-native'
 import { AppText } from '../src/components/AppText'

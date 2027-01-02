@@ -4,7 +4,7 @@
 
 import { SIGN_IN_AGENTS, agentCannotStart, friendlyError, type AdapterDescriptor } from '@bridge/shared'
 import { Stack } from 'expo-router'
-import { RefreshCw } from 'lucide-react-native'
+import { RefreshCw } from '../../icons'
 import { useState } from 'react'
 import { StyleSheet, View } from 'react-native'
 import { AppText } from '../../components/AppText'

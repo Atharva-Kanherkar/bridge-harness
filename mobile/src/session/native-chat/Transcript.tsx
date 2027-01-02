@@ -3,7 +3,7 @@
 // header's insets on the flipped side, which blurred the whole transcript.
 
 import type { DeliveryNote, Rendered, TurnEnd } from '@bridge/shared'
-import { ArrowDown } from 'lucide-react-native'
+import { ArrowDown } from '../../icons'
 import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState, type ForwardedRef, type ReactElement } from 'react'
 import {
   ActivityIndicator,

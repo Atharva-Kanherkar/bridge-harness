@@ -4,6 +4,7 @@
 // the same actions in the same words.
 
 import { chatName, friendlyError, type Session } from '@bridge/shared'
+import type { LucideIcon } from 'lucide-react-native'
 import {
   Archive,
   GitBranch,
@@ -16,9 +17,8 @@ import {
   Settings2,
   Share as ShareIcon,
   Spline,
-  Square,
-  type LucideIcon
-} from 'lucide-react-native'
+  Square
+} from '../icons'
 import { useCallback, useMemo, useState, type ReactElement } from 'react'
 import { Alert } from 'react-native'
 import { failureText } from '../components/failure'

@@ -3,7 +3,7 @@
 
 import * as Haptics from 'expo-haptics'
 import { useRouter } from 'expo-router'
-import { Laptop, ScanLine } from 'lucide-react-native'
+import { Laptop, ScanLine } from '../src/icons'
 import { useEffect, useState } from 'react'
 import { StyleSheet, View } from 'react-native'
 import { AppText } from '../src/components/AppText'

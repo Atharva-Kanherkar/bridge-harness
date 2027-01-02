@@ -3,7 +3,7 @@
 // this turn applied to it; Review opens the chat's Changes screen.
 
 import { changeTree, fileName, patchBody, type ChangeMark, type TurnChanges, type TurnEnd, type TurnFileChange } from '@bridge/shared'
-import { ChevronDown, ChevronRight, FileDiff, Folder } from 'lucide-react-native'
+import { ChevronDown, ChevronRight, FileDiff, Folder } from '../icons'
 import { useMemo, useState } from 'react'
 import { Pressable, StyleSheet, Text, View } from 'react-native'
 import { AppText } from '../components/AppText'

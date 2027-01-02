@@ -9,7 +9,7 @@ import {
   SESSION_MODE_TEXT,
   type AutoRunTone
 } from '@bridge/shared'
-import { ChevronDown, FolderGit2 } from 'lucide-react-native'
+import { ChevronDown, FolderGit2 } from '../../icons'
 import { useState } from 'react'
 import { ActivityIndicator, Pressable, StyleSheet, View } from 'react-native'
 import { AppText } from '../../components/AppText'

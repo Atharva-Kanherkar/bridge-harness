@@ -2,7 +2,7 @@
 // each call, and a call for its command, output or diff.
 
 import { isToolItem, isToolLive, reasoningDisplayText, sameItems, summarizeRun, toolCallDisplay, type ConversationItem } from '@bridge/shared'
-import { Check, ChevronDown, ChevronRight, X } from 'lucide-react-native'
+import { Check, ChevronDown, ChevronRight, X } from '../../icons'
 import { memo, useState, type ReactNode } from 'react'
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native'
 import { AppText } from '../../components/AppText'

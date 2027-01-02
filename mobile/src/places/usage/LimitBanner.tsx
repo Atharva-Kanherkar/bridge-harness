@@ -4,7 +4,7 @@
 // status changes, which is when a limit lands or a continue turn starts.
 
 import { limitRecoveryNotice, type AdapterDescriptor, type LimitRecoveryView } from '@bridge/shared'
-import { ArrowRightLeft, Clock3, TriangleAlert, X } from 'lucide-react-native'
+import { ArrowRightLeft, Clock3, TriangleAlert, X } from '../../icons'
 import { useEffect, useState } from 'react'
 import { Pressable, StyleSheet, View } from 'react-native'
 import { AppText } from '../../components/AppText'

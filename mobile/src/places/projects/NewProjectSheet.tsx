@@ -2,7 +2,7 @@
 // clone of one, found on GitHub or pasted. A folder already on the Mac is
 // connected from the Mac's own folder picker.
 
-import { Lock, MessageSquareText } from 'lucide-react-native'
+import { Lock, MessageSquareText } from '../../icons'
 import { useEffect, useState } from 'react'
 import { StyleSheet, View } from 'react-native'
 import { Button } from '../../components/Button'

@@ -1,4 +1,4 @@
-import { ChevronRight } from 'lucide-react-native'
+import { ChevronRight } from '../icons'
 import { Pressable, StyleSheet } from 'react-native'
 import { AppText } from '../components/AppText'
 import { describeConnection } from '../components/status'
