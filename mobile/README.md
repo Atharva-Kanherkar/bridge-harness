@@ -35,6 +35,40 @@ from your phone and choose Pair phone.
 Pairings there live in memory only; the phone app keeps them in the iOS
 Keychain or the Android Keystore.
 
+## Install the Android app
+
+Each Bridge release carries a signed APK.
+
+1. Open the [latest release](https://github.com/Atharva-Kanherkar/bridge-harness/releases/latest) on the phone.
+2. Under Assets, download `Bridge-Android_<version>.apk`.
+3. Open the file and allow your browser to install unknown apps when Android asks.
+
+To check the download first, compare its SHA-256 with `Bridge-Android_<version>.apk.sha256`:
+
+```sh
+shasum -a 256 -c Bridge-Android_<version>.apk.sha256
+```
+
+The APK runs on arm64 phones and x86_64 emulators. A later APK installs over an
+earlier one because every release is signed with the same key, whose
+certificate SHA-256 is
+`1A:A6:A3:8E:D3:D0:8C:10:39:EE:E4:CE:28:CC:30:3D:87:FE:B6:91:E0:29:3B:C1:73:26:D5:BC:1C:CC:C8:37`.
+
+`.github/workflows/release-android.yml` builds it when a release is published.
+Run that workflow by hand with a tag to attach the APK to that release again,
+or with no tag to build `main` as a run artifact. To build a signed APK
+locally, set `BRIDGE_ANDROID_KEYSTORE` (a PKCS12 file),
+`BRIDGE_ANDROID_KEYSTORE_PASSWORD`, `BRIDGE_ANDROID_KEY_ALIAS` and
+`BRIDGE_ANDROID_KEY_PASSWORD`, then:
+
+```sh
+CI=1 npx expo prebuild --platform android --clean --no-install
+cd android && ./gradlew assembleRelease -PreactNativeArchitectures=arm64-v8a,x86_64
+```
+
+Without `BRIDGE_ANDROID_KEYSTORE` a release build stops with a signing error;
+debug builds do not need it.
+
 ## Check it
 
 ```sh

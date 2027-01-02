@@ -1,0 +1,168 @@
+# Builds the signed Android APK of the phone app and attaches it to a GitHub
+# Release. The macOS release workflow publishes each Release Please release
+# with the release App token, which starts this workflow. A manual run with a
+# tag repairs or adds the APK of that release; without a tag it builds main
+# and keeps the APK as a run artifact only.
+name: Release Android
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to attach the APK to, for example v0.6.0. Leave empty to build main as a run artifact only.
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-android-${{ github.event.release.tag_name || inputs.tag || github.ref }}
+  cancel-in-progress: false
+
+env:
+  # SHA-256 of the Bridge release signing certificate. A build signed with any
+  # other key fails before it can reach a release.
+  BRIDGE_ANDROID_CERT_SHA256: 1aa6a38ed3d08c1039eee4ce28cc303d87feb691e0293bc17326d5bc1cccc837
+
+jobs:
+  build:
+    name: Build and sign the APK
+    if: github.event_name == 'workflow_dispatch' || (startsWith(github.event.release.tag_name, 'v') && !github.event.release.prerelease)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    outputs:
+      tag: ${{ steps.target.outputs.tag }}
+      apk: ${{ steps.target.outputs.apk }}
+    steps:
+      - name: Resolve the release to build
+        id: target
+        env:
+          TAG: ${{ github.event.release.tag_name || inputs.tag }}
+        run: |
+          if [ -n "$TAG" ]; then
+            if ! printf '%s' "$TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
+              echo "release android: $TAG is not a vMAJOR.MINOR.PATCH release tag" >&2
+              exit 1
+            fi
+            version=${TAG#v}
+            ref="refs/tags/$TAG"
+          else
+            version="dev-${GITHUB_SHA::12}"
+            ref="$GITHUB_SHA"
+          fi
+          {
+            echo "tag=$TAG"
+            echo "ref=$ref"
+            echo "apk=Bridge-Android_$version.apk"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Check out the release source
+        # actions/checkout v4.4.0
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ steps.target.outputs.ref }}
+          persist-credentials: false
+
+      # actions/setup-java v4.7.1
+      - uses: actions/setup-java@c5195efecf7bdfc987ee8bae7a71cb8b11521c00
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      # actions/setup-node v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: "22"
+
+      # oven-sh/setup-bun v2.2.0
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          bun-version: 1.3.13
+
+      - name: Install phone app dependencies (frozen lockfile)
+        working-directory: mobile
+        run: bun install --frozen-lockfile
+
+      - name: Generate the Android project
+        working-directory: mobile
+        run: CI=1 npx expo prebuild --platform android --clean --no-install
+
+      - name: Write the release keystore
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          if [ -z "$ANDROID_KEYSTORE_BASE64" ]; then
+            echo "release android: the ANDROID_KEYSTORE_BASE64 secret is not set" >&2
+            exit 1
+          fi
+          umask 077
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/bridge-release.p12"
+
+      - name: Build the signed release APK
+        working-directory: mobile/android
+        env:
+          BRIDGE_ANDROID_KEYSTORE: ${{ runner.temp }}/bridge-release.p12
+          BRIDGE_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          BRIDGE_ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          BRIDGE_ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: ./gradlew assembleRelease -PreactNativeArchitectures=arm64-v8a,x86_64 --no-daemon
+
+      - name: Remove the release keystore
+        if: always()
+        run: rm -f "$RUNNER_TEMP/bridge-release.p12"
+
+      - name: Verify the signature and name the APK
+        env:
+          APK: ${{ steps.target.outputs.apk }}
+        run: |
+          build_tools=$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -n 1)
+          apksigner="$ANDROID_HOME/build-tools/$build_tools/apksigner"
+          built=mobile/android/app/build/outputs/apk/release/app-release.apk
+          "$apksigner" verify --print-certs "$built" | tee "$RUNNER_TEMP/certs.txt"
+          digests=$(sed -n 's/.*certificate SHA-256 digest: //p' "$RUNNER_TEMP/certs.txt" | sort -u)
+          if [ "$digests" != "$BRIDGE_ANDROID_CERT_SHA256" ]; then
+            echo "release android: the APK is not signed with the Bridge release certificate" >&2
+            exit 1
+          fi
+          mkdir -p release-apk
+          cp "$built" "release-apk/$APK"
+          (cd release-apk && sha256sum "$APK" > "$APK.sha256")
+
+      - name: Keep the APK as a run artifact
+        # actions/upload-artifact v4.6.2
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: ${{ steps.target.outputs.apk }}
+          path: release-apk/
+          if-no-files-found: error
+
+  attach:
+    name: Attach the APK to the release
+    needs: build
+    if: needs.build.outputs.tag != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - name: Download the verified APK
+        # actions/download-artifact v4.3.0
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: ${{ needs.build.outputs.apk }}
+          path: release-apk
+
+      - name: Upload the APK and its checksum
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.build.outputs.tag }}
+          APK: ${{ needs.build.outputs.apk }}
+        run: |
+          (cd release-apk && sha256sum -c "$APK.sha256")
+          gh release upload "$TAG" "release-apk/$APK" "release-apk/$APK.sha256" \
+            --repo "$GITHUB_REPOSITORY" --clobber

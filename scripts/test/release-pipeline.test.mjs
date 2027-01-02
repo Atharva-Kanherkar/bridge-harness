@@ -550,6 +550,12 @@ test("release authorization requires the generated PR title and tagged label", (
   assert.equal(completePublishedAssetSet(assets, "0.5.9"), true);
   assert.equal(completePublishedAssetSet(assets.slice(1), "0.5.9"), false);
   assert.equal(completePublishedAssetSet([...assets, { name: "unexpected.txt" }], "0.5.9"), false);
+  const android = [{ name: "Bridge-Android_0.5.9.apk" }, { name: "Bridge-Android_0.5.9.apk.sha256" }];
+  assert.equal(completePublishedAssetSet([...assets, ...android], "0.5.9"), true);
+  assert.equal(completePublishedAssetSet([...assets, android[0]], "0.5.9"), true);
+  assert.equal(completePublishedAssetSet([...assets.slice(1), ...android], "0.5.9"), false);
+  assert.equal(completePublishedAssetSet([...assets, { name: "Bridge-Android_0.5.8.apk" }], "0.5.9"), false);
+  assert.equal(completePublishedAssetSet([...assets, android[0], android[0]], "0.5.9"), false);
 });
 
 test("release recovery resolves an ancestor tag instead of a later successful main head", (t) => {
@@ -813,7 +819,8 @@ if (args[0] === "release" && args[1] === "upload") {
   console.log("Fixture release notes");
 } else if (args.includes("assets")) {
   const assets = ["Bridge_0.5.2_aarch64.dmg","Bridge_0.5.2_aarch64.dmg.sha256","Bridge_0.5.2_aarch64.app.tar.gz","Bridge_0.5.2_aarch64.app.tar.gz.sig","latest.json"];
-  console.log((process.env.INCOMPLETE_ASSETS ? assets.slice(1) : assets).join("\\n"));
+  const listed = process.env.INCOMPLETE_ASSETS ? assets.slice(1) : assets;
+  console.log([...listed, ...(process.env.EXTRA_ASSETS ? process.env.EXTRA_ASSETS.split(",") : [])].join("\\n"));
 }
 `,
   );
@@ -879,7 +886,7 @@ test("publication leaves the existing release draft until every asset is visible
     encoding: "utf8",
   });
   assert.notEqual(incompletePublic.status, 0);
-  assert.match(incompletePublic.stderr, /expected exactly five release assets/);
+  assert.match(incompletePublic.stderr, /uploaded asset is not visible: Bridge_0\.5\.2_aarch64\.dmg$/m);
   calls = readFileSync(events, "utf8")
     .trim()
     .split("\n")
@@ -887,6 +894,22 @@ test("publication leaves the existing release draft until every asset is visible
     .map((line) => JSON.parse(line));
   assert.equal(calls.some((args) => args[0] === "release" && args[1] === "upload"), false);
   assert.equal(calls.some((args) => args[0] === "release" && args[1] === "edit"), false);
+
+  const withAndroid = spawnSync("/bin/sh", [join(dir, "scripts/publish-github-release.sh")], {
+    cwd: dir,
+    env: { ...env, PUBLIC_RELEASE: "1", EXTRA_ASSETS: "Bridge-Android_0.5.2.apk,Bridge-Android_0.5.2.apk.sha256" },
+    encoding: "utf8",
+  });
+  assert.equal(withAndroid.status, 0, withAndroid.stderr);
+  for (const extra of ["unexpected.txt", "Bridge-Android_0.5.1.apk", "Bridge-Android_0.5.2.apk,Bridge-Android_0.5.2.apk"]) {
+    const rejected = spawnSync("/bin/sh", [join(dir, "scripts/publish-github-release.sh")], {
+      cwd: dir,
+      env: { ...env, PUBLIC_RELEASE: "1", EXTRA_ASSETS: extra },
+      encoding: "utf8",
+    });
+    assert.notEqual(rejected.status, 0, extra);
+    assert.match(rejected.stderr, /expected the five macOS release assets and at most the Android APK/);
+  }
 
   const newerTag = spawnSync("git", ["tag", "v0.5.3"], { cwd: dir, encoding: "utf8" });
   assert.equal(newerTag.status, 0, newerTag.stderr);

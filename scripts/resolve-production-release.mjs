@@ -33,21 +33,29 @@ function writeOutputs(values, output = process.env.GITHUB_OUTPUT) {
   );
 }
 
+// The Android release workflow adds these after publication, so they may or
+// may not be present; any other extra asset still fails closed.
+export function androidReleaseAssets(version) {
+  return [`Bridge-Android_${version}.apk`, `Bridge-Android_${version}.apk.sha256`];
+}
+
 export function completePublishedAssetSet(assets, version) {
   const names = new Set(assets.map((asset) => asset.name));
-  if (assets.length !== 5 || names.size !== 5) return false;
+  if (names.size !== assets.length) return false;
   const dmgs = [...names].filter((name) =>
     new RegExp(`^Bridge_${version.replace(/\./g, "\\.")}_(aarch64|x64)\\.dmg$`).test(name),
   );
   if (dmgs.length !== 1) return false;
   const stem = dmgs[0].slice(0, -".dmg".length);
-  return [
+  const required = [
     `${stem}.dmg`,
     `${stem}.dmg.sha256`,
     `${stem}.app.tar.gz`,
     `${stem}.app.tar.gz.sig`,
     "latest.json",
-  ].every((name) => names.has(name));
+  ];
+  const allowed = new Set([...required, ...androidReleaseAssets(version)]);
+  return required.every((name) => names.has(name)) && [...names].every((name) => allowed.has(name));
 }
 
 export function releasePullRequestTitle(config, version) {
