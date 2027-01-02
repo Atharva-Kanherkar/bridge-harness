@@ -178,7 +178,8 @@ try {
   // The search for a counterexample is off until a person turns it on, and
   // what it finds overrides tests that passed.
   await page.goto(base);
-  await page.getByRole("button", { name: /^Open settings for/ }).click();
+  await page.getByRole("button", { name: /^Account menu for/ }).click();
+  await page.getByRole("menuitem", { name: "Settings" }).click();
   await page.getByRole("combobox", { name: "Search settings" }).fill("counterexamples");
   await page.keyboard.press("Enter");
   const search = page.getByRole("switch", { name: "Search for counterexamples" });

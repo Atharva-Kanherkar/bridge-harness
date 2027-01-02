@@ -1,6 +1,6 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
-import { Archive, ArrowUpToLine, AtSign, Bot, Check, CheckCheck, ChevronRight, CircleDot, Copy, CornerUpLeft, Folder, FolderPlus, FolderTree, GitFork, MoreHorizontal, PencilLine, Search, Square, SquareCheck, SquarePen, type LucideIcon } from "lucide-react";
+import { Archive, ArrowUpToLine, AtSign, Bot, Check, CheckCheck, ChevronRight, CircleDot, Copy, CornerUpLeft, Download, Folder, FolderPlus, FolderTree, GitFork, MoreHorizontal, PencilLine, Search, Square, SquareCheck, SquarePen, type LucideIcon } from "lucide-react";
 import { HatGlasses } from "./hatGlassesIcon";
 import { Pin, PinOff, Pinned } from "./pinIcons";
 import { WindowNavButtons } from "./WindowNavButtons";
@@ -1829,21 +1829,26 @@ export function BridgeSidebar({
           <Button variant="ghost" size="compact" onClick={() => setBenchPicks(null)}>Cancel</Button>
           <Button size="compact" disabled={benchPicks.size === 0} onClick={() => { onBenchmarkChats?.([...benchPicks]); setBenchPicks(null); }}>Benchmark</Button>
         </div>}
-        {/* A rail pinned to the bottom: the machine, then who is using Bridge
-            and the usage dot. */}
+        {/* A rail pinned to the bottom: another machine while the window
+            works on one, then who is using Bridge and the usage dot. */}
         <div className="mt-1 shrink-0 border-t border-sidebar-border pt-1.5">
-          <MachineMenu />
-          <SidebarAccount
-            localName={accountName}
-            account={account}
-            settingsActive={settingsActive}
-            onOpenSettings={onOpenSettings}
-            onOpenAccount={onOpenAccount}
-            onSignOut={onSignOut}
-            updateVersion={updateVersion}
-            onShowUpdate={onShowUpdate}
-            trailing={railTrailing}
-          />
+          <MachineMenu awayOnly />
+          <div className="flex items-center gap-0.5">
+            <SidebarAccount
+              localName={accountName}
+              account={account}
+              settingsActive={settingsActive}
+              onOpenSettings={onOpenSettings}
+              onOpenAccount={onOpenAccount}
+              onSignOut={onSignOut}
+            />
+            {updateVersion && onShowUpdate && (
+              <Button variant="ghost" size="icon-compact" tooltip={`Bridge ${updateVersion} is ready`} aria-label={`Update to Bridge ${updateVersion}`} onClick={onShowUpdate}>
+                <Download size={14} aria-hidden="true" />
+              </Button>
+            )}
+            {railTrailing}
+          </div>
         </div>
       </div>
       </div>

@@ -17,9 +17,9 @@ let attempts: { progress: (text: string) => void; fail: (error: unknown) => void
 let container: HTMLDivElement;
 let root: Root;
 
-async function mount(state: MachinesState | null) {
+async function mount(state: MachinesState | null, awayOnly = false) {
   vi.mocked(readMachines).mockResolvedValue(state);
-  await act(async () => root.render(<MachineMenu />));
+  await act(async () => root.render(<MachineMenu awayOnly={awayOnly} />));
 }
 const button = (label: string) => [...document.querySelectorAll("button")].find(item => item.textContent?.trim() === label)!;
 const click = (element: Element) => act(async () => { element.dispatchEvent(new MouseEvent("click", { bubbles: true })); });
@@ -34,6 +34,7 @@ async function type(id: string, value: string) {
 const submit = () => act(async () => { document.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })); });
 
 beforeEach(() => {
+  vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
   attempts = [];
   vi.mocked(readSshHosts).mockResolvedValue([]);
   vi.mocked(connectMachine).mockImplementation((_machine, _replace, progress) => {
@@ -50,12 +51,22 @@ afterEach(() => {
   act(() => root.unmount());
   container.remove();
   vi.clearAllMocks();
+  vi.unstubAllGlobals();
 });
 
 describe("MachineMenu", () => {
   it("is absent where the window cannot change machines", async () => {
     await mount(null);
     expect(container.textContent).toBe("");
+  });
+
+  it("stays out of the sidebar until the window works on another machine", async () => {
+    await mount(here, true);
+    expect(container.textContent).toBe("");
+    act(() => root.unmount());
+    root = createRoot(container);
+    await mount({ ...here, active: "m1" }, true);
+    expect(container.textContent).toBe("devbox");
   });
 
   it("adds a machine, shows its progress and cancels", async () => {

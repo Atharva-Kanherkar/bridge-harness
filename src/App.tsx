@@ -4954,7 +4954,7 @@ function AppContent() {
   });
   // Until the sidebar is there: a machine that stopped answering must not be
   // the only one this window can show.
-  const machineMenu = <div className="absolute bottom-3 left-3 z-10 w-56"><MachineMenu /></div>;
+  const machineMenu = <div className="absolute bottom-3 left-3 z-10 w-56"><MachineMenu awayOnly={!startupError} /></div>;
   if (!health || !modelSetup || !stateLoaded || !draftsReady) return startupError
     ? <div className="relative grid h-[100dvh] place-items-center overflow-hidden bg-background text-muted-foreground">{startupBanner}<div role="alert" className="relative z-10 flex max-w-md items-center gap-2 px-6 text-center text-xs"><X size={14} className="text-destructive" aria-hidden="true" />{friendlyError(startupError, "Bridge couldn't finish starting. Restart Bridge to try again.")}</div>{machineMenu}</div>
     : <>{startupBanner}<AppShellSkeleton />{machineMenu}</>;
