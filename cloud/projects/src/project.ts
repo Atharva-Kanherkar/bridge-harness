@@ -105,9 +105,10 @@ export class Project extends DurableObject<Env> {
   private get active(): string | null {
     return this.kv.get<string>("active") ?? null;
   }
-  /** Whether a build on top of the newest one still leaves room for the copy that a chat gets. */
-  private get roomOnTop(): boolean {
-    return (this.kv.get<number>("depth") ?? MAX_DEPTH) + 2 <= MAX_DEPTH;
+  /** How many copies in a row led to the newest build that worked. Not known for one that an older version made. */
+  private get depth(): number {
+    const kept = this.kv.get<{ name: string; depth: number }>("depth");
+    return kept && kept.name === this.active ? kept.depth : MAX_DEPTH;
   }
   private get last(): LastBuild | null {
     return this.kv.get<LastBuild>("last") ?? null;
@@ -150,7 +151,7 @@ export class Project extends DurableObject<Env> {
   lost(name: string): void {
     if (this.active !== name) return;
     this.kv.delete("active");
-    this.ctx.waitUntil(this.sprites.remove(name).catch(() => undefined));
+    this.ctx.waitUntil(this.sprites.remove(name).catch(() => this.log("remove_failed", { name })));
     this.log("build_lost");
     if (this.setup && !this.build) this.startBuild(true);
   }
@@ -319,14 +320,16 @@ export class Project extends DurableObject<Env> {
     if (!setup) return void this.kv.delete("build");
     if (Date.now() - build.startedAt > BUILD_MS) throw new Problem("The build took too long.");
     if (build.sha === null || !build.computer) {
-      const top = build.fresh || !this.roomOnTop ? null : active;
+      // A build on top must leave room for the copy that a chat gets.
+      const { depth } = this;
+      const top = build.fresh || depth + 2 > MAX_DEPTH ? null : active;
       const plain = top ?? (await operator(this.env).plain());
       if (!plain) return this.again(build, LOOK_EVERY_MS);
       // Each try has a name of its own: the provider keeps one taken for a while after it is removed.
       if (build.computer) await this.sprites.remove(build.computer);
       const computer = new Computer(this.sprites, `bridge-${this.who.id}-b${build.number}-${randomHex(3)}`);
       if (this.build?.number !== build.number) return;
-      build = { ...build, computer: computer.name, depth: top ? (this.kv.get<number>("depth") ?? 0) + 1 : 1 };
+      build = { ...build, computer: computer.name, depth: top ? depth + 1 : 1 };
       this.kv.put("build", build);
       try {
         await this.sprites.fork(plain, top ? BUILT : CLEAN, computer.name);
@@ -366,8 +369,7 @@ export class Project extends DurableObject<Env> {
     this.kv.put("last", { number: build.number, ok, code, seconds, tail: ok ? "" : tail, at: Date.now(), sha: build.sha } satisfies LastBuild);
     if (ok) {
       this.kv.put("active", name);
-      if (build.depth === undefined) this.kv.delete("depth");
-      else this.kv.put("depth", build.depth);
+      this.kv.put("depth", { name, depth: build.depth ?? MAX_DEPTH });
     }
     this.kv.delete("build");
     void this.ctx.storage.setAlarm(Date.now() + DAY_MS);

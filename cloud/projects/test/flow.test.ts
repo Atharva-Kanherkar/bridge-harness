@@ -471,9 +471,19 @@ describe("setting a project up", () => {
     expect(world.machine("bridge-chat-")).toMatchObject({ from: world.machine(`bridge-${id}-b`).name, depth: 2 });
   });
 
-  it("builds from scratch when it is not known how deep the last build is", async () => {
+  it("starts a build again from scratch when the last one turns out to be too deep to build on", async () => {
     const id = await world.ready();
-    await runInDurableObject(env.PROJECT.getByName(id), (_, { storage }) => void storage.kv.delete("depth"));
+    const deep = world.machine(`bridge-${id}-b`).name;
+    Object.assign(world.machines.get(deep) ?? {}, { depth: 8 });
+    await world.call("POST", `/v1/projects/${id}/keys`, { values: { MORE: "another-value" } });
+    expect((await world.built(id)).build?.state).toBe("ready");
+    expect(world.machine(`bridge-${id}-b`)).toMatchObject({ from: world.machine("bridge-plain-").name, depth: 1 });
+    expect(world.machines.has(deep)).toBe(false);
+  });
+
+  it.each([null, { name: "bridge-another-build", depth: 1 }])("builds from scratch when it is not known how deep the last build is: %j", async kept => {
+    const id = await world.ready();
+    await runInDurableObject(env.PROJECT.getByName(id), (_, { storage }) => void storage.kv.put("depth", kept));
     await world.call("POST", `/v1/projects/${id}/keys`, { values: { MORE: "another-value" } });
     await world.built(id);
     expect(world.machine(`bridge-${id}-b`)).toMatchObject({ from: world.machine("bridge-plain-").name, depth: 1 });
