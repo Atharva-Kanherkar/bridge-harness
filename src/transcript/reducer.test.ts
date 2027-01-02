@@ -422,8 +422,8 @@ describe("reduceTranscript", () => {
     // A request and the boundary it commits are already two rows. What this
     // pins is that neither of them absorbs the native one.
     expect(items.map(item => item.type)).toEqual(["context-compacted", "compaction", "compaction"]);
-    expect(items[1]).toMatchObject({ title: "Compaction requested" });
-    expect(items[2]).toMatchObject({ title: "Checkpoint saved" });
+    expect(items[1]).toMatchObject({ status: "requested" });
+    expect(items[2]).toMatchObject({ title: "Summary saved" });
   });
 
   it("draws nothing for a compaction in flight; the status row and the boundary carry it", () => {
@@ -474,7 +474,7 @@ describe("reduceTranscript", () => {
     const persisted = [
       entry("e1", null, "compaction.requested", { reason: "before_downgrade" }, 1),
       entry("e2", "e1", "assistant.message", { itemId: "internal", role: "assistant", text: '{"schemaVersion":1,"summary":"internal"}', status: "completed" }, 2),
-      entry("e3", "e2", "checkpoint", { summary: "Handoff summary" }, 3),
+      entry("e3", "e2", "checkpoint", { summary: "Handoff summary", reason: "before_downgrade" }, 3),
       entry("e4", "e3", "user.message", { itemId: "u1", role: "user", text: "Next question", status: "completed" }, 4),
       entry("e5", "e4", "assistant.message", { itemId: "a1", role: "assistant", text: "Visible answer", status: "completed" }, 5),
     ];

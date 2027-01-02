@@ -3820,22 +3820,13 @@ pub fn update_chat_selection(
             core.stop_session_adapter(session_id, adapters::ShutdownReason::Replaced);
             change.carry_thread();
         }
-        // Only a switch the next turn can natively resume skips the handover.
-        // The agent resumes its own thread under the new model and keeps the
-        // conversation, so asking the outgoing model to summarise would spend
-        // a turn and a 20-second budget producing something nothing reads —
-        // and every timeout would land in the ledger as a compaction failure.
-        // Anything else — a harness change, an adapter without native resume,
-        // a chat with no stored thread — still summarises exactly as before.
-        // Take the outgoing model's handoff summary off the switch's critical
-        // path. Rather than block the invoke while the old provider writes a
-        // checkpoint, detach its runtime — kept alive on its own reader — and
-        // let a background waiter summarise after the switch commits. The
-        // switch itself proceeds on Bridge's mechanical projection, which
-        // loses nothing the stored history did not already hold.
+        // A switch the next turn can natively resume hands nothing over: the
+        // agent keeps its own thread. Any other commits on the stored
+        // conversation, and when that does not all fit, the outgoing model is
+        // detached to write a note about the rest after the commit.
         // The Bridge of a cloud chat hands over by itself, on its own computer.
         let detached = if !in_cloud && !change.resumes_natively() {
-            detach_switch_summary(core, session_id)
+            detach_handoff_note(core, session_id, change.window_tokens())
         } else {
             false
         };
@@ -3845,23 +3836,20 @@ pub fn update_chat_selection(
         // With no live (attached) runtime, settle any turn residue so the
         // commit's revision check sees the idle row the plan verified.
         core.settle_adapterless_turn_state(session_id, std::time::Duration::from_secs(3))?;
-        if let Err(error) = core.commit_chat_model_change(change) {
-            if detached {
-                // The switch never landed: stop the detached runtime and cancel
-                // its pending request so a later reply is not misparsed.
-                switch_summary::abort(core, session_id);
-                let _ = core.cancel_switch_summary(
-                    session_id,
-                    "model switch did not commit; summary abandoned",
-                    1,
-                );
+        let returning_thread = change.returning_thread().map(str::to_owned);
+        let switch = match core.commit_chat_model_change(change) {
+            Ok(switch) => switch,
+            Err(error) => {
+                if detached {
+                    switch_summary::stop_for_session(core, session_id, adapters::ShutdownReason::Replaced);
+                }
+                return Err(error);
             }
-            return Err(error);
-        }
+        };
         if detached {
-            let background = core.clone();
-            let session = session_id.to_owned();
-            thread::spawn(move || switch_summary::deliver_and_wait(background, session));
+            switch_summary::ask(core, session_id, &switch);
+        } else if let Some(thread) = returning_thread {
+            switch_summary::release_thread(core, session_id, &thread);
         }
     }
     if effort_changed || speed_changed {
@@ -3926,30 +3914,18 @@ fn selected_chat_effort(
         .map(str::to_owned))
 }
 
-/// Plan the outgoing model's handoff summary and detach its runtime so the
-/// switch can commit without waiting on it. Returns whether a detached summary
-/// is now in flight; `false` means there was nothing worth summarising or no
-/// live provider, and the caller stops the adapter the ordinary way.
-///
-/// The summary itself is delivered and awaited off-thread by
-/// [`switch_summary::deliver_and_wait`], under the controller's own budget —
-/// never the switch's, which now returns immediately.
-fn detach_switch_summary(core: &Arc<BridgeCore>, session_id: &str) -> bool {
-    let request = match core.plan_switch_summary(session_id) {
-        Ok(Some(request)) => request,
-        _ => return false,
-    };
-    if switch_summary::detach(core, session_id, request) {
-        return true;
+/// Detach the outgoing runtime when the incoming model, with `window_tokens` of
+/// room, needs a note from it. `false` means the caller stops the adapter the
+/// ordinary way.
+fn detach_handoff_note(core: &Arc<BridgeCore>, session_id: &str, window_tokens: i64) -> bool {
+    match core.plan_handoff_note(session_id, window_tokens) {
+        Ok(Some(note)) => switch_summary::detach(core, session_id, note),
+        Ok(None) => false,
+        Err(error) => {
+            eprintln!("[model switch] no handoff note for {session_id}: {error}");
+            false
+        }
     }
-    // `plan_switch_summary` saw a live runtime but it went away before detach.
-    // Cancel the request it began so a later reply is not misparsed.
-    let _ = core.cancel_switch_summary(
-        session_id,
-        "no live provider to summarise; stored history carried",
-        0,
-    );
-    false
 }
 
 /// Carry a source chat's projected context into another chat as a durable
@@ -4140,31 +4116,13 @@ pub fn dispatch_agent_shortcut(
 }
 
 pub fn compact_session(core: &Arc<BridgeCore>, session_id: &str) -> Result<(), BridgeError> {
-    let prompt = core.begin_manual_compaction(session_id)?;
-    match live_turn::send_internal_checkpoint_turn(core, session_id, &prompt) {
-        Ok(()) => Ok(()),
-        Err(error) => {
-            // `begin_manual_compaction` already appended the request. Settle it
-            // on delivery failure or every later retry sees a phantom pending
-            // compaction and is refused forever.
-            let attempt = compaction_controller::CompactionController::pending(
-                &core.db.lock().unwrap(),
-                session_id,
-            )?
-            .map_or(0, |pending| pending.attempt);
-            let reason = format!("checkpoint turn could not start: {error}");
-            compaction_controller::CompactionController::record_failure(
-                &core.db.lock().unwrap(),
-                session_id,
-                &reason,
-                attempt,
-            )?;
-            Err(BridgeError::Invalid(
-                "Compaction could not start because the provider is unavailable. Your conversation history is intact; reconnect the provider and retry."
-                    .into(),
-            ))
-        }
-    }
+    let harness = {
+        let db = core.db.lock().unwrap();
+        crate::harness_subagents::require_process_session(&db, session_id)?;
+        crate::sessions::require_idle_for_compaction(&db, session_id)?;
+        db.query_row("SELECT harness FROM sessions WHERE id=?1", params![session_id], |row| row.get::<_, String>(0))?
+    };
+    live_turn::compact_for_person(core, session_id, &harness, None)
 }
 
 pub fn search_session_entries(

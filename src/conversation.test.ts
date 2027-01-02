@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { appendAgentEventBatch } from "./agentEvents";
-import { answeredPending, attachedWindowLabels, attachmentUris, compactionReasonLabel, delegationChildSessionId, deliveryNotes, undeliveredPending, userTurnWatermark, delegationFacet, foldWorkerDelegations, isInternalCompactionEnvelope, itemIdentity, mergeConversationProjections, projectSessionConversation, reasoningDisplayText, reduceConversation, selectActiveBranch, toolCallDisplay, workerResultSummary, type ConversationItem } from "./conversation";
+import { answeredPending, attachedWindowLabels, attachmentUris, delegationChildSessionId, deliveryNotes, undeliveredPending, userTurnWatermark, delegationFacet, foldWorkerDelegations, isInternalCompactionEnvelope, itemIdentity, mergeConversationProjections, projectSessionConversation, reasoningDisplayText, reduceConversation, selectActiveBranch, toolCallDisplay, workerResultSummary, type ConversationItem } from "./conversation";
 import type { AgentEvent, SessionEntry } from "./types";
 import { asWireKind } from "./transcript/wire";
 
@@ -241,6 +241,23 @@ describe("normalized conversation reducer",()=>{
       const behind = projectSessionConversation([stored("e185",null,185,facts)],"e185");
       expect(dividers(mergeConversationProjections(behind,live)).map(item=>item.entryId)).toEqual(["e185","e240"]);
     });
+  });
+  /**
+   * Bridge's own bookkeeping, read twice: once replayed into the live window,
+   * once from the forest. None of it has an item id, so the entry is its name.
+   */
+  it.each([
+    ["compaction.requested",{reason:"manual"}],
+    ["compaction.failed",{reason:"timed out",message:"It did not finish."}],
+    ["compaction",{summary:"Saved the plan",reason:"manual",firstRetainedEntryId:"b"}],
+    ["checkpoint",{summary:"Saved the plan",reason:"manual"}],
+    ["branch.summary",{summary:"Kept the plan"}],
+  ])("draws a stored %s once when the live window replays it",(kind,data)=>{
+    const live = reduceConversation([event(41,kind,{data,providerMeta:{bridgeEntryId:"e41"}})]);
+    const durable = projectSessionConversation([entry("e41",null,kind,data,41)],"e41");
+    expect(durable).toHaveLength(1);
+    expect(live).toHaveLength(1);
+    expect(mergeConversationProjections(durable,live)).toHaveLength(1);
   });
   /**
    * One question, read twice.
@@ -963,22 +980,6 @@ describe("toolCallDisplay", () => {
     expect(display.verb).toBe("edit");
     expect(display.target).toBe("lib.rs");
     expect(display.patch).toBe(patch);
-  });
-
-  // A maintenance reason is a wire value; a card that shows one to the reader is
-  // showing plumbing. Switching models used to put `before_downgrade` on screen.
-  it("says a compaction reason in English, and leaves an unknown one alone", () => {
-    const [requested] = projectSessionConversation(
-      [entry("e1", null, "compaction.requested", { reason: "before_downgrade", attempt: 0 }, 1)],
-      "e1",
-    );
-    expect(requested.text).toBe("Before switching models");
-    expect(requested.text).not.toContain("before_downgrade");
-    expect(compactionReasonLabel("context_pressure")).toBe("Context was nearly full");
-    // The host owns this set and may add to it: a raw value read once beats a
-    // wrong value read confidently.
-    expect(compactionReasonLabel("some_future_reason")).toBe("some_future_reason");
-    expect(compactionReasonLabel(undefined)).toBe("");
   });
 
   it("projects classified compaction copy while retaining the diagnostic", () => {

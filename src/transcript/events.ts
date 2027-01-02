@@ -336,6 +336,16 @@ export interface CheckpointRecorded extends Framed {
   status?: string;
 }
 
+/** The previous model's note for a model switch: written, or not. */
+export interface HandoffNoteReported extends Framed {
+  type: "handoff.note";
+  outcome: "saved" | "failed";
+  /** The item id of the switch it belongs to; absent in older chats. */
+  switchItemId?: string;
+  /** The note, or why there is none. */
+  text: string;
+}
+
 export interface CompactionReported extends Framed {
   type: "compaction";
   phase: CompactionPhase;
@@ -505,6 +515,7 @@ export type TranscriptEvent =
   | ArtifactReady
   | CheckpointRecorded
   | CompactionReported
+  | HandoffNoteReported
   | ContextCompacted
   | ContextCompacting
   | BranchSummary

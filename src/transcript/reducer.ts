@@ -243,14 +243,15 @@ export function applyEvent(fold: Fold, event: TranscriptEvent): void {
   // conversation. A background model-switch request runs on a detached outgoing
   // runtime, so it never opens a window on this stream. Both a settled
   // compaction (`compaction` / `compaction.failed`) and a standalone
-  // `checkpoint` (written by a background handoff) close the window, matching
-  // `CompactionController::pending` on the backend.
+  // `checkpoint` close the window, matching `CompactionController::pending` on
+  // the backend. A note that names its switch answers no request here.
   if (event.type === "compaction" && event.phase === "requested" && !event.background) {
     fold.compacting = true;
   }
   const internalProse = (event.type === "message.delta" || event.type === "message.completed")
     && (fold.compacting || isInternalCompactionEnvelope("", envelope.providerData));
-  if ((event.type === "compaction" && event.phase !== "requested") || event.type === "checkpoint") {
+  if ((event.type === "compaction" && event.phase !== "requested") || event.type === "checkpoint"
+    || (event.type === "handoff.note" && event.switchItemId === undefined)) {
     fold.compacting = false;
   }
 
@@ -838,6 +839,14 @@ export function applyEvent(fold: Fold, event: TranscriptEvent): void {
       item.title = event.title || item.title;
       item.role = event.type === "notice" ? event.role ?? item.role : item.role;
       if (event.text) item.text = event.text;
+      item.data = { ...item.data, ...envelope.providerData };
+      return;
+    }
+
+    case "handoff.note": {
+      const item = upsert(fold, event, "handoff-note", { status: event.outcome });
+      item.status = event.outcome;
+      item.text = event.text;
       item.data = { ...item.data, ...envelope.providerData };
       return;
     }
