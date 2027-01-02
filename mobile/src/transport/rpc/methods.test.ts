@@ -129,7 +129,7 @@ describe('the calls', () => {
 
   it('keeps fields it does not name', async () => {
     const { api } = caller({ digest: 'd', later: true })
-    await expect(api.forestDigest('s')).resolves.toBe('d')
+    await expect(api.forestDigest('s')).resolves.toEqual({ all: 'd', history: null })
   })
 
   it('makes a chat on the revision the Mac resolved, and asks for no access level', async () => {

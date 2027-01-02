@@ -78,6 +78,7 @@ pub(crate) const PHONE_METHODS: &[MethodName] = &[
     MethodName::GetSessionForest,
     MethodName::GetSessionForestDigest,
     MethodName::GetEarlierEntries,
+    MethodName::GetSessionHistory,
     MethodName::ReplaySessionEvents,
     MethodName::ResolveChatSettings,
     MethodName::CreateConfiguredChatSession,

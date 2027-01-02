@@ -2,7 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { dropAll, pairedPhone, reach, supervise } from '../testing/fixtures'
 import { MockChats } from '../testing/mock-mac/chats'
 import { MacRefusal } from '../testing/mock-mac/mac'
-import { EARLIER_ENTRIES, SessionFeed, sessionFeed, WINDOW_ENTRIES } from './session-feed'
+import { RPC_CODES } from '../transport/rpc/errors'
+import { EARLIER_ENTRIES, PAGE_BYTES, SessionFeed, sessionFeed, WINDOW_ENTRIES } from './session-feed'
 
 beforeEach(() => {
   vi.useFakeTimers()
@@ -53,7 +54,7 @@ describe('reading a chat', () => {
   it('says when the first read failed, and tries again when asked', async () => {
     let broken = true
     const { feed } = await openChat(undefined, (next) => (method, params) => {
-      if (broken && method === 'sessions/get_session_forest') {
+      if (broken && method === 'sessions/get_session_history') {
         throw new MacRefusal('disk I/O error')
       }
       return next(method, params)
@@ -82,7 +83,71 @@ describe('reading a chat', () => {
     expect(shown(feed)[0]).toBe('user: m0')
     expect(feed.getSnapshot().earlier.available).toBe(false)
     await feed.loadEarlier()
-    expect(reads('sessions/get_earlier_entries')).toBe(2)
+    expect(reads('sessions/get_session_history')).toBe(3)
+    expect(reads('sessions/get_earlier_entries')).toBe(0)
+  })
+
+  it('stops a page at its bytes, and pages back from there', async () => {
+    const big = 'x'.repeat(PAGE_BYTES / 4)
+    const sent: Record<string, unknown>[] = []
+    const { feed, reads } = await openChat(
+      (chats) => {
+        say(chats, 'user', 'first')
+        for (let index = 0; index < 8; index++) {
+          say(chats, 'assistant', `${index}${big}`)
+        }
+      },
+      (next) => (method, params) => {
+        if (method === 'sessions/get_session_history') {
+          sent.push(params as Record<string, unknown>)
+        }
+        return next(method, params)
+      }
+    )
+    expect(sent[0]).toEqual({ sessionId: 's1', maxEntries: WINDOW_ENTRIES, maxBytes: PAGE_BYTES })
+    expect(shown(feed).length).toBeLessThan(5)
+    expect(feed.getSnapshot().earlier.available).toBe(true)
+    while (feed.getSnapshot().earlier.available) {
+      await feed.loadEarlier()
+    }
+    expect(shown(feed)).toHaveLength(9)
+    expect(shown(feed)[0]).toBe('user: first')
+    expect(sent.slice(1).every((params) => typeof params['cursor'] === 'string')).toBe(true)
+    expect(reads('sessions/get_earlier_entries')).toBe(0)
+  })
+
+  it('reads the entries from the forest on a Mac that has no history pages for phones', async () => {
+    const { feed, reads } = await openChat(
+      (chats) => {
+        for (let index = 0; index < WINDOW_ENTRIES + 3; index++) {
+          say(chats, 'user', `m${index}`)
+        }
+      },
+      (next) => (method, params) => {
+        if (method === 'sessions/get_session_history') {
+          throw new MacRefusal('unknown method sessions/get_session_history', RPC_CODES.methodNotFound)
+        }
+        return next(method, params)
+      }
+    )
+    expect(feed.getSnapshot().phase).toBe('ready')
+    expect(shown(feed)).toHaveLength(WINDOW_ENTRIES)
+    await feed.loadEarlier()
+    expect(shown(feed)).toHaveLength(WINDOW_ENTRIES + 3)
+    expect(reads('sessions/get_earlier_entries')).toBe(1)
+    expect(reads('sessions/get_session_history')).toBe(1)
+  })
+
+  it('reads only the forest when the worker changes, and only once', async () => {
+    const { chats, feed, reads } = await openChat((held) => say(held, 'user', 'go'))
+    const history = reads('sessions/get_session_history')
+    const forest = reads('sessions/get_session_forest')
+    chats.chat('s1').worker = { resultStatus: 'reported', lifecycleState: 'completed' }
+    chats.changed()
+    await vi.advanceTimersByTimeAsync(3000)
+    expect(feed.getSnapshot().worker).toEqual({ sessionId: 's1', resultStatus: 'reported', lifecycleState: 'completed' })
+    expect(reads('sessions/get_session_history')).toBe(history)
+    expect(reads('sessions/get_session_forest')).toBe(forest + 1)
   })
 
   it('a page that fails says so and can be asked for again', async () => {
@@ -94,7 +159,7 @@ describe('reading a chat', () => {
         }
       },
       (next) => (method, params) => {
-        if (broken && method === 'sessions/get_earlier_entries') {
+        if (broken && method === 'sessions/get_session_history' && (params as { cursor?: string }).cursor) {
           throw new MacRefusal('busy')
         }
         return next(method, params)

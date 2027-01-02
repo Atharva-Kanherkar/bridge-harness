@@ -125,7 +125,13 @@ const ForestShape = z.looseObject({
   workerRuntimes: z.array(WorkerRuntimeShape).optional()
 })
 const EarlierShape = z.looseObject({ entries: z.array(EntryShape), hasMore: z.boolean() })
-const DigestShape = z.looseObject({ digest: text })
+const HistoryShape = z.looseObject({
+  sessionId: text,
+  head: HeadShape.nullish(),
+  entries: z.array(EntryShape),
+  olderCursor: maybeText
+})
+const DigestShape = z.looseObject({ digest: text, historyDigest: maybeText })
 
 const SubmitShape = z.looseObject({
   disposition: z.enum(['startedNewTurn', 'steeredActiveTurn', 'queuedForPhaseBoundary']),
@@ -627,6 +633,11 @@ export const METHODS = {
   appStateDelta: { method: 'state/get_app_state_delta', params: ['since'], reply: AppStateDeltaShape },
   forest: { method: 'sessions/get_session_forest', params: ['sessionId', 'limit'], reply: ForestShape },
   forestDigest: { method: 'sessions/get_session_forest_digest', params: ['sessionId'], reply: DigestShape },
+  history: {
+    method: 'sessions/get_session_history',
+    params: ['sessionId', 'cursor', 'maxEntries', 'maxBytes'],
+    reply: HistoryShape
+  },
   earlier: { method: 'sessions/get_earlier_entries', params: ['sessionId', 'beforeEntryId', 'limit'], reply: EarlierShape },
   submit: {
     method: 'sessions/submit_input',
@@ -822,6 +833,10 @@ export type Forest = Pick<SessionForestSnapshot, 'sessionId' | 'entries' | 'head
   workerRuntimes?: WorkerRuntime[]
 }
 export type EarlierPage = { entries: SessionEntry[]; hasMore: boolean }
+/** Whole turns, oldest first. `olderCursor` asks for the page before; absent at the first message. */
+export type HistoryPage = Pick<SessionForestSnapshot, 'sessionId' | 'entries' | 'head'> & { olderCursor?: string | null }
+/** `history` moves only with the entries and the head; `all` also with workers and the rest of the forest. */
+export type ForestDigest = { all: string; history: string | null }
 
 /** The Mac answered, with something this app cannot read. */
 export class UnreadableReply extends Error {
@@ -866,8 +881,13 @@ export class MacApi {
     return (await this.call('forest', { sessionId, limit })) as unknown as Forest
   }
 
-  async forestDigest(sessionId: string): Promise<string> {
-    return (await this.call('forestDigest', { sessionId })).digest
+  async forestDigest(sessionId: string): Promise<ForestDigest> {
+    const reply = await this.call('forestDigest', { sessionId })
+    return { all: reply.digest, history: reply.historyDigest ?? null }
+  }
+
+  async history(sessionId: string, page: { cursor?: string; maxEntries: number; maxBytes: number }): Promise<HistoryPage> {
+    return (await this.call('history', { sessionId, ...page })) as unknown as HistoryPage
   }
 
   async earlier(sessionId: string, beforeEntryId: string, limit: number): Promise<EarlierPage> {
