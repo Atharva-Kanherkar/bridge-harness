@@ -103,7 +103,13 @@ const AppStateDeltaShape = z.looseObject({
   projects: z.array(ProjectShape).nullish(),
   workspaces: z.array(WorkspaceShape).nullish(),
   sessions: z.array(SessionShape),
-  removedSessionIds: z.array(text)
+  removedSessionIds: z.array(text),
+  window: z
+    .looseObject({
+      settledLimit: count,
+      olderSettled: z.array(z.looseObject({ workspaceId: maybeText, count }))
+    })
+    .nullish()
 })
 
 const EntryShape = z.looseObject({
@@ -624,7 +630,8 @@ export type ForkWorktree = 'shared' | 'new'
 
 /** Method, the fields sent, and the reply. The one list methods.test.ts checks. */
 export const METHODS = {
-  appStateDelta: { method: 'state/get_app_state_delta', params: ['since'], reply: AppStateDeltaShape },
+  appStateDelta: { method: 'state/get_app_state_delta', params: ['since', 'settledLimit'], reply: AppStateDeltaShape },
+  session: { method: 'sessions/get_session', params: ['sessionId'], reply: z.looseObject({ session: SessionShape.nullish() }) },
   forest: { method: 'sessions/get_session_forest', params: ['sessionId', 'limit'], reply: ForestShape },
   forestDigest: { method: 'sessions/get_session_forest_digest', params: ['sessionId'], reply: DigestShape },
   earlier: { method: 'sessions/get_earlier_entries', params: ['sessionId', 'beforeEntryId', 'limit'], reply: EarlierShape },
@@ -858,8 +865,13 @@ export class MacApi {
     return this.call('health')
   }
 
-  async appStateDelta(since: string | undefined): Promise<AppStateDelta> {
-    return (await this.call('appStateDelta', { since })) as unknown as AppStateDelta
+  async appStateDelta(since: string | undefined, settledLimit?: number): Promise<AppStateDelta> {
+    return (await this.call('appStateDelta', { since, settledLimit })) as unknown as AppStateDelta
+  }
+
+  /** One chat, also one outside the chat list's window. */
+  async session(sessionId: string): Promise<Session | null> {
+    return ((await this.call('session', { sessionId })).session ?? null) as unknown as Session | null
   }
 
   async forest(sessionId: string, limit: number): Promise<Forest> {

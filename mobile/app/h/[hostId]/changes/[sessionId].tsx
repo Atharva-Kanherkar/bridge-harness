@@ -12,7 +12,7 @@ import { Notice } from '../../../../src/components/Notice'
 import { Screen } from '../../../../src/components/Screen'
 import { t } from '../../../../src/i18n'
 import { hostKeys } from '../../../../src/query/keys'
-import { useConnectionState, useHost, useHostState, useNow } from '../../../../src/services/hooks'
+import { useChatSession, useConnectionState, useHost, useHostState, useNow } from '../../../../src/services/hooks'
 import type { HostEntry } from '../../../../src/transport/hosts/host-registry'
 import { MacApi } from '../../../../src/transport/rpc/methods'
 import { ChangesView } from '../../../../src/work/ChangesView'
@@ -42,7 +42,7 @@ function Changes(props: { host: HostEntry; sessionId: string }) {
   const api = useMemo(() => new MacApi(connection), [connection])
   const online = useConnectionState(connection).status === 'online'
   const { state } = useHostState(connection)
-  const session = state?.sessions.find((candidate) => candidate.id === sessionId)
+  const session = useChatSession(hostId, connection, sessionId)
   const work = chatWork(session, state)
   const queryClient = useQueryClient()
   const [focused, setFocused] = useState(true)

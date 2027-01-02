@@ -15,6 +15,7 @@ export const hostKeys = {
   workspaceFiles: (hostId: string, sessionId: string) => ['host', hostId, 'workspace-files', sessionId] as const,
   suggestionSettings: (hostId: string) => ['host', hostId, 'suggestion-settings'] as const,
   chatLayout: (hostId: string) => ['host', hostId, 'chat-layout'] as const,
+  session: (hostId: string, sessionId: string) => ['host', hostId, 'session', sessionId] as const,
   trails: (hostId: string) => ['host', hostId, 'trails'] as const,
   packetAudit: (hostId: string, sessionId: string) => ['host', hostId, 'packet-audit', sessionId] as const,
   learningState: (hostId: string, workspaceId: string) => ['host', hostId, 'learning-state', workspaceId] as const,

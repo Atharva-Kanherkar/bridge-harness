@@ -29,7 +29,7 @@ import { SteerComposer, steerState } from '../../../../src/composer/SteerCompose
 import { t } from '../../../../src/i18n'
 import { modelFavorites } from '../../../../src/services'
 import { hostKeys } from '../../../../src/query/keys'
-import { useConnectionState, useHost, useHostHealth, useHostState, useNow, useSessionFeed } from '../../../../src/services/hooks'
+import { useChatSession, useConnectionState, useHost, useHostHealth, useHostState, useNow, useSessionFeed } from '../../../../src/services/hooks'
 import { ConnectionBar } from '../../../../src/session/ConnectionBar'
 import { ForkSheet } from '../../../../src/session/native-chat/ForkSheet'
 import { Transcript, type TranscriptHandle } from '../../../../src/session/native-chat/Transcript'
@@ -65,7 +65,8 @@ function Chat(props: { host: HostEntry; sessionId: string; archived: boolean }) 
   const { state, readAt } = useHostState(connection)
   const composerRef = useRef<ComposerHandle>(null)
   const transcriptRef = useRef<TranscriptHandle>(null)
-  const session = state?.sessions.find((candidate) => candidate.id === sessionId)
+  // An archived chat is read by its own screen state until it is back in the list.
+  const session = useChatSession(hostId, connection, sessionId, !props.archived)
   const online = link.status === 'online'
   const api = useMemo(() => new MacApi(connection), [connection])
   const now = useNow(true, 60_000)

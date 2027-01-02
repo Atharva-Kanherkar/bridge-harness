@@ -297,6 +297,35 @@ pub struct GetAppStateDeltaParams {
     /// all when it restarts), answers with the whole document in `full`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub since: Option<String>,
+    /// Read a window of the document instead of all of it: every chat that
+    /// runs, waits on the person or is pinned, the newest `settledLimit`
+    /// other chats, and each of those chats' subagent sessions. The answer's
+    /// `window` counts the chats left out. Each limit is its own series of
+    /// revisions, so send `since` only from an answer to the same limit.
+    /// Absent reads the whole document.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settled_limit: Option<u32>,
+}
+
+/// The most finished chats one window may hold.
+pub const MAX_SETTLED_LIMIT: u32 = 5_000;
+
+/// What a windowed read left out.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AppStateWindow {
+    /// The limit the host applied, after clamping the one asked for.
+    pub settled_limit: u32,
+    /// Finished top-level chats older than the window, counted per workspace
+    /// and sorted by workspace id, the chats outside any workspace first.
+    pub older_settled: Vec<OlderSettledChats>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct OlderSettledChats {
+    pub workspace_id: Option<String>,
+    pub count: u32,
 }
 
 /// `state/get_app_state`'s document, whole or as a change.
@@ -327,6 +356,10 @@ pub struct AppStateDelta {
     /// New and changed sessions.
     pub sessions: Vec<Session>,
     pub removed_session_ids: Vec<String>,
+    /// On every answer to a read with `settledLimit`, whole or as a change:
+    /// what the window left out. Absent, the document holds every chat.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window: Option<AppStateWindow>,
 }
 
 /// Mirrors `bridge_core::model::ModelOption`.

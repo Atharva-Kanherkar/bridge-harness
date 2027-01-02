@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import type { AppStateDelta } from "./protocol/generated/protocol";
 import type { BridgeState, Session } from "./types";
-import { applyAppStateDelta, createAppStateReader } from "./appStateDelta";
+import { applyAppStateDelta, createAppStateReader, createAppStateWindowReader } from "./appStateDelta";
 
 const session = (id: string, title = id): Session => ({ id, title } as unknown as Session);
 const state = (...sessions: Session[]): BridgeState => ({ projects: [], workspaces: [], sessions, events: [] });
@@ -126,5 +126,51 @@ describe("createAppStateReader", () => {
     const second = read();
     await expect(first).rejects.toThrow("daemon unreachable");
     expect((await second).sessions).toHaveLength(1);
+  });
+});
+
+describe("createAppStateWindowReader", () => {
+  const counts = (count: number) => ({ settledLimit: 25, olderSettled: [{ workspaceId: "w", count }] });
+
+  it("carries the window with each document and applies changes within one limit", async () => {
+    const readDelta = vi.fn()
+      .mockResolvedValueOnce({ ...whole("r1", state(session("a"))), window: counts(3) })
+      .mockResolvedValueOnce({ ...change("r1", "r2", { sessions: [session("b")] }), window: counts(2) });
+    const read = createAppStateWindowReader(readDelta);
+    expect(await read(25)).toEqual({ state: state(session("a")), window: counts(3) });
+    const next = await read(25);
+    expect(next.state.sessions.map(item => item.id)).toEqual(["a", "b"]);
+    expect(next.window).toEqual(counts(2));
+    expect(readDelta.mock.calls).toEqual([[undefined, 25], ["r1", 25]]);
+  });
+
+  it("starts a new limit from a whole document", async () => {
+    const readDelta = vi.fn()
+      .mockResolvedValueOnce({ ...whole("r1", state(session("a"))), window: counts(3) })
+      .mockResolvedValueOnce({ ...whole("r2", state(session("a"), session("b"))), window: counts(0) });
+    const read = createAppStateWindowReader(readDelta);
+    await read(25);
+    await read(50);
+    expect(readDelta.mock.calls).toEqual([[undefined, 25], [undefined, 50]]);
+  });
+
+  it("reads a host that answers without a window as the whole list", async () => {
+    const read = createAppStateWindowReader(vi.fn().mockResolvedValueOnce(whole("r1", state(session("a")))));
+    expect((await read(25)).window).toBeNull();
+  });
+
+  it("asks a read queued behind another with the newest limit", async () => {
+    let release!: () => void;
+    const readDelta = vi.fn()
+      .mockImplementationOnce(() => new Promise(resolve => { release = () => resolve({ ...whole("r1", state()), window: counts(9) }); }))
+      .mockResolvedValue({ ...whole("r2", state()), window: counts(0) });
+    const read = createAppStateWindowReader(readDelta);
+    const first = read(25);
+    const second = read(50);
+    const third = read(75);
+    release();
+    await first;
+    expect(await second).toBe(await third);
+    expect(readDelta.mock.calls).toEqual([[undefined, 25], [undefined, 75]]);
   });
 });

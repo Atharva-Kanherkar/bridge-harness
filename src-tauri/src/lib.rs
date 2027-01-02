@@ -1598,7 +1598,7 @@ async fn get_app_state_delta(
     state: State<'_, Arc<BridgeCore>>,
 ) -> Result<bridge_core::app_state_delta::AppStateDelta, BridgeError> {
     let core = state.inner().clone();
-    blocking("State read", move || api::get_app_state_delta(&core, since.as_deref())).await
+    blocking("State read", move || api::get_app_state_delta(&core, since.as_deref(), None)).await
 }
 
 #[tauri::command]

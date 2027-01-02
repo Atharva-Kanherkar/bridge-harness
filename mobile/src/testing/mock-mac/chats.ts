@@ -268,7 +268,7 @@ export class MockChats {
       case 'health/health':
         return { ok: true, version: '0.0.0-mock', adapters: MODELS }
       case 'state/get_app_state_delta':
-        return this.delta(input['since'])
+        return this.delta(input['since'], input['settledLimit'])
       case 'sessions/get_session_forest_digest': {
         const { entries } = this.chat(sessionId)
         return { digest: `${entries.length}:${entries.at(-1)?.id ?? ''}:${JSON.stringify(entries.at(-1)?.payload ?? null)}` }
@@ -1008,19 +1008,21 @@ export class MockChats {
     }
   }
 
-  private delta(since: unknown): Json {
-    const sessions = [...this.chats.values()].filter((chat) => !chat.archivedAt).map((chat) => ({ ...chat.session }))
+  private delta(since: unknown, settledLimit: unknown): Json {
+    const listed = [...this.chats.values()].filter((chat) => !chat.archivedAt).map((chat) => ({ ...chat.session }))
+    const { sessions, window } = typeof settledLimit === 'number' ? windowOf(listed, settledLimit) : { sessions: listed, window: undefined }
     const removedSessionIds = [...this.removed, ...[...this.chats.values()].filter((chat) => chat.archivedAt).map((chat) => chat.session.id)]
     const revision = String(this.revision)
-    // Enough of the contract: whole without a base, every chat with one.
-    return since === undefined
+    // Enough of the contract: whole without a base or with a window, every chat with a base.
+    return since === undefined || window
       ? {
           revision,
           sessions: [],
           removedSessionIds: [],
-          full: { projects: [PROJECT, SITE], workspaces: [workspace('w1', PROJECT), workspace('w2', SITE)], sessions, events: [...this.log] }
+          full: { projects: [PROJECT, SITE], workspaces: [workspace('w1', PROJECT), workspace('w2', SITE)], sessions, events: [...this.log] },
+          ...(window ? { window } : {})
         }
-      : { revision, since, sessions, removedSessionIds, events: [...this.log] }
+      : { revision, since, sessions, removedSessionIds, events: [...this.log], ...(window ? { window } : {}) }
   }
 
   private event(sessionId: string, kind: string, fields: Partial<AgentEvent>): AgentEvent {
@@ -1151,4 +1153,23 @@ function branchTo(entries: readonly SessionEntry[], tip: string | null): Session
 /** A record a reading proposes. */
 function record(id: string, body: string): Json {
   return { id, body, status: 'proposed', scopeKey: 'account', kind: 'preference' }
+}
+
+const LIVE = new Set(['working', 'starting', 'resuming', 'restored', 'checkpointing', 'warm', 'waiting'])
+
+// As the Mac does, for chats without workers: live chats stay, then the newest settled ones up to the limit.
+function windowOf(sessions: Json[], settledLimit: number): { sessions: Json[]; window: Json } {
+  const settled = sessions
+    .filter((session) => !LIVE.has(String(session['status'])) && !session['activeTurnId'])
+    .sort((a, b) => Date.parse(String(b['startedAt'] ?? 0)) - Date.parse(String(a['startedAt'] ?? 0)))
+  const left = new Set(settled.slice(settledLimit))
+  const counts = new Map<string | null, number>()
+  for (const session of left) {
+    const workspaceId = (session['workspaceId'] as string | null | undefined) ?? null
+    counts.set(workspaceId, (counts.get(workspaceId) ?? 0) + 1)
+  }
+  return {
+    sessions: sessions.filter((session) => !left.has(session)),
+    window: { settledLimit, olderSettled: [...counts].map(([workspaceId, count]) => ({ workspaceId, count })) }
+  }
 }

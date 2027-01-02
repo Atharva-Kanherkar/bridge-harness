@@ -24,10 +24,10 @@ import { projectEntries } from './projects'
 export function ProjectsView(props: HostPlace) {
   const router = useRouter()
   const { host, api, online } = props
-  const { state, error } = useHostState(host.connection)
+  const { state, window, error } = useHostState(host.connection)
   const now = useNow(true, 60_000)
   const [adding, setAdding] = useState(false)
-  const projects = useMemo(() => (state ? projectEntries(state) : []), [state])
+  const projects = useMemo(() => (state ? projectEntries(state, window) : []), [state, window])
   const newChat = (workspaceId: string | null): void =>
     router.push({ pathname: '/h/[hostId]/new-chat', params: workspaceId ? { hostId: host.hostId, workspaceId } : { hostId: host.hostId } })
   const openChat = (sessionId: string): void => router.push({ pathname: '/h/[hostId]/chat/[sessionId]', params: { hostId: host.hostId, sessionId } })

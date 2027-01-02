@@ -1,7 +1,7 @@
 // The Mac's projects as the Projects screen lists them: each with its newest
 // chats, the busiest project first.
 
-import { byRecency, chatName, chatTimestamp, isHiddenSession, type BridgeState, type Session } from '@bridge/shared'
+import { byRecency, chatName, chatTimestamp, isHiddenSession, type AppStateWindow, type BridgeState, type Session } from '@bridge/shared'
 import { projectChoices } from '../../session/chat-list'
 
 export const CHATS_SHOWN = 5
@@ -16,8 +16,12 @@ export type ProjectEntry = {
   lastAt: number | null
 }
 
-/** Each project at its main checkout, then each plain folder; chats in any of a project's checkouts count. */
-export function projectEntries(state: BridgeState): ProjectEntry[] {
+/**
+ * Each project at its main checkout, then each plain folder; chats in any of a
+ * project's checkouts count, the older ones the chat list's window left out too.
+ */
+export function projectEntries(state: BridgeState, window: AppStateWindow | null = null): ProjectEntry[] {
+  const older = new Map((window?.olderSettled ?? []).map((entry) => [entry.workspaceId ?? null, entry.count]))
   const listed = state.sessions.filter((session) => !session.parentSessionId && !isHiddenSession(session))
   return projectChoices(state)
     .map((choice) => {
@@ -33,7 +37,7 @@ export function projectEntries(state: BridgeState): ProjectEntry[] {
         path: home?.path ?? null,
         branch: home?.branch ?? null,
         chats: chats.slice(0, CHATS_SHOWN).map((chat) => ({ id: chat.id, title: chatName(chat), harness: chat.harness, at: chatTimestamp(chat) })),
-        chatCount: chats.length,
+        chatCount: chats.length + [...checkouts].reduce((sum, id) => sum + (older.get(id) ?? 0), 0),
         lastAt: chats[0] ? chatTimestamp(chats[0]) : null
       }
     })
