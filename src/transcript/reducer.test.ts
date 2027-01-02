@@ -261,6 +261,26 @@ describe("reduceTranscript", () => {
     expect(settled[0].identity).toBe(streaming[0].identity);
   });
 
+  it("preserves canonical bridgeMcp arguments when a tool completion omits rawInput", () => {
+    const page = { html: "<p>chart</p>", title: "Chart", height: 220 };
+    const items = reduce([
+      live(1, "tool.started", {
+        itemId: "call_1",
+        status: "inProgress",
+        title: "MCP Tool html_render",
+        data: { bridgeMcp: { server: "bridge", tool: "html_render", arguments: page } },
+      }),
+      live(2, "tool.completed", {
+        itemId: "call_1",
+        status: "completed",
+        title: "MCP Tool html_render",
+        data: { bridgeMcp: { server: "bridge", tool: "html_render" }, content: [{ type: "content", content: { type: "text", text: "Shown." } }] },
+      }),
+    ]);
+    expect(items).toHaveLength(1);
+    expect(items[0].data.bridgeMcp).toEqual({ server: "bridge", tool: "html_render", arguments: page });
+  });
+
   it("surfaces an unknown event as a raw row, never as activity", () => {
     vi.spyOn(console, "error").mockImplementation(() => undefined);
     const items = reduce([live(1, "telepathy.received", { data: { thought: "hi" } })]);

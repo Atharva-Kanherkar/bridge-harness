@@ -5998,6 +5998,15 @@ pub(crate) fn session_event_in_transaction_with_repository_state(
             |row| row.get(0),
         )
         .unwrap_or_else(|_| session_id.to_owned());
+    let mut data = event.data.clone();
+    // Stamp canonical Bridge MCP metadata once at ingestion so every frontend
+    // consumer reads one harness-agnostic shape regardless of which agent
+    // protocol (Claude, Codex, OpenCode, ACP, or a future harness) ran the tool.
+    if event.kind.starts_with("tool.") {
+        if let Some(canonical) = crate::mcp_apps::tool::canonical_call(event.title.as_deref(), &data) {
+            data["bridgeMcp"] = canonical;
+        }
+    }
     let mut payload = serde_json::json!({
         "protocolVersion": 1,
         "itemId": event.item_id,
@@ -6005,7 +6014,7 @@ pub(crate) fn session_event_in_transaction_with_repository_state(
         "status": event.status,
         "title": event.title,
         "text": event.text,
-        "data": event.data,
+        "data": data,
         "providerMeta": provider_meta,
         "traceId": trace_id,
     });
@@ -6062,7 +6071,7 @@ pub(crate) fn session_event_in_transaction_with_repository_state(
             status: event.status.clone(),
             title: event.title.clone(),
             text: event.text.clone(),
-            data: event.data.clone(),
+            data,
             provider_meta: provider_meta.clone(),
             created_at: Utc::now().to_rfc3339(),
         });
@@ -6094,7 +6103,7 @@ pub(crate) fn session_event_in_transaction_with_repository_state(
         status: event.status.clone(),
         title: event.title.clone(),
         text: event.text.clone(),
-        data: event.data.clone(),
+        data,
         provider_meta: forest_identity(&entry.id, &event.kind, provider_meta),
         created_at: entry.created_at,
     })
@@ -6338,6 +6347,46 @@ mod tests {
 
         session_event(&db, "s", &ended, &serde_json::json!({})).unwrap();
         assert_eq!(attention_kinds(&db), vec![("s".to_owned(), "finished".to_owned())]);
+    }
+
+    #[test]
+    fn session_event_stamps_canonical_bridge_mcp_on_live_and_persisted_rows() {
+        let db = open(Path::new(":memory:")).unwrap();
+        db.execute(
+            "INSERT INTO sessions(id,harness,label,status,kind) VALUES('s','antigravity-acp','Chat','ready','direct')",
+            [],
+        )
+        .unwrap();
+        let page = json!({"html": "<p>ok</p>", "title": "Chart", "height": 220});
+        let mut started = crate::agent::NormalizedEvent::new("tool.started");
+        started.item_id = Some("call_1".into());
+        started.status = Some("inProgress".into());
+        started.title = Some("MCP Tool html_render".into());
+        started.data = json!({
+            "kind": "execute",
+            "update": {
+                "sessionUpdate": "tool_call",
+                "rawInput": {
+                    "ServerName": "bridge",
+                    "ToolName": "html_render",
+                    "Arguments": page
+                }
+            }
+        });
+
+        let live = session_event(&db, "s", &started, &json!({})).unwrap();
+        let expected = json!({"server": "bridge", "tool": "html_render", "arguments": page});
+        assert_eq!(live.data["bridgeMcp"], expected);
+
+        let stored_payload: String = db
+            .query_row(
+                "SELECT payload FROM session_entries WHERE session_id='s' AND sequence=?1",
+                [live.sequence],
+                |row| row.get(0),
+            )
+            .unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&stored_payload).unwrap();
+        assert_eq!(parsed["data"]["bridgeMcp"], expected);
     }
 
     #[test]

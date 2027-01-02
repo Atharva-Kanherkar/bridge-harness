@@ -382,7 +382,7 @@ export function applyEvent(fold: Fold, event: TranscriptEvent): void {
       item.title = event.title ?? item.title;
       item.role = event.role ?? item.role;
       if (event.text) item.text = event.text;
-      item.data = { ...item.data, ...envelope.providerData };
+      item.data = mergeToolData(item.data, envelope.providerData);
       restat(item);
       return;
     }
@@ -393,7 +393,7 @@ export function applyEvent(fold: Fold, event: TranscriptEvent): void {
       item.text += event.outputDelta;
       item.status = event.status ?? item.status;
       if (event.title?.trim()) item.title = event.title;
-      item.data = { ...item.data, ...envelope.providerData };
+      item.data = mergeToolData(item.data, envelope.providerData);
       restat(item);
       return;
     }
@@ -1087,6 +1087,24 @@ function interactionIdentity(item: ConversationItem): string | undefined {
     .find((value): value is string => typeof value === "string" && value !== "");
   if (!request && !item.callId) return undefined;
   return `${item.type}:${item.callId ?? ""}:${request ?? ""}`;
+}
+
+function plainRecord(value: unknown): Record<string, unknown> | undefined {
+  return value !== null && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
+}
+
+/** Merge tool event payloads while preserving canonical `bridgeMcp.arguments` across partial updates. */
+function mergeToolData(previous: Record<string, unknown>, next: Record<string, unknown>): Record<string, unknown> {
+  const merged = { ...previous, ...next };
+  const prevMcp = plainRecord(previous.bridgeMcp);
+  const nextMcp = plainRecord(next.bridgeMcp);
+  if (prevMcp && nextMcp) {
+    const prevArgs = plainRecord(prevMcp.arguments);
+    const nextArgs = plainRecord(nextMcp.arguments);
+    const args = nextArgs && Object.keys(nextArgs).length > 0 ? nextArgs : (prevArgs ?? nextArgs);
+    merged.bridgeMcp = { ...prevMcp, ...nextMcp, ...(args ? { arguments: args } : {}) };
+  }
+  return merged;
 }
 
 function withIdentity(item: ConversationItem): ConversationItem {

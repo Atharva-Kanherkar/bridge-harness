@@ -28,6 +28,15 @@ describe("agent sharing changes in the transcript", () => {
     expect(agentSharingApprovalId(codex({ content: [{ type: "text", text: JSON.stringify(waiting, null, 2) }] }))).toBe(ID);
     expect(agentSharingApprovalId(codex({ structuredContent: waiting, content: [] }))).toBe(ID);
     expect(agentSharingApprovalId(opencode(JSON.stringify(waiting)))).toBe(ID);
+    expect(agentSharingApprovalId(item({
+      kind: "execute",
+      update: { sessionUpdate: "tool_call", rawInput: { ServerName: "bridge", ToolName: "notes_share", Arguments: args } },
+      content: [{ type: "content", content: { type: "text", text: JSON.stringify(waiting) } }],
+    }, { title: "MCP Tool notes_share", status: "completed" }))).toBe(ID);
+    expect(agentSharingApprovalId(item({
+      bridgeMcp: { server: "bridge", tool: "notes_publish", arguments: args },
+      rawOutput: { structuredContent: waiting },
+    }, { status: "completed" }))).toBe(ID);
   });
 
   it("makes no card for a change that ran, a refusal, or a call still running", () => {
