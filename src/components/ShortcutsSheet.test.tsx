@@ -50,6 +50,12 @@ describe("the shortcuts sheet", () => {
     expect(chords).not.toContain("Enter");
   });
 
+  it("lists Escape beside the chord that stops a turn", async () => {
+    await act(async () => root.render(<ShortcutsSheet open onClose={() => {}} />));
+    const row = [...document.querySelectorAll("li")].find(item => item.textContent?.startsWith("Interrupt the running turn"))!;
+    expect([...row.querySelectorAll("kbd")].map(key => key.textContent)).toEqual(["esc esc", "⌘."]);
+  });
+
   it("hands closing back to its host", async () => {
     const onClose = vi.fn();
     await act(async () => root.render(<ShortcutsSheet open onClose={onClose} />));

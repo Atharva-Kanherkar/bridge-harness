@@ -55,6 +55,7 @@ export const SETTINGS_ROWS: RegistryRow[] = [
 
   { page: "composer", id: "inline-suggestions", label: "Inline suggestions", description: "Ghost-text continuations of your draft, accepted with Tab" },
   { page: "composer", id: "suggestion-model", label: "Suggestion model", description: "Which model writes the inline continuation" },
+  { page: "composer", id: "escape-to-stop", label: "Stop with Esc", description: "Press Escape twice, once, or never to stop or interrupt the agent" },
   { page: "composer", id: "search-deeper", label: "Search deeper", description: "Let chat search ask a small model when the index is unsure" },
   { page: "composer", id: "search-model", label: "Search model", description: "Which Claude model chat search uses" },
 
