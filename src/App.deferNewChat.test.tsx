@@ -249,6 +249,42 @@ describe("deferred new-chat creation (#350)", () => {
 
   });
 
+  it("keeps naming the picked model when the host refuses it, not the one used before", async () => {
+    await act(async () => byLabel("New Chat")!.click());
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)); });
+    const picker = () => [...container.querySelectorAll<HTMLButtonElement>("button")].find(button => button.getAttribute("aria-label")?.startsWith("Chat model:"))!;
+    const before = picker().getAttribute("aria-label");
+    const resolve = bridgeApi.resolveChatSettings;
+    vi.spyOn(bridgeApi, "resolveChatSettings").mockImplementation(params => params.overrides.model ? Promise.reject(new Error("Claude Code is disabled")) : resolve(params));
+    await act(async () => picker().click());
+    await chooseModel(container, "Claude Opus");
+    await act(async () => { await new Promise(done => setTimeout(done, 40)); });
+    // An open picker holds the pick by itself; closed, the pill shows the draft.
+    await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })); });
+    expect(container.querySelector('[data-testid="model-list"]')).toBeNull();
+
+    expect(before).not.toContain("Opus");
+    expect(picker().getAttribute("aria-label")).toContain("Opus");
+    expect(container.textContent).toContain("Claude Code is disabled");
+  });
+  it("does not offer the models of an agent that is turned off", async () => {
+    const config = await bridgeApi.configState();
+    const claude = config.harnesses.find(harness => harness.id === "claude")!;
+    await act(async () => { await bridgeApi.saveHarnessConfig({ ...claude, enabled: false }); });
+    try {
+      await act(async () => { await new Promise(done => setTimeout(done, 40)); });
+      await act(async () => byLabel("New Chat")!.click());
+      await act(async () => { await new Promise(done => setTimeout(done, 20)); });
+      const picker = [...container.querySelectorAll<HTMLButtonElement>("button")].find(button => button.getAttribute("aria-label")?.startsWith("Chat model:"))!;
+      await act(async () => picker.click());
+      await searchModels(container, "Claude Opus");
+      const offered = [...container.querySelectorAll<HTMLButtonElement>('[role="option"]:not(:disabled)')].filter(row => row.querySelector('[data-harness="claude"]'));
+      expect(offered).toHaveLength(0);
+      expect(container.querySelector('[data-testid="model-picker-reason-claude"]')?.textContent).toBe("Claude Code is turned off in Settings.");
+    } finally {
+      await act(async () => { await bridgeApi.resetHarnessConfig("claude"); });
+    }
+  });
   it("the worktree decision is held on the draft and applied on submit, not on selection", async () => {
     await act(async () => byLabel("New Chat")!.click());
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)); });

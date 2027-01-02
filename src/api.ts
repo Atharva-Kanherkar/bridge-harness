@@ -124,7 +124,7 @@ import type {
 import type { ComposerAttachment } from "./pasteAttachments";
 import type { AcpRegistrySnapshot } from "./protocol/generated/protocol";
 import { mockAcpRegistry, rememberRegistryAgents } from "./acpRegistry";
-import { accountsOf, normalizeAccount, supportsAccounts } from "./providerAccounts";
+import { accountsOf, normalizeAccount } from "./providerAccounts";
 import { providerLoginTerminalId } from "./providerLoginPresentation";
 import type { GithubCiFinishedPayload } from "./githubSurface";
 import type {
@@ -3960,14 +3960,14 @@ export const bridgeApi = {
   saveHarnessConfig: (config: HarnessConfig): Promise<ConfigState> => {
     if (hasBackend()) return call("config/save_harness_config", { config });
     mockConfigState.harnesses = mockConfigState.harnesses.map(item => item.id === config.id ? { ...structuredClone(config), isOverride: true } : item);
-    // Like the host: every model picker lists Claude and Codex accounts.
-    if (supportsAccounts(config.id)) emitState();
+    // Like the host: every model picker lists the accounts and the agents turned on.
+    emitState();
     return Promise.resolve(structuredClone(mockConfigState));
   },
   resetHarnessConfig: (id: HarnessConfig["id"]): Promise<ConfigState> => {
     if (hasBackend()) return call("config/reset_harness_config", { id });
     mockConfigState.harnesses = mockConfigState.harnesses.map(item => item.id === id ? { ...item, enabled: true, defaultModel: null, effort: null, systemPrompt: "", advanced: {}, isOverride: false } : item);
-    if (supportsAccounts(id)) emitState();
+    emitState();
     return Promise.resolve(structuredClone(mockConfigState));
   },
   refreshOpenCodeCatalog: (directory?: string): Promise<OpenCodeCatalog> => {

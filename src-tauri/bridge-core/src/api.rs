@@ -8514,8 +8514,6 @@ pub fn save_harness_config(
     let opencode_settings = (config.id == "opencode")
         .then(|| agent_config::opencode_settings(Some(&config)))
         .transpose()?;
-    let accounts_may_change =
-        crate::provider_accounts::supports_accounts(&config.id) || env_var_driver.is_some();
     // Keys of accounts this save removes, deleted once the save lands.
     let dropped_keys = keyed_accounts(core, &config.id).map(|before| {
         let parsed = match &env_var_driver {
@@ -8547,10 +8545,9 @@ pub fn save_harness_config(
         let directory = opencode_directory(None)?;
         let _ = core.adapter_registry.refresh_opencode(settings, &directory);
     }
-    // Every window's model picker lists the accounts; let them re-read.
-    if accounts_may_change {
-        core.events.publish(crate::events::CoreEvent::StateChangedScoped(crate::events::StateChangeScope::Config));
-    }
+    // Every window's model picker lists the accounts and the agents turned on;
+    // let them re-read.
+    core.events.publish(crate::events::CoreEvent::StateChangedScoped(crate::events::StateChangeScope::Config));
     // Turning a harness on or off changes what an unpinned memory model is.
     publish_memory_model_inputs_changed(core);
     Ok(next)
@@ -8565,9 +8562,7 @@ pub fn reset_harness_config(
     let next = agent_config::reset_harness_allowing(&core.db.lock().unwrap(), id, has_env_var_driver)?;
     forget_account_keys(id, dropped_keys);
     core.chat_prewarm.stop_harness(core, id);
-    if crate::provider_accounts::supports_accounts(id) || has_env_var_driver {
-        core.events.publish(crate::events::CoreEvent::StateChangedScoped(crate::events::StateChangeScope::Config));
-    }
+    core.events.publish(crate::events::CoreEvent::StateChangedScoped(crate::events::StateChangeScope::Config));
     publish_memory_model_inputs_changed(core);
     if id == "opencode" {
         let directory = opencode_directory(None)?;
