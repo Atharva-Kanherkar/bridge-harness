@@ -26,6 +26,11 @@ person's own words as its evidence.
    - the rule is empty, longer than 240 characters, or holds a secret;
    - the rule or the quote touches a private subject (health, money, family);
    - it is the sixth or later of its run.
+   **Wording.** The rule starts with the kind of work it is for. What the
+   person had said before, and the one screen, product, feature or file it was
+   about, are never its condition: the next request will not repeat them. Only
+   when the rule applies may be wider than the message, never what it asks for.
+   `testing/evals/taste-follow` measures whether agents then follow it.
 4. **New.** A rule is saved for the chat's repository, or for every repository
    when the chat has none. In Automatic it is active at once, once checked (4a);
    in Review first it waits. The correction is its evidence. The rule is created
@@ -34,7 +39,8 @@ person's own words as its evidence.
    a. **Checked.** A quote proves the words were said, not that they ask for the
       rule. In Automatic a second small turn sees only the person's own words in
       the message, what it answered, the rule, and the rule it would end, and names the rules the
-      message asks for. Any other rule waits: one about something else, the
+      message asks for. A rule for all work of a kind passes when the message
+      objects to one case of it. Any other rule waits: one about something else, the
       opposite, an added or wider wish, or any rule when the turn fails or its
       answer cannot be read. A waiting rule reaches no chat and ends no rule.
    b. **What passed is what applies.** The check passes one wording, for one

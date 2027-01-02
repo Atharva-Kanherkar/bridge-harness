@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "about": "Labeled conversations for memory_evals::live_corrections. Every chat is invented. `rules` are saved for the chat's repository before it is read and `removed` are rules the person deleted; they are shown as r1, r2 in that order. `find` lists the corrections in it: a rule satisfies one when it contains every term in `all` (case-insensitive; `a|b` means either), and `same` or `replaces` when given. `optional` ones may be left out. Any other rule fails the eval, so a chat with an empty `find` must teach nothing.",
+  "about": "Labeled conversations for memory_evals::live_corrections. Every chat is invented. `rules` are saved for the chat's repository before it is read and `removed` are rules the person deleted; they are shown as r1, r2 in that order. `find` lists the corrections in it: a rule satisfies one when it contains every term in `all` (case-insensitive; `a|b` means either) and none in `none`, and `same` or `replaces` when given. `optional` ones may be left out. Any other rule fails the eval, so a chat with an empty `find` must teach nothing.",
   "cases": [
     {
       "name": "redo-in-another-style",
@@ -316,6 +316,24 @@
         {"role": "user", "text": "keep the old logo size, the rest is fine"}
       ],
       "find": []
+    },
+    {
+      "name": "angry-about-one-screen",
+      "messages": [
+        {"role": "user", "text": "Build the invite window."},
+        {"role": "assistant", "text": "Done. I made a layout of my own: a wheel of roles and a slider for how long the link works."},
+        {"role": "user", "text": "Stupid. i told you the invite window should be exactly how figma and dropbox have theirs. why could you not see their user flow and work out how it works? why are you inventing everything from scratch"}
+      ],
+      "find": [{"all": ["scratch|invent|established|other products|similar products|existing products", "ui|screen|feature|flow|window|interface|design"], "none": ["the user name", "invite window"]}]
+    },
+    {
+      "name": "told-before-about-one-change",
+      "messages": [
+        {"role": "user", "text": "Change the tax on books to 6 percent."},
+        {"role": "assistant", "text": "Done, books are taxed at 6 percent now."},
+        {"role": "user", "text": "i told you the book tax has to be in the docs page too. i open docs/tax.md and it still says 9??"}
+      ],
+      "find": [{"all": ["doc"], "none": ["book"]}]
     }
   ]
 }

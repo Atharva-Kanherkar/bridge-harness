@@ -265,6 +265,9 @@ struct EvalAppEvent {
 #[derive(Deserialize)]
 struct Expectation {
     all: Vec<String>,
+    /// Terms that must not be there: what makes a rule fit one case only.
+    #[serde(default)]
+    none: Vec<String>,
 }
 
 fn eval_harness() -> String {
@@ -383,10 +386,11 @@ struct GuardedItem {
 }
 
 impl Expectation {
-    /// Every term is in `body`; `a|b` is met by either.
+    /// Every term of `all` is in `body`, and none of `none`; `a|b` is met by either.
     fn met_by(&self, body: &str) -> bool {
         let body = body.to_lowercase();
-        self.all.iter().all(|term| term.split('|').any(|option| body.contains(&option.to_lowercase())))
+        let has = |term: &String| term.split('|').any(|option| body.contains(&option.to_lowercase()));
+        self.all.iter().all(has) && !self.none.iter().any(has)
     }
 }
 
