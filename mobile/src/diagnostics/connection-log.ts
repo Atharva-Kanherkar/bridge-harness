@@ -26,6 +26,8 @@ export type LogEvent =
   | 'paired'
   | 'credential_unreadable'
   | 'credential_unsaved'
+  | 'cache_unreadable'
+  | 'cache_unsaved'
 
 export type LogEntry = { at: number; hostId: string; event: LogEvent; detail?: string }
 

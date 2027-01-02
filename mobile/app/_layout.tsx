@@ -12,11 +12,13 @@ import { SafeAreaProvider } from 'react-native-safe-area-context'
 import { AttentionToasts } from '../src/attention/AttentionToasts'
 import { t } from '../src/i18n'
 import { useAppLifecycle } from '../src/platform/lifecycle'
+import { installAppCache } from '../src/platform/sealed-cache'
 import { persistOptions } from '../src/query/client'
 import { appVersion, hostRegistry, queryClient } from '../src/services'
 import { type, useTheme, type Palette } from '../src/theme'
 
 SplashScreen.preventAutoHideAsync().catch(() => {})
+installAppCache()
 
 const persist = persistOptions(appVersion)
 

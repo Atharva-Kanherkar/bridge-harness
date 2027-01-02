@@ -6,6 +6,10 @@
 // may have missed something: a hole in the durable sequence, a reconnect,
 // `stream-lagged`, or a turn's end. Reads are coalesced, and one that would
 // bring nothing new is skipped by the Mac's digest.
+//
+// The newest stored entries of the last few chats opened are sealed to disk
+// (`SealedCache`), so opening one paints before the Mac answers. The first
+// read replaces that copy.
 
 import {
   answeredPending,
@@ -30,6 +34,8 @@ import {
   type SessionEntry,
   type TurnImage
 } from '@bridge/shared'
+import { sealedCache } from '../cache/installed'
+import type { SealedCache } from '../cache/sealed-cache'
 import { systemClock, type Clock, type TimerHandle } from '../transport/clock'
 import type { HostConnection } from '../transport/connection/host-connection'
 import { isRequestError } from '../transport/rpc/errors'
@@ -45,6 +51,9 @@ export const EARLIER_ENTRIES = 200
 const TIP_ENTRIES = 40
 const FLUSH_MS = 100
 const RELOAD_MS = 1_000
+/** The most of a chat sealed to disk: its newest entries, as JSON. */
+export const SAVED_BYTES = 256 * 1024
+const SAVED_GROUP = 'chat'
 
 export type SentMessage = {
   id: string
@@ -134,11 +143,15 @@ export class SessionFeed {
   /** Entries with nothing before them, whatever parent they name. */
   private readonly roots = new Set<string>()
   private nextSent = 1
+  private painted = false
+  /** What is held came from the disk copy: the next read replaces it rather than adding to it. */
+  private fromDisk = false
 
   constructor(
     private readonly connection: HostConnection,
     readonly sessionId: string,
-    private readonly clock: Clock = systemClock
+    private readonly clock: Clock = systemClock,
+    private readonly cache: SealedCache | null = null
   ) {
     this.api = new MacApi(connection)
   }
@@ -297,6 +310,7 @@ export class SessionFeed {
 
 
   private attach(): void {
+    this.paintSaved()
     const reload = new Coalesced(() => this.read(), RELOAD_MS, this.clock)
     this.reload = reload
     const { streams } = this.connection
@@ -410,11 +424,13 @@ export class SessionFeed {
         this.digest = digest
         this.worker = forest.workerRuntimes?.find((runtime) => runtime.sessionId === this.sessionId) ?? null
         this.store({
-          entries: mergeEntries(this.stored.entries, forest.entries),
+          entries: mergeEntries(this.fromDisk ? [] : this.stored.entries, forest.entries),
           leaf: forest.head?.activeEntryId ?? null
         })
+        this.fromDisk = false
         this.leaves = forest.leaves ?? []
         await this.readTips()
+        this.save()
       }
       if (turnOver && this.turnOver) {
         this.settled = new Set(live)
@@ -450,6 +466,41 @@ export class SessionFeed {
         )
       )
     )
+  }
+
+  /** The chat as this phone sealed it last time, while nothing is read yet. */
+  private paintSaved(): void {
+    if (this.painted || !this.cache) {
+      return
+    }
+    this.painted = true
+    void this.cache.loadKept(this.connection.hostId, SAVED_GROUP, this.sessionId).then((saved) => {
+      const held = readSaved(saved)
+      if (!held || this.snapshot.phase === 'ready' || this.stored.entries.length > 0) {
+        return
+      }
+      this.store(held)
+      this.fromDisk = true
+      this.publish({ ...this.view(), phase: 'ready', error: null })
+    })
+  }
+
+  private save(): void {
+    // A forgotten Mac's connection stops first; nothing of it is written after.
+    if (!this.cache || this.connection.getState().status === 'stopped') {
+      return
+    }
+    const { entries, leaf } = this.stored
+    let bytes = 0
+    let from = entries.length
+    while (from > 0) {
+      bytes += JSON.stringify(entries[from - 1]).length
+      if (bytes > SAVED_BYTES) {
+        break
+      }
+      from--
+    }
+    void this.cache.saveKept(this.connection.hostId, SAVED_GROUP, this.sessionId, { entries: entries.slice(from), leaf }, WARM_CHATS)
   }
 
   private store(next: Stored): void {
@@ -493,15 +544,15 @@ export class SessionFeed {
   }
 }
 
-// A few chats stay warm per Mac, so going back to one paints at once. They
-// live in memory only, and go with the connection when a Mac is forgotten.
-const WARM_CHATS = 6
+// A few chats stay warm per Mac, so going back to one paints at once. The
+// same number stay sealed on disk; forgetting a Mac deletes them with it.
+export const WARM_CHATS = 6
 const feeds = new WeakMap<HostConnection, Map<string, SessionFeed>>()
 
 export function sessionFeed(connection: HostConnection, sessionId: string): SessionFeed {
   const held = feeds.get(connection) ?? new Map<string, SessionFeed>()
   feeds.set(connection, held)
-  const feed = held.get(sessionId) ?? new SessionFeed(connection, sessionId)
+  const feed = held.get(sessionId) ?? new SessionFeed(connection, sessionId, systemClock, sealedCache())
   held.delete(sessionId)
   held.set(sessionId, feed)
   for (const id of held.keys()) {
@@ -511,4 +562,12 @@ export function sessionFeed(connection: HostConnection, sessionId: string): Sess
     held.delete(id)
   }
   return feed
+}
+
+function readSaved(saved: unknown): Stored | null {
+  if (saved === null || typeof saved !== 'object') {
+    return null
+  }
+  const { entries, leaf } = saved as Partial<Stored>
+  return Array.isArray(entries) && entries.length > 0 ? { entries, leaf: typeof leaf === 'string' ? leaf : null } : null
 }

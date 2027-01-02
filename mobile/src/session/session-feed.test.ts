@@ -2,7 +2,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { dropAll, pairedPhone, reach, supervise } from '../testing/fixtures'
 import { MockChats } from '../testing/mock-mac/chats'
 import { MacRefusal } from '../testing/mock-mac/mac'
-import { EARLIER_ENTRIES, SessionFeed, sessionFeed, WINDOW_ENTRIES } from './session-feed'
+import type { SealedCache } from '../cache/sealed-cache'
+import { memoryCache } from '../testing/sealed-cache'
+import { systemClock } from '../transport/clock'
+import { EARLIER_ENTRIES, SAVED_BYTES, SessionFeed, sessionFeed, WINDOW_ENTRIES } from './session-feed'
 
 beforeEach(() => {
   vi.useFakeTimers()
@@ -13,7 +16,7 @@ afterEach(() => {
 
 type Handle = (method: string, params: unknown) => unknown
 
-async function openChat(prepare: (chats: MockChats) => void = () => {}, intercept?: (next: Handle) => Handle) {
+async function openChat(prepare: (chats: MockChats) => void = () => {}, intercept?: (next: Handle) => Handle, cache: SealedCache | null = null) {
   const chats = new MockChats({ paceMs: 20 })
   chats.addChat({ id: 's1' })
   prepare(chats)
@@ -23,7 +26,7 @@ async function openChat(prepare: (chats: MockChats) => void = () => {}, intercep
   const { connection } = supervise(credential, network)
   connection.start()
   await reach(connection, 'online')
-  const feed = new SessionFeed(connection, 's1')
+  const feed = new SessionFeed(connection, 's1', systemClock, cache)
   const close = feed.subscribe(() => {})
   await vi.advanceTimersByTimeAsync(200)
   const reads = (method: string): number => mac.calls.filter((call) => call === method).length
@@ -443,4 +446,49 @@ it('keeps a few chats warm per connection', async () => {
     sessionFeed(connection, id)
   }
   expect(sessionFeed(connection, 'a')).not.toBe(first)
+})
+
+describe('the disk copy', () => {
+  it('paints the chat sealed last time before the Mac answers, then shows what the Mac stores', async () => {
+    const sealed = memoryCache()
+    const first = await openChat((chats) => {
+      say(chats, 'user', 'hello')
+      say(chats, 'assistant', 'hi')
+    }, undefined, sealed.cache)
+    await vi.advanceTimersByTimeAsync(50)
+    first.close()
+    expect(sealed.files.size).toBe(2)
+
+    const { feed } = await openChat(
+      (chats) => say(chats, 'user', 'new words'),
+      (next) => (method, params) =>
+        method === 'sessions/get_session_forest' ? new Promise((resolve) => setTimeout(resolve, 1000)).then(() => next(method, params)) : next(method, params),
+      sealed.cache
+    )
+    expect(feed.getSnapshot().phase).toBe('ready')
+    expect(shown(feed)).toEqual(['user: hello', 'assistant: hi'])
+    await vi.advanceTimersByTimeAsync(1500)
+    expect(shown(feed)).toEqual(['user: new words'])
+  })
+
+  it('seals only the newest entries that fit, and nothing once the Mac is forgotten', async () => {
+    const sealed = memoryCache()
+    const big = 'x'.repeat(SAVED_BYTES / 4)
+    const { feed, chats, connection } = await openChat((one) => {
+      for (let index = 0; index < 6; index++) {
+        say(one, 'user', `${index}${big}`)
+      }
+    }, undefined, sealed.cache)
+    await vi.advanceTimersByTimeAsync(50)
+    const saved = (await sealed.cache.loadKept(connection.hostId, 'chat', 's1')) as { entries: unknown[] }
+    expect(saved.entries).toHaveLength(3)
+    expect(feed.getSnapshot().items).toHaveLength(6)
+
+    const before = new Map(sealed.files)
+    connection.stop()
+    say(chats, 'user', 'after')
+    feed.retry()
+    await vi.advanceTimersByTimeAsync(200)
+    expect(sealed.files).toEqual(before)
+  })
 })

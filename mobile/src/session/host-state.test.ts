@@ -2,6 +2,9 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { dropAll, pairedPhone, reach, supervise } from '../testing/fixtures'
 import { MockChats } from '../testing/mock-mac/chats'
 import { MacRefusal } from '../testing/mock-mac/mac'
+import type { SealedCache } from '../cache/sealed-cache'
+import { memoryCache } from '../testing/sealed-cache'
+import { systemClock } from '../transport/clock'
 import { HostStateStore, SETTLED_PAGE } from './host-state'
 
 beforeEach(() => {
@@ -13,7 +16,7 @@ afterEach(() => {
 
 const DELTA = 'state/get_app_state_delta'
 
-async function setUp(wrap: (next: MockChats['handle']) => MockChats['handle'] = (next) => next) {
+async function setUp(wrap: (next: MockChats['handle']) => MockChats['handle'] = (next) => next, cache: SealedCache | null = null) {
   const chats = new MockChats()
   chats.addChat({ id: 's1', title: 'First' })
   const asked: unknown[] = []
@@ -32,7 +35,7 @@ async function setUp(wrap: (next: MockChats['handle']) => MockChats['handle'] = 
   const { connection } = supervise(credential, network)
   connection.start()
   await reach(connection, 'online')
-  const store = new HostStateStore(connection)
+  const store = new HostStateStore(connection, systemClock, cache)
   const close = store.subscribe(() => {})
   await vi.advanceTimersByTimeAsync(50)
   return { chats, mac, connection, store, close, asked, limits }
@@ -126,4 +129,30 @@ it('reads again when the pins change', async () => {
   mac.notify('sessions/chat_layout_changed', {})
   await vi.advanceTimersByTimeAsync(1000)
   expect(asked).toHaveLength(1)
+})
+
+it('paints the list sealed last time before the Mac answers, then the Mac\'s', async () => {
+  const sealed = memoryCache()
+  const first = await setUp(undefined, sealed.cache)
+  await vi.advanceTimersByTimeAsync(2500)
+  first.close()
+  expect(sealed.files.size).toBe(1)
+
+  const { store } = await setUp(
+    (next) => (method, params) => (method === DELTA ? new Promise((resolve) => setTimeout(() => resolve(next(method, params)), 1000)) : next(method, params)),
+    sealed.cache
+  )
+  expect(titles(store)).toEqual(['First'])
+  expect(store.getSnapshot().readAt).toBe(0)
+  await vi.advanceTimersByTimeAsync(1500)
+  expect(store.getSnapshot().readAt).toBeGreaterThan(0)
+})
+
+it('writes nothing of a Mac once its connection has stopped', async () => {
+  const sealed = memoryCache()
+  const { chats, connection } = await setUp(undefined, sealed.cache)
+  connection.stop()
+  chats.change('s1', { title: 'after' })
+  await vi.advanceTimersByTimeAsync(5000)
+  expect(sealed.files.size).toBe(0)
 })
