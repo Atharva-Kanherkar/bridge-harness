@@ -757,7 +757,7 @@ export function GitHubPane({ workspaceId, workspaceBranch, sessionId, intent, on
   </Button>;
   const facetOptions = PULL_REQUEST_FACETS.map(choice => ({ value: choice.id, label: choice.label }));
   const pageFacets = facetOptions.map(option => option.value === "all" ? { ...option, label: "All states" } : option);
-  const surfaceTabs = <AppTabs label="GitHub repository actions" value={surfaceTab} onChange={pickSurface}
+  const surfaceTabs = <AppTabs label="GitHub views" value={surfaceTab} onChange={pickSurface}
     tabs={page ? surfaces : surfaces.map(({ value, label }) => ({ value, label }))} />;
   const filters = showsFilters && <>
     <SearchReveal key={surfaceTab} label={surfaceTab === "pulls" ? "Filter pull requests" : "Filter issues"} value={query} onChange={setQuery} />
@@ -777,9 +777,9 @@ export function GitHubPane({ workspaceId, workspaceBranch, sessionId, intent, on
         </span>}
         action={filters} />}
       {status?.repository && surfaceTabs}
-    </header> : <header className="@container shrink-0 bg-background px-4 pt-3 picture:bg-transparent">
+    </header> : <header className="shrink-0 bg-background px-4 pt-3 picture:bg-transparent">
       <div className="flex flex-wrap items-center gap-y-1">
-        <div className="group/repo flex min-w-0 grow basis-48 items-center gap-2 @md:basis-full">
+        <div className="group/repo flex w-full min-w-0 items-center gap-2">
           <span className="shrink-0"><GitHubLogo size={18} /></span>
           {repoLabel && status?.repository && <div className="@container/slug flex min-w-0 flex-1 items-center gap-1 text-ui">
             <span className="flex min-w-0 items-baseline gap-1.5">
@@ -796,8 +796,8 @@ export function GitHubPane({ workspaceId, workspaceBranch, sessionId, intent, on
             {!toolbar && refreshButton}
           </div>
         </div>
-        <div className="order-last w-full @md:order-none @md:grow @md:basis-64">{surfaceTabs}</div>
-        {filters && <div className="ml-auto flex min-w-0 max-w-full items-center gap-1 @max-md:has-[[role=search]]:basis-full">{filters}</div>}
+        <div className="min-w-0 grow basis-64">{surfaceTabs}</div>
+        {filters && <div className="ml-auto flex min-w-0 max-w-full items-center gap-1">{filters}</div>}
       </div>
     </header>}
     {connectOpen && <ConnectRepositoryDialog

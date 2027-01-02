@@ -79,7 +79,7 @@ const exactButton = (text: string) => [...document.body.querySelectorAll("button
 const confirmButton = () => document.querySelector<HTMLButtonElement>("button[data-confirm]")!;
 const buttonByText = (text: string) => [...document.body.querySelectorAll("button")].find(candidate => candidate.textContent?.includes(text)) as HTMLButtonElement;
 
-const surfaceTab = (label: string) => [...host!.querySelectorAll<HTMLButtonElement>('[aria-label="GitHub repository actions"] [role="tab"]')]
+const surfaceTab = (label: string) => [...host!.querySelectorAll<HTMLButtonElement>('[aria-label="GitHub views"] [role="tab"]')]
   .find(tab => tab.textContent === label)!;
 
 afterEach(async () => {
@@ -131,7 +131,7 @@ describe("GitHubPane", () => {
     const sized = (width: number) => measure.mockImplementation(function (this: HTMLElement) {
       return { width: this.hasAttribute("data-gh-pane-root") ? width : 0, height: 0, top: 0, left: 0, right: 0, bottom: 0, x: 0, y: 0, toJSON: () => ({}) } as DOMRect;
     });
-    const tabs = () => host!.querySelector('[aria-label="GitHub repository actions"]')!;
+    const tabs = () => host!.querySelector('[aria-label="GitHub views"]')!;
 
     sized(1200);
     await mount({ layout: "page" });
@@ -180,7 +180,7 @@ describe("GitHubPane", () => {
       defaultBranch: "main", primaryLanguage: "Rust", url: "https://example.test", openIssues: 1, openPullRequests: 2, labels: [],
     });
     await mount();
-    const views = host!.querySelector('[role="tablist"][aria-label="GitHub repository actions"]')!;
+    const views = host!.querySelector('[role="tablist"][aria-label="GitHub views"]')!;
     expect([...views.querySelectorAll('[role="tab"]')].map(tab => tab.textContent)).toEqual(["Pull requests", "Issues", "Repository"]);
     expect(host!.querySelector('a[aria-label="Open bridge/harness on GitHub"]')?.hasAttribute("data-system-browser")).toBe(true);
     expect(host!.querySelector('button[aria-label="Refresh GitHub"]')).not.toBeNull();
