@@ -51,6 +51,7 @@ import type { NewChatChoices } from "./draftFile";
 import { indexedDbDraftImages } from "./draftImages";
 import { addReplyTarget, formatReplyPrompt, parseReplyPrompt, REPLY_TOTAL_LIMIT, replyTargetFits, replyTargetFor, withReplyEntry, type ReplyTarget } from "./replyTo";
 import { openExternalUrl, openInSystemBrowser, setInternalLinkRouter, type LinkClick } from "./externalLinks";
+import { isLocalUrl } from "./externalUrl";
 import { parseNoteLink } from "./noteLinks";
 import { parseArtifactLink, setPagesOrigin } from "./artifactLinks";
 import { parseInsightLink } from "./insightLinks";
@@ -95,6 +96,7 @@ import { speedTiersOf } from "./components/effort/SpeedToggle";
 export { ChatModelControl };
 import { SessionDock, type DockPaneDescriptor } from "./components/SessionDock";
 import { BrowserPane } from "./components/BrowserPane";
+import { LinkMenu, type BridgeLinkTarget } from "./components/LinkMenu";
 import { DevicePane } from "./components/DevicePane";
 import { sanitizeBrowserSelection, serializeBrowserSelections, type BrowserSelectionContext } from "./browserSelection";
 import { validateBrowserSelectionPage } from "./browserRuntime";
@@ -1660,9 +1662,7 @@ function AppContent() {
     return true;
   }, [githubWorkspaceId, resolveGithubRepository]);
 
-  const confirmGithubLinkInline = useCallback(async (): Promise<void> => {
-    const choice = githubLinkChoice;
-    if (!choice) return;
+  const openGithubLinkInline = useCallback(async (choice: { url: string; link: GithubLink; workspaceId: string }): Promise<void> => {
     setGithubLinkChoice(undefined);
 
     const repository = githubWorkspaceIdRef.current === choice.workspaceId
@@ -1678,7 +1678,29 @@ function AppContent() {
       return;
     }
     openGithubPane(choice.link.view);
-  }, [githubLinkChoice, openGithubPane, resolveGithubRepository]);
+  }, [openGithubPane, resolveGithubRepository]);
+
+  // A page the chat's Browser pane was asked to show, until the pane takes it.
+  const [browserRequest, setBrowserRequest] = useState<{ sessionId: string; page: { url: string } }>();
+  const takeBrowserRequest = useCallback(() => setBrowserRequest(undefined), []);
+  // Where the link menu can show a link inside Bridge. Both panes are in the
+  // chat's dock, so without one on screen there is nowhere.
+  const linkSessionId = chatOnScreen && !fullscreen ? session?.id : undefined;
+  const bridgeLinkTarget = useCallback((url: string): BridgeLinkTarget | undefined | Promise<BridgeLinkTarget> => {
+    if (!linkSessionId) return undefined;
+    const browser: BridgeLinkTarget = {
+      leads: isLocalUrl(url),
+      open: () => {
+        setBrowserRequest({ sessionId: linkSessionId, page: { url } });
+        dispatchDock({ type: "open-pane", pane: "browser" });
+      },
+    };
+    const link = parseGithubLink(url);
+    if (!link || !githubWorkspaceId) return browser;
+    return resolveGithubRepository(githubWorkspaceId).then(repository => githubLinkMatchesRepository(link, repository)
+      ? { leads: true, open: () => void openGithubLinkInline({ url, link, workspaceId: githubWorkspaceId }) }
+      : browser);
+  }, [linkSessionId, githubWorkspaceId, resolveGithubRepository, openGithubLinkInline, dispatchDock]);
 
   const openInNotes = useCallback((id: string) => {
     setView("notes");
@@ -5832,6 +5854,8 @@ function AppContent() {
                 key={session.id}
                 sessionId={session.id}
                 visible={dock.open && dock.pane === "browser" && !fullscreen && !modal && !loginTarget && !newProjectOpen && !forkDraft && !shortcutsOpen && !contextLensFor && !githubLinkChoice && !recallOpen && !navOpen}
+                openRequest={browserRequest?.sessionId === session.id ? browserRequest.page : undefined}
+                onOpenRequestTaken={takeBrowserRequest}
                 onAttachSelection={attachBrowserSelection}
                 onInvalidateSelection={(tabId, navigationId) => invalidateBrowserSelection(session.id, tabId, navigationId)}
               />;
@@ -5984,11 +6008,12 @@ function AppContent() {
       onDismiss={() => setArchiveNotice(undefined)}
     />}
     {codexUpdateOverlays}
+    <LinkMenu bridgeTarget={bridgeLinkTarget} onError={reason => setError(friendlyError(reason, "Couldn't open the link."))} />
     {githubLinkChoice && <GithubLinkDestinationDialog
       subject={describeGithubLink(githubLinkChoice.link)}
       repository={`${githubLinkChoice.link.owner}/${githubLinkChoice.link.name}`}
       url={githubLinkChoice.url}
-      onOpenInline={() => void confirmGithubLinkInline()}
+      onOpenInline={() => void openGithubLinkInline(githubLinkChoice)}
       onOpenInBrowser={() => { void openInSystemBrowser(githubLinkChoice.url); setGithubLinkChoice(undefined); }}
       onCancel={() => setGithubLinkChoice(undefined)}
     />}

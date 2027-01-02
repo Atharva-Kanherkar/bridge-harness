@@ -2538,6 +2538,7 @@ html[data-kit="next"] {
   border: 1px solid var(--color-border);
   color: var(--color-code-ink);
 }
+.md a > code { color: inherit; }
 
 /* ── Math / Mermaid copy affordance ────────────────────────────────────────
    These blocks have no header like code does, so the copy button floats in
