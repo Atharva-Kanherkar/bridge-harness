@@ -4,6 +4,15 @@
   "additionalProperties": false,
   "description": "Read `state/get_app_state`'s document as a change since a revision this client already holds.",
   "properties": {
+    "settledLimit": {
+      "description": "Read a window of the document instead of all of it: every chat that runs, waits on the person or is pinned, the newest `settledLimit` other chats, and each of those chats' subagent sessions. The answer's `window` counts the chats left out. Each limit is its own series of revisions, so send `since` only from an answer to the same limit. Absent reads the whole document.",
+      "format": "uint32",
+      "minimum": 0.0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
     "since": {
       "description": "The `revision` of the last answer this client applied. Absent, or a revision the host no longer remembers (it keeps a few, and forgets them all when it restarts), answers with the whole document in `full`.",
       "type": [

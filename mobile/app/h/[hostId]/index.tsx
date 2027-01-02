@@ -21,7 +21,7 @@ import { TextButton } from '../../../src/components/TextButton'
 import { t } from '../../../src/i18n'
 import { chatViews } from '../../../src/services'
 import { useConnectionState, useHost, useHostState, useNow } from '../../../src/services/hooks'
-import { chatSections, narrowing, type ChatRow } from '../../../src/session/chat-list'
+import { chatSections, narrowing, olderChatCount, type ChatRow } from '../../../src/session/chat-list'
 import { ChatStatusChip } from '../../../src/session/ChatStatusChip'
 import { ConnectionBar } from '../../../src/session/ConnectionBar'
 import { hostState } from '../../../src/session/host-state'
@@ -50,7 +50,8 @@ function HostChats(props: { host: HostEntry }) {
   const { host } = props
   const { hostId } = host
   const connection = useConnectionState(host.connection)
-  const { state, error } = useHostState(host.connection)
+  const { state, window, error } = useHostState(host.connection)
+  const older = olderChatCount(window)
   const now = useNow(true, 60_000)
   const online = connection.status === 'online'
   const pins = usePins(hostId, host.connection, online)
@@ -145,6 +146,12 @@ function HostChats(props: { host: HostEntry }) {
         ListFooterComponent={
           state && !looking ? (
             <View style={styles.footer}>
+              {older > 0 ? (
+                <TextButton
+                  label={t('chats.older', 'Show older chats ({{count}})', { count: older })}
+                  onPress={() => hostState(host.connection).showOlder()}
+                />
+              ) : null}
               <TextButton
                 label={t('chats.archived', 'Archived chats')}
                 tone="muted"
@@ -218,7 +225,7 @@ const styles = StyleSheet.create({
   titleLine: { flexDirection: 'row', alignItems: 'center', gap: space.xs },
   title: { flexShrink: 1 },
   separator: { height: StyleSheet.hairlineWidth, marginLeft: space.lg },
-  footer: { alignItems: 'center', paddingTop: space.xl },
+  footer: { alignItems: 'center', paddingTop: space.xl, gap: space.md },
   empty: { padding: space.xl, gap: space.lg },
   search: { flexDirection: 'row', alignItems: 'center', gap: space.sm, paddingRight: space.lg },
   searchField: { flex: 1 },

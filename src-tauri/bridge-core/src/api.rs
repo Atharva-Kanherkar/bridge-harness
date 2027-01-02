@@ -117,13 +117,24 @@ pub fn get_app_state(core: &Arc<BridgeCore>) -> Result<BridgeState, BridgeError>
 }
 
 /// [`get_app_state`]'s document as a change since `since`, a revision this
-/// client already holds ([`crate::app_state_delta`]).
+/// client already holds ([`crate::app_state_delta`]). With `settled_limit`,
+/// a window of it ([`crate::app_state_window`]).
 pub fn get_app_state_delta(
     core: &Arc<BridgeCore>,
     since: Option<&str>,
+    settled_limit: Option<u32>,
 ) -> Result<crate::app_state_delta::AppStateDelta, BridgeError> {
-    let state = core.state_snapshot()?;
-    core.app_state_revisions.answer(state, since)
+    let Some(limit) = settled_limit else {
+        let state = core.state_snapshot()?;
+        return core.app_state_revisions.answer(state, since);
+    };
+    // One read, so the pins match the chats they pin.
+    let (state, layout) = core.with_read(|db| -> Result<_, BridgeError> {
+        Ok((store::state(db)?, crate::chat_layout::layout(db)?))
+    })?;
+    let limit = limit.min(bridge_protocol::messages::MAX_SETTLED_LIMIT);
+    let (state, window) = crate::app_state_window::window(state, &layout.pinned, limit);
+    core.app_state_revisions.answer_window(state, window, since)
 }
 
 /// Fetch one session by id, including background runs omitted from

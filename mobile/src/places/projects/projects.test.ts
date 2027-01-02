@@ -49,6 +49,15 @@ it('shows only the newest chats of a busy project, and counts the rest', () => {
   expect(docs?.chatCount).toBe(CHATS_SHOWN + 2)
 })
 
+it('counts the chats the window left out in each checkout of the project', () => {
+  const window = { settledLimit: 25, olderSettled: [{ workspaceId: 'tree', count: 7 }, { workspaceId: 'main', count: 1 }, { workspaceId: null, count: 4 }] }
+  const entries = projectEntries(state, window)
+  expect(entries.map((entry) => [entry.name, entry.chatCount])).toEqual([
+    ['Bridge', 10],
+    ['Docs', 0]
+  ])
+})
+
 it('clones a pasted address or owner/name, and nothing else', () => {
   expect(cloneUrl(' octo/hello-world ')).toBe('https://github.com/octo/hello-world')
   expect(cloneUrl('https://github.com/octo/x.git')).toBe('https://github.com/octo/x.git')

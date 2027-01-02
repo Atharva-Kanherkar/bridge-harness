@@ -1,7 +1,8 @@
 // React's view of the registry, a connection and the log.
 
-import { useQuery } from '@tanstack/react-query'
-import { useEffect, useState, useSyncExternalStore } from 'react'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import type { Session } from '@bridge/shared'
 import type { LogEntry } from '../diagnostics/connection-log'
 import { hostKeys } from '../query/keys'
 import type { ConnectionState, HostConnection } from '../transport/connection/host-connection'
@@ -71,13 +72,41 @@ export function useNow(active: boolean, intervalMs = 1000): number {
   return now
 }
 
-const NO_STATE: HostStateSnapshot = { state: undefined, readAt: 0, error: null }
+const NO_STATE: HostStateSnapshot = { state: undefined, window: null, readAt: 0, error: null }
 const nothing = (): (() => void) => () => {}
 
 /** The Mac's projects and chats, kept current while this is on screen. */
 export function useHostState(connection: HostConnection | undefined): HostStateSnapshot {
   const store = connection && hostState(connection)
   return useSyncExternalStore(store?.subscribe ?? nothing, store?.getSnapshot ?? (() => NO_STATE))
+}
+
+/**
+ * One chat's session: from the chat list while the list's window holds it,
+ * else read on its own. An older finished chat opened from a notification or
+ * a pull request is one. A chat that leaves the window is read again then, so
+ * its last change is not lost; a finished chat outside it rarely changes, and
+ * one that starts work comes back into the window.
+ */
+export function useChatSession(hostId: string, connection: HostConnection | undefined, sessionId: string, lookUp = true): Session | undefined {
+  const { state } = useHostState(connection)
+  const listed = state?.sessions.find((candidate) => candidate.id === sessionId)
+  const online = useConnectionState(connection).status === 'online'
+  const client = useQueryClient()
+  const outside = lookUp && state !== undefined && !listed
+  const alone = useQuery({
+    queryKey: hostKeys.session(hostId, sessionId),
+    queryFn: () => new MacApi(connection as HostConnection).session(sessionId),
+    enabled: outside && Boolean(connection) && online
+  })
+  const wasListed = useRef(false)
+  useEffect(() => {
+    if (outside && wasListed.current) {
+      void client.invalidateQueries({ queryKey: hostKeys.session(hostId, sessionId) })
+    }
+    wasListed.current = listed !== undefined
+  }, [client, hostId, sessionId, outside, listed])
+  return listed ?? (outside ? (alone.data ?? undefined) : undefined)
 }
 
 /** One chat, live while this is on screen. */

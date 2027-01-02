@@ -717,10 +717,19 @@ pub const HANDSHAKE_METHOD: &str = "protocol/handshake";
 /// **1.152 continues another agent's chat by its own id**:
 /// `imports/continue_native_session`. Additive: a 1.151 client still pairs and
 /// never calls it; a 1.151 daemon refuses a 1.152 client.
+///
+/// **1.153 reads a window of the app state**: an optional `settledLimit` on
+/// `state/get_app_state_delta` answers with the live and pinned chats and the
+/// newest finished ones, and `window` on `AppStateDelta` counts the rest.
+/// Additive: a 1.152 client still pairs and reads the whole document; a 1.152
+/// daemon refuses a 1.153 client, whose limit it would reject.
 pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion {
     major: 1,
-    minor: CONTINUE_NATIVE_MINOR,
+    minor: CHAT_WINDOW_MINOR,
 };
+
+/// The minor that added a window of the app state.
+pub const CHAT_WINDOW_MINOR: u32 = 153;
 
 /// The minor that added continuing another agent's chat by its own id.
 pub const CONTINUE_NATIVE_MINOR: u32 = 152;
@@ -2613,6 +2622,15 @@ mod tests {
         assert!(actions.accepts(before), "a 1.149 client never names a queued row");
         assert!(!before.accepts(actions), "a 1.150 client calls sessions/discard_queued_input");
         assert!(MethodName::parse("sessions/discard_queued_input").is_some());
+    }
+
+    #[test]
+    fn a_chat_window_is_additive_over_1_152() {
+        let before = ProtocolVersion { major: 1, minor: CONTINUE_NATIVE_MINOR };
+        let window = ProtocolVersion { major: 1, minor: CHAT_WINDOW_MINOR };
+        assert_eq!(CHAT_WINDOW_MINOR, CONTINUE_NATIVE_MINOR + 1);
+        assert!(window.accepts(before), "a 1.152 client never sends settledLimit");
+        assert!(!before.accepts(window), "a 1.153 client sends settledLimit");
     }
 
     #[test]

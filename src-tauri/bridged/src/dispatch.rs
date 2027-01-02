@@ -44,7 +44,7 @@ pub fn dispatch(
         MethodName::GetAppState => reply(api::get_app_state(core)),
         MethodName::GetAppStateDelta => {
             let p: wire::GetAppStateDeltaParams = decode(method, params)?;
-            reply(api::get_app_state_delta(core, p.since.as_deref()))
+            reply(api::get_app_state_delta(core, p.since.as_deref(), p.settled_limit))
         }
 
         MethodName::GithubStatus => {

@@ -1,6 +1,6 @@
 import type { BridgeState } from '@bridge/shared'
 import { expect, it } from 'vitest'
-import { chatSections, projectChoices } from './chat-list'
+import { chatSections, olderChatCount, projectChoices } from './chat-list'
 import { turnRunning } from './turn'
 
 const NOW = Date.parse('2026-12-01T12:00:00Z')
@@ -119,4 +119,9 @@ it('keeps pinned chats on top under any grouping, and orders projects by name wh
     ['Zeta', ['in a worktree', 'newest']],
     ['', ['loose']]
   ])
+})
+
+it('adds up the older chats the window left out, and none without a window', () => {
+  expect(olderChatCount(null)).toBe(0)
+  expect(olderChatCount({ settledLimit: 25, olderSettled: [{ workspaceId: 'w', count: 3 }, { workspaceId: null, count: 2 }] })).toBe(5)
 })

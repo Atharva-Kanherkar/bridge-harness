@@ -12,6 +12,10 @@
 //!
 //! The host still builds the whole document on each read: correctness never
 //! depends on which writes remembered to report a change.
+//!
+//! A client may read a window of the document instead
+//! ([`crate::app_state_window`]). Each window limit keeps its own revisions,
+//! so a phone's reads never push the desktop's revisions out, nor the reverse.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::hash::{Hash, Hasher};
@@ -19,6 +23,7 @@ use std::sync::{Arc, Mutex};
 
 use serde::Serialize;
 
+use crate::app_state_window::AppStateWindow;
 use crate::model::{BridgeEvent, BridgeState, Project, Session, Workspace};
 use crate::BridgeError;
 
@@ -26,6 +31,11 @@ use crate::BridgeError;
 /// in between two changes is plenty; an older revision gets the whole
 /// document, which is always correct.
 const KEPT_REVISIONS: usize = 8;
+
+/// Window limits whose revisions are kept besides the whole document's. A
+/// client that grows its window starts a new series; the least recently read
+/// one is forgotten.
+const KEPT_WINDOWS: usize = 4;
 
 /// The app state, whole or as a change. Mirrored on the wire by
 /// `bridge_protocol::messages::AppStateDelta`, which documents how a client
@@ -46,6 +56,8 @@ pub struct AppStateDelta {
     pub events: Option<Vec<BridgeEvent>>,
     pub sessions: Vec<Session>,
     pub removed_session_ids: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub window: Option<AppStateWindow>,
 }
 
 /// What one revision held: each session's id and a hash of its wire form, in
@@ -56,6 +68,7 @@ struct Fingerprint {
     projects: u64,
     workspaces: u64,
     events: u64,
+    window: Option<u64>,
 }
 
 fn hash_of(value: &impl Serialize) -> Result<u64, BridgeError> {
@@ -67,7 +80,7 @@ fn hash_of(value: &impl Serialize) -> Result<u64, BridgeError> {
 }
 
 impl Fingerprint {
-    fn of(state: &BridgeState) -> Result<Self, BridgeError> {
+    fn of(state: &BridgeState, window: Option<&AppStateWindow>) -> Result<Self, BridgeError> {
         Ok(Self {
             sessions: state
                 .sessions
@@ -77,14 +90,40 @@ impl Fingerprint {
             projects: hash_of(&state.projects)?,
             workspaces: hash_of(&state.workspaces)?,
             events: hash_of(&state.events)?,
+            window: window.map(hash_of).transpose()?,
         })
     }
 }
 
 #[derive(Default)]
-struct Revisions {
-    next: u64,
+struct Series {
     recent: VecDeque<(String, Arc<Fingerprint>)>,
+}
+
+#[derive(Default)]
+struct Revisions {
+    /// Shared by every series, so a revision names one series only.
+    next: u64,
+    whole: Series,
+    /// By window limit, the most recently read last.
+    windows: Vec<(u32, Series)>,
+}
+
+impl Revisions {
+    fn series(&mut self, limit: Option<u32>) -> &mut Series {
+        let Some(limit) = limit else {
+            return &mut self.whole;
+        };
+        let series = match self.windows.iter().position(|(kept, _)| *kept == limit) {
+            Some(at) => self.windows.remove(at).1,
+            None => Series::default(),
+        };
+        self.windows.push((limit, series));
+        if self.windows.len() > KEPT_WINDOWS {
+            self.windows.remove(0);
+        }
+        &mut self.windows.last_mut().expect("just pushed").1
+    }
 }
 
 /// The last [`KEPT_REVISIONS`] app state revisions this host handed out.
@@ -105,37 +144,62 @@ impl Default for AppStateRevisions {
 impl AppStateRevisions {
     /// Answer a read of `state` by a client that holds `since`.
     pub fn answer(&self, state: BridgeState, since: Option<&str>) -> Result<AppStateDelta, BridgeError> {
-        let fingerprint = Fingerprint::of(&state)?;
+        self.answer_in(state, None, since)
+    }
+
+    /// Answer a read of a window of the document: `state` as
+    /// [`crate::app_state_window::window`] cut it, with what it left out.
+    pub fn answer_window(
+        &self,
+        state: BridgeState,
+        window: AppStateWindow,
+        since: Option<&str>,
+    ) -> Result<AppStateDelta, BridgeError> {
+        self.answer_in(state, Some(window), since)
+    }
+
+    fn answer_in(
+        &self,
+        state: BridgeState,
+        window: Option<AppStateWindow>,
+        since: Option<&str>,
+    ) -> Result<AppStateDelta, BridgeError> {
+        let fingerprint = Fingerprint::of(&state, window.as_ref())?;
         let (revision, current, base) = {
             let mut revisions = self.revisions.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            let (revision, current) = match revisions.recent.back() {
+            let next = revisions.next + 1;
+            let series = revisions.series(window.as_ref().map(|window| window.settled_limit));
+            let (revision, current, minted) = match series.recent.back() {
                 // Nothing changed since the newest revision: same name, so a
                 // client already holding it gets an empty change.
-                Some((revision, newest)) if **newest == fingerprint => (revision.clone(), newest.clone()),
+                Some((revision, newest)) if **newest == fingerprint => (revision.clone(), newest.clone(), false),
                 _ => {
-                    revisions.next += 1;
-                    let revision = format!("{}-{}", self.boot, revisions.next);
+                    let revision = format!("{}-{next}", self.boot);
                     let current = Arc::new(fingerprint);
-                    revisions.recent.push_back((revision.clone(), current.clone()));
-                    while revisions.recent.len() > KEPT_REVISIONS {
-                        revisions.recent.pop_front();
+                    series.recent.push_back((revision.clone(), current.clone()));
+                    while series.recent.len() > KEPT_REVISIONS {
+                        series.recent.pop_front();
                     }
-                    (revision, current)
+                    (revision, current, true)
                 }
             };
             let base = since.and_then(|since| {
-                revisions.recent.iter().find(|(revision, _)| revision == since).map(|(_, base)| base.clone())
+                series.recent.iter().find(|(revision, _)| revision == since).map(|(_, base)| base.clone())
             });
+            if minted {
+                revisions.next = next;
+            }
             (revision, current, base)
         };
         let Some(base) = base else {
-            return Ok(full(revision, state));
+            return Ok(full(revision, state, window));
         };
-        Ok(change(revision, since.map(str::to_owned), &base, &current, state).unwrap_or_else(|(revision, state)| full(revision, state)))
+        Ok(change(revision, since.map(str::to_owned), &base, &current, state, window)
+            .unwrap_or_else(|(revision, state, window)| full(revision, state, window)))
     }
 }
 
-fn full(revision: String, state: BridgeState) -> AppStateDelta {
+fn full(revision: String, state: BridgeState, window: Option<AppStateWindow>) -> AppStateDelta {
     AppStateDelta {
         revision,
         since: None,
@@ -145,6 +209,7 @@ fn full(revision: String, state: BridgeState) -> AppStateDelta {
         events: None,
         sessions: Vec::new(),
         removed_session_ids: Vec::new(),
+        window,
     }
 }
 
@@ -156,14 +221,15 @@ fn change(
     base: &Fingerprint,
     current: &Fingerprint,
     state: BridgeState,
-) -> Result<AppStateDelta, (String, BridgeState)> {
+    window: Option<AppStateWindow>,
+) -> Result<AppStateDelta, (String, BridgeState, Option<AppStateWindow>)> {
     let current_ids: HashSet<&str> = current.sessions.iter().map(|(id, _)| id.as_str()).collect();
     let base_hashes: HashMap<&str, u64> = base.sessions.iter().map(|(id, hash)| (id.as_str(), *hash)).collect();
     // A client keeps the sessions it had, in their order, and appends new ones.
     let kept = base.sessions.iter().map(|(id, _)| id.as_str()).filter(|id| current_ids.contains(id));
     let appended = current.sessions.iter().map(|(id, _)| id.as_str()).filter(|id| !base_hashes.contains_key(id));
     if !kept.chain(appended).eq(current.sessions.iter().map(|(id, _)| id.as_str())) {
-        return Err((revision, state));
+        return Err((revision, state, window));
     }
     let removed_session_ids = base
         .sessions
@@ -188,6 +254,7 @@ fn change(
         events: (base.events != current.events).then_some(events),
         sessions,
         removed_session_ids,
+        window,
     })
 }
 
@@ -330,6 +397,65 @@ mod tests {
         restarted.answer(state(vec![session("a", "A")]), None).unwrap();
         let delta = restarted.answer(state(vec![session("a", "A")]), Some(&held.revision)).unwrap();
         assert!(delta.full.is_some());
+    }
+
+    fn window_of(limit: u32, older: u32) -> AppStateWindow {
+        AppStateWindow {
+            settled_limit: limit,
+            older_settled: vec![crate::app_state_window::OlderSettledChats { workspace_id: None, count: older }],
+        }
+    }
+
+    #[test]
+    fn a_window_keeps_its_own_revisions_and_carries_its_counts_on_every_answer() {
+        let revisions = AppStateRevisions::default();
+        let whole = revisions.answer(state(vec![session("a", "A"), session("b", "B")]), None).unwrap();
+        assert!(whole.window.is_none());
+
+        let first = revisions.answer_window(state(vec![session("b", "B")]), window_of(25, 1), None).unwrap();
+        assert_eq!(first.window, Some(window_of(25, 1)));
+        assert_ne!(first.revision, whole.revision);
+
+        // The whole document's revision means nothing to the window's series.
+        let crossed = revisions.answer_window(state(vec![session("b", "B")]), window_of(25, 1), Some(&whole.revision)).unwrap();
+        assert!(crossed.full.is_some());
+
+        // Many whole-document reads do not push the window's revision out.
+        for step in 0..=KEPT_REVISIONS {
+            revisions.answer(state(vec![session("a", &step.to_string())]), None).unwrap();
+        }
+        let same = revisions.answer_window(state(vec![session("b", "B")]), window_of(25, 1), Some(&first.revision)).unwrap();
+        assert_eq!(same.revision, first.revision);
+        assert!(same.full.is_none() && same.sessions.is_empty());
+        assert_eq!(same.window, Some(window_of(25, 1)));
+    }
+
+    #[test]
+    fn a_change_in_what_the_window_left_out_is_a_new_revision() {
+        let revisions = AppStateRevisions::default();
+        let first = revisions.answer_window(state(vec![session("b", "B")]), window_of(25, 1), None).unwrap();
+        let next = revisions.answer_window(state(vec![session("b", "B")]), window_of(25, 2), Some(&first.revision)).unwrap();
+        assert_ne!(next.revision, first.revision);
+        assert!(next.full.is_none() && next.sessions.is_empty());
+        assert_eq!(next.window, Some(window_of(25, 2)));
+    }
+
+    #[test]
+    fn the_least_recently_read_window_is_forgotten() {
+        let revisions = AppStateRevisions::default();
+        let oldest = revisions.answer_window(state(vec![]), window_of(1, 0), None).unwrap();
+        for limit in 2..=(KEPT_WINDOWS as u32) {
+            revisions.answer_window(state(vec![]), window_of(limit, 0), None).unwrap();
+        }
+        let kept = revisions.answer_window(state(vec![]), window_of(1, 0), Some(&oldest.revision)).unwrap();
+        assert!(kept.full.is_none(), "{KEPT_WINDOWS} windows fit");
+
+        let pushed = revisions.answer_window(state(vec![]), window_of(2, 0), None).unwrap();
+        for limit in 100..100 + KEPT_WINDOWS as u32 {
+            revisions.answer_window(state(vec![]), window_of(limit, 0), None).unwrap();
+        }
+        let forgotten = revisions.answer_window(state(vec![]), window_of(2, 0), Some(&pushed.revision)).unwrap();
+        assert!(forgotten.full.is_some(), "newer windows pushed limit 2 out");
     }
 
     #[test]

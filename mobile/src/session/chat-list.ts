@@ -17,6 +17,7 @@ import {
   isMainCheckout,
   liveAgentSessions,
   splitPinned,
+  type AppStateWindow,
   type BridgeState,
   type Session
 } from '@bridge/shared'
@@ -149,4 +150,9 @@ export function projectChoices(state: BridgeState): ProjectChoice[] {
     .filter((workspace) => !workspace.projectId || !known.has(workspace.projectId))
     .map((workspace) => ({ workspaceId: workspace.id, name: checkoutLabel(workspace).name }))
   return [...projects, ...folders].sort((a, b) => a.name.localeCompare(b.name))
+}
+
+/** The finished chats the chat list's window left out; 0 when it holds them all. */
+export function olderChatCount(window: AppStateWindow | null): number {
+  return (window?.olderSettled ?? []).reduce((sum, entry) => sum + entry.count, 0)
 }

@@ -1456,9 +1456,23 @@ fn app_state_delta_mirrors_core() {
         body: "{}".into(),
         created_at: "2026-12-11T00:00:00Z".into(),
     });
-    let change = revisions.answer(changed, Some(&whole.revision)).unwrap();
+    let change = revisions.answer(changed.clone(), Some(&whole.revision)).unwrap();
     assert!(change.full.is_none() && change.events.is_some());
     assert_mirrors::<wire::AppStateDelta>(&change);
+    let mut older = changed.clone();
+    older.sessions[0].id = "older".into();
+    older.sessions[0].workspace_id = Some("w".into());
+    older.sessions[0].started_at = Some("2026-01-01T00:00:00Z".into());
+    older.sessions[0].active_turn_id = None;
+    older.sessions[0].parent_session_id = None;
+    older.sessions[0].background_tasks = None;
+    older.sessions[0].status = model::SessionStatus::Completed;
+    changed.sessions.push(older.sessions.remove(0));
+    let (cut, window) = crate::app_state_window::window(changed, &[], 0);
+    assert!(!window.older_settled.is_empty(), "the mirror covers a count");
+    let windowed = revisions.answer_window(cut, window, None).unwrap();
+    assert!(windowed.window.is_some());
+    assert_mirrors::<wire::AppStateDelta>(&windowed);
 }
 
 #[test]
