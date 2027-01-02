@@ -6040,6 +6040,14 @@ export const bridgeApi = {
         return unlisten;
       })
       : Promise.resolve(() => {}),
+  /** The chords the native menu should show and answer, by command id. Not a
+   *  protocol method — the shell listens on this event name. */
+  setMenuAccelerators: (accelerators: Record<string, string>): void => {
+    if (!isTauri()) return;
+    void import("@tauri-apps/api/event").then(({ emit }) => {
+      void emit("bridge-menu-accelerators", accelerators);
+    });
+  },
   /** In-app ⌥⌘F. Not a protocol method — the shell listens on this event name. */
   notifyLayoutFullscreen: (on: boolean): void => {
     if (!isTauri()) return;

@@ -56,6 +56,14 @@ describe("the shortcuts sheet", () => {
     expect([...row.querySelectorAll("kbd")].map(key => key.textContent)).toEqual(["esc esc", "⌘."]);
   });
 
+  it("lists holding Space and opens the page that changes shortcuts", async () => {
+    const onCustomize = vi.fn();
+    await act(async () => root.render(<ShortcutsSheet open onClose={() => {}} onCustomize={onCustomize} />));
+    expect(document.querySelector('section[aria-label="Chat"]')!.textContent).toContain("Dictatehold space");
+    await act(async () => [...document.querySelectorAll("button")].find(item => item.textContent === "Change shortcuts")!.click());
+    expect(onCustomize).toHaveBeenCalled();
+  });
+
   it("hands closing back to its host", async () => {
     const onClose = vi.fn();
     await act(async () => root.render(<ShortcutsSheet open onClose={onClose} />));

@@ -255,6 +255,7 @@ import { approvalTarget, type LaunchRequest } from "./launch";
 import { WEB_NOTIFICATION_OPEN } from "./webNotify";
 import { ACTION_EVENT, parseNotificationAction } from "./nativeNotify";
 import { installZoom, nudgeZoom, ownsZoom, resetZoom } from "./zoom";
+import { isRecordingChord, menuAccelerators, useShortcutRevision } from "./shortcutSettings";
 import { ShortcutsSheet } from "./components/ShortcutsSheet";
 import { cn } from "@/lib/utils";
 import { extractUsageSnapshot, type UsageProvider, type UsageSnapshot } from "./usage";
@@ -4765,12 +4766,15 @@ function AppContent() {
     return () => { cancelled = true; unlisten?.(); };
   }, []);
 
+  const shortcutRevision = useShortcutRevision();
+  useEffect(() => { bridgeApi.setMenuAccelerators(menuAccelerators()); }, [shortcutRevision]);
+
   // A menu pick carries the same command id a chord does, so both land on the
   // same handler. Outside the desktop shell there is no menu and no listener.
   useEffect(() => {
     let unlisten: (() => void) | undefined;
     let cancelled = false;
-    void bridgeApi.onMenuCommand(id => commandRef.current(id)).then(dispose => {
+    void bridgeApi.onMenuCommand(id => { if (!isRecordingChord()) commandRef.current(id); }).then(dispose => {
       if (cancelled) dispose();
       else unlisten = dispose;
     });
@@ -6201,7 +6205,7 @@ function AppContent() {
       onFork={(title, worktree) => void runFork(title, worktree)}
       onClose={() => { if (!forkBusy) { setForkDraft(null); setForkError(null); } }}
     />
-    <ShortcutsSheet open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
+    <ShortcutsSheet open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} onCustomize={() => { setShortcutsOpen(false); setSettingsSection("shortcuts"); setView("settings"); }} />
     <AppLauncher
       open={launcherOpen}
       onClose={() => setLauncherOpen(false)}
