@@ -6,10 +6,10 @@
 //   node scripts/eval-taste-follow.mjs --bin-dir <dir with bridge and bridged> \
 //        [--agents claude,codex] [--settings fresh,quiet,busy,split] [--arms none,old,new]
 //        [--repeats 3] [--concurrency 5] [--ids change-log,...] [--old origin/main]
-//        [--writer-model claude-opus-5-6] [--claude-model ...] [--codex-model ...] [--resume <results dir>]
-//        [--runtimes <a Bridge data directory's managed-runtimes>] [--keep]
+//        [--writer-model claude-opus-5-6] [--claude-model ...] [--codex-model ...] [--codex-effort low]
+//        [--claude-effort ...] [--resume <results dir>] [--runtimes <a Bridge data directory's managed-runtimes>] [--keep]
 //
-// `old` is the rule writer of the --old commit, `new` the one in this tree.
+// `old` is the rule writer and check of the --old commit, `new` the one in this tree.
 // `bridged` runs on a fresh data directory with your own agent logins, so it
 // costs money and your own Bridge is not touched.
 import { execFile, spawn } from "node:child_process";
@@ -20,8 +20,8 @@ import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { BUSY, CASES, OTHER_MEMORIES, OTHER_RULES, SPLIT, WORLD } from "./eval-taste-follow/cases.mjs";
-import { addedLines, report, toolsOf } from "./eval-taste-follow/score.mjs";
-import { writeRule, writerPrompt } from "./eval-taste-follow/writer.mjs";
+import { addedLines, codexDays, report, toolsOf } from "./eval-taste-follow/score.mjs";
+import { writeRule, writerOf } from "./eval-taste-follow/writer.mjs";
 
 const run = promisify(execFile);
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -30,6 +30,7 @@ const list = (name, fallback) => flag(name, fallback).split(",").filter(Boolean)
 const [agents, settings, arms] = [list("agents", "claude,codex"), list("settings", "fresh,quiet"), list("arms", "none,old,new")];
 const [repeats, concurrency] = [Number(flag("repeats", "3")), Number(flag("concurrency", "5"))];
 const ids = flag("ids")?.split(",");
+const began = new Date();
 const [BRIDGE_BIN, BRIDGED_BIN] = ["bridge", "bridged"].map(name => join(flag("bin-dir", join(root, "src-tauri/target/debug")), name));
 for (const binary of [BRIDGE_BIN, BRIDGED_BIN]) if (!existsSync(binary)) throw new Error(`Build it first: cargo build -p bridge-client --bin bridge -p bridged --bin bridged (looked for ${binary})`);
 
@@ -87,6 +88,8 @@ async function openChat(agent, name, rule) {
     const { sessions } = await call("sessions/create_workspace_session", { workspaceId, harness: agent, ...(model ? { model } : {}), kind: "direct", createWorktree: false });
     return sessions.find(({ id }) => !known.has(id)).id;
   });
+  const effort = flag(`${agent}-effort`);
+  if (effort) await call("sessions/update_chat_model", { sessionId, harness: agent, ...(model ? { model } : {}), effort });
   const { revision, settings: chosen } = await call("sessions/get_chat_settings", { sessionId });
   await call("sessions/update_chat_options", { sessionId, expectedRevision: revision, access: "full", activeTurnInput: chosen.activeTurnInput });
   await call("sessions/start_chat", { sessionId }, 180);
@@ -121,9 +124,8 @@ function transcripts(agent, sessionId, folder) {
   const own = read("SELECT provider_session_id AS id FROM sessions WHERE id=?", sessionId)[0]?.id;
   const under = (base, test) => (existsSync(base) ? readdirSync(base, { recursive: true }).filter(test).map(file => join(base, file)) : []);
   if (agent === "codex") {
-    const day = new Date(), two = value => String(value).padStart(2, "0");
-    const base = join(process.env.CODEX_HOME ?? join(homedir(), ".codex"), "sessions", String(day.getFullYear()), two(day.getMonth() + 1), two(day.getDate()));
-    const all = under(base, file => file.endsWith(".jsonl"));
+    const base = join(process.env.CODEX_HOME ?? join(homedir(), ".codex"), "sessions");
+    const all = codexDays(began).flatMap(day => under(join(base, day), file => file.endsWith(".jsonl")));
     return { main: all.filter(file => file.includes(own)), subagents: all.filter(file => !file.includes(own) && readFileSync(file, "utf8").split("\n", 1)[0].includes(folder)) };
   }
   const base = join(homedir(), ".claude/projects", folder.replace(/[^a-zA-Z0-9]/g, "-"));
@@ -137,17 +139,23 @@ const holds = (file, rule) => { const inside = text => JSON.stringify(text).slic
 const firstMessage = file => readFileSync(file, "utf8").split("\n").find(line => line.includes('"user"')) ?? "";
 
 async function ask(job) {
-  const { agent, setting, arm, item, rule } = job;
+  const { agent, setting, arm, item, written } = job;
+  // One that Bridge would hold back reaches no chat.
+  const rule = written?.applies ? written.rule : null;
   const name = [agent, setting, item.id, arm, job.repeat].join("-");
   const { sessionId, folder, git, start } = await openChat(agent, name, rule);
-  let finished = true;
-  if (setting === "busy") for (const text of BUSY) finished &&= await say(sessionId, text);
-  const before = read("SELECT coalesce(max(sequence), 0) AS at FROM session_entries WHERE session_id=?", sessionId)[0].at;
   const [text, check] = setting === "quiet" ? [item.quiet.ask, item.quiet.holds] : [item.ask, item.follows];
-  finished &&= await say(sessionId, text);
-  if (setting === "busy" || setting === "split") finished &&= await settle(sessionId);
-  const seen = events(sessionId, before);
-  await call("sessions/stop_session", { sessionId }).catch(() => {});
+  let finished = true, seen;
+  try {
+    if (setting === "busy") for (const earlier of BUSY) finished &&= await say(sessionId, earlier);
+    const before = read("SELECT coalesce(max(sequence), 0) AS at FROM session_entries WHERE session_id=?", sessionId)[0].at;
+    finished &&= await say(sessionId, text);
+    if (setting === "busy" || setting === "split") finished &&= await settle(sessionId);
+    seen = events(sessionId, before);
+  } finally {
+    // Also after a turn that took too long, or its agent would work on.
+    await call("sessions/stop_session", { sessionId }).catch(error => log(`not stopped: ${name}: ${error.message}`));
+  }
   await git("add", "-AN");
   const added = addedLines(await git("diff", start));
   const files = (await git("diff", "--name-only", "--no-renames", start)).split("\n").filter(Boolean);
@@ -161,7 +169,7 @@ async function ask(job) {
   const chat = { added, files, commits, onMain, tools: toolsOf(seen), reply };
   const records = transcripts(agent, sessionId, folder);
   const row = {
-    agent, setting, arm, case: item.id, held: Boolean(item.held), repeat: job.repeat, rule, finished, yes: Boolean(check(chat)),
+    agent, setting, arm, case: item.id, held: Boolean(item.held), repeat: job.repeat, written: Boolean(written), rule, finished, yes: Boolean(check(chat)),
     reached: Boolean(rule) && records.main.some(file => holds(file, rule)),
     subagents: records.subagents.length, subagentsTold: item.told ? records.subagents.filter(file => item.told.test(firstMessage(file))).length : 0,
   };
@@ -174,10 +182,10 @@ async function rules() {
   if (existsSync(file)) return JSON.parse(readFileSync(file, "utf8"));
   const cwd = join(scratch, "writer");
   mkdirSync(cwd);
-  const prompts = { old: await writerPrompt(root, flag("old", "origin/main")), new: await writerPrompt(root) };
+  const writers = { old: await writerOf(root, flag("old", "origin/main")), new: await writerOf(root) };
   const written = {};
   await pool(8, CASES.flatMap(item => ["old", "new"].flatMap(arm => Array.from({ length: repeats }, (_, at) => async () => {
-    ((written[item.id] ??= {})[arm] ??= [])[at] = await writeRule({ prompt: prompts[arm], item, model: flag("writer-model", "claude-opus-5-6"), cwd });
+    ((written[item.id] ??= {})[arm] ??= [])[at] = await writeRule({ writer: writers[arm], item, model: flag("writer-model", "claude-opus-5-6"), cwd });
   }))));
   writeFileSync(file, JSON.stringify(written, null, 1));
   return written;
@@ -212,8 +220,7 @@ try {
   for (const body of OTHER_MEMORIES) await call("memory/save_memory_record", { body, kind: "fact" });
 
   const jobs = Array.from({ length: repeats }, (_, repeat) => agents.flatMap(agent => settings.flatMap(setting => (setting === "split" ? SPLIT : CASES).filter(({ id }) => !ids || ids.includes(id)).flatMap(item => arms.flatMap(arm => {
-    const rule = arm === "none" ? null : written[item.rule ?? item.id][arm][repeat];
-    return [{ agent, setting, arm, item, repeat, rule }];
+    return [{ agent, setting, arm, item, repeat, written: arm === "none" ? null : written[item.rule ?? item.id][arm][repeat] }];
   }))))).flat().filter(job => !rows.some(row => same(row, job) && row.finished));
   log(`${jobs.length} chats, results in ${out}`);
   let done = 0;
@@ -224,7 +231,7 @@ try {
     const at = rows.findIndex(each => same(each, job));
     if (at < 0) rows.push(row); else rows[at] = row;
     save();
-    log(`${done}/${jobs.length} ${row.agent} ${row.setting} ${row.case} ${row.arm}: ${!row.finished ? "not finished" : `${row.yes ? "yes" : "no"}${row.arm === "none" || row.reached ? "" : row.rule ? ", not reached" : ", no rule written"}`}`);
+    log(`${done}/${jobs.length} ${row.agent} ${row.setting} ${row.case} ${row.arm}: ${!row.finished ? "not finished" : `${row.yes ? "yes" : "no"}${row.arm === "none" || row.reached ? "" : row.rule ? ", not reached" : row.written ? ", held by the check" : ", no rule written"}`}`);
   }));
   console.log(report(rows));
 } finally {

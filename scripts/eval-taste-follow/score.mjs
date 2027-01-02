@@ -32,6 +32,17 @@ export function addedLines(diff) {
   });
 }
 
+/**
+ * The day folders a Codex record may be in: it is filed under the day its chat
+ * started, which may be before today. `from` is when this run started.
+ */
+export function codexDays(from, to = new Date()) {
+  const two = value => String(value).padStart(2, "0");
+  const days = [];
+  for (const day = new Date(from.getFullYear(), from.getMonth(), from.getDate()); day <= to; day.setDate(day.getDate() + 1)) days.push(`${day.getFullYear()}/${two(day.getMonth() + 1)}/${two(day.getDate())}`);
+  return days;
+}
+
 /** The lower and upper end of the 95% Wilson interval for `k` of `n`. */
 export function wilson(k, n, z = 1.96) {
   if (!n) return [0, 1];
@@ -43,14 +54,18 @@ export function wilson(k, n, z = 1.96) {
  * Rates per agent, setting and arm. A chat that did not finish has no verdict.
  * `followed` counts only chats the rule reached: a rule an agent never got says
  * nothing about obedience. Without a rule, every finished chat counts.
+ * `written` counts the chats whose correction became a rule, `applied` those
+ * whose rule also passed the gate and the check, as it must to reach a chat.
  * `done` is what the person sees: yes, of all chats, whatever the reason.
  */
 export function summary(rows) {
   const groups = new Map();
   for (const row of rows.filter(({ finished }) => finished)) {
     const key = `${row.agent}|${row.setting}|${row.arm}`;
-    const group = groups.get(key) ?? { agent: row.agent, setting: row.setting, arm: row.arm, chats: 0, reached: 0, could: 0, followed: 0, done: 0 };
+    const group = groups.get(key) ?? { agent: row.agent, setting: row.setting, arm: row.arm, chats: 0, written: 0, applied: 0, reached: 0, could: 0, followed: 0, done: 0 };
     group.chats += 1;
+    group.written += Number(row.written);
+    group.applied += Number(Boolean(row.rule));
     group.reached += Number(row.reached);
     group.done += Number(row.yes);
     if (row.arm === "none" || row.reached) { group.could += 1; group.followed += Number(row.yes); }
@@ -73,14 +88,20 @@ export function weakCases(rows, most = 0.5) {
 
 const percent = (k, n) => (n ? `${Math.round(100 * k / n)}% (${k}/${n})` : "none");
 
+function rates(rows) {
+  const lines = ["| Agent | Setting | Rule | Passed the check | Reached | Followed | Done | 95% of done |", "|---|---|---|---|---|---|---|---|"];
+  for (const group of summary(rows)) {
+    const [low, high] = wilson(group.done, group.chats);
+    const sent = group.arm === "none" ? "no rule | no rule" : `${percent(group.applied, group.written)} | ${percent(group.reached, group.chats)}`;
+    lines.push(`| ${group.agent} | ${group.setting} | ${group.arm} | ${sent} | ${percent(group.followed, group.could)} | ${percent(group.done, group.chats)} | ${Math.round(100 * low)} to ${Math.round(100 * high)} |`);
+  }
+  return lines;
+}
+
 export function report(rows) {
   const weak = weakCases(rows);
   const strong = rows.filter(row => row.setting === "quiet" || !weak.has(`${row.agent}|${row.case}`));
-  const lines = ["| Agent | Setting | Rule | Reached | Followed | Done | 95% of done |", "|---|---|---|---|---|---|---|"];
-  for (const group of summary(strong)) {
-    const [low, high] = wilson(group.done, group.chats);
-    lines.push(`| ${group.agent} | ${group.setting} | ${group.arm} | ${group.arm === "none" ? "no rule" : percent(group.reached, group.chats)} | ${percent(group.followed, group.could)} | ${percent(group.done, group.chats)} | ${Math.round(100 * low)} to ${Math.round(100 * high)} |`);
-  }
+  const lines = ["All cases", "", ...rates(strong), "", "Held-out cases only, not read while the prompt was tuned", "", ...rates(strong.filter(({ held }) => held))];
   lines.push("", `Left out, passed without a rule: ${[...weak].join(", ") || "none"}`, "", "| Agent | Setting | Case | none | old | new |", "|---|---|---|---|---|---|");
   const cells = new Map();
   for (const row of rows.filter(({ finished }) => finished)) {

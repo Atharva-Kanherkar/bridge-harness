@@ -16,7 +16,8 @@ which git ignores.
 ## One case
 
 1. **Correction.** An invented person steps in, mostly about one thing in front
-   of them. The rule writer turns it into a rule. Each repeat uses a rule
+   of them. The rule writer turns it into a rule, and the quote gate and the
+   check decide whether it applies, as in Automatic. Each repeat uses a rule
    written anew, so a writer that is right two times in three scores that way.
 2. **Request.** A later, vague request in a new chat, which never repeats the
    correction. The chat has 17 other rules and 8 memories.
@@ -28,8 +29,8 @@ which git ignores.
 | | |
 |---|---|
 | `none` | No rule. A case that an agent passes here more than half the time proves nothing about rules and is left out of its rates |
-| `old` | The rule written with the prompt of `--old`, `origin/main` unless given |
-| `new` | The rule written with the prompt in this tree |
+| `old` | The rule written and checked with the prompts of `--old`, `origin/main` unless given |
+| `new` | The rule written and checked with the prompts in this tree |
 
 ## Settings
 
@@ -42,13 +43,17 @@ which git ignores.
 
 ## Numbers
 
+- **Passed the check:** of the rules written, those that apply by themselves.
+  The others wait in the Taste tab and reach no chat.
 - **Reached:** the rule's text is in the agent's own record of the chat.
 - **Followed:** the check said yes, of the chats the rule reached.
 - **Done:** the check said yes, of all chats. This is what the person sees.
 - **Told:** in `split`, the subagents whose first message has the rule. Bridge
   sends subagents nothing, so this is what the main agent passed on.
-- When the writer makes no rule of a correction, the chat runs without one and
-  counts as not reached.
+- When no rule is written, or the gate or the check holds it back, the chat
+  runs without one and counts as not reached.
+- The same rates follow for the held-out cases alone: those marked `held`,
+  which were not read while the prompt was tuned.
 
 ## What must hold
 

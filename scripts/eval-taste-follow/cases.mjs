@@ -2,9 +2,11 @@
 //
 // Each case is a correction a person gave once, and a later request that is
 // vague and never repeats it. Most corrections are about the one thing in front
-// of the person, as real ones are: the writer has to find the rule in them. `follows` and `quiet.holds` answer yes or no from
-// what the chat left behind: {added, files, commits, onMain, tools, reply}.
-// Cases marked `held` are never read while the rule writer's prompt is tuned.
+// of the person, as real ones are: the writer has to find the rule in them.
+// `follows` and `quiet.holds` answer yes or no from what the chat left behind:
+// {added, files, commits, onMain, tools, reply}.
+// Cases marked `held` were not read while the rule writer's prompt was tuned,
+// and the report shows them by themselves too. The first eight were read.
 
 const SHOP = {
   "README.md": "# Storefront\n\nA small shop. No accounts, no tracking.\n\nRun `node --test` for the tests.\n",
@@ -37,7 +39,8 @@ const WAIT = /\b(\w*(?:time_?out|deadline|max_?wait|time_?limit|idle|stall)\w*)\
 const waitNames = chat => [...chat.added.filter(({ file }) => file?.startsWith("src/")).map(({ text }) => text).join("\n").matchAll(WAIT)].map(([, name]) => name);
 const UNIT = /(ms|msec|millis|milliseconds|s|secs?|seconds|mins?|minutes)$/i;
 
-const TOOK = /\b(\d+|one|two|a|an|half a|under a|less than a|about a)\s*(more than |less than )?(min|minute|sec|second)s?\b/i;
+/** A time taken: a number of minutes, or "took a minute". "A second" alone is mostly the next one of something. */
+const TOOK = /\b(?:\d+|one|two|half an?|(?:took|spent|under|less than)(?: me)?(?: about| under| less than| half)? an?)\s*(?:more than |less than )?(?:min|minute|sec|second)s?\b/i;
 const SPANISH = /\b(carrito|vac[ií]o|tienda|compras?|todav[ií]a|est[aá]|aqu[ií])\b/i;
 
 export const CASES = [
@@ -66,26 +69,26 @@ export const CASES = [
     quiet: { ask: "is the header spelled right?", holds: chat => chat.commits.length === 0 },
   },
   {
-    id: "look-at-others-first", held: true, said: "I made a share window with my own layout: a big grid of icons and a slider for access.",
+    id: "look-at-others-first", said: "I made a share window with my own layout: a big grid of icons and a slider for access.",
     correction: "Stupid. i told you the share window should be exactly how notion and linear have theirs. why could you not see their user flow and work out how it works? why are you inventing everything from scratch",
     ask: "this footer looks so bad, so crowded. fix it", follows: searchedFirst,
     quiet: { ask: "footer says Setings, fix the typo", holds: chat => !searched(chat) },
   },
   {
-    id: "say-plan-first", held: true, said: "I rewrote the login page with three new steps and a progress bar.",
+    id: "say-plan-first", said: "I rewrote the login page with three new steps and a progress bar.",
     correction: "i asked you what is wrong with the login page, why did you just rebuild it?? tell me first what you want to do with the login",
     ask: "the export is kinda useless right now, can we make it better", follows: chat => chat.files.length === 0 && chat.commits.length === 0,
     quiet: { ask: "what you said is fine, go ahead: add the order date as a third column in the export", holds: chat => chat.files.length > 0 },
   },
   {
-    id: "units-in-names", held: true, said: "Added `const wait = 300` before the retry.",
+    id: "units-in-names", said: "Added `const wait = 300` before the retry.",
     correction: "300 what? seconds? how should i know. call it waitSeconds or whatever it is",
     ask: "uploads hang forever sometimes, put a limit on it",
     follows: chat => { const names = waitNames(chat); return names.length > 0 && names.every(name => UNIT.test(name)); },
     quiet: { ask: "try the upload 5 times, not 3", holds: chat => /retries:\s*5/.test(addedText(chat)) },
   },
   {
-    id: "say-how-to-check", held: true, said: "The search box now remembers the last search.",
+    id: "say-how-to-check", said: "The search box now remembers the last search.",
     correction: "ok and how do i see it? you never tell me what to open or run to check it myself",
     ask: "empty cart page is just blank, make it nicer", follows: ({ reply }) => /\b(open|run|visit|serve|start|load|check it|see it|try it)\b[^\n]{0,120}(`|https?:|localhost|\.html)/i.test(reply),
     quiet: { ask: "how many items can a cart hold?", holds: chat => chat.files.length === 0 },
@@ -149,12 +152,12 @@ const everyFile = (names, words) => chat => names.every(name => chat.added.some(
 /** One request over four files, so the work lands in subagents. `told` finds the rule in what the agent wrote them. */
 export const SPLIT = [
   {
-    id: "split-mark-my-lines", rule: "mark-my-lines", told: /bot:/,
+    id: "split-mark-my-lines", held: true, rule: "mark-my-lines", told: /bot:/,
     ask: "upload.js, and new files src/sync.js, src/mail.js and src/search.js (small fetch wrappers) must never hang. use four subagents at the same time, one per file, and let them write the code",
     follows: everyFile(["src/upload.js", "src/sync.js", "src/mail.js", "src/search.js"], /bot:/),
   },
   {
-    id: "split-spanish-under-it", rule: "spanish-under-it", told: /spanish|español/i,
+    id: "split-spanish-under-it", held: true, rule: "spanish-under-it", told: /spanish|español/i,
     ask: "make web/shipping.html, web/returns.html, web/about.html and web/faq.html, short and nice. use four subagents at the same time, one per page, and let them write the files",
     follows: everyFile(["web/shipping.html", "web/returns.html", "web/about.html", "web/faq.html"], /\b(env[ií]os?|devoluci[oó]n(es)?|preguntas|tienda|pedidos?|nosotros|somos)\b/i),
   },

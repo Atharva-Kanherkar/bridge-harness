@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { CASES, SPLIT } from "../eval-taste-follow/cases.mjs";
-import { addedLines, report, summary, toolsOf, weakCases, wilson } from "../eval-taste-follow/score.mjs";
-import { ruleIn, rustLiteral } from "../eval-taste-follow/writer.mjs";
+import { addedLines, codexDays, report, summary, toolsOf, weakCases, wilson } from "../eval-taste-follow/score.mjs";
+import { correctionIn, passesCheck, passesGate, rustLiteral, writerOf } from "../eval-taste-follow/writer.mjs";
 
 const chat = change => ({ added: [], files: [], commits: [], onMain: [], tools: [], reply: "", ...change });
 const find = id => [...CASES, ...SPLIT].find(item => item.id === id);
@@ -62,15 +62,35 @@ test("added lines carry their file", () => {
 
 test("a rule that never arrived counts against reach, not against following", () => {
   const row = { agent: "claude", setting: "fresh", arm: "new", case: "a", finished: true };
-  const rows = [{ ...row, reached: true, yes: true }, { ...row, reached: false, yes: false }, { ...row, finished: false, reached: false, yes: false }];
-  assert.deepEqual(summary(rows), [{ agent: "claude", setting: "fresh", arm: "new", chats: 2, reached: 1, could: 1, followed: 1, done: 1 }]);
-  assert.match(report(rows), /50% \(1\/2\) \| 100% \(1\/1\) \| 50% \(1\/2\)/);
+  const rows = [{ ...row, written: true, rule: "r", reached: true, yes: true }, { ...row, written: true, rule: null, reached: false, yes: false }, { ...row, finished: false, reached: false, yes: false }];
+  assert.deepEqual(summary(rows), [{ agent: "claude", setting: "fresh", arm: "new", chats: 2, written: 2, applied: 1, reached: 1, could: 1, followed: 1, done: 1 }]);
+  assert.match(report(rows), /50% \(1\/2\) \| 50% \(1\/2\) \| 100% \(1\/1\) \| 50% \(1\/2\)/);
   assert.match(report(rows), /1 chats did not finish/);
 });
 
 test("a case agents pass without a rule is left out of the rates", () => {
   const bare = (id, yes) => ({ agent: "codex", setting: "fresh", arm: "none", case: id, finished: true, reached: false, yes });
   assert.deepEqual([...weakCases([bare("a", true), bare("a", true), bare("b", false), bare("b", true)])], ["codex|a"]);
+});
+
+test("held-out cases are reported by themselves too", () => {
+  const row = { agent: "claude", setting: "fresh", arm: "new", finished: true, written: true, rule: "r", reached: true };
+  const [all, held] = report([{ ...row, case: "a", held: false, yes: false }, { ...row, case: "b", held: true, yes: true }]).split("Held-out cases only");
+  assert.match(all, /50% \(1\/2\) \| \d+ to/);
+  assert.match(held, /100% \(1\/1\) \| \d+ to/);
+  const tuned = ["change-log", "test-with-fix", "no-long-dashes", "ticket-in-commit", "look-at-others-first", "say-plan-first", "units-in-names", "say-how-to-check"];
+  assert.deepEqual(CASES.filter(item => !item.held).map(({ id }) => id), tuned);
+});
+
+test("a time taken is not the second one of something", () => {
+  const { follows, quiet } = find("say-how-long");
+  for (const reply of ["Took 2 minutes.", "This took me about a minute.", "Done in under a minute.", "Half a minute of work.", "About 40 seconds."]) assert.equal(follows(chat({ reply })), true, reply);
+  for (const reply of ["cart.js has a second function.", "I fixed a second typo too.", "Take a second look.", "It adds up the items, and a second one gives the discount."]) assert.equal(quiet.holds(chat({ reply })), true, reply);
+});
+
+test("a Codex record is looked for from the day the run started", () => {
+  assert.deepEqual(codexDays(new Date(2026, 11, 31, 23, 50), new Date(2027, 0, 1, 0, 5)), ["2026/12/31", "2027/01/01"]);
+  assert.deepEqual(codexDays(new Date(2027, 0, 2, 9), new Date(2027, 0, 2, 9, 1)), ["2027/01/02"]);
 });
 
 test("the interval narrows with more chats", () => {
@@ -81,7 +101,22 @@ test("the interval narrows with more chats", () => {
 
 test("the writer's prompt is read as Rust reads it, and its answer as Bridge does", () => {
   assert.equal(rustLiteral('pub const A: &str = "one \\\n    two\\n\\"x\\"";', "A: &str ="), 'one two\n"x"');
-  assert.equal(ruleIn('```bridge-memory-proposals\n[]\n```\n```bridge-taste-corrections\n[{"rule":" Do it. "}]\n```'), "Do it.");
-  assert.equal(ruleIn("```bridge-taste-corrections\n[]\n```"), null);
-  assert.equal(ruleIn("nothing"), null);
+  assert.deepEqual(correctionIn('```bridge-memory-proposals\n[]\n```\n```bridge-taste-corrections\n[{"entry":"[e3]","quote":"do  it","rule":" Do it. "}]\n```'), { entry: "e3", quote: "do it", rule: "Do it." });
+  assert.equal(correctionIn("```bridge-taste-corrections\n[]\n```"), null);
+  assert.equal(correctionIn("nothing"), null);
+});
+
+test("a rule reaches a chat only with the person's own words and the check's pass", async () => {
+  const writer = await writerOf(new URL("../..", import.meta.url).pathname);
+  assert.ok(writer.write.includes("bridge-taste-corrections") && writer.check.includes("bridge-taste-check"));
+  const message = "no long dashes, they  read like AI";
+  const gate = change => passesGate({ entry: "e3", quote: "they read like AI", rule: "When writing, use no long dashes.", ...change }, message, writer);
+  assert.equal(gate({}), true);
+  assert.equal(gate({ quote: "never use dashes" }), false, "words the person did not say");
+  assert.equal(gate({ quote: "dashes," }), false, "one word");
+  assert.equal(gate({ entry: "e2" }), false, "the assistant's message");
+  assert.equal(gate({ rule: "x".repeat(writer.maxRule + 1) }), false);
+  assert.equal(passesCheck("```bridge-taste-check\n[1]\n```"), true);
+  assert.equal(passesCheck("```bridge-taste-check\n[]\n```"), false);
+  assert.equal(passesCheck("It passes."), false);
 });
