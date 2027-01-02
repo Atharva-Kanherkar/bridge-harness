@@ -261,6 +261,8 @@ pub(crate) fn error_body(error: &ToolError) -> Value {
     json!({"error": error.message})
 }
 
+/// An agent that has just written the words often stops there.
+const PICTURE_REMINDER: &str = "If the person asked for a drawing, a sketch, or how something works or happens in order, this page still lacks its picture: add it with notes_html. Otherwise it is done.";
 const SHARED_NOTE: &str = "This page is shared: others can change it. Pass rev as ifRev to notes_edit, notes_set, notes_draw and notes_html. A stale answer means someone changed what you were changing: read the page again, keep their wording, and retry on the new rev.";
 
 /// `rev` and `isShared` for an answer about a page, read after the call.
@@ -462,7 +464,11 @@ pub fn run(notes: &NotesService, access: Access, actor: &str, tool: &str, args: 
                 )
                 .map_err(service_error)?;
             let mut created = json!({"created": summary(&note), "path": note.path});
-            with_html_problems(&mut created, text(args, "content").as_deref().unwrap_or(""));
+            let content = text(args, "content").unwrap_or_default();
+            with_html_problems(&mut created, &content);
+            if database.is_none() && super::html_block::find(&content).is_empty() && super::drawing::find(&content).is_empty() {
+                created["reminder"] = json!(PICTURE_REMINDER);
+            }
             if let Some(database) = &database {
                 let values = notes.read(&note.id).map_err(service_error)?.values.unwrap_or_default();
                 created["properties"] = tool_db::named_cells(notes, database, &values);
@@ -1277,6 +1283,14 @@ mod tests {
         assert!(run(&notes, Access::Write, actor, "notes_draw", &json!({"id": id})).unwrap_err().message.contains("nothing to change"));
         assert!(run(&notes, Access::Write, actor, "notes_draw", &json!({"id": id, "new": true, "drawing": 1})).unwrap_err().message.contains("not both"));
         assert_eq!(run(&notes, Access::ReadOnly, actor, "notes_draw", &json!({"id": id, "add": [{"label": "x"}]})).unwrap_err().status, 403);
+    }
+
+    #[test]
+    fn a_page_made_of_words_reminds_the_agent_of_the_picture() {
+        let (_dir, notes) = service();
+        let create = |content: &str| run(&notes, Access::Write, "agent:claude:chat-1", "notes_create", &json!({"title": "Login", "content": content})).unwrap();
+        assert_eq!(create("1. Ana clicks")["reminder"], PICTURE_REMINDER);
+        assert!(create("```html\n<p>hi</p>\n```")["reminder"].is_null());
     }
 
     #[test]
