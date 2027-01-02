@@ -1174,6 +1174,11 @@ fn run_chat(registry: &crate::adapters::AdapterRegistry, core: &Arc<crate::runti
                 run.answer.push_str(&event.text.clone().unwrap_or_default());
                 run.answer.push('\n');
             }
+            // A turn cut off by the account's usage limit says nothing about the agent.
+            if event.kind == "error" && event.text.as_deref().is_some_and(|text| text.contains("limit reached")) {
+                runtime.stop(ShutdownReason::Completed);
+                return Err(format!("the account is rate limited ({}); rerun once it resets", event.text.unwrap_or_default()));
+            }
             if event.kind == "turn.completed" {
                 run.timed_out = false;
                 break 'turn;
