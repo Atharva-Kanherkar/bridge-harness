@@ -200,8 +200,8 @@ const SKETCH_CSS: &str = include_str!("../../../../shared/interactive/sketch-kit
 
 /// Where the title of the first `sketch("...")` in `source` starts: its quote.
 pub fn sketch_call(source: &str) -> Option<usize> {
-    static CALL: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
-    CALL.get_or_init(|| regex::Regex::new(SKETCH_CALL).expect("a valid pattern")).find(source).map(|call| call.end() - 1)
+    static CALL: std::sync::OnceLock<Option<regex::Regex>> = std::sync::OnceLock::new();
+    CALL.get_or_init(|| regex::Regex::new(SKETCH_CALL).ok()).as_ref()?.find(source).map(|call| call.end() - 1)
 }
 
 /// A note's HTML block as the preview loads it: the policy, theme and base
