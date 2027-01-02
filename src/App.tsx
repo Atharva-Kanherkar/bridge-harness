@@ -58,6 +58,7 @@ import { AllEventsFeed, ChatEventsFeed, createLiveEvents, useChatEvents } from "
 import { createDisplayScheduler } from "./displayScheduler";
 import { createLiveReplay } from "./liveReplay";
 import type { AgentDefinition, AgentEvent, ApprovalDecision, AttentionItem, AutoSandboxSetup, BridgeState, Harness, HarnessConfig, ModelSetupState, PermissionPolicy, Session, SessionEntry, SessionForestSnapshot, SessionHistoryPage, SessionStatus, WorkerRepositoryBinding, Workspace, WorkspaceSessionKind } from "./types";
+import { requestFollow } from "./chatViewState";
 import { addSession, upsertSession } from "./sessionState";
 import { AgentConversation } from "./components/AgentConversation";
 import { ApprovalSlot } from "./components/ApprovalDock";
@@ -3920,6 +3921,7 @@ function AppContent() {
     // Read now: an updater can run after this send's own turn is in the stream.
     const after = sendWatermark(target.id, submittedText);
     setPending(current => [...current, { key, sessionId: target.id, text: submittedText, after, ...pendingAttachments(sentAttachments ?? []) }]);
+    requestFollow(target.id);
     try {
       if (flight.ready) await flight.ready;
       if (flight.cancelled) return;
@@ -4170,6 +4172,7 @@ function AppContent() {
     // Read now: an updater can run after this send's own turn is in the stream.
     const after = sendWatermark(target.id, promptBody);
     setPending(current => [...current, { key, sessionId: target.id, text: promptBody, after, ...pendingAttachments(sentAttachments) }]);
+    requestFollow(target.id);
     let localOnly = false;
     const validateSelectedPage = async () => {
       const valid = await Promise.all(selectedBrowserContexts.map(context => validateBrowserSelectionPage(context.sessionId, context.tabId, context.navigationId)));
