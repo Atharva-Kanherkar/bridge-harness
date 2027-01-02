@@ -53,8 +53,11 @@ import {
   telemetryPart,
   type TelemetryLevel,
   artifactPart,
+  cloudPart,
+  teamCloud,
   retentionShortened,
 } from "./policy";
+import { isLooser, LEVEL_KEYS } from "../../shared/cloud-projects/rights";
 import { badRequest, HttpError, json, notFound } from "./http";
 import { enqueuePurge, purgePeople } from "./artifact-tokens";
 import type { Context } from "./routes";
@@ -78,6 +81,7 @@ import {
   strictQuery,
   validRecordRef,
   withoutWorkflowGrants,
+  type TeamCloudPatch,
 } from "./validate";
 import {
   createWorkosOrgMembership,
@@ -150,6 +154,36 @@ function refuseRaisedTeamLevel(policy: OrgPolicy, level: TelemetryLevel | null):
       "body.telemetry_level: a team cannot record more than its organization",
     );
   }
+}
+
+/** A team may be stricter than its organization in the cloud, never looser. */
+function refuseLooserTeam(policy: OrgPolicy, patch: TeamCloudPatch): void {
+  const org = publicPolicy(policy);
+  for (const key of LEVEL_KEYS) {
+    const level = patch[key];
+    if (level && isLooser(level, org[key])) {
+      throw new HttpError(400, "team_choice_looser", `body.cloud.${key}: a team cannot allow more than its organization`);
+    }
+  }
+}
+
+/** Whether `patch` lets a team's members do more than the team's own choices do now. */
+function loosensTeam(policy: OrgPolicy, teamOwnerId: string, patch: TeamCloudPatch): boolean {
+  const now = teamCloud(policy, teamOwnerId);
+  return LEVEL_KEYS.some((key) => patch[key] !== undefined && isLooser(patch[key] ?? "everyone", now[key] ?? "everyone"));
+}
+
+/** Every team named for the first time is a live team of the organization. */
+async function requireTeams(db: D1Database, orgId: string, teamIds: string[]): Promise<void> {
+  if (teamIds.length === 0) return;
+  const found = await db
+    .prepare(
+      `SELECT count(*) AS n FROM owners
+       WHERE org_id = ?1 AND kind = 'team' AND deleted_at IS NULL AND id IN (SELECT value FROM json_each(?2))`,
+    )
+    .bind(orgId, JSON.stringify(teamIds))
+    .first<{ n: number }>();
+  if (found?.n !== teamIds.length) throw badRequest("body.cloud_use_teams: not a team of this organization");
 }
 
 const directoryTeam = () =>
@@ -323,6 +357,7 @@ export async function updatePolicyHandler(ctx: Context): Promise<Response> {
     }
     const after = { ...before, ...patch };
     if (samePolicy(before, after)) return json(200, { policy: before });
+    await requireTeams(db, access.org.id, after.cloud_use_teams.filter((id) => !before.cloud_use_teams.includes(id)));
     // Who may delete telemetry, and how soon it goes, are the org owner's to widen (#1436).
     // So is how soon artifacts expire (A11).
     const ownerOnly =
@@ -345,7 +380,7 @@ export async function updatePolicyHandler(ctx: Context): Promise<Response> {
     const [updated] = await db.batch([
       db
         .prepare(
-          `UPDATE organizations SET policy = json_set(policy,
+          `UPDATE organizations SET policy = json_set(json_patch(policy, ?21),
              '$.version', 1,
              '$.collections_allowed', json(?3),
              '$.about_me_memory', ?4,
@@ -388,6 +423,7 @@ export async function updatePolicyHandler(ctx: Context): Promise<Response> {
           JSON.stringify(after.telemetry_self_delete),
           JSON.stringify(after.artifact_retention_days_private),
           JSON.stringify(after.artifact_retention_days_shared),
+          JSON.stringify(cloudPart(after)),
         ),
       // Each row is written only if the statement before it wrote: the
       // update, then the first row.
@@ -552,8 +588,13 @@ export async function updateTeamHandler(ctx: Context): Promise<Response> {
     requireOrgAdmin(orgAccess.role);
     refuseRaisedTeamLevel(orgAccess.org.policy, input.telemetry_level);
   }
+  // A team admin may be stricter, but not take back what an organization admin decided.
+  if (input.cloud) {
+    if (loosensTeam(orgAccess.org.policy, teamOwnerId, input.cloud)) requireOrgAdmin(orgAccess.role);
+    refuseLooserTeam(orgAccess.org.policy, input.cloud);
+  }
   // A directory team's name and sharing come from the identity provider; how
-  // much it records is still the organization's call.
+  // much it records, and what it allows in the cloud, are still set here.
   const directoryOwned = input.name !== undefined || input.share_requires_approval !== undefined;
   if (directoryOwned && (await isDirectoryTeam(ctx.env.DB, teamOwnerId))) throw directoryTeam();
 
@@ -567,6 +608,7 @@ export async function updateTeamHandler(ctx: Context): Promise<Response> {
         ? { shareRequiresApproval: input.share_requires_approval }
         : {}),
       ...(input.telemetry_level !== undefined ? { telemetryLevel: input.telemetry_level } : {}),
+      ...(input.cloud ? { cloud: input.cloud } : {}),
       currentPolicy: orgAccess.org.policy,
     },
     actorOf(ctx),

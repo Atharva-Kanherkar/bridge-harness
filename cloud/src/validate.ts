@@ -1,3 +1,5 @@
+import { LEVEL_KEYS, LEVELS, USES, type Level, type LevelKey, type TeamChoices } from "../../shared/cloud-projects/rights";
+import { parseSite } from "../../shared/cloud-projects/site";
 import { badRequest, HttpError } from "./http";
 import {
   isRepositoryGlob,
@@ -475,10 +477,30 @@ export interface UpdateTeamInput {
   share_requires_approval?: boolean;
   /** `null` clears the team's ceiling, so it follows the organization again. */
   telemetry_level?: TelemetryLevel | null;
+  /** The team's own choices for its cloud projects; `null` follows the organization again. */
+  cloud?: TeamCloudPatch;
+}
+
+export type TeamCloudPatch = { [Key in keyof TeamChoices]: Level | null };
+
+function cloudLevel(value: unknown, where: string): Level {
+  const level = LEVELS.find((candidate) => candidate === value);
+  if (level === undefined) throw badRequest(`${where}: everyone, ask or admins`);
+  return level;
+}
+
+function teamCloudPatch(value: unknown): TeamCloudPatch {
+  const obj = strictObject(value, LEVEL_KEYS, "body.cloud");
+  const out: TeamCloudPatch = {};
+  for (const [key, level] of Object.entries(obj)) {
+    out[key as LevelKey] = level === null ? null : cloudLevel(level, `body.cloud.${key}`);
+  }
+  if (Object.keys(out).length === 0) throw badRequest("body.cloud: at least one choice");
+  return out;
 }
 
 export function parseUpdateTeamInput(body: unknown): UpdateTeamInput {
-  const obj = strictObject(body, ["name", "share_requires_approval", "telemetry_level"], "body");
+  const obj = strictObject(body, ["name", "share_requires_approval", "telemetry_level", "cloud"], "body");
   const out: UpdateTeamInput = {};
   if ("name" in obj && obj.name !== undefined) {
     out.name = trimmedName(obj.name, "body.name");
@@ -488,8 +510,9 @@ export function parseUpdateTeamInput(body: unknown): UpdateTeamInput {
   }
   const level = teamTelemetryLevel(obj);
   if (level !== undefined) out.telemetry_level = level;
-  if (out.name === undefined && out.share_requires_approval === undefined && out.telemetry_level === undefined) {
-    throw badRequest("body: provide name, share_requires_approval or telemetry_level");
+  if ("cloud" in obj && obj.cloud !== undefined) out.cloud = teamCloudPatch(obj.cloud);
+  if (Object.keys(out).length === 0) {
+    throw badRequest("body: provide name, share_requires_approval, telemetry_level or cloud");
   }
   return out;
 }
@@ -604,6 +627,51 @@ export function parseCascadeQuery(raw: string | undefined): boolean {
   throw badRequest("cascade: expected true or false");
 }
 
+/** Most teams that `cloud_use_teams`, and most websites that `cloud_blocked_sites`, take. */
+const MAX_CLOUD_LIST = 200;
+
+/** A list of distinct strings, each as `read` returns it, sorted so the same set always reads the same. */
+function cloudList(value: unknown, where: string, read: (item: string) => string | null, wanted: string): string[] {
+  if (!Array.isArray(value)) throw badRequest(`${where}: expected a list`);
+  if (value.length > MAX_CLOUD_LIST) throw badRequest(`${where}: at most ${MAX_CLOUD_LIST}`);
+  const items = value.map((item, index) => {
+    const clean = read(string(item, `${where}[${index}]`));
+    if (clean === null) throw badRequest(`${where}[${index}]: ${wanted}`);
+    return clean;
+  });
+  return [...new Set(items)].toSorted();
+}
+
+/** Who may do what in cloud projects. A blocked website covers everything below it, so `*.` is dropped. */
+function cloudPatch(obj: Record<string, unknown>): PolicyPatch {
+  const out: PolicyPatch = {};
+  if ("cloud_use" in obj) {
+    const use = USES.find((candidate) => candidate === obj.cloud_use);
+    if (use === undefined) throw badRequest("body.cloud_use: everyone, teams or nobody");
+    out.cloud_use = use;
+  }
+  if ("cloud_use_teams" in obj) {
+    out.cloud_use_teams = cloudList(obj.cloud_use_teams, "body.cloud_use_teams", (id) => (OWNER_ID.test(id) ? id : null), "not a team");
+  }
+  for (const key of LEVEL_KEYS) {
+    if (key in obj) out[key] = cloudLevel(obj[key], `body.${key}`);
+  }
+  if ("cloud_personal_keys" in obj) {
+    const value = obj.cloud_personal_keys;
+    if (value !== "on" && value !== "off") throw badRequest("body.cloud_personal_keys: on or off");
+    out.cloud_personal_keys = value;
+  }
+  if ("cloud_blocked_sites" in obj) {
+    out.cloud_blocked_sites = cloudList(
+      obj.cloud_blocked_sites,
+      "body.cloud_blocked_sites",
+      (site) => parseSite(site)?.replace(/^\*\./, "") ?? null,
+      "not a website such as example.com",
+    );
+  }
+  return out;
+}
+
 /** Longest `collections_allowed` list a policy takes. */
 const MAX_POLICY_COLLECTIONS = 32;
 
@@ -613,7 +681,7 @@ const MAX_POLICY_COLLECTIONS = 32;
  */
 export function parsePolicyPatch(body: unknown): PolicyPatch {
   const obj = strictObject(body, POLICY_KEYS, "body");
-  const out: PolicyPatch = {};
+  const out: PolicyPatch = cloudPatch(obj);
   if ("collections_allowed" in obj) {
     const value = obj.collections_allowed;
     if (value === null) {

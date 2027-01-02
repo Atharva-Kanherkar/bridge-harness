@@ -19,6 +19,7 @@ export const AUDIT_ACTIONS = [
   "organization.rename",
   "team.create",
   "team.update",
+  "team.cloud_change",
   "team.rename",
   "team.delete",
   "team.archive",

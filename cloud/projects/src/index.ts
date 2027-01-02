@@ -1,5 +1,6 @@
 import { parseAllowlist, verifyCaller } from "../../src/auth";
 import { badRequest, errorResponse, HttpError, json, notFound, unauthorized } from "../../src/http";
+import { membership } from "./access";
 import { account } from "./account";
 import { chat } from "./chat";
 import { connect, connectRoute, isOneOf } from "./connect";
@@ -10,6 +11,7 @@ import { operator } from "./operator";
 import { project } from "./project";
 import type { Reply } from "./reply";
 import { isAgent } from "../../../shared/cloud-projects/agents";
+import { ACTIONS, can } from "../../../shared/cloud-projects/rights";
 import type { HomeView } from "../../../shared/cloud-projects/view";
 
 export { Account } from "./account";
@@ -21,6 +23,7 @@ const MAX_BODY = 300_000;
 const MAX_PROJECTS = 20;
 /** The app's own ids for a chat and a message. */
 const ID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+const ORG = /^org_[0-9a-f]{32}$/;
 
 async function readBody(request: Request): Promise<Record<string, unknown>> {
   const text = await request.text();
@@ -148,6 +151,13 @@ async function chatRoute(request: Request, env: Env, url: URL, person: string, i
   }
 }
 
+/** What the person may do in an organization, for something that has no team and that they did not make. */
+async function rights(env: Env, person: string, org: string): Promise<Response> {
+  const found = ORG.test(org) ? await membership(env, person, org) : null;
+  if (!found) throw notFound();
+  return json(200, { rights: Object.fromEntries(ACTIONS.map(action => [action, can(found.standing, action, {}, found.rules)])) });
+}
+
 async function projectRoute(request: Request, env: Env, person: string, id: string, action: string | undefined): Promise<Response> {
   if (!/^[0-9a-f]{20}$/.test(id)) throw notFound();
   const target = project(env, id);
@@ -188,6 +198,7 @@ async function route(request: Request, env: Env): Promise<Response> {
   if (!isOneOf(env.ALLOWED_PEOPLE, person)) throw new HttpError(403, "not_open_yet");
 
   if (second === "home" && third === undefined && request.method === "GET") return home(env, person);
+  if (second === "rights" && third && fourth === undefined && request.method === "GET") return rights(env, person, third);
   if (second === "github" && fourth === undefined && request.method === "POST") {
     if (third === "connect") return json(200, await connect(env, person, (await readBody(request)).more === true));
     if (third === "disconnect") {

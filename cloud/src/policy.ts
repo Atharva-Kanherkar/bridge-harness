@@ -1,3 +1,14 @@
+import {
+  LEVEL_KEYS,
+  LEVELS,
+  OPEN_POLICY,
+  USES,
+  type CloudPolicy,
+  type Level,
+  type LevelKey,
+  type TeamChoices,
+} from "../../shared/cloud-projects/rights";
+import { parseSite } from "../../shared/cloud-projects/site";
 import type { OrgPolicy } from "./directory";
 
 /**
@@ -10,7 +21,7 @@ import type { OrgPolicy } from "./directory";
  * no `org_id` and is never governed. A missing key reads as its default,
  * which allows everything.
  */
-export interface PublicPolicy {
+export interface PublicPolicy extends CloudPolicy {
   version: 1;
   /** Collections that may sync into governed owners; `null` allows all. */
   collections_allowed: string[] | null;
@@ -94,6 +105,9 @@ export const MAX_SCOPE_REPOSITORIES = 50;
 /** One side of a repository glob: GitHub's owner and name characters, plus `*`. */
 export const REPOSITORY_GLOB_SIDE = /^[a-z0-9._*-]{1,100}$/;
 
+/** Who may do what in cloud projects; what each means is `shared/cloud-projects/rights.ts`. */
+export const CLOUD_KEYS = ["cloud_use", "cloud_use_teams", ...LEVEL_KEYS, "cloud_personal_keys", "cloud_blocked_sites"] as const;
+
 /** The keys a `PATCH` may change. */
 export const POLICY_KEYS = [
   "collections_allowed",
@@ -108,6 +122,7 @@ export const POLICY_KEYS = [
   "telemetry_self_delete",
   ...ARTIFACT_KEYS,
   ...ARTIFACT_RETENTION_KEYS,
+  ...CLOUD_KEYS,
 ] as const;
 
 /** The keys that govern agent telemetry; a change to any is audited as `policy.telemetry_changed`. */
@@ -173,6 +188,40 @@ function storedChoice<T extends string>(raw: unknown, allowed: readonly T[], fal
   return (allowed as readonly unknown[]).includes(raw) ? (raw as T) : narrowest;
 }
 
+/** A stored list, or `damaged` when it is not a list of strings `valid` takes. */
+function storedList(raw: unknown, valid: (item: string) => boolean, damaged: string[]): string[] {
+  if (raw === undefined) return [];
+  return Array.isArray(raw) && raw.every((item) => typeof item === "string" && valid(item)) ? [...raw] : damaged;
+}
+
+/** The stored choices for cloud projects: absent is open, and a damaged value is the strictest. */
+function storedCloud(stored: OrgPolicy): CloudPolicy {
+  return {
+    cloud_use: storedChoice(stored.cloud_use, USES, OPEN_POLICY.cloud_use, "nobody"),
+    cloud_use_teams: storedList(stored.cloud_use_teams, () => true, []),
+    ...(Object.fromEntries(
+      LEVEL_KEYS.map((key) => [key, storedChoice(stored[key], LEVELS, OPEN_POLICY[key], "admins")]),
+    ) as Record<LevelKey, Level>),
+    cloud_personal_keys: storedChoice(stored.cloud_personal_keys, ["on", "off"], OPEN_POLICY.cloud_personal_keys, "off"),
+    cloud_blocked_sites: storedList(stored.cloud_blocked_sites, (site) => site === "*" || parseSite(site) === site, ["*"]),
+  };
+}
+
+const isObject = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+/** A team's own choices for its cloud projects. A damaged value is the strictest. */
+export function teamCloud(stored: OrgPolicy, teamOwnerId: string): TeamChoices {
+  const teams = stored.team_cloud ?? {};
+  const own = isObject(teams) ? (teams[teamOwnerId] ?? {}) : null;
+  const out: TeamChoices = {};
+  for (const key of LEVEL_KEYS) {
+    if (!isObject(own)) out[key] = "admins";
+    else if (own[key] !== undefined) out[key] = storedChoice(own[key], LEVELS, "admins", "admins");
+  }
+  return out;
+}
+
 /** The public view of a stored policy, every default filled in. */
 export function publicPolicy(stored: OrgPolicy): PublicPolicy {
   const allowed = stored.collections_allowed;
@@ -215,6 +264,7 @@ export function publicPolicy(stored: OrgPolicy): PublicPolicy {
     ),
     artifact_retention_days_private: storedRetention(stored.artifact_retention_days_private),
     artifact_retention_days_shared: storedRetention(stored.artifact_retention_days_shared),
+    ...storedCloud(stored),
   };
 }
 
@@ -224,6 +274,11 @@ export function artifactPart(policy: PublicPolicy): Pick<PublicPolicy, (typeof A
     PublicPolicy,
     (typeof ARTIFACT_KEYS)[number]
   >;
+}
+
+/** Only the cloud keys of a policy. */
+export function cloudPart(policy: PublicPolicy): CloudPolicy {
+  return Object.fromEntries(CLOUD_KEYS.map((key) => [key, policy[key]])) as unknown as CloudPolicy;
 }
 
 /** Only the telemetry keys of a policy, for the audit row's before and after. */
