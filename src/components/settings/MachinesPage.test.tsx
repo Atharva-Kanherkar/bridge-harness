@@ -65,8 +65,10 @@ it("forgets a machine", async () => {
   expect(container.textContent).not.toContain("devbox");
 });
 
-it("says why nothing can be chosen where the window cannot change machines", async () => {
+it("names no machine where the window cannot change machines", async () => {
   await mount(null);
-  expect(container.textContent).toContain("cannot change machines");
+  expect(container.textContent).toContain("Machines cannot be changed here");
+  expect(container.textContent).not.toContain(THIS_COMPUTER);
+  expect(container.textContent).not.toContain("In use");
   expect(container.textContent).not.toContain("Add a machine");
 });

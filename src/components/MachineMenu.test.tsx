@@ -35,6 +35,8 @@ const submit = () => act(async () => { document.querySelector("form")!.dispatchE
 
 beforeEach(() => {
   vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+  // With an observer present, the dialog's scroll area asks for its animations, which jsdom does not have.
+  Element.prototype.getAnimations = () => [];
   attempts = [];
   vi.mocked(readSshHosts).mockResolvedValue([]);
   vi.mocked(connectMachine).mockImplementation((_machine, _replace, progress) => {
@@ -83,7 +85,10 @@ describe("MachineMenu", () => {
     await click(button("Cancel"));
     expect(attempts[0].cancel).toHaveBeenCalled();
     await act(async () => attempts[0].fail("Connecting was stopped."));
-    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    await vi.waitFor(async () => {
+      await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)); });
+      expect(document.querySelector('[role="dialog"]')).toBeNull();
+    });
   });
 
   it("offers the hosts of the SSH config, filters them and fills in the picked one", async () => {
