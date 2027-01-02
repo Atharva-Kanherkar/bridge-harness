@@ -326,8 +326,8 @@ export function ChatModelControl({ adapters, harness, model, disabled, disabledR
   }, [open, onEscape]);
   // A press anywhere else closes the picker and still does what it was aimed at,
   // so focus is left to the press. Listened for on the document because a
-  // `fixed` backdrop only fills the composer once the composer has a backdrop
-  // filter. A press inside an iframe never reaches this document; it shows up as
+  // `fixed` backdrop only fills the nearest ancestor that has a backdrop filter
+  // or a transform. A press inside an iframe never reaches this document; it shows up as
   // the window losing focus to that frame.
   useEffect(() => {
     if (!open) return;

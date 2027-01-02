@@ -61,6 +61,18 @@ describe("ComposerFrame", () => {
     expect(status.textContent).toBe("Error banner");
   });
 
+  it("blurs a picture on a layer behind the content, so the form never traps its menus", () => {
+    act(() => {
+      root.render(<ComposerFrame header={<div>Reply banner</div>}><div>Body</div></ComposerFrame>);
+    });
+    const form = container.querySelector<HTMLElement>("form")!;
+    const filters = [...form.classList].filter(name => name.includes("backdrop-"));
+    expect(filters.length).toBeGreaterThan(0);
+    expect(filters.every(name => name.split(":").includes("before"))).toBe(true);
+    // Positioned, so each part paints above the blurred layer.
+    expect([...form.children].every(part => part.classList.contains("relative"))).toBe(true);
+  });
+
   it("drops the outer page gutter when flush is set", () => {
     act(() => {
       root.render(
