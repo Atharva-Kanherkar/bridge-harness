@@ -524,14 +524,22 @@ pub fn run(notes: &NotesService, access: Access, actor: &str, tool: &str, args: 
 }
 
 /// The preview `notes_html` checks a block in. Tests never start a browser:
-/// there the preview is missing, and the tool's own tests pass a fake.
+/// there the preview is missing, and the tool's own tests pass a fake. Only a
+/// live eval asks for the real one, with [`LIVE_PREVIEW`], so its agents see
+/// what an agent in the app sees.
 #[cfg(not(test))]
 fn preview_capture(document: &str, width: u32, appearance: crate::html_render::Appearance) -> Result<crate::html_render::preview::Capture, String> {
     crate::html_render::preview::capture(document, width, appearance)
 }
 
 #[cfg(test)]
-fn preview_capture(_document: &str, _width: u32, _appearance: crate::html_render::Appearance) -> Result<crate::html_render::preview::Capture, String> {
+pub(super) static LIVE_PREVIEW: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[cfg(test)]
+fn preview_capture(document: &str, width: u32, appearance: crate::html_render::Appearance) -> Result<crate::html_render::preview::Capture, String> {
+    if LIVE_PREVIEW.load(std::sync::atomic::Ordering::Relaxed) {
+        return crate::html_render::preview::capture(document, width, appearance);
+    }
     Err("no preview browser in tests".to_owned())
 }
 

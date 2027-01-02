@@ -1092,25 +1092,37 @@ fn run_chat(registry: &crate::adapters::AdapterRegistry, core: &Arc<crate::runti
     use std::io::BufRead;
     core.db.lock().unwrap().execute("INSERT INTO sessions(id,workspace_id,harness,label,status) VALUES(?1,'w','claude','eval','ready')", [session]).map_err(|error| error.to_string())?;
     let cwd_text = cwd.to_string_lossy().to_string();
-    let started = registry
-        .start(
-            &harness(),
-            StartRequest {
-                session_id: Some(session),
-                cwd: &cwd_text,
-                model,
-                effort: None,
-                speed: None,
-                instructions: None,
-                write_mode: Some(crate::delegation::WriteMode::Full),
-                read_only_sandbox: None,
-                briefing: None,
-                interactive: true,
-                account: None,
-                on_progress: None,
-            },
-        )
-        .map_err(|error| format!("could not start a chat: {error}"))?;
+    let start = || {
+        registry
+            .start(
+                &harness(),
+                StartRequest {
+                    session_id: Some(session),
+                    cwd: &cwd_text,
+                    model,
+                    effort: None,
+                    speed: None,
+                    instructions: None,
+                    write_mode: Some(crate::delegation::WriteMode::Full),
+                    read_only_sandbox: None,
+                    briefing: None,
+                    interactive: true,
+                    account: None,
+                    on_progress: None,
+                },
+            )
+            .map_err(|error| error.to_string())
+    };
+    let mut started = start();
+    // OpenCode's own server can take longer to come up than discovery waits.
+    for _ in 0..60 {
+        if !matches!(&started, Err(error) if error.contains(crate::adapters::OPENCODE_STARTING)) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        started = start();
+    }
+    let started = started.map_err(|error| format!("could not start a chat: {error}"))?;
     let mut runtime = started.runtime;
     runtime.send_turn(ask).map_err(|error| error.to_string())?;
     let (sender, receiver) = std::sync::mpsc::channel::<String>();

@@ -251,7 +251,7 @@ fn meets_gate(passed: usize, ran: usize, all: usize) -> bool {
     passed + usize::from(ran == all) >= ran
 }
 
-/// A core with the notes tools served, for chats to work in.
+/// A core with the notes tools served and their real preview, for chats to work in.
 pub(super) struct World {
     dir: tempfile::TempDir,
     core: Arc<crate::runtime::BridgeCore>,
@@ -270,6 +270,7 @@ impl World {
                  INSERT INTO workspaces(id,project_id,city,title,branch,path,status,created_at) VALUES('w','p','c','t','main','/tmp/notes-eval/w','ready','now');",
             )
             .unwrap();
+        crate::notes::tool::LIVE_PREVIEW.store(true, std::sync::atomic::Ordering::Relaxed);
         crate::notes::tool::install(&core);
         crate::notes::tool::serve_listener().expect("the notes-tool listener");
         std::fs::create_dir_all(dir.path().join("cwd")).unwrap();
