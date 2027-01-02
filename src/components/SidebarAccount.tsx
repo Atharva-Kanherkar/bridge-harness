@@ -1,4 +1,4 @@
-import { ChevronsUpDown, CircleUser, LogIn, LogOut, Settings2 } from "lucide-react";
+import { CircleUser, LogIn, LogOut, Settings2 } from "lucide-react";
 import { MenuItem, MenuPanel, MenuSeparator, useMenuPanel } from "@/components/ui/menu-panel";
 import { RowButton } from "@/components/ui/row";
 import { Tip } from "@/components/ui/tooltip";
@@ -36,15 +36,13 @@ export function SidebarAccount({ localName, account, settingsActive, onOpenSetti
   return (
     <>
       <Tip label={user?.email}>
-        <RowButton ref={menu.triggerRef} size="lg" tone="selection" shape="card" active={settingsActive} aria-current={settingsActive ? "page" : undefined} {...trigger}>
+        <RowButton ref={menu.triggerRef} size="lg" tone="selection" shape="card" active={settingsActive} className="flex-1" aria-current={settingsActive ? "page" : undefined} {...trigger}>
           <AccountAvatar name={name} url={user?.avatarUrl} className="size-6.5 bg-foreground/8" />
           <span className="min-w-0 flex-1">
             <span className="block truncate text-ui leading-tight font-medium">{name}</span>
             {user && name !== user.email && <span className="block truncate text-caption leading-tight text-muted-foreground">{user.email}</span>}
           </span>
-          {hasMenu
-            ? <ChevronsUpDown size={12} strokeWidth={1.7} className="shrink-0 text-muted-foreground" aria-hidden="true" />
-            : account && <Settings2 size={14} className="shrink-0 text-muted-foreground" aria-hidden="true" />}
+          {account && !hasMenu && <Settings2 size={14} className="shrink-0 text-muted-foreground" aria-hidden="true" />}
         </RowButton>
       </Tip>
       <MenuPanel controller={menu} label="Account">

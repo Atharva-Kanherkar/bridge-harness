@@ -37,6 +37,7 @@ import type { StorageCopilotHost } from "./settings/StorageCopilot";
 import { ArchivedChatsPage, type ArchivedReadTarget } from "./settings/ArchivedChatsPage";
 import { WorkersPage } from "./settings/WorkersPage";
 import { CloudPage } from "./settings/CloudPage";
+import { MachinesPage } from "./settings/MachinesPage";
 import { KeysPage } from "./settings/KeysPage";
 import { BENCH_ROWS, PAGE_ROWS, SETTINGS_ROWS, SYNC_ROWS, type SearchableRow } from "./settings/settingsSearch";
 import { canonicalSection, PAGES, type PageId, type Section } from "./settings/sections";
@@ -309,6 +310,7 @@ export function SettingsScreen({ adapters, projects, autoApprovals = [], initial
       {section === "archives" && <ArchivedChatsPage onOpenTerminal={onOpenTerminal} initialRead={archiveRead?.chat} backLabel={archiveRead?.backLabel} onBack={archiveRead?.onBack} />}
       {section === "workers" && <WorkersPage adapters={adapters} />}
       {section === "keys" && <KeysPage onError={onError} />}
+      {section === "machines" && <MachinesPage />}
       {section === "cloud" && <CloudPage />}
 
       {section === "agents" && config && <PresetsPage agents={config.agents} adapters={adapters} modelOptions={modelOptions} busy={busy} editor={presets} onError={onError} />}

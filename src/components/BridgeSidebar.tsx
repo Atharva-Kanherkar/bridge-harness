@@ -1829,25 +1829,26 @@ export function BridgeSidebar({
           <Button variant="ghost" size="compact" onClick={() => setBenchPicks(null)}>Cancel</Button>
           <Button size="compact" disabled={benchPicks.size === 0} onClick={() => { onBenchmarkChats?.([...benchPicks]); setBenchPicks(null); }}>Benchmark</Button>
         </div>}
-        {/* A rail pinned to the bottom: the machine with the usage dot at its
-            end, then who is using Bridge. */}
+        {/* A rail pinned to the bottom: another machine while the window
+            works on one, then who is using Bridge and the usage dot. */}
         <div className="mt-1 shrink-0 border-t border-sidebar-border pt-1.5">
-          <MachineMenu trailing={<>
+          <MachineMenu awayOnly />
+          <div className="flex items-center gap-0.5">
+            <SidebarAccount
+              localName={accountName}
+              account={account}
+              settingsActive={settingsActive}
+              onOpenSettings={onOpenSettings}
+              onOpenAccount={onOpenAccount}
+              onSignOut={onSignOut}
+            />
             {updateVersion && onShowUpdate && (
               <Button variant="ghost" size="icon-compact" tooltip={`Bridge ${updateVersion} is ready`} aria-label={`Update to Bridge ${updateVersion}`} onClick={onShowUpdate}>
                 <Download size={14} aria-hidden="true" />
               </Button>
             )}
             {railTrailing}
-          </>} />
-          <SidebarAccount
-            localName={accountName}
-            account={account}
-            settingsActive={settingsActive}
-            onOpenSettings={onOpenSettings}
-            onOpenAccount={onOpenAccount}
-            onSignOut={onSignOut}
-          />
+          </div>
         </div>
       </div>
       </div>

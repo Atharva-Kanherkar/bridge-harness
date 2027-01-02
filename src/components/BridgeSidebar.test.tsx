@@ -107,13 +107,12 @@ describe("BridgeSidebar responsive rail", () => {
     expect(html.indexOf('aria-label="Apps"')).toBeLessThan(html.indexOf('aria-label="Trails'));
   });
 
-  it("draws the rail's trailing slot on the machine's row, above the account, with no Pulls button left in the rail", () => {
+  it("draws the rail's trailing slot after the account, with no Pulls button left in the rail", () => {
     const html = render({ railTrailing: <button type="button" aria-label="Open usage, test">u</button> });
     const settings = html.indexOf('aria-label="Open settings for cestercian"');
     const usage = html.indexOf('aria-label="Open usage, test"');
     expect(settings).toBeGreaterThan(-1);
-    expect(usage).toBeGreaterThan(-1);
-    expect(usage).toBeLessThan(settings);
+    expect(usage).toBeGreaterThan(settings);
     expect(html).not.toContain('aria-label="Pulls"');
   });
 

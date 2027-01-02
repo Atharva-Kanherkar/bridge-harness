@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, type ReactNode } from "react";
+import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MachineMenu } from "./MachineMenu";
@@ -17,9 +17,9 @@ let attempts: { progress: (text: string) => void; fail: (error: unknown) => void
 let container: HTMLDivElement;
 let root: Root;
 
-async function mount(state: MachinesState | null, trailing?: ReactNode) {
+async function mount(state: MachinesState | null, awayOnly = false) {
   vi.mocked(readMachines).mockResolvedValue(state);
-  await act(async () => root.render(<MachineMenu trailing={trailing} />));
+  await act(async () => root.render(<MachineMenu awayOnly={awayOnly} />));
 }
 const button = (label: string) => [...document.querySelectorAll("button")].find(item => item.textContent?.trim() === label)!;
 const click = (element: Element) => act(async () => { element.dispatchEvent(new MouseEvent("click", { bubbles: true })); });
@@ -60,10 +60,13 @@ describe("MachineMenu", () => {
     expect(container.textContent).toBe("");
   });
 
-  it("still names the machine beside other controls where it cannot be changed", async () => {
-    await mount(null, <button type="button">usage</button>);
-    expect(container.textContent).toBe(`${THIS_COMPUTER}usage`);
-    expect(container.querySelector('[aria-haspopup="menu"]')).toBeNull();
+  it("stays out of the sidebar until the window works on another machine", async () => {
+    await mount(here, true);
+    expect(container.textContent).toBe("");
+    act(() => root.unmount());
+    root = createRoot(container);
+    await mount({ ...here, active: "m1" }, true);
+    expect(container.textContent).toBe("devbox");
   });
 
   it("adds a machine, shows its progress and cancels", async () => {
