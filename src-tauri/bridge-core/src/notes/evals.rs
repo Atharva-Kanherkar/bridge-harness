@@ -1087,14 +1087,32 @@ struct ChatRun {
     timed_out: bool,
 }
 
+/// A live chat signs in as the person running the eval, so their connectors
+/// would be in reach, and an agent that misses the notes tools writes its page
+/// there instead. Claude leaves them all out here. Codex and OpenCode read
+/// theirs from a config home, so point `CODEX_HOME` and `XDG_CONFIG_HOME` at
+/// empty ones.
+fn only_bridge_tools() -> Option<crate::tool_selection::ToolLaunch> {
+    use crate::tool_selection::ToolLaunch;
+    if harness() != "claude" {
+        return None;
+    }
+    std::env::set_var("ENABLE_CLAUDEAI_MCP_SERVERS", "false");
+    let config = std::env::var_os("HOME").and_then(|home| std::fs::read(std::path::Path::new(&home).join(".claude.json")).ok());
+    let config: Value = config.and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default();
+    let servers_off = config["mcpServers"].as_object().map(|servers| servers.keys().cloned().collect()).unwrap_or_default();
+    Some(ToolLaunch { servers_off, connectors_off: false, ..ToolLaunch::connectors_off("claude") })
+}
+
 fn run_chat(registry: &crate::adapters::AdapterRegistry, core: &Arc<crate::runtime::BridgeCore>, session: &str, cwd: &std::path::Path, model: Option<&str>, ask: &str, timeout: std::time::Duration) -> Result<ChatRun, String> {
     use crate::adapters::{ShutdownReason, StartRequest};
     use std::io::BufRead;
     core.db.lock().unwrap().execute("INSERT INTO sessions(id,workspace_id,harness,label,status) VALUES(?1,'w','claude','eval','ready')", [session]).map_err(|error| error.to_string())?;
     let cwd_text = cwd.to_string_lossy().to_string();
+    let tools = only_bridge_tools();
     let start = || {
         registry
-            .start(
+            .start_chat(
                 &harness(),
                 StartRequest {
                     session_id: Some(session),
@@ -1110,6 +1128,7 @@ fn run_chat(registry: &crate::adapters::AdapterRegistry, core: &Arc<crate::runti
                     account: None,
                     on_progress: None,
                 },
+                tools.as_ref(),
             )
             .map_err(|error| error.to_string())
     };
@@ -1142,7 +1161,12 @@ fn run_chat(registry: &crate::adapters::AdapterRegistry, core: &Arc<crate::runti
         let Ok(value) = serde_json::from_str::<Value>(&line) else { continue };
         for event in registry.normalize(&harness(), &value) {
             if event.kind == "tool.started" {
-                run.tools.push(event.title.clone().unwrap_or_default());
+                let tool = event.title.clone().unwrap_or_default();
+                if tool.starts_with("mcp__") && !tool.starts_with("mcp__bridge__") {
+                    runtime.stop(ShutdownReason::Completed);
+                    return Err(format!("the chat reached {tool}, which is a tool of the person running this eval"));
+                }
+                run.tools.push(tool);
             }
             if event.kind == "message.completed" && event.role.as_deref() == Some("assistant") {
                 run.answer.push_str(&event.text.clone().unwrap_or_default());
