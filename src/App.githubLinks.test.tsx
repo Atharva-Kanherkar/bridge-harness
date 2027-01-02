@@ -221,3 +221,48 @@ describe("clicking a GitHub link", () => {
     expect(open).toHaveBeenCalledWith(`${repo}/pull/42`);
   });
 });
+
+describe("a link in the chat's own words", () => {
+  async function clickChatLink(href: string, init: MouseEventInit = {}) {
+    const chat = document.createElement("div");
+    chat.setAttribute("data-test-link", "");
+    chat.setAttribute("data-conversation-content", "");
+    chat.innerHTML = '<div class="md"><a>link</a></div>';
+    chat.querySelector("a")!.href = href;
+    document.body.append(chat);
+    await act(async () => { chat.querySelector("a")!.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, button: 0, ...init })); });
+    await settle(2);
+  }
+  const rows = () => [...document.querySelectorAll<HTMLElement>('[role="menu"][aria-label^="Open "] [role="menuitem"]')];
+  afterEach(() => document.querySelectorAll("div[data-test-link]").forEach(chat => chat.remove()));
+
+  it("opens a local address in the chat's browser", async () => {
+    await openWorkspaceSession();
+    await clickChatLink("http://localhost:1420/");
+    expect(rows()[0].textContent).toContain("Open in Bridge");
+
+    await click(rows()[0]);
+
+    expect(activePane()).toBe("Browser");
+    expect(container.querySelector<HTMLInputElement>('input[aria-label="Address"]')!.value).toBe("http://localhost:1420/");
+    expect(open).not.toHaveBeenCalled();
+  });
+
+  it("offers the GitHub pane in the menu, with no dialog after it", async () => {
+    await openWorkspaceSession();
+    await clickChatLink(`${repo}/pull/42`);
+    expect(chooser()).toBeNull();
+    expect(rows()[0].textContent).toContain("Open in Bridge");
+
+    await click(rows()[0]);
+    expect(activePane()).toBe("GitHub");
+  });
+
+  it("takes the GitHub pane straight away on a Command-click", async () => {
+    await openWorkspaceSession();
+    await clickChatLink(`${repo}/pull/42`, { metaKey: true });
+    expect(rows()).toHaveLength(0);
+    expect(chooser()).toBeNull();
+    expect(activePane()).toBe("GitHub");
+  });
+});

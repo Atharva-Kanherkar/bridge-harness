@@ -7,6 +7,7 @@ import { Check, Copy, Info, KeyRound, Lightbulb, Maximize2, MessageSquareWarning
 import type Katex from "katex";
 import { COLORIZE_DEBOUNCE_MS, colorizeCode, escapeHtml, normalizeLang } from "./highlight";
 import { isExternalUrl } from "../externalLinks";
+import { isWebUrl } from "../externalUrl";
 import { parseNoteLink } from "../noteLinks";
 import { isAppArtifactLink } from "../artifactLinks";
 import { ClampedText } from "./ClampedText";
@@ -290,8 +291,13 @@ export function parseFileRef(text: string, links: FileLinks | null): { path: str
   return { path: match[1], line: match[2] === undefined ? undefined : Number(match[2]) };
 }
 
-function InlineCode({ text }: { text: string }) {
+/** A whole web address in backticks. One with a placeholder in braces is a
+ *  pattern to fill in, not a page. */
+const CODE_URL = /^https?:\/\/[^\s<>"'`{}]+$/;
+
+function InlineCode({ text, allowLinks }: { text: string; allowLinks: boolean }) {
   const links = useContext(FileLinkContext);
+  if (allowLinks && CODE_URL.test(text) && isWebUrl(text)) return <a href={text} target="_blank" rel="noreferrer"><code>{text}</code></a>;
   const ref = parseFileRef(text, links);
   if (!ref) return <code>{text}</code>;
   return <Button
@@ -471,7 +477,7 @@ function MathBlock({ tex }: { tex: string }) {
 
 function renderInline(text: string, allowLinks = true): React.ReactNode[] {
   return text.split(INLINE).filter(part => part !== "").map((part, index) => {
-    if (part.startsWith("`") && part.endsWith("`") && part.length > 2) return <InlineCode key={index} text={part.slice(1, -1)} />;
+    if (part.startsWith("`") && part.endsWith("`") && part.length > 2) return <InlineCode key={index} text={part.slice(1, -1)} allowLinks={allowLinks} />;
     if (part.startsWith("\\(") && part.endsWith("\\)") && part.length > 4) return <InlineMath key={index} tex={part.slice(2, -2)} />;
     if (part.startsWith("$") && part.endsWith("$") && part.length > 2) return <InlineMath key={index} tex={part.slice(1, -1)} />;
     if (part.startsWith("~~") && part.endsWith("~~") && part.length > 4) return <del key={index}>{renderInline(part.slice(2, -2), allowLinks)}</del>;

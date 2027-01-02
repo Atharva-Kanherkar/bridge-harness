@@ -17,6 +17,7 @@ export type BrowserWorkspaceState = {
 
 export type BrowserWorkspaceAction =
   | { type: "create"; id?: string; url?: string }
+  | { type: "open"; url: string }
   | { type: "select"; tabId: string }
   | { type: "close"; tabId: string }
   | { type: "reopen" }
@@ -92,6 +93,18 @@ export function browserWorkspaceReducer(state: BrowserWorkspaceState, action: Br
       const url = normalizeBrowserUrl(action.url ?? "");
       if (url) tab = navigateTab(tab, url);
       return { ...state, tabs: [...state.tabs, tab], activeTabId: tab.id };
+    }
+    case "open": {
+      // A link from outside the pane: go to the tab already on that page, and
+      // put it in place of an empty tab rather than beside one.
+      const url = httpUrl(action.url)?.href;
+      if (!url) return state;
+      const showing = state.tabs.find(tab => tab.url === url);
+      if (showing) return { ...state, activeTabId: showing.id };
+      const empty = state.tabs.find(tab => tab.id === state.activeTabId && !tab.url && !tab.history.length);
+      if (!empty && state.tabs.length >= MAX_BROWSER_TABS) return state;
+      const tab = navigateTab(blankTab(), url);
+      return { ...state, tabs: empty ? state.tabs.map(other => other === empty ? tab : other) : [...state.tabs, tab], activeTabId: tab.id };
     }
     case "select":
       return state.tabs.some(tab => tab.id === action.tabId) ? { ...state, activeTabId: action.tabId } : state;
