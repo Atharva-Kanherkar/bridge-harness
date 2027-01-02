@@ -76,8 +76,12 @@ Tauri and packages other than React; `scripts/shared.test.ts` checks that.
 
 - The Mac's stored history is the truth and the event stream is the fast path.
   A hole in the sequence, a reconnect or the end of a turn reads again.
-- Transcripts live in memory only. Nothing of a chat but its unsent draft is
-  written to the phone, and forgetting the Mac deletes that too.
+- The chat list and the newest entries (up to 256 KB) of the 6 chats opened
+  last are sealed to the phone, so the app paints them before the Mac
+  answers. Each Mac has its own random key in the Keychain (this device only,
+  readable only while unlocked); the files are NaCl secretbox in the app's
+  cache folder, which no backup carries. Forgetting the Mac deletes its key,
+  then its files and its unsent drafts.
 - A message with no answer may have arrived, so it is marked and never sent
   again by itself.
 

@@ -7,6 +7,7 @@ import { HostConnection } from '../transport/connection/host-connection'
 import { HostRegistry } from '../transport/hosts/host-registry'
 import { forgetHost } from './forget-host'
 import { hostKeys } from './keys'
+import { memoryCache } from '../testing/sealed-cache'
 
 beforeEach(() => {
   vi.useFakeTimers()
@@ -15,7 +16,7 @@ afterEach(() => {
   vi.useRealTimers()
 })
 
-it('forgetting a Mac removes its credential, its connection and every cached answer and draft of it', async () => {
+it('forgetting a Mac removes its credential, its connection, its sealed cache and every cached answer and draft of it', async () => {
   const { network, credential } = await pairedPhone()
   const items = new Map<string, string>()
   const keychain: SecureStorage = {
@@ -33,8 +34,11 @@ it('forgetting a Mac removes its credential, its connection and every cached ans
   queryClient.setQueryData(['host', credential.hostId, 'sessions'], ['s1'])
   queryClient.setQueryData(['host', 'someotherhost', 'sessions'], ['s2'])
 
+  const sealed = memoryCache(items)
+  await sealed.cache.save(credential.hostId, 'chat-list', { sessions: [] })
+
   const forgotten: string[] = []
-  await forgetHost(registry, queryClient, { forgetHost: async (id) => void forgotten.push(id) }, credential.hostId)
+  await forgetHost(registry, queryClient, { forgetHost: async (id) => void forgotten.push(id) }, credential.hostId, sealed.cache)
 
   expect(queryClient.getQueryData(hostKeys.health(credential.hostId))).toBeUndefined()
   expect(queryClient.getQueryData(['host', credential.hostId, 'sessions'])).toBeUndefined()
@@ -42,5 +46,6 @@ it('forgetting a Mac removes its credential, its connection and every cached ans
   expect(registry.list()).toEqual([])
   expect([...items.keys()].filter((key) => key.includes(credential.hostId))).toEqual([])
   expect(forgotten).toEqual([credential.hostId])
+  expect(sealed.files.size).toBe(0)
   queryClient.clear()
 })

@@ -4,9 +4,12 @@
 // (`state/get_app_state_delta`). The phone reads a window of it: every chat
 // that runs, waits or is pinned, and the newest finished ones; "Show older
 // chats" widens it. The Mac says only that something changed, so a burst of
-// notices becomes one read. The last document stays through a
-// disconnect. Held in memory only: chat titles are never written to disk.
+// notices becomes one read. The last document stays through a disconnect.
+// It is also sealed to disk (`SealedCache`), so the next launch paints it
+// before the Mac answers; the first read replaces it.
 
+import type { SealedCache } from '../cache/sealed-cache'
+import { sealedCache } from '../cache/installed'
 import { createAppStateWindowReader, type AppStateWindow, type AppStateWindowReader, type BridgeState } from '@bridge/shared'
 import { systemClock, type Clock } from '../transport/clock'
 import type { HostConnection } from '../transport/connection/host-connection'
@@ -15,6 +18,9 @@ import { MacApi } from '../transport/rpc/methods'
 import { Coalesced } from './coalesced'
 
 const COALESCE_MS = 400
+/** A busy Mac changes its list often; the disk copy needs only the latest now and then. */
+const SAVE_MS = 2_000
+const SLOT = 'chat-list'
 
 /** Finished chats in the first window, and how many more each "Show older chats" adds. */
 export const SETTLED_PAGE = 25
@@ -35,14 +41,18 @@ export class HostStateStore {
   private readonly readState: AppStateWindowReader
   private settledLimit = SETTLED_PAGE
   private reads: Coalesced | null = null
+  private readonly saves: Coalesced
   private detach: (() => void)[] = []
+  private painted = false
 
   constructor(
     private readonly connection: HostConnection,
-    private readonly clock: Clock = systemClock
+    private readonly clock: Clock = systemClock,
+    private readonly cache: SealedCache | null = null
   ) {
     const api = new MacApi(connection)
     this.readState = createAppStateWindowReader((since, settledLimit) => api.appStateDelta(since, settledLimit))
+    this.saves = new Coalesced(() => this.save(), SAVE_MS, clock)
   }
 
   getSnapshot = (): HostStateSnapshot => this.snapshot
@@ -72,6 +82,7 @@ export class HostStateStore {
   }
 
   private attach(): void {
+    this.paintSaved()
     const reads = new Coalesced(() => this.read(), COALESCE_MS, this.clock)
     this.reads = reads
     const { streams } = this.connection
@@ -104,11 +115,34 @@ export class HostStateStore {
     try {
       const { state, window } = await this.readState(this.settledLimit)
       this.publish({ state, window, readAt, error: null })
+      this.saves.request()
     } catch (error) {
       // Offline shows in the connection's own line; the reconnect reads again.
       if (!isRequestError(error, 'offline') && !isRequestError(error, 'disconnected')) {
         this.publish({ ...this.snapshot, error })
       }
+    }
+  }
+
+  /** The list this phone sealed last time, while no read has brought one. */
+  private paintSaved(): void {
+    if (this.painted || !this.cache) {
+      return
+    }
+    this.painted = true
+    void this.cache.load(this.connection.hostId, SLOT).then((saved) => {
+      const held = readSaved(saved)
+      if (held && this.snapshot.state === undefined) {
+        this.publish({ ...held, readAt: 0, error: null })
+      }
+    })
+  }
+
+  private async save(): Promise<void> {
+    const { state, window } = this.snapshot
+    // A forgotten Mac's connection stops first; nothing of it is written after.
+    if (this.cache && state && this.connection.getState().status !== 'stopped') {
+      await this.cache.save(this.connection.hostId, SLOT, { state, window })
     }
   }
 
@@ -127,8 +161,16 @@ const stores = new WeakMap<HostConnection, HostStateStore>()
 export function hostState(connection: HostConnection): HostStateStore {
   let store = stores.get(connection)
   if (!store) {
-    store = new HostStateStore(connection)
+    store = new HostStateStore(connection, systemClock, sealedCache())
     stores.set(connection, store)
   }
   return store
+}
+
+function readSaved(saved: unknown): Pick<HostStateSnapshot, 'state' | 'window'> | null {
+  if (saved === null || typeof saved !== 'object') {
+    return null
+  }
+  const { state, window } = saved as { state?: BridgeState; window?: AppStateWindow | null }
+  return state && Array.isArray(state.sessions) ? { state, window: window ?? null } : null
 }
