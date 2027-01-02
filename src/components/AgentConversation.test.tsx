@@ -259,7 +259,7 @@ describe("AgentConversation", () => {
     ]} onResolve={() => undefined} />);
     expect(html).not.toContain("Used 1 tool");
     expect(html).toContain("declined the turn (cyber safeguards)");
-    expect(html).toMatch(/→/);
+    expect(html).toContain("Switched to Sonnet 5.5");
     // Codex's own reroute reads the same way.
     const codex = renderToStaticMarkup(<AgentConversation session={{ ...session, kind: "chat", status: "idle" }} events={[
       event(1, "message.completed", { itemId: "u1", role: "user", status: "completed", text: "scan it" }),
@@ -430,33 +430,12 @@ describe("AgentConversation", () => {
     }
   });
 
-  it("renders the worker placeholder as a pulsing status, not italic prose", () => {
+  it("renders the worker placeholder as a live status, not italic prose", () => {
     const reply = event(1, "message.completed", { itemId: "a", role: "assistant", status: "completed", text: "_Checking on workers…_" });
     const html = renderToStaticMarkup(<AgentConversation session={session} events={[reply]} onResolve={() => undefined} />);
     expect(html).toContain("data-thinking-row");
-    expect(html).toMatch(/class="[^"]*thinking-word[^"]*">Checking on workers…</);
+    expect(html).toMatch(/harness-mark-live.*>Checking on workers…</);
     expect(html).not.toContain("<em>");
-  });
-
-  it("pulses the Thinking word, and holds it static under reduced motion", async () => {
-    const html = renderToStaticMarkup(<AgentConversation session={session} onResolve={() => undefined} events={[]} working />);
-    expect(html).toMatch(/class="[^"]*thinking-word[^"]*">Thinking</);
-    const matchMedia = window.matchMedia;
-    window.matchMedia = ((query: string) => ({ matches: query.includes("reduce"), media: query, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {}, onchange: null, dispatchEvent: () => false })) as typeof window.matchMedia;
-    try {
-      (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-      const container = document.createElement("div");
-      document.body.append(container);
-      const root = createRoot(container);
-      await act(async () => root.render(<AgentConversation session={session} onResolve={() => undefined} events={[]} working />));
-      const word = [...container.querySelectorAll("span")].find(span => span.textContent === "Thinking")!;
-      expect(word).toBeTruthy();
-      expect(word.className).not.toContain("thinking-word");
-      await act(async () => root.unmount());
-      container.remove();
-    } finally {
-      window.matchMedia = matchMedia;
-    }
   });
 
   // The startup row's whole job is to say *which* agent is starting and how
@@ -505,14 +484,11 @@ describe("AgentConversation", () => {
     }
   });
 
-  // The card used to print the reason twice: once as body text and once as a raw
-  // <code> block, which is how a model switch read `before_downgrade` twice.
-  it("states a compaction reason once, in English", () => {
+  it("keeps a compaction's request and its wire reason out of the chat", () => {
     const requested: SessionEntry = { id: "e1", sessionId: "s", parentEntryId: null, sequence: 1, semanticSchemaVersion: 2, kind: "compaction.requested", payload: { reason: "before_downgrade", attempt: 0 }, providerEventId: null, contextVisibility: "eligible", tokenEstimate: null, createdAt: "now" };
     const html = renderToStaticMarkup(<AgentConversation session={session} onResolve={() => undefined} events={[]} forestEntries={[requested]} activeLeafId="e1" />);
-    expect(html).toContain("Before switching models");
     expect(html).not.toContain("before_downgrade");
-    expect(html.split("Before switching models").length - 1).toBe(1);
+    expect(html).not.toContain("Compaction requested");
   });
 
   it("explains compaction recovery and prevents duplicate retries", async () => {
@@ -529,6 +505,7 @@ describe("AgentConversation", () => {
         reason: "checkpoint turn could not start: provider pipe is closed",
         message: "Compaction could not reach a ready provider. The original conversation history is intact.",
         retryable: true,
+        trigger: "manual",
         recoveryAction: "Retry compaction when the provider is ready, or keep working with the original history.",
       },
       providerEventId: null,
@@ -581,7 +558,8 @@ describe("AgentConversation", () => {
   it("renders a replayed model change as a divider, not a tools group", () => {
     const changed: SessionEntry = { id: "e1", sessionId: "s", parentEntryId: null, sequence: 1, semanticSchemaVersion: 2, kind: "session.model_changed", payload: { role: "system", status: "ready", title: "Chat model changed", text: "Chat runtime changed.", data: { previousHarness: "codex", previousModel: "gpt-5.6-luna", harness: "claude", model: "opus", freshProviderSession: true } }, providerEventId: null, contextVisibility: "eligible", tokenEstimate: null, createdAt: "now" };
     const html = renderToStaticMarkup(<AgentConversation session={session} onResolve={() => undefined} events={[]} forestEntries={[changed]} activeLeafId="e1" />);
-    expect(html).toContain("Codex · GPT Luna → Claude · Opus");
+    expect(html).toContain("Switched to Opus");
+    expect(html).toContain("Codex · GPT Luna");
     expect(html).not.toContain("Used tools");
   });
 
@@ -592,7 +570,7 @@ describe("AgentConversation", () => {
     const changed: SessionEntry = { id: "e1", sessionId: "s", parentEntryId: null, sequence: 1, semanticSchemaVersion: 2, kind: "session.model_changed", payload: { role: "system", status: "ready", title: "Chat model changed", text: "Chat model changed.", data: { previousHarness: "codex", previousModel: "stub-fast", harness: "codex", model: "stub-standard", modelChanged: true, freshProviderSession: false } }, providerEventId: null, contextVisibility: "eligible", tokenEstimate: null, createdAt: "now" };
     const html = renderToStaticMarkup(<AgentConversation session={session} onResolve={() => undefined} events={[]} forestEntries={[changed]} activeLeafId="e1" />);
     expect(html).not.toContain("Used tools");
-    expect(html).toContain("→");
+    expect(html).toContain("Switched to stub-standard");
   });
 
   describe("while the harness compacts its context", () => {
@@ -619,8 +597,8 @@ describe("AgentConversation", () => {
       });
       const html = render([background, compacting]);
       expect(html).toContain("Compacting context");
-      expect(html).toContain("cargo test");
-      expect(html.slice(html.indexOf("data-current-activity"))).not.toContain(">Working<");
+      expect(html.match(/data-live-row/g)).toHaveLength(1);
+      expect(html).not.toContain(">Working<");
     });
 
     it("stops saying so once the boundary lands", () => {
@@ -631,6 +609,18 @@ describe("AgentConversation", () => {
 
     it("stops saying so once the turn is over, however it ended", () => {
       expect(render([compacting, event(2, "turn.completed")])).not.toContain("Compacting context");
+    });
+
+    it("says so while Bridge saves its own summary, until that settles", () => {
+      const asked = event(1, "compaction.requested", { data: { reason: "manual" } });
+      expect(render([asked, event(2, "turn.started")])).toContain("Compacting context");
+      expect(render([asked, event(2, "compaction.failed", { data: { trigger: "manual", message: "It did not finish." } })])).not.toContain("Compacting context");
+      expect(render([asked, event(2, "compaction", { data: { summary: "Saved", reason: "manual" } })])).not.toContain("Compacting context");
+    });
+
+    it("does not make the chat look busy for a model switch's note", () => {
+      const note = event(1, "compaction.requested", { data: { reason: "before_downgrade" } });
+      expect(render([note, event(2, "turn.started")])).not.toContain("Compacting context");
     });
 
     it("never claims a compaction for a session that has no turn", () => {

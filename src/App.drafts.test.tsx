@@ -55,6 +55,8 @@ class MockResizeObserver {
 // send put its words back over whatever had been typed since. These tests hold
 // each chat to its own draft.
 
+if (typeof Element !== "undefined" && !Element.prototype.scrollIntoView) Element.prototype.scrollIntoView = () => {};
+
 let container: HTMLDivElement;
 let root: Root;
 
@@ -256,7 +258,7 @@ describe("the chat composer's tooltips name the keys for the turn", () => {
     expect(working, "the demo has a chat mid-turn").toBeGreaterThanOrEqual(0);
     await open(working);
     expect(submitTip()).toMatch(/^Steer \(↵\)\. /);
-    expect(stopTip()).toBe(`Stop (${chordLabel("interrupt-turn")})`);
+    expect(stopTip()).toBe(`Stop (${chordLabel("interrupt-turn")} or Esc twice)`);
 
     await act(async () => writeActiveTurnInput("queue"));
     await settle(2);
@@ -267,6 +269,48 @@ describe("the chat composer's tooltips name the keys for the turn", () => {
     await open(idle);
     expect(submitTip()).toBe("Send (↵). New line (⇧↵)");
     expect(container.querySelector("[data-composer-keys]")).toBeNull();
+  });
+});
+
+describe("Escape twice stops the running turn", () => {
+  const hint = () => container.querySelector("[data-composer-frame]")!.textContent!.includes("Press Esc again to stop");
+  const escape = () => act(async () => { composer()!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })); });
+
+  it("says so after the first press, stops on the second and keeps the draft", async () => {
+    const interrupt = vi.spyOn(bridgeApi, "interruptTurn").mockResolvedValue();
+    const working = chatRows().findIndex(row => row.textContent?.includes("working") && !row.textContent?.includes("agent"));
+    await open(working);
+    await type("still writing this");
+    await escape();
+    expect(hint()).toBe(true);
+    expect(interrupt).not.toHaveBeenCalled();
+    await escape();
+    expect(interrupt).toHaveBeenCalledTimes(1);
+    expect(hint()).toBe(false);
+    expect(composer()!.value).toBe("still writing this");
+  });
+
+  it("closes the slash menu first, without counting that press", async () => {
+    const interrupt = vi.spyOn(bridgeApi, "interruptTurn").mockResolvedValue();
+    const working = chatRows().findIndex(row => row.textContent?.includes("working") && !row.textContent?.includes("agent"));
+    await open(working);
+    await type("/");
+    expect(container.querySelector("#slash-listbox")).not.toBeNull();
+    await escape();
+    expect(container.querySelector("#slash-listbox")).toBeNull();
+    expect(hint()).toBe(false);
+    await escape();
+    expect(hint()).toBe(true);
+    expect(interrupt).not.toHaveBeenCalled();
+  });
+
+  it("does nothing in an idle chat", async () => {
+    const interrupt = vi.spyOn(bridgeApi, "interruptTurn").mockResolvedValue();
+    await open(chatRows().findIndex(row => !row.textContent?.includes("working")));
+    await escape();
+    await escape();
+    expect(hint()).toBe(false);
+    expect(interrupt).not.toHaveBeenCalled();
   });
 });
 

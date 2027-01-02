@@ -4,6 +4,7 @@
   bridge need-key NAME "why, and where to get it"   ask the person for a secret value
   bridge need-site DOMAIN "why"                     ask to open a website this computer cannot reach
                                                     (--optional on either: the chat does not wait for it)
+  bridge step install|test "what you do now"        show the person how far the setup is
   bridge save-setup FILE.json                       save how computers for this project are prepared
   bridge pr --title T --body FILE [--media FILE]... open the pull request, or update the one this chat opened
 
@@ -127,6 +128,12 @@ def git(*args, cwd=PROJECT, raw=False):
     if done.returncode:
         fail(f"git {args[0]} failed: {done.stderr.decode(errors='replace').strip()[-400:]}")
     return done.stdout if raw else done.stdout.decode(errors="replace")
+
+
+def step(args):
+    if len(args) != 2 or args[0] not in ("install", "test") or not args[1].strip():
+        fail('usage: bridge step install|test "what you do now, in two to four words"')
+    send("step", step=args[0], words=" ".join(args[1].split())[:1000])
 
 
 def save_setup(args):
@@ -785,7 +792,7 @@ def media(args):
     sys.stdout.buffer.write(path.read_bytes())
 
 
-AGENT = {"need-key": need_key, "need-site": need_site, "save-setup": save_setup, "pr": pull_request}
+AGENT = {"need-key": need_key, "need-site": need_site, "step": step, "save-setup": save_setup, "pr": pull_request}
 BRIDGE = {"_poll": poll, "_reply": reply, "_turn": turn, "_pack": pack, "_media": media}
 BARE = {"_server": server, "_put": put, "_keys": keys, "_stop": stop, "_build": build, "_built": built}
 

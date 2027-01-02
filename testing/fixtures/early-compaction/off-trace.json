@@ -35,7 +35,8 @@
               "delivery": "submitted"
             },
             "providerMeta": {
-              "adapter": "claude"
+              "adapter": "claude",
+              "bridgeEntryId": "<id-2>"
             },
             "createdAt": "<time>"
           }
@@ -82,7 +83,8 @@
             },
             "providerMeta": {
               "adapter": "claude",
-              "method": null
+              "method": null,
+              "bridgeEntryId": "<id-3>"
             },
             "createdAt": "<time>"
           }
@@ -109,7 +111,8 @@
             },
             "providerMeta": {
               "adapter": "claude",
-              "method": null
+              "method": null,
+              "bridgeEntryId": "<id-4>"
             },
             "createdAt": "<time>"
           }
@@ -132,7 +135,8 @@
             },
             "providerMeta": {
               "adapter": "claude",
-              "method": null
+              "method": null,
+              "bridgeEntryId": "<id-5>"
             },
             "createdAt": "<time>"
           }
@@ -168,7 +172,8 @@
             },
             "providerMeta": {
               "adapter": "claude",
-              "method": null
+              "method": null,
+              "bridgeEntryId": "<id-6>"
             },
             "createdAt": "<time>"
           }
@@ -196,7 +201,8 @@
             },
             "providerMeta": {
               "adapter": "claude",
-              "method": null
+              "method": null,
+              "bridgeEntryId": "<id-7>"
             },
             "createdAt": "<time>"
           }
@@ -223,7 +229,8 @@
             },
             "providerMeta": {
               "adapter": "claude",
-              "method": null
+              "method": null,
+              "bridgeEntryId": "<id-8>"
             },
             "createdAt": "<time>"
           }
@@ -246,7 +253,8 @@
             },
             "providerMeta": {
               "adapter": "claude",
-              "method": null
+              "method": null,
+              "bridgeEntryId": "<id-9>"
             },
             "createdAt": "<time>"
           }
@@ -290,7 +298,8 @@
             },
             "providerMeta": {
               "adapter": "claude",
-              "method": null
+              "method": null,
+              "bridgeEntryId": "<id-10>"
             },
             "createdAt": "<time>"
           }
@@ -316,7 +325,8 @@
             },
             "providerMeta": {
               "adapter": "claude",
-              "method": null
+              "method": null,
+              "bridgeEntryId": "<id-11>"
             },
             "createdAt": "<time>"
           }
@@ -382,7 +392,8 @@
             },
             "providerMeta": {
               "adapter": "claude",
-              "method": null
+              "method": null,
+              "bridgeEntryId": "<id-12>"
             },
             "createdAt": "<time>"
           }
@@ -487,7 +498,8 @@
             },
             "providerMeta": {
               "adapter": "claude",
-              "method": null
+              "method": null,
+              "bridgeEntryId": "<id-13>"
             },
             "createdAt": "<time>"
           }
@@ -538,7 +550,8 @@
             },
             "providerMeta": {
               "adapter": "claude",
-              "method": null
+              "method": null,
+              "bridgeEntryId": "<id-14>"
             },
             "createdAt": "<time>"
           }
@@ -572,7 +585,8 @@
             },
             "providerMeta": {
               "adapter": "claude",
-              "method": null
+              "method": null,
+              "bridgeEntryId": "<id-15>"
             },
             "createdAt": "<time>"
           }
@@ -600,7 +614,7 @@
             "providerMeta": {
               "adapter": "claude",
               "method": null,
-              "bridgeEntryId": "<id-2>"
+              "bridgeEntryId": "<id-16>"
             },
             "createdAt": "<time>"
           }
@@ -626,7 +640,8 @@
             },
             "providerMeta": {
               "adapter": "claude",
-              "method": null
+              "method": null,
+              "bridgeEntryId": "<id-17>"
             },
             "createdAt": "<time>"
           }
@@ -689,7 +704,8 @@
             },
             "providerMeta": {
               "adapter": "claude",
-              "method": null
+              "method": null,
+              "bridgeEntryId": "<id-18>"
             },
             "createdAt": "<time>"
           }
@@ -744,7 +760,7 @@
             "sequence": 18,
             "protocolVersion": 1,
             "kind": "message.completed",
-            "itemId": "user-<id-3>",
+            "itemId": "user-<id-19>",
             "role": "user",
             "status": "completed",
             "title": null,
@@ -753,7 +769,8 @@
               "delivery": "submitted"
             },
             "providerMeta": {
-              "adapter": "claude"
+              "adapter": "claude",
+              "bridgeEntryId": "<id-20>"
             },
             "createdAt": "<time>"
           }
@@ -800,7 +817,8 @@
             },
             "providerMeta": {
               "adapter": "claude",
-              "method": null
+              "method": null,
+              "bridgeEntryId": "<id-21>"
             },
             "createdAt": "<time>"
           }
@@ -827,7 +845,8 @@
             },
             "providerMeta": {
               "adapter": "claude",
-              "method": null
+              "method": null,
+              "bridgeEntryId": "<id-22>"
             },
             "createdAt": "<time>"
           }
@@ -850,7 +869,8 @@
             },
             "providerMeta": {
               "adapter": "claude",
-              "method": null
+              "method": null,
+              "bridgeEntryId": "<id-23>"
             },
             "createdAt": "<time>"
           }
@@ -883,7 +903,8 @@
             },
             "providerMeta": {
               "adapter": "claude",
-              "method": null
+              "method": null,
+              "bridgeEntryId": "<id-24>"
             },
             "createdAt": "<time>"
           }
@@ -934,7 +955,8 @@
             },
             "providerMeta": {
               "adapter": "claude",
-              "method": null
+              "method": null,
+              "bridgeEntryId": "<id-25>"
             },
             "createdAt": "<time>"
           }
@@ -962,7 +984,7 @@
             "providerMeta": {
               "adapter": "claude",
               "method": null,
-              "bridgeEntryId": "<id-4>"
+              "bridgeEntryId": "<id-26>"
             },
             "createdAt": "<time>"
           }
@@ -989,7 +1011,8 @@
             },
             "providerMeta": {
               "adapter": "claude",
-              "method": null
+              "method": null,
+              "bridgeEntryId": "<id-27>"
             },
             "createdAt": "<time>"
           }
@@ -1012,7 +1035,8 @@
             },
             "providerMeta": {
               "adapter": "claude",
-              "method": null
+              "method": null,
+              "bridgeEntryId": "<id-28>"
             },
             "createdAt": "<time>"
           }
@@ -1056,7 +1080,8 @@
             },
             "providerMeta": {
               "adapter": "claude",
-              "method": null
+              "method": null,
+              "bridgeEntryId": "<id-29>"
             },
             "createdAt": "<time>"
           }
@@ -1082,7 +1107,8 @@
             },
             "providerMeta": {
               "adapter": "claude",
-              "method": null
+              "method": null,
+              "bridgeEntryId": "<id-30>"
             },
             "createdAt": "<time>"
           }
@@ -1148,7 +1174,8 @@
             },
             "providerMeta": {
               "adapter": "claude",
-              "method": null
+              "method": null,
+              "bridgeEntryId": "<id-31>"
             },
             "createdAt": "<time>"
           }
@@ -1243,7 +1270,8 @@
             },
             "providerMeta": {
               "adapter": "claude",
-              "method": null
+              "method": null,
+              "bridgeEntryId": "<id-32>"
             },
             "createdAt": "<time>"
           }
@@ -1294,7 +1322,8 @@
             },
             "providerMeta": {
               "adapter": "claude",
-              "method": null
+              "method": null,
+              "bridgeEntryId": "<id-33>"
             },
             "createdAt": "<time>"
           }
@@ -1328,7 +1357,8 @@
             },
             "providerMeta": {
               "adapter": "claude",
-              "method": null
+              "method": null,
+              "bridgeEntryId": "<id-34>"
             },
             "createdAt": "<time>"
           }
@@ -1356,7 +1386,7 @@
             "providerMeta": {
               "adapter": "claude",
               "method": null,
-              "bridgeEntryId": "<id-5>"
+              "bridgeEntryId": "<id-35>"
             },
             "createdAt": "<time>"
           }
@@ -1382,7 +1412,8 @@
             },
             "providerMeta": {
               "adapter": "claude",
-              "method": null
+              "method": null,
+              "bridgeEntryId": "<id-36>"
             },
             "createdAt": "<time>"
           }
@@ -1445,7 +1476,8 @@
             },
             "providerMeta": {
               "adapter": "claude",
-              "method": null
+              "method": null,
+              "bridgeEntryId": "<id-37>"
             },
             "createdAt": "<time>"
           }
@@ -1500,7 +1532,7 @@
             "sequence": 1,
             "protocolVersion": 1,
             "kind": "message.completed",
-            "itemId": "user-<id-6>",
+            "itemId": "user-<id-38>",
             "role": "user",
             "status": "completed",
             "title": null,
@@ -1509,7 +1541,8 @@
               "delivery": "submitted"
             },
             "providerMeta": {
-              "adapter": "codex"
+              "adapter": "codex",
+              "bridgeEntryId": "<id-39>"
             },
             "createdAt": "<time>"
           }
@@ -1549,7 +1582,8 @@
             },
             "providerMeta": {
               "adapter": "codex",
-              "method": "thread/status/changed"
+              "method": "thread/status/changed",
+              "bridgeEntryId": "<id-40>"
             },
             "createdAt": "<time>"
           }
@@ -1580,7 +1614,8 @@
             },
             "providerMeta": {
               "adapter": "codex",
-              "method": "turn/started"
+              "method": "turn/started",
+              "bridgeEntryId": "<id-41>"
             },
             "createdAt": "<time>"
           }
@@ -1612,7 +1647,8 @@
             },
             "providerMeta": {
               "adapter": "codex",
-              "method": "item/started"
+              "method": "item/started",
+              "bridgeEntryId": "<id-42>"
             },
             "createdAt": "<time>"
           }
@@ -1659,7 +1695,8 @@
             },
             "providerMeta": {
               "adapter": "codex",
-              "method": "item/completed"
+              "method": "item/completed",
+              "bridgeEntryId": "<id-43>"
             },
             "createdAt": "<time>"
           }
@@ -1710,7 +1747,8 @@
             },
             "providerMeta": {
               "adapter": "codex",
-              "method": "thread/tokenUsage/updated"
+              "method": "thread/tokenUsage/updated",
+              "bridgeEntryId": "<id-44>"
             },
             "createdAt": "<time>"
           }
@@ -1742,7 +1780,8 @@
             },
             "providerMeta": {
               "adapter": "codex",
-              "method": "thread/status/changed"
+              "method": "thread/status/changed",
+              "bridgeEntryId": "<id-45>"
             },
             "createdAt": "<time>"
           }
@@ -1773,7 +1812,8 @@
             },
             "providerMeta": {
               "adapter": "codex",
-              "method": "turn/completed"
+              "method": "turn/completed",
+              "bridgeEntryId": "<id-46>"
             },
             "createdAt": "<time>"
           }
@@ -1880,7 +1920,8 @@
             },
             "providerMeta": {
               "adapter": "codex",
-              "method": "turn/started"
+              "method": "turn/started",
+              "bridgeEntryId": "<id-47>"
             },
             "createdAt": "<time>"
           }
@@ -1922,7 +1963,7 @@
       "input": "And list the line numbers.",
       "result": {
         "disposition": "steeredActiveTurn",
-        "queuedInputId": "<id-7>",
+        "queuedInputId": "<id-48>",
         "interceptions": []
       },
       "adapterCalls": [
@@ -1943,7 +1984,7 @@
             "sequence": 10,
             "protocolVersion": 1,
             "kind": "message.completed",
-            "itemId": "user-<id-8>",
+            "itemId": "user-<id-49>",
             "role": "user",
             "status": "completed",
             "title": null,
@@ -1952,7 +1993,8 @@
               "delivery": "steered"
             },
             "providerMeta": {
-              "adapter": "codex"
+              "adapter": "codex",
+              "bridgeEntryId": "<id-50>"
             },
             "createdAt": "<time>"
           }
@@ -2009,7 +2051,8 @@
             },
             "providerMeta": {
               "adapter": "codex",
-              "method": "turn/completed"
+              "method": "turn/completed",
+              "bridgeEntryId": "<id-51>"
             },
             "createdAt": "<time>"
           }
@@ -2064,7 +2107,8 @@
             },
             "providerMeta": {
               "adapter": "codex",
-              "method": "thread/status/changed"
+              "method": "thread/status/changed",
+              "bridgeEntryId": "<id-52>"
             },
             "createdAt": "<time>"
           }
@@ -2095,7 +2139,8 @@
             },
             "providerMeta": {
               "adapter": "codex",
-              "method": "turn/started"
+              "method": "turn/started",
+              "bridgeEntryId": "<id-53>"
             },
             "createdAt": "<time>"
           }
@@ -2127,7 +2172,8 @@
             },
             "providerMeta": {
               "adapter": "codex",
-              "method": "item/started"
+              "method": "item/started",
+              "bridgeEntryId": "<id-54>"
             },
             "createdAt": "<time>"
           }
@@ -2174,7 +2220,8 @@
             },
             "providerMeta": {
               "adapter": "codex",
-              "method": "item/completed"
+              "method": "item/completed",
+              "bridgeEntryId": "<id-55>"
             },
             "createdAt": "<time>"
           }
@@ -2225,7 +2272,8 @@
             },
             "providerMeta": {
               "adapter": "codex",
-              "method": "thread/tokenUsage/updated"
+              "method": "thread/tokenUsage/updated",
+              "bridgeEntryId": "<id-56>"
             },
             "createdAt": "<time>"
           }
@@ -2257,7 +2305,8 @@
             },
             "providerMeta": {
               "adapter": "codex",
-              "method": "thread/status/changed"
+              "method": "thread/status/changed",
+              "bridgeEntryId": "<id-57>"
             },
             "createdAt": "<time>"
           }
@@ -2288,7 +2337,8 @@
             },
             "providerMeta": {
               "adapter": "codex",
-              "method": "turn/completed"
+              "method": "turn/completed",
+              "bridgeEntryId": "<id-58>"
             },
             "createdAt": "<time>"
           }
@@ -2342,7 +2392,7 @@
             "sequence": 19,
             "protocolVersion": 1,
             "kind": "message.completed",
-            "itemId": "bridge-<id-9>",
+            "itemId": "bridge-<id-59>",
             "role": "assistant",
             "status": "completed",
             "title": null,
@@ -2351,7 +2401,8 @@
               "bridgeLocal": true
             },
             "providerMeta": {
-              "adapter": "codex"
+              "adapter": "codex",
+              "bridgeEntryId": "<id-60>"
             },
             "createdAt": "<time>"
           }
@@ -2417,7 +2468,8 @@
             },
             "providerMeta": {
               "adapter": "codex",
-              "method": "turn/started"
+              "method": "turn/started",
+              "bridgeEntryId": "<id-61>"
             },
             "createdAt": "<time>"
           }
@@ -2497,7 +2549,8 @@
             },
             "providerMeta": {
               "adapter": "codex",
-              "method": "thread/tokenUsage/updated"
+              "method": "thread/tokenUsage/updated",
+              "bridgeEntryId": "<id-62>"
             },
             "createdAt": "<time>"
           }
@@ -2527,7 +2580,7 @@
             "providerMeta": {
               "adapter": "codex",
               "method": "item/completed",
-              "bridgeEntryId": "<id-10>"
+              "bridgeEntryId": "<id-63>"
             },
             "createdAt": "<time>"
           }
@@ -2558,7 +2611,8 @@
             },
             "providerMeta": {
               "adapter": "codex",
-              "method": "turn/completed"
+              "method": "turn/completed",
+              "bridgeEntryId": "<id-64>"
             },
             "createdAt": "<time>"
           }
@@ -2600,7 +2654,7 @@
     "attention_events": [
       {
         "sequence": 1,
-        "id": "<id-11>",
+        "id": "<id-65>",
         "kind": "finished",
         "severity": "informational",
         "audience": "human",
@@ -2616,7 +2670,7 @@
       },
       {
         "sequence": 2,
-        "id": "<id-12>",
+        "id": "<id-66>",
         "kind": "finished",
         "severity": "informational",
         "audience": "human",
@@ -2632,7 +2686,7 @@
       },
       {
         "sequence": 3,
-        "id": "<id-13>",
+        "id": "<id-67>",
         "kind": "finished",
         "severity": "informational",
         "audience": "human",
@@ -2648,7 +2702,7 @@
       },
       {
         "sequence": 4,
-        "id": "<id-14>",
+        "id": "<id-68>",
         "kind": "finished",
         "severity": "informational",
         "audience": "human",
@@ -2664,7 +2718,7 @@
       },
       {
         "sequence": 5,
-        "id": "<id-15>",
+        "id": "<id-69>",
         "kind": "finished",
         "severity": "informational",
         "audience": "human",
@@ -2680,7 +2734,7 @@
       },
       {
         "sequence": 6,
-        "id": "<id-16>",
+        "id": "<id-70>",
         "kind": "finished",
         "severity": "informational",
         "audience": "human",
@@ -2696,7 +2750,7 @@
       },
       {
         "sequence": 7,
-        "id": "<id-17>",
+        "id": "<id-71>",
         "kind": "finished",
         "severity": "informational",
         "audience": "human",
@@ -3093,7 +3147,7 @@
         "source": "session",
         "kind": "session.input.steered",
         "entity_id": "codex-chat",
-        "body": "<id-7>",
+        "body": "<id-48>",
         "created_at": "<time>"
       },
       {
@@ -3141,7 +3195,7 @@
         "source": "session",
         "kind": "session.input.delivered",
         "entity_id": "codex-chat",
-        "body": "<id-7>",
+        "body": "<id-48>",
         "created_at": "<time>"
       },
       {
@@ -3162,7 +3216,7 @@
     ],
     "memory_extraction_runs": [
       {
-        "id": "<id-18>",
+        "id": "<id-72>",
         "scope_key": "account:local",
         "session_id": "claude-chat",
         "status": "queued",
@@ -3186,7 +3240,7 @@
         "after_entry_id": null
       },
       {
-        "id": "<id-19>",
+        "id": "<id-73>",
         "scope_key": "account:local",
         "session_id": "codex-chat",
         "status": "queued",
@@ -3213,7 +3267,7 @@
     "queued_session_input": [
       {
         "sequence": -4611686018427387903,
-        "id": "<id-7>",
+        "id": "<id-48>",
         "session_id": "codex-chat",
         "provider_text": "And list the line numbers.",
         "display_text": "And list the line numbers.",
@@ -3224,7 +3278,7 @@
     ],
     "session_entries": [
       {
-        "id": "<id-20>",
+        "id": "<id-2>",
         "session_id": "claude-chat",
         "parent_entry_id": null,
         "sequence": 1,
@@ -3254,9 +3308,9 @@
         "semantic_schema_version": 2
       },
       {
-        "id": "<id-21>",
+        "id": "<id-3>",
         "session_id": "claude-chat",
-        "parent_entry_id": "<id-20>",
+        "parent_entry_id": "<id-2>",
         "sequence": 2,
         "kind": "session.started",
         "payload": {
@@ -3296,9 +3350,9 @@
         "semantic_schema_version": 2
       },
       {
-        "id": "<id-22>",
+        "id": "<id-4>",
         "session_id": "claude-chat",
-        "parent_entry_id": "<id-21>",
+        "parent_entry_id": "<id-3>",
         "sequence": 3,
         "kind": "session.status",
         "payload": {
@@ -3331,9 +3385,9 @@
         "semantic_schema_version": 2
       },
       {
-        "id": "<id-23>",
+        "id": "<id-5>",
         "session_id": "claude-chat",
-        "parent_entry_id": "<id-22>",
+        "parent_entry_id": "<id-4>",
         "sequence": 4,
         "kind": "turn.started",
         "payload": {
@@ -3363,9 +3417,9 @@
         "semantic_schema_version": 2
       },
       {
-        "id": "<id-24>",
+        "id": "<id-6>",
         "session_id": "claude-chat",
-        "parent_entry_id": "<id-23>",
+        "parent_entry_id": "<id-5>",
         "sequence": 5,
         "kind": "tool.started",
         "payload": {
@@ -3401,9 +3455,9 @@
         "semantic_schema_version": 2
       },
       {
-        "id": "<id-25>",
+        "id": "<id-7>",
         "session_id": "claude-chat",
-        "parent_entry_id": "<id-24>",
+        "parent_entry_id": "<id-6>",
         "sequence": 6,
         "kind": "tool.completed",
         "payload": {
@@ -3437,9 +3491,9 @@
         "semantic_schema_version": 2
       },
       {
-        "id": "<id-26>",
+        "id": "<id-8>",
         "session_id": "claude-chat",
-        "parent_entry_id": "<id-25>",
+        "parent_entry_id": "<id-7>",
         "sequence": 7,
         "kind": "session.status",
         "payload": {
@@ -3472,9 +3526,9 @@
         "semantic_schema_version": 2
       },
       {
-        "id": "<id-27>",
+        "id": "<id-9>",
         "session_id": "claude-chat",
-        "parent_entry_id": "<id-26>",
+        "parent_entry_id": "<id-8>",
         "sequence": 8,
         "kind": "turn.started",
         "payload": {
@@ -3504,9 +3558,9 @@
         "semantic_schema_version": 2
       },
       {
-        "id": "<id-28>",
+        "id": "<id-10>",
         "session_id": "claude-chat",
-        "parent_entry_id": "<id-27>",
+        "parent_entry_id": "<id-9>",
         "sequence": 9,
         "kind": "assistant.message",
         "payload": {
@@ -3550,9 +3604,9 @@
         "semantic_schema_version": 2
       },
       {
-        "id": "<id-29>",
+        "id": "<id-11>",
         "session_id": "claude-chat",
-        "parent_entry_id": "<id-28>",
+        "parent_entry_id": "<id-10>",
         "sequence": 10,
         "kind": "turn.completed",
         "payload": {
@@ -3584,9 +3638,9 @@
         "semantic_schema_version": 2
       },
       {
-        "id": "<id-30>",
+        "id": "<id-12>",
         "session_id": "claude-chat",
-        "parent_entry_id": "<id-29>",
+        "parent_entry_id": "<id-11>",
         "sequence": 11,
         "kind": "usage.updated",
         "payload": {
@@ -3654,9 +3708,9 @@
         "semantic_schema_version": 2
       },
       {
-        "id": "<id-31>",
+        "id": "<id-13>",
         "session_id": "claude-chat",
-        "parent_entry_id": "<id-30>",
+        "parent_entry_id": "<id-12>",
         "sequence": 12,
         "kind": "session.status",
         "payload": {
@@ -3689,9 +3743,9 @@
         "semantic_schema_version": 2
       },
       {
-        "id": "<id-32>",
+        "id": "<id-14>",
         "session_id": "claude-chat",
-        "parent_entry_id": "<id-31>",
+        "parent_entry_id": "<id-13>",
         "sequence": 13,
         "kind": "session.status",
         "payload": {
@@ -3725,9 +3779,9 @@
         "semantic_schema_version": 2
       },
       {
-        "id": "<id-33>",
+        "id": "<id-15>",
         "session_id": "claude-chat",
-        "parent_entry_id": "<id-32>",
+        "parent_entry_id": "<id-14>",
         "sequence": 14,
         "kind": "session.started",
         "payload": {
@@ -3767,9 +3821,9 @@
         "semantic_schema_version": 2
       },
       {
-        "id": "<id-2>",
+        "id": "<id-16>",
         "session_id": "claude-chat",
-        "parent_entry_id": "<id-33>",
+        "parent_entry_id": "<id-15>",
         "sequence": 15,
         "kind": "context.compacted",
         "payload": {
@@ -3802,9 +3856,9 @@
         "semantic_schema_version": 2
       },
       {
-        "id": "<id-34>",
+        "id": "<id-17>",
         "session_id": "claude-chat",
-        "parent_entry_id": "<id-2>",
+        "parent_entry_id": "<id-16>",
         "sequence": 16,
         "kind": "turn.completed",
         "payload": {
@@ -3836,9 +3890,9 @@
         "semantic_schema_version": 2
       },
       {
-        "id": "<id-35>",
+        "id": "<id-18>",
         "session_id": "claude-chat",
-        "parent_entry_id": "<id-34>",
+        "parent_entry_id": "<id-17>",
         "sequence": 17,
         "kind": "usage.updated",
         "payload": {
@@ -3903,14 +3957,14 @@
         "semantic_schema_version": 2
       },
       {
-        "id": "<id-36>",
+        "id": "<id-20>",
         "session_id": "claude-chat",
-        "parent_entry_id": "<id-35>",
+        "parent_entry_id": "<id-18>",
         "sequence": 18,
         "kind": "user.message",
         "payload": {
           "protocolVersion": 1,
-          "itemId": "user-<id-3>",
+          "itemId": "user-<id-19>",
           "role": "user",
           "status": "completed",
           "title": null,
@@ -3926,16 +3980,16 @@
             "status": "unavailable"
           }
         },
-        "provider_event_id": "user-<id-3>",
+        "provider_event_id": "user-<id-19>",
         "context_visibility": "eligible",
         "token_estimate": 8,
         "created_at": "<time>",
         "semantic_schema_version": 2
       },
       {
-        "id": "<id-37>",
+        "id": "<id-21>",
         "session_id": "claude-chat",
-        "parent_entry_id": "<id-36>",
+        "parent_entry_id": "<id-20>",
         "sequence": 19,
         "kind": "session.started",
         "payload": {
@@ -3975,9 +4029,9 @@
         "semantic_schema_version": 2
       },
       {
-        "id": "<id-38>",
+        "id": "<id-22>",
         "session_id": "claude-chat",
-        "parent_entry_id": "<id-37>",
+        "parent_entry_id": "<id-21>",
         "sequence": 20,
         "kind": "session.status",
         "payload": {
@@ -4010,9 +4064,9 @@
         "semantic_schema_version": 2
       },
       {
-        "id": "<id-39>",
+        "id": "<id-23>",
         "session_id": "claude-chat",
-        "parent_entry_id": "<id-38>",
+        "parent_entry_id": "<id-22>",
         "sequence": 21,
         "kind": "turn.started",
         "payload": {
@@ -4042,9 +4096,9 @@
         "semantic_schema_version": 2
       },
       {
-        "id": "<id-40>",
+        "id": "<id-24>",
         "session_id": "claude-chat",
-        "parent_entry_id": "<id-39>",
+        "parent_entry_id": "<id-23>",
         "sequence": 22,
         "kind": "session.status",
         "payload": {
@@ -4077,9 +4131,9 @@
         "semantic_schema_version": 2
       },
       {
-        "id": "<id-41>",
+        "id": "<id-25>",
         "session_id": "claude-chat",
-        "parent_entry_id": "<id-40>",
+        "parent_entry_id": "<id-24>",
         "sequence": 23,
         "kind": "session.status",
         "payload": {
@@ -4113,9 +4167,9 @@
         "semantic_schema_version": 2
       },
       {
-        "id": "<id-4>",
+        "id": "<id-26>",
         "session_id": "claude-chat",
-        "parent_entry_id": "<id-41>",
+        "parent_entry_id": "<id-25>",
         "sequence": 24,
         "kind": "context.compacted",
         "payload": {
@@ -4148,9 +4202,9 @@
         "semantic_schema_version": 2
       },
       {
-        "id": "<id-42>",
+        "id": "<id-27>",
         "session_id": "claude-chat",
-        "parent_entry_id": "<id-4>",
+        "parent_entry_id": "<id-26>",
         "sequence": 25,
         "kind": "session.status",
         "payload": {
@@ -4183,9 +4237,9 @@
         "semantic_schema_version": 2
       },
       {
-        "id": "<id-43>",
+        "id": "<id-28>",
         "session_id": "claude-chat",
-        "parent_entry_id": "<id-42>",
+        "parent_entry_id": "<id-27>",
         "sequence": 26,
         "kind": "turn.started",
         "payload": {
@@ -4215,9 +4269,9 @@
         "semantic_schema_version": 2
       },
       {
-        "id": "<id-44>",
+        "id": "<id-29>",
         "session_id": "claude-chat",
-        "parent_entry_id": "<id-43>",
+        "parent_entry_id": "<id-28>",
         "sequence": 27,
         "kind": "assistant.message",
         "payload": {
@@ -4261,9 +4315,9 @@
         "semantic_schema_version": 2
       },
       {
-        "id": "<id-45>",
+        "id": "<id-30>",
         "session_id": "claude-chat",
-        "parent_entry_id": "<id-44>",
+        "parent_entry_id": "<id-29>",
         "sequence": 28,
         "kind": "turn.completed",
         "payload": {
@@ -4295,9 +4349,9 @@
         "semantic_schema_version": 2
       },
       {
-        "id": "<id-46>",
+        "id": "<id-31>",
         "session_id": "claude-chat",
-        "parent_entry_id": "<id-45>",
+        "parent_entry_id": "<id-30>",
         "sequence": 29,
         "kind": "usage.updated",
         "payload": {
@@ -4365,9 +4419,9 @@
         "semantic_schema_version": 2
       },
       {
-        "id": "<id-47>",
+        "id": "<id-32>",
         "session_id": "claude-chat",
-        "parent_entry_id": "<id-46>",
+        "parent_entry_id": "<id-31>",
         "sequence": 30,
         "kind": "session.status",
         "payload": {
@@ -4400,9 +4454,9 @@
         "semantic_schema_version": 2
       },
       {
-        "id": "<id-48>",
+        "id": "<id-33>",
         "session_id": "claude-chat",
-        "parent_entry_id": "<id-47>",
+        "parent_entry_id": "<id-32>",
         "sequence": 31,
         "kind": "session.status",
         "payload": {
@@ -4436,9 +4490,9 @@
         "semantic_schema_version": 2
       },
       {
-        "id": "<id-49>",
+        "id": "<id-34>",
         "session_id": "claude-chat",
-        "parent_entry_id": "<id-48>",
+        "parent_entry_id": "<id-33>",
         "sequence": 32,
         "kind": "session.started",
         "payload": {
@@ -4478,9 +4532,9 @@
         "semantic_schema_version": 2
       },
       {
-        "id": "<id-5>",
+        "id": "<id-35>",
         "session_id": "claude-chat",
-        "parent_entry_id": "<id-49>",
+        "parent_entry_id": "<id-34>",
         "sequence": 33,
         "kind": "context.compacted",
         "payload": {
@@ -4513,9 +4567,9 @@
         "semantic_schema_version": 2
       },
       {
-        "id": "<id-50>",
+        "id": "<id-36>",
         "session_id": "claude-chat",
-        "parent_entry_id": "<id-5>",
+        "parent_entry_id": "<id-35>",
         "sequence": 34,
         "kind": "turn.completed",
         "payload": {
@@ -4547,9 +4601,9 @@
         "semantic_schema_version": 2
       },
       {
-        "id": "<id-51>",
+        "id": "<id-37>",
         "session_id": "claude-chat",
-        "parent_entry_id": "<id-50>",
+        "parent_entry_id": "<id-36>",
         "sequence": 35,
         "kind": "usage.updated",
         "payload": {
@@ -4614,14 +4668,14 @@
         "semantic_schema_version": 2
       },
       {
-        "id": "<id-52>",
+        "id": "<id-39>",
         "session_id": "codex-chat",
         "parent_entry_id": null,
         "sequence": 1,
         "kind": "user.message",
         "payload": {
           "protocolVersion": 1,
-          "itemId": "user-<id-6>",
+          "itemId": "user-<id-38>",
           "role": "user",
           "status": "completed",
           "title": null,
@@ -4637,16 +4691,16 @@
             "status": "unavailable"
           }
         },
-        "provider_event_id": "user-<id-6>",
+        "provider_event_id": "user-<id-38>",
         "context_visibility": "eligible",
         "token_estimate": 12,
         "created_at": "<time>",
         "semantic_schema_version": 2
       },
       {
-        "id": "<id-53>",
+        "id": "<id-40>",
         "session_id": "codex-chat",
-        "parent_entry_id": "<id-52>",
+        "parent_entry_id": "<id-39>",
         "sequence": 2,
         "kind": "session.status",
         "payload": {
@@ -4679,9 +4733,9 @@
         "semantic_schema_version": 2
       },
       {
-        "id": "<id-54>",
+        "id": "<id-41>",
         "session_id": "codex-chat",
-        "parent_entry_id": "<id-53>",
+        "parent_entry_id": "<id-40>",
         "sequence": 3,
         "kind": "turn.started",
         "payload": {
@@ -4719,9 +4773,9 @@
         "semantic_schema_version": 2
       },
       {
-        "id": "<id-55>",
+        "id": "<id-42>",
         "session_id": "codex-chat",
-        "parent_entry_id": "<id-54>",
+        "parent_entry_id": "<id-41>",
         "sequence": 4,
         "kind": "message.started",
         "payload": {
@@ -4753,9 +4807,9 @@
         "semantic_schema_version": 2
       },
       {
-        "id": "<id-56>",
+        "id": "<id-43>",
         "session_id": "codex-chat",
-        "parent_entry_id": "<id-55>",
+        "parent_entry_id": "<id-42>",
         "sequence": 5,
         "kind": "assistant.message",
         "payload": {
@@ -4787,9 +4841,9 @@
         "semantic_schema_version": 2
       },
       {
-        "id": "<id-57>",
+        "id": "<id-44>",
         "session_id": "codex-chat",
-        "parent_entry_id": "<id-56>",
+        "parent_entry_id": "<id-43>",
         "sequence": 6,
         "kind": "usage.updated",
         "payload": {
@@ -4846,9 +4900,9 @@
         "semantic_schema_version": 2
       },
       {
-        "id": "<id-58>",
+        "id": "<id-45>",
         "session_id": "codex-chat",
-        "parent_entry_id": "<id-57>",
+        "parent_entry_id": "<id-44>",
         "sequence": 7,
         "kind": "session.status",
         "payload": {
@@ -4880,9 +4934,9 @@
         "semantic_schema_version": 2
       },
       {
-        "id": "<id-59>",
+        "id": "<id-46>",
         "session_id": "codex-chat",
-        "parent_entry_id": "<id-58>",
+        "parent_entry_id": "<id-45>",
         "sequence": 8,
         "kind": "turn.completed",
         "payload": {
@@ -4919,9 +4973,9 @@
         "semantic_schema_version": 2
       },
       {
-        "id": "<id-60>",
+        "id": "<id-47>",
         "session_id": "codex-chat",
-        "parent_entry_id": "<id-59>",
+        "parent_entry_id": "<id-46>",
         "sequence": 9,
         "kind": "turn.started",
         "payload": {
@@ -4959,14 +5013,14 @@
         "semantic_schema_version": 2
       },
       {
-        "id": "<id-61>",
+        "id": "<id-50>",
         "session_id": "codex-chat",
-        "parent_entry_id": "<id-60>",
+        "parent_entry_id": "<id-47>",
         "sequence": 10,
         "kind": "user.message",
         "payload": {
           "protocolVersion": 1,
-          "itemId": "user-<id-8>",
+          "itemId": "user-<id-49>",
           "role": "user",
           "status": "completed",
           "title": null,
@@ -4982,16 +5036,16 @@
             "status": "unavailable"
           }
         },
-        "provider_event_id": "user-<id-8>",
+        "provider_event_id": "user-<id-49>",
         "context_visibility": "eligible",
         "token_estimate": 7,
         "created_at": "<time>",
         "semantic_schema_version": 2
       },
       {
-        "id": "<id-62>",
+        "id": "<id-51>",
         "session_id": "codex-chat",
-        "parent_entry_id": "<id-61>",
+        "parent_entry_id": "<id-50>",
         "sequence": 11,
         "kind": "turn.completed",
         "payload": {
@@ -5028,9 +5082,9 @@
         "semantic_schema_version": 2
       },
       {
-        "id": "<id-63>",
+        "id": "<id-52>",
         "session_id": "codex-chat",
-        "parent_entry_id": "<id-62>",
+        "parent_entry_id": "<id-51>",
         "sequence": 12,
         "kind": "session.status",
         "payload": {
@@ -5063,9 +5117,9 @@
         "semantic_schema_version": 2
       },
       {
-        "id": "<id-64>",
+        "id": "<id-53>",
         "session_id": "codex-chat",
-        "parent_entry_id": "<id-63>",
+        "parent_entry_id": "<id-52>",
         "sequence": 13,
         "kind": "turn.started",
         "payload": {
@@ -5103,9 +5157,9 @@
         "semantic_schema_version": 2
       },
       {
-        "id": "<id-65>",
+        "id": "<id-54>",
         "session_id": "codex-chat",
-        "parent_entry_id": "<id-64>",
+        "parent_entry_id": "<id-53>",
         "sequence": 14,
         "kind": "message.started",
         "payload": {
@@ -5137,9 +5191,9 @@
         "semantic_schema_version": 2
       },
       {
-        "id": "<id-66>",
+        "id": "<id-55>",
         "session_id": "codex-chat",
-        "parent_entry_id": "<id-65>",
+        "parent_entry_id": "<id-54>",
         "sequence": 15,
         "kind": "assistant.message",
         "payload": {
@@ -5171,9 +5225,9 @@
         "semantic_schema_version": 2
       },
       {
-        "id": "<id-67>",
+        "id": "<id-56>",
         "session_id": "codex-chat",
-        "parent_entry_id": "<id-66>",
+        "parent_entry_id": "<id-55>",
         "sequence": 16,
         "kind": "usage.updated",
         "payload": {
@@ -5230,9 +5284,9 @@
         "semantic_schema_version": 2
       },
       {
-        "id": "<id-68>",
+        "id": "<id-57>",
         "session_id": "codex-chat",
-        "parent_entry_id": "<id-67>",
+        "parent_entry_id": "<id-56>",
         "sequence": 17,
         "kind": "session.status",
         "payload": {
@@ -5264,9 +5318,9 @@
         "semantic_schema_version": 2
       },
       {
-        "id": "<id-69>",
+        "id": "<id-58>",
         "session_id": "codex-chat",
-        "parent_entry_id": "<id-68>",
+        "parent_entry_id": "<id-57>",
         "sequence": 18,
         "kind": "turn.completed",
         "payload": {
@@ -5303,14 +5357,14 @@
         "semantic_schema_version": 2
       },
       {
-        "id": "<id-70>",
+        "id": "<id-60>",
         "session_id": "codex-chat",
-        "parent_entry_id": "<id-69>",
+        "parent_entry_id": "<id-58>",
         "sequence": 19,
         "kind": "assistant.message",
         "payload": {
           "protocolVersion": 1,
-          "itemId": "bridge-<id-9>",
+          "itemId": "bridge-<id-59>",
           "role": "assistant",
           "status": "completed",
           "title": null,
@@ -5326,16 +5380,16 @@
             "status": "unavailable"
           }
         },
-        "provider_event_id": "bridge-<id-9>",
+        "provider_event_id": "bridge-<id-59>",
         "context_visibility": "eligible",
         "token_estimate": 17,
         "created_at": "<time>",
         "semantic_schema_version": 2
       },
       {
-        "id": "<id-71>",
+        "id": "<id-61>",
         "session_id": "codex-chat",
-        "parent_entry_id": "<id-70>",
+        "parent_entry_id": "<id-60>",
         "sequence": 20,
         "kind": "turn.started",
         "payload": {
@@ -5373,9 +5427,9 @@
         "semantic_schema_version": 2
       },
       {
-        "id": "<id-72>",
+        "id": "<id-62>",
         "session_id": "codex-chat",
-        "parent_entry_id": "<id-71>",
+        "parent_entry_id": "<id-61>",
         "sequence": 21,
         "kind": "usage.updated",
         "payload": {
@@ -5432,9 +5486,9 @@
         "semantic_schema_version": 2
       },
       {
-        "id": "<id-10>",
+        "id": "<id-63>",
         "session_id": "codex-chat",
-        "parent_entry_id": "<id-72>",
+        "parent_entry_id": "<id-62>",
         "sequence": 22,
         "kind": "context.compacted",
         "payload": {
@@ -5463,9 +5517,9 @@
         "semantic_schema_version": 2
       },
       {
-        "id": "<id-73>",
+        "id": "<id-64>",
         "session_id": "codex-chat",
-        "parent_entry_id": "<id-10>",
+        "parent_entry_id": "<id-63>",
         "sequence": 23,
         "kind": "turn.completed",
         "payload": {
@@ -5505,7 +5559,7 @@
     "session_heads": [
       {
         "session_id": "claude-chat",
-        "active_entry_id": "<id-51>",
+        "active_entry_id": "<id-37>",
         "native_provider_session_id": "claude-thread-1",
         "restoration_mode": "fresh",
         "latest_checkpoint_entry_id": null,
@@ -5514,7 +5568,7 @@
       },
       {
         "session_id": "codex-chat",
-        "active_entry_id": "<id-73>",
+        "active_entry_id": "<id-64>",
         "native_provider_session_id": "codex-thread-1",
         "restoration_mode": "fresh",
         "latest_checkpoint_entry_id": null,
@@ -5898,7 +5952,8 @@
           "delivery": "submitted"
         },
         "providerMeta": {
-          "adapter": "claude"
+          "adapter": "claude",
+          "bridgeEntryId": "<id-2>"
         },
         "createdAt": "<time>"
       },
@@ -5929,7 +5984,8 @@
         },
         "providerMeta": {
           "adapter": "claude",
-          "method": null
+          "method": null,
+          "bridgeEntryId": "<id-3>"
         },
         "createdAt": "<time>"
       },
@@ -5953,7 +6009,8 @@
         },
         "providerMeta": {
           "adapter": "claude",
-          "method": null
+          "method": null,
+          "bridgeEntryId": "<id-4>"
         },
         "createdAt": "<time>"
       },
@@ -5974,7 +6031,8 @@
         },
         "providerMeta": {
           "adapter": "claude",
-          "method": null
+          "method": null,
+          "bridgeEntryId": "<id-5>"
         },
         "createdAt": "<time>"
       },
@@ -6001,7 +6059,8 @@
         },
         "providerMeta": {
           "adapter": "claude",
-          "method": null
+          "method": null,
+          "bridgeEntryId": "<id-6>"
         },
         "createdAt": "<time>"
       },
@@ -6026,7 +6085,8 @@
         },
         "providerMeta": {
           "adapter": "claude",
-          "method": null
+          "method": null,
+          "bridgeEntryId": "<id-7>"
         },
         "createdAt": "<time>"
       },
@@ -6050,7 +6110,8 @@
         },
         "providerMeta": {
           "adapter": "claude",
-          "method": null
+          "method": null,
+          "bridgeEntryId": "<id-8>"
         },
         "createdAt": "<time>"
       },
@@ -6071,7 +6132,8 @@
         },
         "providerMeta": {
           "adapter": "claude",
-          "method": null
+          "method": null,
+          "bridgeEntryId": "<id-9>"
         },
         "createdAt": "<time>"
       },
@@ -6106,7 +6168,8 @@
         },
         "providerMeta": {
           "adapter": "claude",
-          "method": null
+          "method": null,
+          "bridgeEntryId": "<id-10>"
         },
         "createdAt": "<time>"
       },
@@ -6129,7 +6192,8 @@
         },
         "providerMeta": {
           "adapter": "claude",
-          "method": null
+          "method": null,
+          "bridgeEntryId": "<id-11>"
         },
         "createdAt": "<time>"
       },
@@ -6188,7 +6252,8 @@
         },
         "providerMeta": {
           "adapter": "claude",
-          "method": null
+          "method": null,
+          "bridgeEntryId": "<id-12>"
         },
         "createdAt": "<time>"
       },
@@ -6212,7 +6277,8 @@
         },
         "providerMeta": {
           "adapter": "claude",
-          "method": null
+          "method": null,
+          "bridgeEntryId": "<id-13>"
         },
         "createdAt": "<time>"
       },
@@ -6237,7 +6303,8 @@
         },
         "providerMeta": {
           "adapter": "claude",
-          "method": null
+          "method": null,
+          "bridgeEntryId": "<id-14>"
         },
         "createdAt": "<time>"
       },
@@ -6268,7 +6335,8 @@
         },
         "providerMeta": {
           "adapter": "claude",
-          "method": null
+          "method": null,
+          "bridgeEntryId": "<id-15>"
         },
         "createdAt": "<time>"
       },
@@ -6293,7 +6361,7 @@
         "providerMeta": {
           "adapter": "claude",
           "method": null,
-          "bridgeEntryId": "<id-2>"
+          "bridgeEntryId": "<id-16>"
         },
         "createdAt": "<time>"
       },
@@ -6316,7 +6384,8 @@
         },
         "providerMeta": {
           "adapter": "claude",
-          "method": null
+          "method": null,
+          "bridgeEntryId": "<id-17>"
         },
         "createdAt": "<time>"
       },
@@ -6372,7 +6441,8 @@
         },
         "providerMeta": {
           "adapter": "claude",
-          "method": null
+          "method": null,
+          "bridgeEntryId": "<id-18>"
         },
         "createdAt": "<time>"
       },
@@ -6382,7 +6452,7 @@
         "sequence": 18,
         "protocolVersion": 1,
         "kind": "user.message",
-        "itemId": "user-<id-3>",
+        "itemId": "user-<id-19>",
         "role": "user",
         "status": "completed",
         "title": null,
@@ -6391,7 +6461,8 @@
           "delivery": "submitted"
         },
         "providerMeta": {
-          "adapter": "claude"
+          "adapter": "claude",
+          "bridgeEntryId": "<id-20>"
         },
         "createdAt": "<time>"
       },
@@ -6422,7 +6493,8 @@
         },
         "providerMeta": {
           "adapter": "claude",
-          "method": null
+          "method": null,
+          "bridgeEntryId": "<id-21>"
         },
         "createdAt": "<time>"
       },
@@ -6446,7 +6518,8 @@
         },
         "providerMeta": {
           "adapter": "claude",
-          "method": null
+          "method": null,
+          "bridgeEntryId": "<id-22>"
         },
         "createdAt": "<time>"
       },
@@ -6467,7 +6540,8 @@
         },
         "providerMeta": {
           "adapter": "claude",
-          "method": null
+          "method": null,
+          "bridgeEntryId": "<id-23>"
         },
         "createdAt": "<time>"
       },
@@ -6491,7 +6565,8 @@
         },
         "providerMeta": {
           "adapter": "claude",
-          "method": null
+          "method": null,
+          "bridgeEntryId": "<id-24>"
         },
         "createdAt": "<time>"
       },
@@ -6516,7 +6591,8 @@
         },
         "providerMeta": {
           "adapter": "claude",
-          "method": null
+          "method": null,
+          "bridgeEntryId": "<id-25>"
         },
         "createdAt": "<time>"
       },
@@ -6541,7 +6617,7 @@
         "providerMeta": {
           "adapter": "claude",
           "method": null,
-          "bridgeEntryId": "<id-4>"
+          "bridgeEntryId": "<id-26>"
         },
         "createdAt": "<time>"
       },
@@ -6565,7 +6641,8 @@
         },
         "providerMeta": {
           "adapter": "claude",
-          "method": null
+          "method": null,
+          "bridgeEntryId": "<id-27>"
         },
         "createdAt": "<time>"
       },
@@ -6586,7 +6663,8 @@
         },
         "providerMeta": {
           "adapter": "claude",
-          "method": null
+          "method": null,
+          "bridgeEntryId": "<id-28>"
         },
         "createdAt": "<time>"
       },
@@ -6621,7 +6699,8 @@
         },
         "providerMeta": {
           "adapter": "claude",
-          "method": null
+          "method": null,
+          "bridgeEntryId": "<id-29>"
         },
         "createdAt": "<time>"
       },
@@ -6644,7 +6723,8 @@
         },
         "providerMeta": {
           "adapter": "claude",
-          "method": null
+          "method": null,
+          "bridgeEntryId": "<id-30>"
         },
         "createdAt": "<time>"
       },
@@ -6703,7 +6783,8 @@
         },
         "providerMeta": {
           "adapter": "claude",
-          "method": null
+          "method": null,
+          "bridgeEntryId": "<id-31>"
         },
         "createdAt": "<time>"
       },
@@ -6727,7 +6808,8 @@
         },
         "providerMeta": {
           "adapter": "claude",
-          "method": null
+          "method": null,
+          "bridgeEntryId": "<id-32>"
         },
         "createdAt": "<time>"
       },
@@ -6752,7 +6834,8 @@
         },
         "providerMeta": {
           "adapter": "claude",
-          "method": null
+          "method": null,
+          "bridgeEntryId": "<id-33>"
         },
         "createdAt": "<time>"
       },
@@ -6783,7 +6866,8 @@
         },
         "providerMeta": {
           "adapter": "claude",
-          "method": null
+          "method": null,
+          "bridgeEntryId": "<id-34>"
         },
         "createdAt": "<time>"
       },
@@ -6808,7 +6892,7 @@
         "providerMeta": {
           "adapter": "claude",
           "method": null,
-          "bridgeEntryId": "<id-5>"
+          "bridgeEntryId": "<id-35>"
         },
         "createdAt": "<time>"
       },
@@ -6831,7 +6915,8 @@
         },
         "providerMeta": {
           "adapter": "claude",
-          "method": null
+          "method": null,
+          "bridgeEntryId": "<id-36>"
         },
         "createdAt": "<time>"
       },
@@ -6887,7 +6972,8 @@
         },
         "providerMeta": {
           "adapter": "claude",
-          "method": null
+          "method": null,
+          "bridgeEntryId": "<id-37>"
         },
         "createdAt": "<time>"
       }
@@ -6899,7 +6985,7 @@
         "sequence": 1,
         "protocolVersion": 1,
         "kind": "user.message",
-        "itemId": "user-<id-6>",
+        "itemId": "user-<id-38>",
         "role": "user",
         "status": "completed",
         "title": null,
@@ -6908,7 +6994,8 @@
           "delivery": "submitted"
         },
         "providerMeta": {
-          "adapter": "codex"
+          "adapter": "codex",
+          "bridgeEntryId": "<id-39>"
         },
         "createdAt": "<time>"
       },
@@ -6932,7 +7019,8 @@
         },
         "providerMeta": {
           "adapter": "codex",
-          "method": "thread/status/changed"
+          "method": "thread/status/changed",
+          "bridgeEntryId": "<id-40>"
         },
         "createdAt": "<time>"
       },
@@ -6961,7 +7049,8 @@
         },
         "providerMeta": {
           "adapter": "codex",
-          "method": "turn/started"
+          "method": "turn/started",
+          "bridgeEntryId": "<id-41>"
         },
         "createdAt": "<time>"
       },
@@ -6984,7 +7073,8 @@
         },
         "providerMeta": {
           "adapter": "codex",
-          "method": "item/started"
+          "method": "item/started",
+          "bridgeEntryId": "<id-42>"
         },
         "createdAt": "<time>"
       },
@@ -7007,7 +7097,8 @@
         },
         "providerMeta": {
           "adapter": "codex",
-          "method": "item/completed"
+          "method": "item/completed",
+          "bridgeEntryId": "<id-43>"
         },
         "createdAt": "<time>"
       },
@@ -7055,7 +7146,8 @@
         },
         "providerMeta": {
           "adapter": "codex",
-          "method": "thread/tokenUsage/updated"
+          "method": "thread/tokenUsage/updated",
+          "bridgeEntryId": "<id-44>"
         },
         "createdAt": "<time>"
       },
@@ -7078,7 +7170,8 @@
         },
         "providerMeta": {
           "adapter": "codex",
-          "method": "thread/status/changed"
+          "method": "thread/status/changed",
+          "bridgeEntryId": "<id-45>"
         },
         "createdAt": "<time>"
       },
@@ -7106,7 +7199,8 @@
         },
         "providerMeta": {
           "adapter": "codex",
-          "method": "turn/completed"
+          "method": "turn/completed",
+          "bridgeEntryId": "<id-46>"
         },
         "createdAt": "<time>"
       },
@@ -7135,7 +7229,8 @@
         },
         "providerMeta": {
           "adapter": "codex",
-          "method": "turn/started"
+          "method": "turn/started",
+          "bridgeEntryId": "<id-47>"
         },
         "createdAt": "<time>"
       },
@@ -7145,7 +7240,7 @@
         "sequence": 10,
         "protocolVersion": 1,
         "kind": "user.message",
-        "itemId": "user-<id-8>",
+        "itemId": "user-<id-49>",
         "role": "user",
         "status": "completed",
         "title": null,
@@ -7154,7 +7249,8 @@
           "delivery": "steered"
         },
         "providerMeta": {
-          "adapter": "codex"
+          "adapter": "codex",
+          "bridgeEntryId": "<id-50>"
         },
         "createdAt": "<time>"
       },
@@ -7182,7 +7278,8 @@
         },
         "providerMeta": {
           "adapter": "codex",
-          "method": "turn/completed"
+          "method": "turn/completed",
+          "bridgeEntryId": "<id-51>"
         },
         "createdAt": "<time>"
       },
@@ -7206,7 +7303,8 @@
         },
         "providerMeta": {
           "adapter": "codex",
-          "method": "thread/status/changed"
+          "method": "thread/status/changed",
+          "bridgeEntryId": "<id-52>"
         },
         "createdAt": "<time>"
       },
@@ -7235,7 +7333,8 @@
         },
         "providerMeta": {
           "adapter": "codex",
-          "method": "turn/started"
+          "method": "turn/started",
+          "bridgeEntryId": "<id-53>"
         },
         "createdAt": "<time>"
       },
@@ -7258,7 +7357,8 @@
         },
         "providerMeta": {
           "adapter": "codex",
-          "method": "item/started"
+          "method": "item/started",
+          "bridgeEntryId": "<id-54>"
         },
         "createdAt": "<time>"
       },
@@ -7281,7 +7381,8 @@
         },
         "providerMeta": {
           "adapter": "codex",
-          "method": "item/completed"
+          "method": "item/completed",
+          "bridgeEntryId": "<id-55>"
         },
         "createdAt": "<time>"
       },
@@ -7329,7 +7430,8 @@
         },
         "providerMeta": {
           "adapter": "codex",
-          "method": "thread/tokenUsage/updated"
+          "method": "thread/tokenUsage/updated",
+          "bridgeEntryId": "<id-56>"
         },
         "createdAt": "<time>"
       },
@@ -7352,7 +7454,8 @@
         },
         "providerMeta": {
           "adapter": "codex",
-          "method": "thread/status/changed"
+          "method": "thread/status/changed",
+          "bridgeEntryId": "<id-57>"
         },
         "createdAt": "<time>"
       },
@@ -7380,7 +7483,8 @@
         },
         "providerMeta": {
           "adapter": "codex",
-          "method": "turn/completed"
+          "method": "turn/completed",
+          "bridgeEntryId": "<id-58>"
         },
         "createdAt": "<time>"
       },
@@ -7390,7 +7494,7 @@
         "sequence": 19,
         "protocolVersion": 1,
         "kind": "assistant.message",
-        "itemId": "bridge-<id-9>",
+        "itemId": "bridge-<id-59>",
         "role": "assistant",
         "status": "completed",
         "title": null,
@@ -7399,7 +7503,8 @@
           "bridgeLocal": true
         },
         "providerMeta": {
-          "adapter": "codex"
+          "adapter": "codex",
+          "bridgeEntryId": "<id-60>"
         },
         "createdAt": "<time>"
       },
@@ -7428,7 +7533,8 @@
         },
         "providerMeta": {
           "adapter": "codex",
-          "method": "turn/started"
+          "method": "turn/started",
+          "bridgeEntryId": "<id-61>"
         },
         "createdAt": "<time>"
       },
@@ -7476,7 +7582,8 @@
         },
         "providerMeta": {
           "adapter": "codex",
-          "method": "thread/tokenUsage/updated"
+          "method": "thread/tokenUsage/updated",
+          "bridgeEntryId": "<id-62>"
         },
         "createdAt": "<time>"
       },
@@ -7497,7 +7604,7 @@
         "providerMeta": {
           "adapter": "codex",
           "method": "item/completed",
-          "bridgeEntryId": "<id-10>"
+          "bridgeEntryId": "<id-63>"
         },
         "createdAt": "<time>"
       },
@@ -7525,7 +7632,8 @@
         },
         "providerMeta": {
           "adapter": "codex",
-          "method": "turn/completed"
+          "method": "turn/completed",
+          "bridgeEntryId": "<id-64>"
         },
         "createdAt": "<time>"
       }

@@ -352,6 +352,9 @@ async function checkBrowser(kind, playwright) {
 
     // jump: from the bottom to a reply halfway up what the chat holds.
     await step("jump", async () => {
+      // A focused control keeps its rows in the page wherever the reader goes,
+      // and the last check left one focused about where this one jumps to.
+      await page.evaluate(() => document.activeElement?.blur());
       const fromBottom = await page.evaluate(toBottom);
       const lastTurn = await page.evaluate(() => Number((document.body.textContent.match(/\[\[bench:long:t(\d+)\]\]\s*\[\[bench:long:last\]\]/) || [])[1]));
       const held = await page.evaluate(() => window.__bench.held());

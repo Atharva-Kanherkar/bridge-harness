@@ -1,7 +1,9 @@
 import type { SessionStartupPhase } from "./types";
 
 /**
- * Pure turn-level live state machine for the persistent transcript tail row.
+ * Pure turn-level live state machine: what the turn is doing when no run of
+ * work in the transcript says it (the tail row), and the labels that outrank a
+ * run's own (stopping, compacting).
  * Kept free of timers and subscriptions so every phase transition and elapsed
  * counter is testable against synthetic timestamps rather than real clocks.
  */
@@ -42,7 +44,8 @@ export interface TurnLiveInput {
   streamingThought?: boolean;
   /** A tool call in the current turn is actively running. */
   runningTool?: boolean;
-  /** An assistant message in the current turn is actively streaming visible text. */
+  /** The agent's words are arriving at the foot of the turn. They are the sign
+   *  of life, so no status row stands under them. */
   streamingReply?: boolean;
   /** The turn is doing work this chat is set not to draw. */
   hiddenWork?: boolean;
@@ -58,9 +61,6 @@ export interface TurnLiveView {
   phase: TurnLivePhase;
   /** Whether the persistent tail status row should be in the tree at all. */
   mounted: boolean;
-  /** True while visible prose is streaming: the label hides and only the
-   *  breathing harness mark stays in place, so the DOM node never unmounts. */
-  quiet: boolean;
   label: string;
   showElapsed: boolean;
   elapsedSeconds: number;
@@ -70,7 +70,6 @@ export interface TurnLiveView {
 const IDLE_VIEW: TurnLiveView = {
   phase: "idle",
   mounted: false,
-  quiet: false,
   label: "",
   showElapsed: false,
   elapsedSeconds: 0,
@@ -115,7 +114,6 @@ export function computeTurnLiveState(input: TurnLiveInput): TurnLiveView {
     return {
       phase: "switching",
       mounted: true,
-      quiet: false,
       label: `Switching to ${switchingToLabel}`,
       ...elapsedFrom(startedAt, now),
       reducedMotion,
@@ -129,7 +127,6 @@ export function computeTurnLiveState(input: TurnLiveInput): TurnLiveView {
     return {
       phase: "compacting",
       mounted: true,
-      quiet: false,
       label: "Compacting context",
       ...elapsedFrom(compactingSince, now),
       reducedMotion,
@@ -144,7 +141,6 @@ export function computeTurnLiveState(input: TurnLiveInput): TurnLiveView {
     return {
       phase: "stopping",
       mounted: true,
-      quiet: false,
       label: "Stopping",
       showElapsed: false,
       elapsedSeconds: 0,
@@ -158,7 +154,17 @@ export function computeTurnLiveState(input: TurnLiveInput): TurnLiveView {
     return {
       phase: "waiting_for_user",
       mounted: false,
-      quiet: false,
+      label: "",
+      showElapsed: false,
+      elapsedSeconds: 0,
+      reducedMotion,
+    };
+  }
+
+  if (streamingReply) {
+    return {
+      phase: "streaming_reply",
+      mounted: false,
       label: "",
       showElapsed: false,
       elapsedSeconds: 0,
@@ -172,32 +178,18 @@ export function computeTurnLiveState(input: TurnLiveInput): TurnLiveView {
     return {
       phase: "streaming_thought",
       mounted: true,
-      quiet: false,
       label: "Thinking",
       ...elapsed,
       reducedMotion,
     };
   }
 
-  if (runningTool || (hiddenWork && !streamingReply)) {
+  if (runningTool || hiddenWork) {
     return {
       phase: "running_tool",
       mounted: true,
-      quiet: false,
       label: "Working",
       ...elapsed,
-      reducedMotion,
-    };
-  }
-
-  if (streamingReply) {
-    return {
-      phase: "streaming_reply",
-      mounted: true,
-      quiet: true,
-      label: "",
-      showElapsed: false,
-      elapsedSeconds: 0,
       reducedMotion,
     };
   }
@@ -205,7 +197,6 @@ export function computeTurnLiveState(input: TurnLiveInput): TurnLiveView {
   return {
     phase: "thinking_gap",
     mounted: true,
-    quiet: false,
     label: phaseLabel(latestPhase),
     ...elapsed,
     reducedMotion,

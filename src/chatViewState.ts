@@ -47,3 +47,21 @@ export const chatViewState = new ChatViewState();
  * follows: a trim above someone reading moves their text, and WebKit loses
  * part of a scroll that is on its way. */
 export const READING_BACK = "reading-back";
+
+/** The reader sent something: a transcript showing that chat follows it to the
+ * newest message at once, from wherever they were reading. An explicit signal,
+ * because inferring a send from the rows that follow misses one that lands as
+ * a real row in the commit that would have shown its optimistic bubble. */
+const followListeners = new Map<string, Set<() => void>>();
+export function requestFollow(chatId: string) {
+  for (const listener of followListeners.get(chatId) ?? []) listener();
+}
+export function onFollowRequest(chatId: string, listener: () => void) {
+  let listeners = followListeners.get(chatId);
+  if (!listeners) followListeners.set(chatId, listeners = new Set());
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+    if (!listeners.size) followListeners.delete(chatId);
+  };
+}

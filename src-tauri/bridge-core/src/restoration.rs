@@ -241,8 +241,10 @@ pub struct RestorationHandoff {
     pub header: Option<HandoffHeader>,
     /// Conversation entries carried in the tail.
     pub carried_entries: usize,
-    /// Conversation entries the projection held, carried or not.
+    /// Conversation entries the branch holds, carried or not.
     pub eligible_entries: usize,
+    /// Every one of them is carried, word for word.
+    pub complete: bool,
     /// What Bridge wrote itself from the branch, with no model.
     pub facts: crate::handoff_facts::HandoffFacts,
 }
@@ -278,9 +280,20 @@ pub fn restoration_handoff(
     // line and the earliest decisions — the front is what carries meaning.
     let header = bound_header(header, MAX_RESTORATION_BUDGET_BYTES);
     let header_bytes = header.iter().map(|line| line.len() + 1).sum::<usize>();
-    // Bare checkpoints never render as conversation, so the header's own
-    // checkpoint is not repeated below it.
-    let entries = projection.render_entries.iter().collect::<Vec<_>>();
+    // The whole branch, not only what follows the last compaction: a summary
+    // is for the history that does not fit, and never a reason to leave out
+    // messages that do. Summaries and boundary markers are not conversation.
+    let markers = branch
+        .iter()
+        .filter(|entry| entry.kind == "compaction")
+        .filter_map(|entry| entry.payload.get("firstRetainedEntryId")?.as_str())
+        .collect::<std::collections::HashSet<_>>();
+    let conversation = branch
+        .iter()
+        .filter(|entry| !markers.contains(entry.id.as_str()))
+        .filter_map(crate::context::project_render_entry)
+        .collect::<Vec<_>>();
+    let entries = conversation.iter().collect::<Vec<_>>();
     let eligible_entries = entries.iter().filter(|entry| entry_text(entry).is_some()).count();
     // Bridge's own facts follow the model's summary, and never wait on one.
     // Their widest form (the first ask, and a pointer with the largest numbers
@@ -335,6 +348,7 @@ pub fn restoration_handoff(
         header: source,
         carried_entries,
         eligible_entries,
+        complete: !tail.clipped,
         facts,
     }))
 }
@@ -368,6 +382,8 @@ pub(crate) struct Tail {
     pub messages: usize,
     /// The sequence of the oldest conversation entry carried.
     pub oldest_sequence: Option<i64>,
+    /// An entry was cut or left out for room.
+    pub clipped: bool,
 }
 
 /// One thing a tail can carry: a conversation entry, or the facts of the tool
@@ -423,6 +439,7 @@ pub(crate) fn render_tail(
                 };
                 let cost = line.len() + 1;
                 if cost > remaining {
+                    tail.clipped = true;
                     break;
                 }
                 remaining -= cost;
@@ -431,6 +448,7 @@ pub(crate) fn render_tail(
             }
         };
         let clipped = clip_middle(value, entry_allowance);
+        tail.clipped |= clipped != *value;
         let value = clipped.as_str();
         let line = format!("{}: {value}", entry.kind);
         let cost = line.len() + 1;
@@ -448,6 +466,7 @@ pub(crate) fn render_tail(
             tail.messages += 1;
             tail.oldest_sequence = Some(entry.sequence);
         }
+        tail.clipped = true;
         break;
     }
     tail.lines.reverse();
@@ -482,7 +501,7 @@ fn bound_header(lines: Vec<String>, max_bytes: usize) -> Vec<String> {
 
 /// `text` when it fits in `max_bytes`, else its opening and closing halves
 /// around a marker naming what was cut. Both cuts land on char boundaries.
-fn clip_middle(text: &str, max_bytes: usize) -> String {
+pub(crate) fn clip_middle(text: &str, max_bytes: usize) -> String {
     if text.len() <= max_bytes {
         return text.to_owned();
     }

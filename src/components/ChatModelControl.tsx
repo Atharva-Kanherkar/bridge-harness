@@ -324,6 +324,26 @@ export function ChatModelControl({ adapters, harness, model, disabled, disabledR
     window.addEventListener("keydown", onKeyDown, true);
     return () => window.removeEventListener("keydown", onKeyDown, true);
   }, [open, onEscape]);
+  // A press anywhere else closes the picker and still does what it was aimed at,
+  // so focus is left to the press. Listened for on the document because a
+  // `fixed` backdrop only fills the nearest ancestor that has a backdrop filter
+  // or a transform. A press inside an iframe never reaches this document; it shows up as
+  // the window losing focus to that frame.
+  useEffect(() => {
+    if (!open) return;
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target instanceof Element ? event.target : null;
+      if (!target || wrapper.current?.contains(target) || target.closest('[role="menu"]')) return;
+      setOpen(false);
+    };
+    const onBlur = () => { if (document.activeElement instanceof HTMLIFrameElement) setOpen(false); };
+    document.addEventListener("pointerdown", onPointerDown, true);
+    window.addEventListener("blur", onBlur);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown, true);
+      window.removeEventListener("blur", onBlur);
+    };
+  }, [open]);
   // Opening lands on the slider, and so does a pick, whose level comes next.
   // Without levels to set it is the search box.
   const focusFirst = () => (sliderRef.current ?? searchRef.current)?.focus({ preventScroll: true });
@@ -408,31 +428,28 @@ export function ChatModelControl({ adapters, harness, model, disabled, disabledR
           {fastTier && <Zap data-pill-speed="" aria-hidden="true" className="fill-current text-muted-foreground" />}</>}
       <ChevronDown size={compact ? 14 : 12} className={cn("shrink-0 text-muted-foreground transition-transform @max-sm/composer:hidden", open && "rotate-180", disabled && "opacity-40")} aria-hidden="true" />
     </Button>
-    {open && <>
-      <div className="fixed inset-0 z-30" onClick={closePicker} />
-      <div
-        ref={dialogRef} role="dialog" aria-label="Choose a model" onKeyDown={onPickerKeyDown}
-        className={cn("u-glass-popover absolute left-0 z-40 w-[320px] max-w-[calc(100vw-1.5rem)] overflow-hidden rounded-float", side === "down" ? "top-full mt-1.5" : "bottom-full mb-1.5")}
-        style={fit?.edge}
-      >
-        <ModelListPanel
-          adapters={chatAdapters} accounts={accounts} roleLabel={roleLabel}
-          active={{ harness: activeHarness, model: activeModel, account: activeAccount }}
-          query={query} onQueryChange={setQuery} onPick={pickModel} onRefresh={onRefresh} onSetUp={onSetUp}
-          restartNote={restartNote} busy={switchInFlight} loading={showAwaiting} height={listHeight} searchRef={searchRef}
-        />
-        {hasThinking && <ThinkingSection
-          harness={activeHarness} loading={showAwaiting}
-          levels={showEffort ? effortLevels : []} value={effortValue} onChange={onEffortChange ? changeEffort : undefined} disabled={effortDisabled}
-          speedTiers={speedTiers} speed={pending ? null : speed} onSpeedChange={onSpeedChange} speedDisabled={!!disabled}
-          onReset={defaults ? (atDefaults ? null : resetToDefaults) : undefined}
-          sliderRef={sliderRef}
-        />}
-        {onBenchmark && benchable && <div data-picker-zone="benchmark" className="border-t border-border px-1.5 py-1.5">
-          <Button variant="ghost" size="compact" onClick={() => { closePicker(); onBenchmark(activeHarness, benchable, showEffort ? effortValue ?? null : null); }}><APP_GLYPHS.bench strokeWidth={1.7} aria-hidden="true" />Benchmark this model</Button>
-        </div>}
-      </div>
-    </>}
+    {open && <div
+      ref={dialogRef} role="dialog" aria-label="Choose a model" onKeyDown={onPickerKeyDown}
+      className={cn("u-glass-popover absolute left-0 z-40 w-[320px] max-w-[calc(100vw-1.5rem)] overflow-hidden rounded-float", side === "down" ? "top-full mt-1.5" : "bottom-full mb-1.5")}
+      style={fit?.edge}
+    >
+      <ModelListPanel
+        adapters={chatAdapters} accounts={accounts} roleLabel={roleLabel}
+        active={{ harness: activeHarness, model: activeModel, account: activeAccount }}
+        query={query} onQueryChange={setQuery} onPick={pickModel} onRefresh={onRefresh} onSetUp={onSetUp}
+        restartNote={restartNote} busy={switchInFlight} loading={showAwaiting} height={listHeight} searchRef={searchRef}
+      />
+      {hasThinking && <ThinkingSection
+        harness={activeHarness} loading={showAwaiting}
+        levels={showEffort ? effortLevels : []} value={effortValue} onChange={onEffortChange ? changeEffort : undefined} disabled={effortDisabled}
+        speedTiers={speedTiers} speed={pending ? null : speed} onSpeedChange={onSpeedChange} speedDisabled={!!disabled}
+        onReset={defaults ? (atDefaults ? null : resetToDefaults) : undefined}
+        sliderRef={sliderRef}
+      />}
+      {onBenchmark && benchable && <div data-picker-zone="benchmark" className="border-t border-border px-1.5 py-1.5">
+        <Button variant="ghost" size="compact" onClick={() => { closePicker(); onBenchmark(activeHarness, benchable, showEffort ? effortValue ?? null : null); }}><APP_GLYPHS.bench strokeWidth={1.7} aria-hidden="true" />Benchmark this model</Button>
+      </div>}
+    </div>}
   </div>;
 }
 

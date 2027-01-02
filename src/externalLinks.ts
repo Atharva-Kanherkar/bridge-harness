@@ -89,8 +89,13 @@ export async function openInSystemBrowser(url: string): Promise<void> {
 /** Opens a URL the way Bridge prefers: inside the app when something can show
  * it, in the OS default browser otherwise. */
 export async function openExternalUrl(url: string): Promise<void> {
+  await openThrough(url, internalRouter);
+}
+
+/** Opens a URL with one router for this click, and in the OS default browser
+ * when that router declines it. */
+export async function openThrough(url: string, router: InternalLinkRouter | undefined): Promise<void> {
   if (!isExternalUrl(url)) return;
-  const router = internalRouter;
   // The desktop's shell plugin needs no click to open a URL, so it can wait.
   if (!router || inTauri()) {
     if (router && await routeSafely(router, url)) return;
@@ -111,6 +116,34 @@ export async function openExternalUrl(url: string): Promise<void> {
   }
   window.open(url, "_blank", "noopener,noreferrer");
 }
+
+/** A web link someone clicked in chat text or a terminal. */
+export interface LinkChoice {
+  url: string;
+  /** What the menu sits beside: the link, or its place in a terminal, which draws no element for it. */
+  beside: Element | DOMRect;
+  /** The pointer, which picks the line of a link that wraps. */
+  point?: { x: number; y: number };
+  /** Command (Control elsewhere) was down: take the first destination, without asking. */
+  direct: boolean;
+}
+
+export type LinkChooser = (choice: LinkChoice) => Promise<void>;
+
+let linkChooser: LinkChooser | undefined;
+
+/** Installed by the link menu while it is mounted. */
+export function setLinkChooser(chooser: LinkChooser | undefined): void {
+  linkChooser = chooser;
+}
+
+/** Asks where a link should open. A window with no link menu opens it directly. */
+export async function chooseLink(choice: LinkChoice): Promise<void> {
+  await (linkChooser ? linkChooser(choice) : openExternalUrl(choice.url));
+}
+
+/** Words an agent wrote. A link on a button or a card already says where it goes. */
+const CHAT_TEXT = "[data-conversation-content] .md, [data-approval-dock] .md";
 
 let handlerInstalled = false;
 
@@ -137,6 +170,10 @@ export function installExternalLinkHandler(): void {
     event.preventDefault();
     if (anchor.hasAttribute(SYSTEM_BROWSER_ATTRIBUTE)) {
       void openInSystemBrowser(href);
+      return;
+    }
+    if (/^https?:/i.test(href.trim()) && anchor.closest(CHAT_TEXT)) {
+      void chooseLink({ url: href.trim(), beside: anchor, point: { x: event.clientX, y: event.clientY }, direct: event.metaKey || event.ctrlKey });
       return;
     }
     void openExternalUrl(href);

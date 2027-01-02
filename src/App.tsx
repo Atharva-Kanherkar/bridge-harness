@@ -13,6 +13,8 @@ import { decideForestPoll, EMPTY_FOREST_KEYS, SAFETY_NET_POLL_INTERVAL, type For
 import { FIRST_HISTORY_PAGE, HistoryCursors, OLDER_HISTORY_PAGE, RECONNECT_PAGES, detailsMatchHistory, foldHistory, forestFromHistory, historyFromSnapshot, joinsHeld, newestHistorySequence, withDetails } from "./sessionHistory";
 import { useEarlierHistory } from "./earlierHistory";
 import { useSessionStops } from "./sessionStop";
+import { useEscapeStop } from "./useEscapeStop";
+import { ESCAPE_STOP_KEYS, useEscapeStopBehavior } from "./escapeStopSettings";
 import { type ClipboardEvent, type ComponentProps, lazy, Suspense, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { appendFileMention, appendFileMentions, applyFileMention as insertFileMention, fileMentionQuery, mentionCandidates, rankFileMentions } from "./fileMentions";
@@ -53,6 +55,7 @@ import type { NewChatChoices } from "./draftFile";
 import { indexedDbDraftImages } from "./draftImages";
 import { addReplyTarget, formatReplyPrompt, parseReplyPrompt, REPLY_TOTAL_LIMIT, replyTargetFits, replyTargetFor, withReplyEntry, type ReplyTarget } from "./replyTo";
 import { openExternalUrl, openInSystemBrowser, setInternalLinkRouter, type LinkClick } from "./externalLinks";
+import { isLocalUrl } from "./externalUrl";
 import { parseNoteLink } from "./noteLinks";
 import { parseArtifactLink, setPagesOrigin } from "./artifactLinks";
 import { parseInsightLink } from "./insightLinks";
@@ -60,6 +63,7 @@ import { AllEventsFeed, ChatEventsFeed, createLiveEvents, useChatEvents } from "
 import { createDisplayScheduler } from "./displayScheduler";
 import { createLiveReplay } from "./liveReplay";
 import type { AgentDefinition, AgentEvent, ApprovalDecision, AttentionItem, AutoSandboxSetup, BridgeState, Harness, HarnessConfig, ModelSetupState, PermissionPolicy, Session, SessionEntry, SessionForestSnapshot, SessionHistoryPage, SessionStatus, WorkerRepositoryBinding, Workspace, WorkspaceSessionKind } from "./types";
+import { requestFollow } from "./chatViewState";
 import { addSession, upsertSession } from "./sessionState";
 import { AgentConversation } from "./components/AgentConversation";
 import { ApprovalSlot } from "./components/ApprovalDock";
@@ -97,6 +101,7 @@ import { speedTiersOf } from "./components/effort/SpeedToggle";
 export { ChatModelControl };
 import { SessionDock, type DockPaneDescriptor } from "./components/SessionDock";
 import { BrowserPane } from "./components/BrowserPane";
+import { LinkMenu, type BridgeLinkTarget } from "./components/LinkMenu";
 import { DevicePane } from "./components/DevicePane";
 import { sanitizeBrowserSelection, serializeBrowserSelections, type BrowserSelectionContext } from "./browserSelection";
 import { validateBrowserSelectionPage } from "./browserRuntime";
@@ -1667,9 +1672,7 @@ function AppContent() {
     return true;
   }, [githubWorkspaceId, resolveGithubRepository]);
 
-  const confirmGithubLinkInline = useCallback(async (): Promise<void> => {
-    const choice = githubLinkChoice;
-    if (!choice) return;
+  const openGithubLinkInline = useCallback(async (choice: { url: string; link: GithubLink; workspaceId: string }): Promise<void> => {
     setGithubLinkChoice(undefined);
 
     const repository = githubWorkspaceIdRef.current === choice.workspaceId
@@ -1685,7 +1688,29 @@ function AppContent() {
       return;
     }
     openGithubPane(choice.link.view);
-  }, [githubLinkChoice, openGithubPane, resolveGithubRepository]);
+  }, [openGithubPane, resolveGithubRepository]);
+
+  // A page the chat's Browser pane was asked to show, until the pane takes it.
+  const [browserRequest, setBrowserRequest] = useState<{ sessionId: string; page: { url: string } }>();
+  const takeBrowserRequest = useCallback(() => setBrowserRequest(undefined), []);
+  // Where the link menu can show a link inside Bridge. Both panes are in the
+  // chat's dock, so without one on screen there is nowhere.
+  const linkSessionId = chatOnScreen && !fullscreen ? session?.id : undefined;
+  const bridgeLinkTarget = useCallback((url: string): BridgeLinkTarget | undefined | Promise<BridgeLinkTarget> => {
+    if (!linkSessionId) return undefined;
+    const browser: BridgeLinkTarget = {
+      leads: isLocalUrl(url),
+      open: () => {
+        setBrowserRequest({ sessionId: linkSessionId, page: { url } });
+        dispatchDock({ type: "open-pane", pane: "browser" });
+      },
+    };
+    const link = parseGithubLink(url);
+    if (!link || !githubWorkspaceId) return browser;
+    return resolveGithubRepository(githubWorkspaceId).then(repository => githubLinkMatchesRepository(link, repository)
+      ? { leads: true, open: () => void openGithubLinkInline({ url, link, workspaceId: githubWorkspaceId }) }
+      : browser);
+  }, [linkSessionId, githubWorkspaceId, resolveGithubRepository, openGithubLinkInline, dispatchDock]);
 
   const openInNotes = useCallback((id: string) => {
     setView("notes");
@@ -2605,6 +2630,11 @@ function AppContent() {
   const requestStop = useCallback(() => {
     if (session) sessionStops.request(session);
   }, [session, sessionStops]);
+  const chatIsNearestLayer = chatOnScreen && !isWorkerView && session?.kind !== "harness_subagent"
+    && !fullscreen && !(dock.open && dock.expanded) && !recallOpen && !asideSession;
+  const [escapeStopBehavior] = useEscapeStopBehavior();
+  const escapeStopTarget = chatIsNearestLayer && turnActive && !stopping ? `${session?.id}:${session?.activeTurnId ?? ""}` : undefined;
+  const escapeStopArmed = useEscapeStop({ target: escapeStopTarget, behavior: escapeStopBehavior, composer: composerRef, onStop: requestStop });
 
   useEffect(() => {
     const sessionId = session?.id;
@@ -3929,6 +3959,7 @@ function AppContent() {
     // Read now: an updater can run after this send's own turn is in the stream.
     const after = sendWatermark(target.id, submittedText);
     setPending(current => [...current, { key, sessionId: target.id, text: submittedText, after, ...pendingAttachments(sentAttachments ?? []) }]);
+    requestFollow(target.id);
     try {
       if (flight.ready) await flight.ready;
       if (flight.cancelled) return;
@@ -4179,6 +4210,7 @@ function AppContent() {
     // Read now: an updater can run after this send's own turn is in the stream.
     const after = sendWatermark(target.id, promptBody);
     setPending(current => [...current, { key, sessionId: target.id, text: promptBody, after, ...pendingAttachments(sentAttachments) }]);
+    requestFollow(target.id);
     let localOnly = false;
     const validateSelectedPage = async () => {
       const valid = await Promise.all(selectedBrowserContexts.map(context => validateBrowserSelectionPage(context.sessionId, context.tabId, context.navigationId)));
@@ -4984,7 +5016,7 @@ function AppContent() {
   });
   // Until the sidebar is there: a machine that stopped answering must not be
   // the only one this window can show.
-  const machineMenu = <div className="absolute bottom-3 left-3 z-10 w-56"><MachineMenu /></div>;
+  const machineMenu = <div className="absolute bottom-3 left-3 z-10 w-56"><MachineMenu awayOnly={!startupError} /></div>;
   if (!health || !modelSetup || !stateLoaded || !draftsReady) return startupError
     ? <div className="relative grid h-[100dvh] place-items-center overflow-hidden bg-background text-muted-foreground">{startupBanner}<div role="alert" className="relative z-10 flex max-w-md items-center gap-2 px-6 text-center text-xs"><X size={14} className="text-destructive" aria-hidden="true" />{friendlyError(startupError, "Bridge couldn't finish starting. Restart Bridge to try again.")}</div>{machineMenu}</div>
     : <>{startupBanner}<AppShellSkeleton />{machineMenu}</>;
@@ -5762,6 +5794,8 @@ function AppContent() {
                     stopping={stopping}
                     agentsWorking={stoppableAgentIds.length > 0}
                     onStop={session ? stopChat : undefined}
+                    stopKeys={ESCAPE_STOP_KEYS[escapeStopBehavior]?.tip}
+                    escapeStopArmed={escapeStopArmed}
                     voiceAvailable={voice.available}
                     voiceState={voice.state}
                     voicePreview={voice.preview}
@@ -5863,6 +5897,8 @@ function AppContent() {
                 key={session.id}
                 sessionId={session.id}
                 visible={dock.open && dock.pane === "browser" && !fullscreen && !modal && !loginTarget && !newProjectOpen && !forkDraft && !shortcutsOpen && !contextLensFor && !githubLinkChoice && !recallOpen && !navOpen}
+                openRequest={browserRequest?.sessionId === session.id ? browserRequest.page : undefined}
+                onOpenRequestTaken={takeBrowserRequest}
                 onAttachSelection={attachBrowserSelection}
                 onInvalidateSelection={(tabId, navigationId) => invalidateBrowserSelection(session.id, tabId, navigationId)}
               />;
@@ -6015,11 +6051,12 @@ function AppContent() {
       onDismiss={() => setArchiveNotice(undefined)}
     />}
     {codexUpdateOverlays}
+    <LinkMenu bridgeTarget={bridgeLinkTarget} onError={reason => setError(friendlyError(reason, "Couldn't open the link."))} />
     {githubLinkChoice && <GithubLinkDestinationDialog
       subject={describeGithubLink(githubLinkChoice.link)}
       repository={`${githubLinkChoice.link.owner}/${githubLinkChoice.link.name}`}
       url={githubLinkChoice.url}
-      onOpenInline={() => void confirmGithubLinkInline()}
+      onOpenInline={() => void openGithubLinkInline(githubLinkChoice)}
       onOpenInBrowser={() => { void openInSystemBrowser(githubLinkChoice.url); setGithubLinkChoice(undefined); }}
       onCancel={() => setGithubLinkChoice(undefined)}
     />}

@@ -42,7 +42,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-const row = () => container.querySelector<HTMLButtonElement>('button[aria-label^="Open settings for"]');
+const row = () => container.querySelector<HTMLButtonElement>('button[aria-label^="Account menu for"]');
 
 async function start() {
   await act(async () => { root = createRoot(container); root.render(<App />); });
@@ -88,7 +88,7 @@ it("drops the account from the sidebar after signing out there", async () => {
   await vi.waitFor(async () => expect((await bridgeApi.accountStatus()).state).toBe("signed_in"), { timeout: 5_000 });
   await start();
   expect(row()!.textContent).toContain("Ada Lovelace");
-  await act(async () => container.querySelector<HTMLButtonElement>('button[aria-label="Account menu"]')!.click());
+  await act(async () => row()!.click());
   const signOut = [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find(item => item.textContent === "Sign out")!;
   await act(async () => signOut.click());
   await settle();

@@ -39,6 +39,15 @@ describe("outgoing draft calls in the transcript", () => {
     expect(outgoingDraftId(codex({ content: [{ type: "text", text: JSON.stringify(answer, null, 2) }] }))).toBe("o-1");
     expect(outgoingDraftId(codex({ structuredContent: answer, content: [] }))).toBe("o-1");
     expect(outgoingDraftId(opencode({ status: "completed", input: args, output: JSON.stringify(answer) }))).toBe("o-1");
+    expect(outgoingDraftId(item({
+      kind: "execute",
+      update: { sessionUpdate: "tool_call", rawInput: { ServerName: "bridge", ToolName: "outgoing_draft", Arguments: args } },
+      content: [{ type: "content", content: { type: "text", text: JSON.stringify(answer) } }],
+    }, { title: "MCP Tool outgoing_draft", status: "completed" }))).toBe("o-1");
+    expect(outgoingDraftId(item({
+      bridgeMcp: { server: "bridge", tool: "outgoing_draft", arguments: args },
+      rawOutput: answer,
+    }, { status: "completed" }))).toBe("o-1");
   });
 
   it("is_drafting_until_the_call_answers", () => {

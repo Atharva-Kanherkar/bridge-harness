@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ROUTER_GRACE_MS, installExternalLinkHandler, isExternalUrl, openExternalUrl, openInSystemBrowser, setInternalLinkRouter } from "./externalLinks";
+import { ROUTER_GRACE_MS, chooseLink, installExternalLinkHandler, isExternalUrl, openExternalUrl, openInSystemBrowser, setInternalLinkRouter, setLinkChooser } from "./externalLinks";
+import { isLocalUrl, isWebUrl } from "./externalUrl";
 
 const open = vi.hoisted(() => vi.fn());
 vi.mock("@tauri-apps/plugin-shell", () => ({ open }));
@@ -13,6 +14,7 @@ afterEach(() => {
   vi.restoreAllMocks();
   open.mockClear();
   setInternalLinkRouter(undefined);
+  setLinkChooser(undefined);
   document.body.innerHTML = "";
 });
 
@@ -327,5 +329,68 @@ describe("in a browser tab", () => {
     const windowOpen = vi.spyOn(window, "open").mockReturnValue(null);
     await openInSystemBrowser("javascript:alert(1)");
     expect(windowOpen).not.toHaveBeenCalled();
+  });
+});
+
+describe("links in chat text", () => {
+  function chatAnchor(href: string, attributes: Record<string, string> = {}, text = "md"): HTMLAnchorElement {
+    document.body.innerHTML = `<div data-conversation-content><div class="${text}"><a>link</a></div></div>`;
+    const anchor = document.querySelector("a")!;
+    anchor.setAttribute("href", href);
+    for (const [name, value] of Object.entries(attributes)) anchor.setAttribute(name, value);
+    return anchor;
+  }
+  const click = (anchor: Element, init: MouseEventInit = {}) => anchor.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, button: 0, ...init }));
+
+  beforeEach(() => installExternalLinkHandler());
+
+  it("asks where to open instead of opening", () => {
+    const chooser = vi.fn(async () => {});
+    setLinkChooser(chooser);
+    const anchor = chatAnchor("https://example.com/docs");
+    click(anchor, { clientX: 12, clientY: 34 });
+    expect(chooser).toHaveBeenCalledWith({ url: "https://example.com/docs", beside: anchor, point: { x: 12, y: 34 }, direct: false });
+    expect(open).not.toHaveBeenCalled();
+  });
+
+  it("marks a Command-click as direct", () => {
+    const chooser = vi.fn(async () => {});
+    setLinkChooser(chooser);
+    click(chatAnchor("https://example.com/docs"), { metaKey: true });
+    expect(chooser).toHaveBeenCalledWith(expect.objectContaining({ direct: true }));
+  });
+
+  it("leaves mail, deliberate escapes, and links outside the words alone", async () => {
+    const chooser = vi.fn(async () => {});
+    setLinkChooser(chooser);
+    click(chatAnchor("mailto:a@example.com"));
+    click(chatAnchor("https://example.com/run", { "data-system-browser": "" }));
+    click(chatAnchor("https://example.com/card", {}, "card"));
+    clickAnchor("https://example.com/elsewhere");
+    await vi.waitFor(() => expect(open).toHaveBeenCalledTimes(4));
+    expect(chooser).not.toHaveBeenCalled();
+  });
+
+  it("opens the link when no menu is mounted", async () => {
+    await chooseLink({ url: "https://example.com/docs", beside: document.body, direct: false });
+    expect(open).toHaveBeenCalledWith("https://example.com/docs");
+  });
+});
+
+describe("isLocalUrl", () => {
+  it.each(["http://localhost:1420/", "http://127.0.0.1:1420/?preview=design-system", "http://app.localhost/", "http://[::1]:3000", "http://0.0.0.0:8000"])("knows %s is this computer", url => {
+    expect(isLocalUrl(url)).toBe(true);
+  });
+  it.each(["https://example.com", "https://localhost.example.com", "http://127.0.0.1.example.com", "https://example.com/?next=http://localhost", "not a url"])("does not mistake %s for it", url => {
+    expect(isLocalUrl(url)).toBe(false);
+  });
+});
+
+describe("isWebUrl", () => {
+  it("needs a host and a real port", () => {
+    expect(isWebUrl("http://localhost:1420/")).toBe(true);
+    expect(isWebUrl("http://localhost:port/")).toBe(false);
+    expect(isWebUrl("https://")).toBe(false);
+    expect(isWebUrl("javascript:alert(1)")).toBe(false);
   });
 });

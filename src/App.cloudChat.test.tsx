@@ -14,6 +14,7 @@ let root: Root;
 
 beforeEach(async () => {
   resetCloudProjectsMock("connected");
+  vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
   (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   const store = new Map<string, string>();
   store.set("bridge.chat.lastWorkspaceId", "demo-1");
@@ -80,14 +81,15 @@ async function send(words: string) {
 
 describe("cloud chat", () => {
   const button = (name: string) => [...container.querySelectorAll("button")].find(entry => entry.textContent === name);
-  const card = () => container.querySelector('[aria-label="The agent needs you"]');
+  const card = () => container.querySelector('[aria-label="Cloud setup"]');
+  const step = (name: string) => card()?.querySelector(`button[aria-label^="${name},"]`)?.getAttribute("aria-label");
   /** Approves in the browser: the mock's sign-in ends when the card asks again. */
   const signIn = async () => {
     await click([...card()!.querySelectorAll("button")].find(entry => entry.textContent === "Sign in to Codex"));
     await settle(1_700);
   };
 
-  it("sets the project up in an ordinary chat, with the agent's requests above the composer", async () => {
+  it("sets the project up in an ordinary chat, step by step, and asks in the same card", async () => {
     const create = vi.spyOn(bridgeApi, "createConfiguredChatSession");
     await click(byLabel("New Chat"));
     await choosePlace(/^Cloud/);
@@ -103,8 +105,12 @@ describe("cloud chat", () => {
     expect(container.querySelector("[data-chat-location]")?.textContent).toMatch(/· Cloud$/);
     expect(text()).toContain("Set up your environment for this repo.");
 
-    expect(card()?.textContent).toContain("Sign in to Codex");
+    expect(card()?.textContent).toContain("Needs you");
+    expect(step("Cloud computer")).toBe("Cloud computer, waiting, 9 sec");
+    expect(step("Keys and websites")).toBe("Keys and websites, needs you, Sign in to Codex");
     await signIn();
+    expect(step("Read the project")).toBe("Read the project, done, 30 sec");
+    expect(container.querySelector('[aria-label="The agent needs you"]')).toBeNull();
     expect(card()?.textContent).toContain("PAYMENTS_SECRET_KEY");
     const file = () => card()!.querySelector<HTMLTextAreaElement>('textarea[aria-label="Whole .env file"]')!;
     await type(file(), "nothing here");
@@ -118,8 +124,12 @@ describe("cloud chat", () => {
     expect(save).toHaveBeenCalledWith("post", expect.stringMatching(/\/keys$/), { values: { PAYMENTS_SECRET_KEY: "not-a-real-key", MAIL_API_KEY: "not-a-real-key-2", PORT: "4000" } });
     await click(byLabel("Allow api.payments.example"));
 
-    expect(card()).toBeNull();
-    expect(text()).toContain("The setup is saved.");
+    expect(card()?.textContent).toContain("Ready");
+    expect(step("Keys and websites")).toBe("Keys and websites, done, Given");
+    expect(step("Clean run")).toBe("Clean run, done, 2 min");
+    await click(card()!.querySelector<HTMLElement>('button[aria-label^="Install,"]'));
+    expect(card()?.querySelector('[data-setup-window="What it ran"]')?.textContent).toContain("npm ci38 sec");
+    expect(text()).toContain("The shop runs here.");
     expect(text()).not.toContain("not-a-real-key");
     await send("The cart drops its last item");
     expect(text()).toContain("It keeps it now.");
@@ -149,6 +159,25 @@ describe("cloud chat", () => {
     await click(button("Leave out"));
     expect(card()?.textContent).not.toContain("PORT");
     expect(button("Save 2 keys")).toBeTruthy();
+  });
+
+  it("says under a new chat how far a setup is", async () => {
+    await click(byLabel("New Chat"));
+    await choosePlace(/^Cloud/);
+    await click(button("Set up"));
+    await settle(120);
+    await click(byLabel("New Chat"));
+    await choosePlace(/^Cloud/);
+    expect(text()).toContain("Setting up, 1 of 6.");
+    expect(button("Set up")).toBeUndefined();
+  });
+
+  it("asks above the composer in a chat that sets nothing up", async () => {
+    await click(byLabel("New Chat"));
+    await choosePlace(/^Cloud/);
+    await send("The cart drops its last item");
+    expect(container.querySelector('[aria-label="The agent needs you"]')?.textContent).toContain("Sign in to Codex");
+    expect(card()).toBeNull();
   });
 
   it("goes back to an ordinary chat here", async () => {

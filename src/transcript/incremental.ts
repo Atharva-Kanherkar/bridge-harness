@@ -38,7 +38,7 @@ const GROWING = new Set(["message.delta", "reasoning.delta", "command.output_del
 const ORDER_SENSITIVE = new Set<TranscriptEvent["type"]>([
   "message.completed", "thinking.started", "thinking.completed",
   "turn.started", "turn.completed", "session.lifecycle",
-  "compaction", "checkpoint", "context.compacted",
+  "compaction", "checkpoint", "context.compacted", "handoff.note",
 ]);
 
 /** Each raw event's normalized form. Events are never mutated, and neither is a normalized one. */

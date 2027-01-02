@@ -1,25 +1,17 @@
-//! The outgoing model's handoff summary, run *after* a model switch commits.
+//! The outgoing model's process while it writes its handoff note, *after* a
+//! model switch has committed.
 //!
-//! A cross-harness switch used to block the invoke for up to twenty seconds
-//! while the outgoing provider produced a checkpoint, and nearly every switch
-//! with a hot provider timed out and recorded a spurious `compaction.failed`.
-//! Here the switch commits immediately on Bridge's mechanical projection, and
-//! the outgoing runtime is *detached* — kept alive with its reader thread, but
-//! moved out of the session's adapter slot so the incoming model can take that
-//! slot. A background waiter delivers the checkpoint prompt to the detached
-//! runtime and lets it summarise under the controller's own 30-second budget.
+//! The switch never waits for the note. It commits on the stored conversation,
+//! and the outgoing runtime is *detached*: kept alive with its reader thread,
+//! but moved out of the session's adapter slot so the incoming model can take
+//! that slot. From then on the two have nothing in common but the session id.
+//! Restarting, stopping or compacting the incoming model leaves the note alone.
 //!
 //! The detached runtime and the incoming model share one `sessions` row, so
-//! the detached path touches none of that row's turn state: its request is a
-//! `background` [`crate::compaction_controller::PendingCompaction`] that lives
-//! entirely in the forest, its frames are handled here rather than by
-//! `live_turn::handle_agent_value`, and it never writes `sessions.status` or
-//! `sessions.active_turn_id`.
-//!
-//! The summary lands as a plain `checkpoint`, never as a compaction boundary,
-//! and a failed one leaves only its `compaction.failed`. The outgoing model
-//! saw its own thread, not the chat, so its paragraph must not replace the
-//! stored history the next cold start projects.
+//! the detached path touches none of that row's turn state: its frames are
+//! handled here rather than by `live_turn::handle_agent_value`, and it never
+//! writes `sessions.status` or `sessions.active_turn_id`. What it was asked,
+//! and what becomes of the reply, is the [`HandoffNote`] it carries.
 //!
 //! A detached launch stays recognisable until its reader reaches EOF. Stopping
 //! the runtime *retires* the launch rather than forgetting it: adapters such as
@@ -29,16 +21,19 @@
 
 use crate::{
     adapters,
-    compaction_controller::{self, CheckpointOutcome, CompactionController},
+    handoff_note::{HandoffNote, NoteOutcome},
+    model::AgentEvent,
     runtime::BridgeCore,
-    sessions::SwitchSummaryRequest,
-    store,
 };
 use rusqlite::params;
 use std::{
-    sync::Arc,
-    time::{Duration, Instant},
+    sync::{mpsc, Arc},
+    time::Duration,
 };
+
+/// How long the outgoing model may take, its one repair included. Nobody waits
+/// for it, so this only bounds how long its process outlives the switch.
+const NOTE_BUDGET: Duration = Duration::from_secs(90);
 
 /// A reader launch's identity: the provider process and its thread id. Two
 /// launches on one session are told apart by this, never by the session id.
@@ -48,16 +43,18 @@ struct LaunchIdentity {
     provider_session_id: String,
 }
 
-/// A model switch's outgoing runtime, detached and summarising in the
-/// background. Owns the runtime so the waiter can stop it and the frame
-/// handler can resend a repair prompt.
+/// A model switch's outgoing runtime, detached and writing its note.
 pub struct DetachedSummary {
     /// `None` once the runtime has been stopped: the launch is then *retired*
     /// and only waits for its reader to reach EOF.
     runtime: Option<Box<dyn adapters::AdapterRuntime>>,
-    request: SwitchSummaryRequest,
+    /// The open request. Whoever takes it records its outcome, so a reply, a
+    /// timeout and a stop can never each record their own.
+    note: Option<HandoffNote>,
     adapter_id: String,
     launch: LaunchIdentity,
+    /// Wakes the waiter once the note is settled. `None` until it was asked.
+    settled: Option<mpsc::Sender<()>>,
     /// Whether an assistant reply has been seen for the turn in flight; reset
     /// on `turn.started`.
     saw_reply: bool,
@@ -80,6 +77,7 @@ impl DetachedSummary {
     fn retire(&mut self, reason: adapters::ShutdownReason) {
         if let Some(mut runtime) = self.runtime.take() {
             runtime.stop(reason);
+            self.settled = None;
             if !self.retired.contains(&self.launch) {
                 self.retired.push(self.launch.clone());
             }
@@ -94,15 +92,16 @@ impl DetachedSummary {
 }
 
 /// Move a session's live runtime out of its adapter slot into the detached
-/// summary map, so the switch can commit and start the incoming model on the
-/// same session while the outgoing runtime keeps its reader thread. Returns
-/// `false` (and detaches nothing) when the session has no live runtime.
-pub fn detach(core: &BridgeCore, session_id: &str, request: SwitchSummaryRequest) -> bool {
+/// map, so the switch can commit and start the incoming model on the same
+/// session while the outgoing runtime keeps its reader thread. Returns `false`
+/// (and detaches nothing) when the session has no live runtime.
+pub fn detach(core: &BridgeCore, session_id: &str, note: HandoffNote) -> bool {
     // The reader thread keeps running: its gate stays open so it can drain the
-    // summary turn. Only the runtime handle moves out of the adapter slot.
+    // note's turn. Only the runtime handle moves out of the adapter slot.
     let Some(runtime) = core.adapters.lock().unwrap().remove(session_id) else {
         return false;
     };
+    stop_for_session(core, session_id, adapters::ShutdownReason::Replaced);
     let launch = LaunchIdentity {
         process_id: runtime.process_id(),
         provider_session_id: runtime.provider_session_id().to_owned(),
@@ -120,18 +119,15 @@ pub fn detach(core: &BridgeCore, session_id: &str, request: SwitchSummaryRequest
     let mut map = core.detached_summaries.lock().unwrap();
     // A previous switch's launch may still be draining its EOF; carry its
     // identity so its late frames are still dropped rather than made live.
-    let mut retired = Vec::new();
-    if let Some(mut previous) = map.remove(session_id) {
-        previous.retire(adapters::ShutdownReason::Replaced);
-        retired = previous.retired;
-    }
+    let retired = map.remove(session_id).map(|previous| previous.retired).unwrap_or_default();
     map.insert(
         session_id.to_owned(),
         DetachedSummary {
             runtime: Some(runtime),
-            request,
+            note: Some(note),
             adapter_id,
             launch,
+            settled: None,
             saw_reply: false,
             retired,
         },
@@ -140,9 +136,9 @@ pub fn detach(core: &BridgeCore, session_id: &str, request: SwitchSummaryRequest
 }
 
 /// Whether the reader launch identified by `process_id`/`provider_session_id`
-/// is (or was) a detached summary runtime, so its frames route here instead
-/// of to the live conversation handler. True through retirement, until the
-/// reader has exited.
+/// is (or was) a detached runtime, so its frames route here instead of to the
+/// live conversation handler. True through retirement, until the reader has
+/// exited.
 pub fn is_detached_launch(
     core: &BridgeCore,
     session_id: &str,
@@ -160,86 +156,40 @@ pub fn is_detached_launch(
         .is_some_and(|detached| detached.knows(&identity))
 }
 
-/// Deliver the checkpoint prompt to the detached runtime (post-commit, so its
-/// `checkpoint.turn_started` audit event lands after `session.model_changed`),
-/// then wait for a terminal outcome under the controller's budget and clean
-/// up. Runs on its own thread; failures are recorded, never propagated.
-pub fn deliver_and_wait(core: Arc<BridgeCore>, session_id: String) {
-    let request = {
-        let map = core.detached_summaries.lock().unwrap();
-        match map.get(&session_id) {
-            Some(detached) => detached.request.clone(),
-            None => return,
-        }
-    };
-    // Send through the detached runtime without touching the session row's
-    // status: the incoming model owns that row now.
-    let delivery = {
-        let map = core.detached_summaries.lock().unwrap();
-        map.get(&session_id)
-            .and_then(|detached| detached.runtime.as_ref())
-            .map(|runtime| runtime.send_turn(&request.prompt))
-    };
-    match delivery {
-        Some(Ok(())) => {
-            let _ = store::event(
-                &core.db.lock().unwrap(),
-                "compaction",
-                "checkpoint.turn_started",
-                &session_id,
-                "Background model-switch summary turn started",
-            );
-        }
-        Some(Err(error)) => {
-            let _ = core.cancel_switch_summary(
-                &session_id,
-                &format!("model-switch summary could not be delivered: {error}"),
-                0,
-            );
-            finish(&core, &session_id, adapters::ShutdownReason::Failed);
+/// Ask the detached runtime for its note now that `switch` has committed.
+/// Returns at once; the outcome is recorded, never propagated.
+pub fn ask(core: &Arc<BridgeCore>, session_id: &str, switch: &AgentEvent) {
+    let (settled, outcome) = mpsc::channel();
+    let asked = {
+        let mut map = core.detached_summaries.lock().unwrap();
+        let Some(detached) = map.get_mut(session_id).filter(|detached| detached.is_active()) else {
             return;
-        }
-        None => return,
+        };
+        let Some(note) = detached.note.as_mut() else { return };
+        note.belongs_to(switch);
+        detached.settled = Some(settled);
+        let launch = detached.launch.clone();
+        detached.runtime.as_ref().map(|runtime| (launch, runtime.send_turn(note.prompt())))
+    };
+    let Some((launch, delivery)) = asked else { return };
+    if let Err(error) = delivery {
+        end(core, session_id, &launch, adapters::ShutdownReason::Failed, &format!("the previous model could not be asked: {error}"));
+        return;
     }
-
-    let deadline = Instant::now()
-        + Duration::from_secs(compaction_controller::CHECKPOINT_TIMEOUT_SECONDS.max(0) as u64);
-    loop {
-        match core.switch_summary_outcome(&request) {
-            Ok(crate::sessions::SwitchSummaryOutcome::Summarised)
-            | Ok(crate::sessions::SwitchSummaryOutcome::Failed) => break,
-            Ok(crate::sessions::SwitchSummaryOutcome::Pending) => {}
-            Err(_) => {
-                let _ = core.cancel_switch_summary(
-                    &session_id,
-                    "model-switch summary wait failed after the switch; stored history carried",
-                    1,
-                );
-                break;
-            }
+    let core = core.clone();
+    let session_id = session_id.to_owned();
+    std::thread::spawn(move || match outcome.recv_timeout(NOTE_BUDGET) {
+        Ok(()) => end(&core, &session_id, &launch, adapters::ShutdownReason::Completed, "the previous model left no note"),
+        Err(mpsc::RecvTimeoutError::Timeout) => {
+            end(&core, &session_id, &launch, adapters::ShutdownReason::Completed, "the previous model took too long")
         }
-        if Instant::now() >= deadline {
-            let _ = core.cancel_switch_summary(
-                &session_id,
-                "model-switch summary timed out after the switch; stored history carried",
-                1,
-            );
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(300));
-    }
-
-    // A failed summary leaves only its `compaction.failed`. It used to be
-    // replaced by a reconstructed checkpoint glued from the last twelve
-    // messages, committed as a boundary: 206 messages became one paragraph.
-    // The stored history is the better handoff, and it is already there.
-    finish(&core, &session_id, adapters::ShutdownReason::Completed);
+        Err(mpsc::RecvTimeoutError::Disconnected) => {}
+    });
 }
 
-/// Handle one raw frame from a detached (or retired) summary launch. Only the
-/// active launch's frames drive the checkpoint pipeline; a retired launch's
-/// shutdown frames are dropped. The session row's status and turn state are
-/// never touched.
+/// Handle one raw frame from a detached (or retired) launch. Only the active
+/// launch's frames can answer the request; a retired launch's shutdown frames
+/// are dropped. The session row's status and turn state are never touched.
 pub fn handle_detached_frame(
     core: &BridgeCore,
     session_id: &str,
@@ -251,69 +201,25 @@ pub fn handle_detached_frame(
         process_id,
         provider_session_id: provider_session_id.to_owned(),
     };
-    let adapter_id = {
-        let map = core.detached_summaries.lock().unwrap();
-        match map.get(session_id) {
-            Some(detached) if detached.is_active() && detached.launch == identity => {
-                detached.adapter_id.clone()
-            }
-            // Retired, or not this launch: drop the frame.
-            _ => return,
-        }
+    let Some(adapter_id) = with_asked(core, session_id, &identity, |detached| detached.adapter_id.clone()) else {
+        return;
     };
-    let events = core.adapter_registry.normalize(&adapter_id, value);
-    for event in events {
+    for event in core.adapter_registry.normalize(&adapter_id, value) {
         match event.kind.as_str() {
             "turn.started" => {
-                if let Some(detached) = core.detached_summaries.lock().unwrap().get_mut(session_id) {
-                    detached.saw_reply = false;
-                }
+                with_asked(core, session_id, &identity, |detached| detached.saw_reply = false);
             }
             "message.completed" if event.role.as_deref() == Some("assistant") => {
-                if let Some(detached) = core.detached_summaries.lock().unwrap().get_mut(session_id) {
-                    detached.saw_reply = true;
-                }
-                let output = event.text.as_deref().unwrap_or_default();
-                let outcome = (|| {
-                    let prepared = crate::repo_stamp::Prepared::for_session(&core.db, session_id)?;
-                    let (db, prepared) = prepared.lock_current(&core.db, session_id)?;
-                    // The outgoing launch may have retired while Git was running.
-                    let active = core.detached_summaries.lock().unwrap().get(session_id)
-                        .is_some_and(|detached| detached.is_active() && detached.launch == identity);
-                    if !active {
-                        return Ok(CheckpointOutcome::NotPending);
-                    }
-                    CompactionController::handle_output_with_repository_state(
-                        &db, session_id, output, Some(prepared.value()),
-                    )
-                })();
-                if let Ok(CheckpointOutcome::Repair { prompt }) = outcome {
-                    resend(core, session_id, &prompt);
-                }
+                with_asked(core, session_id, &identity, |detached| detached.saw_reply = true);
+                take_reply(core, session_id, &identity, event.text.as_deref().unwrap_or_default());
             }
             "turn.completed" => {
-                let saw_reply = core
-                    .detached_summaries
-                    .lock()
-                    .unwrap()
-                    .get(session_id)
-                    .map(|detached| detached.saw_reply)
-                    .unwrap_or(true);
-                if saw_reply {
-                    continue;
-                }
-                // A turn that produced no assistant reply at all. The waiter
-                // reconstructs from the immutable events after this failure.
-                let db = core.db.lock().unwrap();
-                if let Ok(Some(pending)) = CompactionController::pending(&db, session_id) {
-                    if pending.background {
-                        let _ = CompactionController::record_failure(
-                            &db,
-                            session_id,
-                            "checkpoint turn completed without an assistant response",
-                            pending.attempt,
-                        );
-                    }
+                let unanswered = with_asked(core, session_id, &identity, |detached| {
+                    (!detached.saw_reply).then(|| detached.note.take()).flatten()
+                });
+                if let Some(note) = unanswered.flatten() {
+                    record_failure(core, session_id, &note, "the previous model finished without a reply");
+                    settle(core, session_id, &identity);
                 }
             }
             _ => {}
@@ -321,9 +227,74 @@ pub fn handle_detached_frame(
     }
 }
 
+/// Run `read` on the active launch `identity`, if it has been asked.
+fn with_asked<T>(
+    core: &BridgeCore,
+    session_id: &str,
+    identity: &LaunchIdentity,
+    read: impl FnOnce(&mut DetachedSummary) -> T,
+) -> Option<T> {
+    core.detached_summaries
+        .lock()
+        .unwrap()
+        .get_mut(session_id)
+        .filter(|detached| detached.is_active() && detached.settled.is_some() && detached.launch == *identity)
+        .map(read)
+}
+
+fn take_reply(core: &BridgeCore, session_id: &str, identity: &LaunchIdentity, reply: &str) {
+    let Some(mut note) = with_asked(core, session_id, identity, |detached| detached.note.take()).flatten() else {
+        return;
+    };
+    let outcome = crate::repo_stamp::Prepared::for_session(&core.db, session_id).and_then(|prepared| {
+        let (db, prepared) = prepared.lock_current(&core.db, session_id)?;
+        let outcome = note.answer(&db, session_id, reply, Some(prepared.value()))?;
+        if let NoteOutcome::Saved { text } = &outcome {
+            let thread: Option<String> =
+                db.query_row("SELECT provider_session_id FROM sessions WHERE id=?1", params![session_id], |row| row.get(0))?;
+            core.session_context.lock().unwrap().owe_note(session_id, thread.as_deref(), text);
+        }
+        Ok(outcome)
+    });
+    match outcome {
+        Ok(NoteOutcome::Saved { .. }) => {}
+        Ok(NoteOutcome::Repair { prompt }) => {
+            let mut note = Some(note);
+            let resent = with_asked(core, session_id, identity, |detached| {
+                detached.note = note.take();
+                detached.runtime.as_ref().is_some_and(|runtime| runtime.send_turn(&prompt).is_ok())
+            });
+            if resent == Some(true) {
+                return;
+            }
+            let note = note.or_else(|| with_asked(core, session_id, identity, |detached| detached.note.take()).flatten());
+            if let Some(note) = note {
+                record_failure(core, session_id, &note, "the previous model's reply was not a note, and it could not be asked again");
+            }
+        }
+        Ok(NoteOutcome::Failed { reason }) => record_failure(core, session_id, &note, &reason),
+        Err(error) => record_failure(core, session_id, &note, &error.to_string()),
+    }
+    settle(core, session_id, identity);
+}
+
+/// Wake the waiter, which stops the process. Stopping it here would have the
+/// reader thread wait for its own exit.
+fn settle(core: &BridgeCore, session_id: &str, identity: &LaunchIdentity) {
+    with_asked(core, session_id, identity, |detached| {
+        detached.settled.as_ref().map(|settled| settled.send(()))
+    });
+}
+
+fn record_failure(core: &BridgeCore, session_id: &str, note: &HandoffNote, reason: &str) {
+    if let Err(error) = note.record_failure(&core.db.lock().unwrap(), session_id, reason) {
+        eprintln!("[switch_summary] {session_id}: {error}");
+    }
+}
+
 /// A detached (or retired) reader has reached EOF. For the active launch that
-/// means the provider died mid-summary: record the pending request's failure.
-/// Either way the launch is forgotten; the entry goes once nothing is left.
+/// means the provider died before its note. Either way the launch is
+/// forgotten; the entry goes once nothing is left.
 pub fn on_detached_reader_exit(
     core: &BridgeCore,
     session_id: &str,
@@ -334,96 +305,65 @@ pub fn on_detached_reader_exit(
         process_id,
         provider_session_id: provider_session_id.to_owned(),
     };
-    let crashed_active = {
-        let mut map = core.detached_summaries.lock().unwrap();
-        let Some(detached) = map.get_mut(session_id) else {
-            return;
-        };
-        let crashed = detached.is_active() && detached.launch == identity;
-        if crashed {
-            // Reap whatever is left of the process; the reader saw EOF.
-            detached.retire(adapters::ShutdownReason::Failed);
-        }
+    end(core, session_id, &identity, adapters::ShutdownReason::Failed, "the previous model's process exited");
+    let mut map = core.detached_summaries.lock().unwrap();
+    if let Some(detached) = map.get_mut(session_id) {
         detached.retired.retain(|retired| *retired != identity);
         if detached.is_spent() {
             map.remove(session_id);
         }
-        crashed
-    };
-    if crashed_active {
-        let db = core.db.lock().unwrap();
-        if let Ok(Some(pending)) = CompactionController::pending(&db, session_id) {
-            if pending.background {
-                let _ = CompactionController::record_failure(
-                    &db,
-                    session_id,
-                    "checkpoint turn ended because the adapter exited",
-                    pending.attempt,
-                );
-            }
-        }
     }
 }
 
-fn resend(core: &BridgeCore, session_id: &str, prompt: &str) {
-    let map = core.detached_summaries.lock().unwrap();
-    if let Some(runtime) = map
-        .get(session_id)
-        .and_then(|detached| detached.runtime.as_ref())
-    {
-        let _ = runtime.send_turn(prompt);
-    }
-}
-
-/// Stop the detached runtime and retire its launch. Stopping closes its
-/// stdout; the reader hits EOF, still recognises itself as detached, and
-/// forgets the launch on exit — never running the live-session teardown that
-/// would stop the incoming model.
-fn finish(core: &BridgeCore, session_id: &str, reason: adapters::ShutdownReason) {
-    let mut map = core.detached_summaries.lock().unwrap();
-    if let Some(detached) = map.get_mut(session_id) {
+/// Stop the active launch `identity` and retire it. A note that is still open
+/// failed for `why`. Stopping closes its stdout; the reader hits EOF, still
+/// recognises itself as detached, and forgets the launch on exit, never
+/// running the live-session teardown that would stop the incoming model.
+fn end(core: &BridgeCore, session_id: &str, identity: &LaunchIdentity, reason: adapters::ShutdownReason, why: &str) {
+    let note = {
+        let mut map = core.detached_summaries.lock().unwrap();
+        let Some(detached) = map
+            .get_mut(session_id)
+            .filter(|detached| detached.is_active() && detached.launch == *identity)
+        else {
+            return;
+        };
         detached.retire(reason);
-        if detached.is_spent() {
-            map.remove(session_id);
-        }
+        detached.note.take()
+    };
+    if let Some(note) = note {
+        record_failure(core, session_id, &note, why);
     }
 }
 
-/// Stop and retire a session's detached summary without recording a terminal
-/// outcome — the cleanup path when the switch itself failed to commit. The
-/// caller cancels the pending request.
-pub fn abort(core: &BridgeCore, session_id: &str) {
-    finish(core, session_id, adapters::ShutdownReason::Replaced);
+fn active_launch(core: &BridgeCore, session_id: &str) -> Option<LaunchIdentity> {
+    core.detached_summaries
+        .lock()
+        .unwrap()
+        .get(session_id)
+        .filter(|detached| detached.is_active())
+        .map(|detached| detached.launch.clone())
 }
 
-/// Tear down a session's detached summary as part of stopping the session or
-/// shutting the app down: cancel the pending request so a later reply is not
-/// misparsed, and stop the runtime. A no-op for a session with none.
+/// Stop a session's note with the session, or when its switch did not commit.
+/// A no-op for a session with none.
 pub fn stop_for_session(core: &BridgeCore, session_id: &str, reason: adapters::ShutdownReason) {
-    if !is_detached(core, session_id) {
-        return;
+    if let Some(launch) = active_launch(core, session_id) {
+        end(core, session_id, &launch, reason, &format!("stopped ({})", reason.as_str()));
     }
-    {
-        let db = core.db.lock().unwrap();
-        if let Ok(Some(pending)) = CompactionController::pending(&db, session_id) {
-            if pending.background {
-                let _ = CompactionController::record_failure(
-                    &db,
-                    session_id,
-                    &format!(
-                        "model-switch summary stopped ({}); stored history carried",
-                        reason.as_str()
-                    ),
-                    pending.attempt,
-                );
-            }
-        }
-    }
-    finish(core, session_id, reason);
 }
 
-/// Sessions with a detached summary in flight — what a shutdown must stop in
-/// addition to the adapter map.
+/// The chat is going back to a provider thread. If the process writing a note
+/// still has that thread open, stop it: one thread has one process.
+pub fn release_thread(core: &BridgeCore, session_id: &str, provider_session_id: &str) {
+    core.session_context.lock().unwrap().projecting(session_id);
+    if let Some(launch) = active_launch(core, session_id).filter(|launch| launch.provider_session_id == provider_session_id) {
+        end(core, session_id, &launch, adapters::ShutdownReason::Replaced, "the chat went back to this model");
+    }
+}
+
+/// Sessions with a note in flight, which a shutdown must stop in addition to
+/// the adapter map.
 pub fn detached_session_ids(core: &BridgeCore) -> Vec<String> {
     core.detached_summaries
         .lock()
@@ -434,14 +374,9 @@ pub fn detached_session_ids(core: &BridgeCore) -> Vec<String> {
         .collect()
 }
 
-/// Whether a session currently has a detached summary in flight (a live,
-/// not-yet-retired runtime).
+/// Whether a session currently has a live, not-yet-retired detached runtime.
 pub fn is_detached(core: &BridgeCore, session_id: &str) -> bool {
-    core.detached_summaries
-        .lock()
-        .unwrap()
-        .get(session_id)
-        .is_some_and(DetachedSummary::is_active)
+    active_launch(core, session_id).is_some()
 }
 
 #[cfg(test)]
@@ -451,10 +386,8 @@ mod tests {
     use crate::{
         adapters::{AdapterRegistry, AdapterRuntime, HarnessAdapter, ShutdownReason},
         agent::NormalizedEvent,
-        compaction_controller::{CompactionController, CompactionReason},
         model::AdapterDescriptor,
         runtime::BridgeCore,
-        session_forest::{EntryKind, SessionForest},
         store,
     };
     use serde_json::{json, Value};
@@ -586,221 +519,185 @@ mod tests {
         (sent, stops)
     }
 
-    fn background_request(core: &Arc<BridgeCore>) -> SwitchSummaryRequest {
-        let db = core.db.lock().unwrap();
-        let prompt = CompactionController::begin_background(&db, "s", CompactionReason::BeforeDowngrade, 100)
-            .unwrap().prompt()
-            .unwrap();
-        let after: i64 = db
-            .query_row(
-                "SELECT COALESCE(MAX(sequence),0) FROM session_entries WHERE session_id='s' AND kind='compaction.requested'",
-                [],
-                |row| row.get(0),
-            )
-            .unwrap();
-        SwitchSummaryRequest { session_id: "s".into(), prompt, after_sequence: after }
+    /// Detach the live runtime and ask it for its note, as a committed switch does.
+    fn detach_and_ask(core: &Arc<BridgeCore>) {
+        let note = HandoffNote::plan(&core.db.lock().unwrap(), "s").unwrap();
+        assert!(detach(core, "s", note));
+        let mut switch = NormalizedEvent::new("session.model_changed");
+        switch.item_id = Some("model-change-1".into());
+        let switch = store::session_event(&core.db.lock().unwrap(), "s", &switch, &json!({})).unwrap();
+        ask(core, "s", &switch);
     }
 
-    fn valid_checkpoint(core: &Arc<BridgeCore>) -> String {
-        let db = core.db.lock().unwrap();
-        let pending = CompactionController::pending(&db, "s").unwrap().unwrap();
-        json!({
-            "schemaVersion":1,"summary":"what the old model knew","decisions":[],"filesTouched":[],
-            "sourceAgent":"s","firstRetainedEntryId":pending.first_retained_entry_id,
-            "tokensBefore":pending.tokens_before,"reason":pending.reason.as_str()
-        })
-        .to_string()
+    fn frame(core: &Arc<BridgeCore>, value: Value) {
+        handle_detached_frame(core, "s", 4242, "outgoing-thread", &value);
+    }
+
+    fn note_reply() -> Value {
+        json!({"assistant": json!({"summary":"what the old model knew","decisions":[],"filesTouched":[]}).to_string()})
+    }
+
+    fn outcomes(core: &Arc<BridgeCore>) -> Vec<(String, String)> {
+        store::session_entries(&core.db.lock().unwrap(), "s")
+            .unwrap()
+            .into_iter()
+            .filter(|entry| matches!(entry.kind.as_str(), "checkpoint" | "handoff.note_failed"))
+            .map(|entry| {
+                let said = entry.payload.get("summary").or(entry.payload.get("reason")).and_then(Value::as_str);
+                (entry.kind.clone(), said.unwrap_or_default().to_owned())
+            })
+            .collect()
+    }
+
+    /// The waiter stops the process on its own thread once a note is settled.
+    fn wait_until_stopped(core: &Arc<BridgeCore>) {
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while is_detached(core, "s") {
+            assert!(std::time::Instant::now() < deadline, "the settled process was never stopped");
+            std::thread::sleep(Duration::from_millis(5));
+        }
     }
 
     #[test]
     fn detach_moves_the_runtime_out_of_the_adapter_map_without_killing_its_reader() {
         let core = core_with_session();
-        let (_sent, stops) = insert_runtime(&core);
-        let request = background_request(&core);
-        assert!(detach(&core, "s", request));
+        let (sent, stops) = insert_runtime(&core);
+        detach_and_ask(&core);
         assert!(!core.adapters.lock().unwrap().contains_key("s"), "moved out of the adapter slot");
         assert!(is_detached(&core, "s"));
         assert!(is_detached_launch(&core, "s", 4242, "outgoing-thread"));
         assert!(!is_detached_launch(&core, "s", 1, "some-other-thread"));
+        assert_eq!(sent.lock().unwrap().len(), 1, "asked once");
         assert_eq!(stops.load(Ordering::SeqCst), 0, "the runtime is kept alive, not stopped");
     }
 
     #[test]
     fn detach_reports_false_when_no_runtime_is_live() {
         let core = core_with_session();
-        let request = background_request(&core);
-        assert!(!detach(&core, "s", request));
+        let note = HandoffNote::plan(&core.db.lock().unwrap(), "s").unwrap();
+        assert!(!detach(&core, "s", note));
         assert!(!is_detached(&core, "s"));
     }
 
     #[test]
-    fn a_valid_reply_through_the_detached_handler_completes_the_request() {
+    fn a_note_is_stored_owed_to_the_running_thread_and_its_process_stopped() {
         let core = core_with_session();
-        let (_sent, _stops) = insert_runtime(&core);
-        let request = background_request(&core);
-        detach(&core, "s", request);
-        let checkpoint = valid_checkpoint(&core);
-        handle_detached_frame(&core, "s", 4242, "outgoing-thread", &json!({"assistant": checkpoint}));
-        let db = core.db.lock().unwrap();
-        assert!(CompactionController::pending(&db, "s").unwrap().is_none(), "the request settled");
-        let entries = store::session_entries(&db, "s").unwrap();
-        // A handoff summary is a checkpoint, never a boundary: the next cold
-        // start must still project the history the outgoing model never saw.
-        assert_eq!(entries.iter().filter(|entry| entry.kind == "checkpoint").count(), 1);
-        assert!(!entries.iter().any(|entry| entry.kind == "compaction"), "no boundary");
-        assert!(!entries.iter().any(|entry| entry.kind == "branch.summary"), "no retained marker");
+        let (_sent, stops) = insert_runtime(&core);
+        detach_and_ask(&core);
+        core.db.lock().unwrap().execute("UPDATE sessions SET provider_session_id='incoming' WHERE id='s'", []).unwrap();
+        frame(&core, note_reply());
+        frame(&core, json!({"turn": "completed"}));
+        wait_until_stopped(&core);
+        assert_eq!(stops.load(Ordering::SeqCst), 1);
+        assert_eq!(outcomes(&core), [("checkpoint".to_owned(), "what the old model knew".to_owned())]);
+        let owed = core.session_context.lock().unwrap().pending("s").expect("the running thread is owed the note");
+        assert!(owed.text().contains("what the old model knew"));
     }
 
     #[test]
     fn a_turn_without_a_reply_records_a_failure() {
         let core = core_with_session();
-        let (_sent, _stops) = insert_runtime(&core);
-        let request = background_request(&core);
-        detach(&core, "s", request);
-        handle_detached_frame(&core, "s", 4242, "outgoing-thread", &json!({"turn": "started"}));
-        handle_detached_frame(&core, "s", 4242, "outgoing-thread", &json!({"turn": "completed"}));
-        let db = core.db.lock().unwrap();
-        assert!(CompactionController::pending(&db, "s").unwrap().is_none());
-        let entries = store::session_entries(&db, "s").unwrap();
-        assert!(entries.iter().any(|entry| entry.kind == "compaction.failed"));
+        insert_runtime(&core);
+        detach_and_ask(&core);
+        frame(&core, json!({"turn": "started"}));
+        frame(&core, json!({"turn": "completed"}));
+        wait_until_stopped(&core);
+        assert_eq!(outcomes(&core), [("handoff.note_failed".to_owned(), "the previous model finished without a reply".to_owned())]);
     }
 
     #[test]
     fn the_detached_handler_never_touches_session_status_or_turn_state() {
         let core = core_with_session();
-        let (_sent, _stops) = insert_runtime(&core);
-        // The incoming model is mid-turn on the shared row.
+        insert_runtime(&core);
+        detach_and_ask(&core);
         core.db.lock().unwrap().execute(
-            "UPDATE sessions SET status='working', active_turn_id='new-model-turn' WHERE id='s'",
-            [],
+            "UPDATE sessions SET status='working', active_turn_id='new-model-turn' WHERE id='s'", [],
         ).unwrap();
-        let request = background_request(&core);
-        detach(&core, "s", request);
-        handle_detached_frame(&core, "s", 4242, "outgoing-thread", &json!({"turn": "started"}));
-        let checkpoint = valid_checkpoint(&core);
-        handle_detached_frame(&core, "s", 4242, "outgoing-thread", &json!({"assistant": checkpoint}));
-        handle_detached_frame(&core, "s", 4242, "outgoing-thread", &json!({"turn": "completed"}));
+        frame(&core, json!({"turn": "started"}));
+        frame(&core, note_reply());
+        frame(&core, json!({"turn": "completed"}));
         let (status, turn): (String, Option<String>) = core.db.lock().unwrap().query_row(
             "SELECT status, active_turn_id FROM sessions WHERE id='s'", [],
             |row| Ok((row.get(0)?, row.get(1)?)),
         ).unwrap();
-        assert_eq!(status, "working", "the incoming model's status is untouched");
-        assert_eq!(turn.as_deref(), Some("new-model-turn"), "the incoming model's turn is untouched");
+        assert_eq!((status.as_str(), turn.as_deref()), ("working", Some("new-model-turn")));
     }
 
     #[test]
     fn a_retired_launch_stays_recognised_until_its_reader_exits_and_drops_frames() {
         let core = core_with_session();
         let (_sent, stops) = insert_runtime(&core);
-        let request = background_request(&core);
-        detach(&core, "s", request);
-        // The waiter finishes: the runtime is stopped but the launch is retired,
-        // not forgotten, because shutdown frames may still be draining.
-        abort(&core, "s");
+        detach_and_ask(&core);
+        stop_for_session(&core, "s", ShutdownReason::UserStopped);
         assert_eq!(stops.load(Ordering::SeqCst), 1);
-        assert!(!is_detached(&core, "s"), "no summary is in flight any more");
+        assert!(!is_detached(&core, "s"));
+        assert!(detached_session_ids(&core).is_empty());
         assert!(
             is_detached_launch(&core, "s", 4242, "outgoing-thread"),
             "the retired launch still routes here, never to the live handler"
         );
-        // A late shutdown frame from the retired launch is dropped, not parsed.
-        core.db.lock().unwrap().execute(
-            "UPDATE sessions SET status='working', active_turn_id='new-turn' WHERE id='s'", [],
-        ).unwrap();
-        let checkpoint = valid_checkpoint(&core);
-        handle_detached_frame(&core, "s", 4242, "outgoing-thread", &json!({"assistant": checkpoint}));
-        handle_detached_frame(&core, "s", 4242, "outgoing-thread", &json!({"turn": "completed"}));
-        let (status, turn): (String, Option<String>) = core.db.lock().unwrap().query_row(
-            "SELECT status, active_turn_id FROM sessions WHERE id='s'", [], |row| Ok((row.get(0)?, row.get(1)?)),
-        ).unwrap();
-        assert_eq!((status.as_str(), turn.as_deref()), ("working", Some("new-turn")));
-        assert!(
-            CompactionController::pending(&core.db.lock().unwrap(), "s").unwrap().is_some(),
-            "a retired launch's reply does not settle anything"
+        frame(&core, note_reply());
+        frame(&core, json!({"turn": "completed"}));
+        assert_eq!(
+            outcomes(&core),
+            [("handoff.note_failed".to_owned(), "stopped (user_stopped)".to_owned())],
+            "one outcome, and a reply after it changes nothing"
         );
-        // The reader reaches EOF: now the launch is forgotten.
         on_detached_reader_exit(&core, "s", 4242, "outgoing-thread");
         assert!(!is_detached_launch(&core, "s", 4242, "outgoing-thread"));
         assert!(core.detached_summaries.lock().unwrap().get("s").is_none());
     }
 
     #[test]
-    fn a_provider_crash_mid_summary_records_the_failure_and_forgets_the_launch() {
+    fn a_provider_crash_mid_note_records_the_failure_and_forgets_the_launch() {
         let core = core_with_session();
         let (_sent, stops) = insert_runtime(&core);
-        let request = background_request(&core);
-        detach(&core, "s", request);
+        detach_and_ask(&core);
         on_detached_reader_exit(&core, "s", 4242, "outgoing-thread");
         assert_eq!(stops.load(Ordering::SeqCst), 1, "the dead process is reaped");
-        let db = core.db.lock().unwrap();
-        assert!(CompactionController::pending(&db, "s").unwrap().is_none());
-        let entries = store::session_entries(&db, "s").unwrap();
-        let failure = entries.iter().find(|entry| entry.kind == "compaction.failed").unwrap();
-        assert!(failure.payload["reason"].as_str().unwrap().contains("adapter exited"));
-        drop(db);
+        assert_eq!(outcomes(&core), [("handoff.note_failed".to_owned(), "the previous model's process exited".to_owned())]);
         assert!(core.detached_summaries.lock().unwrap().get("s").is_none());
     }
 
     #[test]
-    fn stopping_the_session_tears_down_a_detached_summary() {
+    fn stopping_the_incoming_runtime_leaves_the_note_alone() {
         let core = core_with_session();
-        let (_sent, stops) = insert_runtime(&core);
-        let request = background_request(&core);
-        detach(&core, "s", request);
-        assert_eq!(detached_session_ids(&core), vec!["s".to_owned()]);
-        core.stop_session_adapter("s", ShutdownReason::UserStopped);
-        assert_eq!(stops.load(Ordering::SeqCst), 1, "the outgoing provider is stopped with the session");
-        assert!(!is_detached(&core, "s"));
-        assert!(detached_session_ids(&core).is_empty());
-        let db = core.db.lock().unwrap();
-        assert!(CompactionController::pending(&db, "s").unwrap().is_none(), "the request is cancelled");
-        let entries = store::session_entries(&db, "s").unwrap();
-        assert!(entries.iter().any(|entry| entry.kind == "compaction.failed"
-            && entry.payload["reason"].as_str().unwrap().contains("user_stopped")));
-    }
-
-    #[test]
-    fn a_new_detach_carries_the_previous_retired_launch() {
-        let core = core_with_session();
-        let (_sent, _stops) = insert_runtime(&core);
-        let request = background_request(&core);
-        detach(&core, "s", request);
-        abort(&core, "s");
-        core.cancel_switch_summary("s", "test", 1).unwrap();
-        // A second switch on the same session detaches a new runtime while the
-        // first launch's reader has not yet exited.
-        let (_sent2, _stops2) = insert_runtime(&core);
-        let request2 = background_request(&core);
-        detach(&core, "s", request2);
+        let (_sent, outgoing_stops) = insert_runtime(&core);
+        detach_and_ask(&core);
+        let (_sent, incoming_stops) = insert_runtime(&core);
+        core.stop_session_adapter("s", ShutdownReason::Replaced);
+        assert_eq!(incoming_stops.load(Ordering::SeqCst), 1);
+        assert_eq!(outgoing_stops.load(Ordering::SeqCst), 0);
         assert!(is_detached(&core, "s"));
-        assert!(is_detached_launch(&core, "s", 4242, "outgoing-thread"));
+        frame(&core, note_reply());
+        assert_eq!(outcomes(&core).len(), 1, "and the note still lands");
     }
 
     #[test]
-    fn an_invalid_reply_repairs_then_the_repair_reply_settles() {
+    fn a_second_switch_replaces_the_first_note_and_keeps_its_launch_recognised() {
+        let core = core_with_session();
+        let (_sent, first_stops) = insert_runtime(&core);
+        detach_and_ask(&core);
+        insert_runtime(&core);
+        detach_and_ask(&core);
+        assert_eq!(first_stops.load(Ordering::SeqCst), 1);
+        assert!(is_detached(&core, "s"), "the first note's waiter does not stop the second");
+        assert_eq!(outcomes(&core), [("handoff.note_failed".to_owned(), "stopped (replaced)".to_owned())]);
+        assert!(core.detached_summaries.lock().unwrap()["s"].retired.len() == 1);
+    }
+
+    #[test]
+    fn an_invalid_reply_is_asked_again_and_the_second_reply_settles() {
         let core = core_with_session();
         let (sent, _stops) = insert_runtime(&core);
-        // Give the session a decision to carry, so the checkpoint must include it.
-        SessionForest::new(&core.db.lock().unwrap())
-            .append("s", EntryKind::WorkerResult, json!({"status":"completed","summary":"x","decisions":["Keep it"],"filesChanged":[]}))
-            .unwrap();
-        let request = background_request(&core);
-        detach(&core, "s", request);
-        // First reply is not valid JSON: the handler resends a repair prompt.
-        handle_detached_frame(&core, "s", 4242, "outgoing-thread", &json!({"assistant": "sorry, no"}));
-        assert_eq!(sent.lock().unwrap().len(), 1, "a repair prompt was resent");
-        assert!(
-            sent.lock().unwrap()[0].contains("could not be read as that object"),
-            "the resend is a repair prompt"
-        );
-        // A repair says what to account for, which the first request also did.
-        assert!(sent.lock().unwrap()[0].contains("Keep it"), "the repair names the evidence");
-        // The reply carries meaning only: Bridge fills the bookkeeping itself,
-        // so the background path has no metadata to get wrong either.
-        let repaired = json!({
-            "summary":"done","decisions":["Keep it"],"filesTouched":[]
-        }).to_string();
-        handle_detached_frame(&core, "s", 4242, "outgoing-thread", &json!({"assistant": repaired}));
-        assert!(CompactionController::pending(&core.db.lock().unwrap(), "s").unwrap().is_none());
+        detach_and_ask(&core);
+        frame(&core, json!({"assistant": "sorry, no"}));
+        frame(&core, json!({"turn": "completed"}));
+        assert_eq!(sent.lock().unwrap().len(), 2);
+        assert!(sent.lock().unwrap()[1].contains("could not be read as that object"));
+        frame(&core, json!({"turn": "started"}));
+        frame(&core, note_reply());
+        assert_eq!(outcomes(&core).len(), 1);
+        wait_until_stopped(&core);
     }
 }

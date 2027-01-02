@@ -56,10 +56,19 @@ pub struct RegistryProfile {
     pub agent_name: Option<String>,
     pub agent_version: Option<String>,
     pub auth_methods: Vec<AcpAuthMethod>,
-    /// True only after a real `session/new` succeeded.
+    /// True only after a real `session/new` succeeded in this run.
     pub session_opened: bool,
+    /// True when a prior run proved sign-in via `.bridge-models.json`, until a
+    /// session in this run proves or refutes it.
+    pub remembered_signed_in: bool,
     pub models: Vec<ModelOption>,
     pub default_model: Option<String>,
+}
+
+impl RegistryProfile {
+    const fn is_signed_in(&self) -> bool {
+        self.session_opened || self.remembered_signed_in
+    }
 }
 
 /// Why an installed agent cannot run right now.
@@ -170,7 +179,12 @@ impl State {
                     self.remember(profile);
                 }
             }
-            Err(RegistryUnavailable::NeedsSignIn { methods }) if !methods.is_empty() => self.set_methods(methods.clone()),
+            Err(RegistryUnavailable::NeedsSignIn { methods }) => {
+                if !methods.is_empty() {
+                    self.set_methods(methods.clone());
+                }
+                self.forget();
+            }
             Err(_) => {}
         }
         *self.probe.write().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(outcome);
@@ -185,8 +199,9 @@ impl State {
 
     /// Record an `initialize`-only discovery without losing what only a session
     /// can prove: a session that opened stays proven while the agent still
-    /// answers, and an agent that refused a session for want of sign-in stays
-    /// signed out. Discovery cannot tell either way, so it must not erase them.
+    /// answers, remembered sign-in from the last session survives refreshes,
+    /// and an agent that refused a session for want of sign-in stays signed
+    /// out. Discovery cannot tell either way, so it must not erase them.
     fn record_discovery(&self, fresh: Outcome) {
         if let Ok(profile) = &fresh {
             self.set_methods(profile.auth_methods.clone());
@@ -199,15 +214,22 @@ impl State {
                 fresh.default_model = previous.default_model;
                 Ok(fresh)
             }
+            (Ok(mut fresh), Some(Ok(previous))) if previous.remembered_signed_in => {
+                fresh.remembered_signed_in = true;
+                fresh.models = previous.models;
+                fresh.default_model = previous.default_model;
+                Ok(fresh)
+            }
             (Ok(fresh), Some(Err(RegistryUnavailable::NeedsSignIn { methods }))) => {
                 let methods = if fresh.auth_methods.is_empty() { methods } else { fresh.auth_methods };
                 Err(RegistryUnavailable::NeedsSignIn { methods })
             }
-            // Nothing proved this run yet: show what the last session did, so
-            // the picker is not empty after a restart. It stays unproven
-            // (`session_opened` false) until a session opens again.
-            (Ok(mut fresh), None) => {
+            // Nothing proved this run yet: show what the last session proved
+            // so the picker is populated and sign-in stays remembered after a
+            // restart without opening a startup session.
+            (Ok(mut fresh), _) => {
                 if let Some(remembered) = self.recall() {
+                    fresh.remembered_signed_in = true;
                     fresh.models = remembered.models;
                     fresh.default_model = remembered.default_model;
                 }
@@ -221,7 +243,7 @@ impl State {
 
     /// The agent answers but nothing has told Bridge which models it offers.
     fn needs_session_check(&self) -> bool {
-        matches!(self.outcome(), Some(Ok(profile)) if !profile.session_opened && profile.models.is_empty())
+        matches!(self.outcome(), Some(Ok(profile)) if !profile.is_signed_in() && profile.models.is_empty())
     }
 
     fn remember(&self, profile: &RegistryProfile) {
@@ -233,6 +255,12 @@ impl State {
         if let Ok(bytes) = serde_json::to_vec(&remembered) {
             // A cache: losing it costs one session check, never correctness.
             drop(std::fs::write(path, bytes));
+        }
+    }
+
+    fn forget(&self) {
+        if let Some(path) = &self.remembered {
+            drop(std::fs::remove_file(path));
         }
     }
 
@@ -405,9 +433,10 @@ impl RegistryAcpAdapter {
         }
     }
 
-    /// Whether a real session has proved the agent is signed in.
+    /// Whether a real session has proved the agent is signed in, either in
+    /// this run or remembered from the last session on this install.
     pub fn signed_in(&self) -> bool {
-        matches!(self.state.outcome(), Some(Ok(profile)) if profile.session_opened)
+        matches!(self.state.outcome(), Some(Ok(profile)) if profile.is_signed_in())
     }
 
     /// Whether a session check is running right now.
@@ -651,6 +680,7 @@ fn profile_from(capabilities: &AcpCapabilities) -> RegistryProfile {
         agent_version: capabilities.agent_version.clone(),
         auth_methods: capabilities.auth_methods.clone(),
         session_opened: false,
+        remembered_signed_in: false,
         models: Vec::new(),
         default_model: None,
     }
@@ -800,7 +830,7 @@ impl crate::adapters::HarnessAdapter for RegistryAcpAdapter {
             label: self.receipt.name.clone(),
             available: profile.is_some(),
             auth_state: match (profile, &unavailable) {
-                (Some(profile), _) if profile.session_opened => AuthState::SignedIn,
+                (Some(profile), _) if profile.is_signed_in() => AuthState::SignedIn,
                 (Some(_), _) => AuthState::Unknown,
                 (None, Some(reason)) => reason.auth_state(),
                 (None, None) => AuthState::Unknown,
@@ -1492,16 +1522,20 @@ pub(crate) mod tests {
         let receipt = fake_receipt(directory.path(), &[("BRIDGE_ACP_FAKE_CONFIG_DIR", &config_dir)]);
         RegistryAcpAdapter::idle(receipt.clone(), None).prepare_setup().unwrap();
         let before = set_log(&config).len();
+        let spawns_before = std::fs::read_to_string(directory.path().join("spawns.log")).unwrap().lines().count();
 
         let restarted = RegistryAcpAdapter::new(receipt, None);
         settled(&restarted);
         thread::sleep(Duration::from_millis(500));
-        assert!(!restarted.checking() && !restarted.signed_in(), "remembered models need no session check");
+        let spawns_after = std::fs::read_to_string(directory.path().join("spawns.log")).unwrap().lines().count();
+        assert!(!restarted.checking(), "remembered models need no session check");
+        assert!(restarted.signed_in(), "remembered sign-in stays visible across restarts");
+        assert_eq!(spawns_after, spawns_before + 1, "only discovery initialize ran, not a session");
         assert_eq!(set_log(&config).len(), before, "no model was switched to probe again");
     }
 
     #[test]
-    fn a_restart_shows_the_models_the_last_session_proved_without_claiming_sign_in() {
+    fn a_restart_remembers_models_and_sign_in_from_the_last_session() {
         let directory = tempfile::tempdir().unwrap();
         let config = per_model_thinking(directory.path());
         let config_dir = config.to_string_lossy().into_owned();
@@ -1512,7 +1546,53 @@ pub(crate) mod tests {
         settled(&restarted);
         assert_eq!(levels(&restarted, "carbon"), ["low", "medium", "high"]);
         assert_eq!(restarted.descriptor().default_model.as_deref(), Some("neon"));
-        assert!(!restarted.signed_in(), "remembered models are not proof of a session");
+        assert!(restarted.signed_in(), "remembered models also remember that sign-in succeeded");
+        assert!(matches!(restarted.descriptor().auth_state, AuthState::SignedIn));
+
+        // A later discovery re-probe must keep the remembered models and sign-in.
+        restarted.state.record_discovery(discover(restarted.receipt()));
+        assert_eq!(levels(&restarted, "carbon"), ["low", "medium", "high"]);
+        assert_eq!(restarted.descriptor().default_model.as_deref(), Some("neon"));
+        assert!(restarted.signed_in());
+        assert!(matches!(restarted.descriptor().auth_state, AuthState::SignedIn));
+    }
+
+    #[test]
+    fn auth_required_clears_remembered_sign_in_and_cached_models() {
+        let directory = tempfile::tempdir().unwrap();
+        let workspace = tempfile::tempdir().unwrap();
+        let config = per_model_thinking(directory.path());
+        let config_dir = config.to_string_lossy().into_owned();
+        let receipt = fake_receipt(directory.path(), &[("BRIDGE_ACP_FAKE_CONFIG_DIR", &config_dir)]);
+        RegistryAcpAdapter::idle(receipt.clone(), None).prepare_setup().unwrap();
+        assert!(receipt.install_dir.join(REMEMBERED_MODELS_FILE).is_file());
+
+        let methods = r#"[{"id":"oauth","name":"Sign in"}]"#;
+        let signed_out_receipt = fake_receipt(
+            directory.path(),
+            &[
+                ("BRIDGE_ACP_FAKE_CONFIG_DIR", &config_dir),
+                ("BRIDGE_ACP_FAKE_REQUIRE_AUTH", "1"),
+                ("BRIDGE_ACP_FAKE_AUTH_METHODS", methods),
+            ],
+        );
+        let restarted = RegistryAcpAdapter::idle(signed_out_receipt.clone(), None);
+        restarted.state.record_discovery(discover(restarted.receipt()));
+        assert!(restarted.signed_in(), "remembered sign-in is loaded before a session refutes it");
+
+        let cwd = workspace.path().to_string_lossy().into_owned();
+        assert!(restarted.start(request(&cwd, None)).is_err());
+        assert!(!restarted.signed_in());
+        assert!(matches!(restarted.descriptor().auth_state, AuthState::SignedOut));
+        assert!(
+            !signed_out_receipt.install_dir.join(REMEMBERED_MODELS_FILE).exists(),
+            "authentication failure clears the remembered cache"
+        );
+
+        let after_restart = RegistryAcpAdapter::idle(signed_out_receipt, None);
+        after_restart.state.record_discovery(discover(after_restart.receipt()));
+        assert!(!after_restart.signed_in());
+        assert!(after_restart.descriptor().models.is_empty());
     }
 
     #[test]

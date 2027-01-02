@@ -28,11 +28,12 @@ const WORK = `Do what the person asks, and only that. A question gets an answer,
 5. Commit and open the pull request. Say what was wrong or missing, what you changed, how you checked it and what you did not check.
 If it cannot be done, say why. Do not open a pull request that pretends.`;
 
-const SETUP = `When the person asks you to set up the environment for this repository, you prepare the computers that later agents start on. Aim for less than 10 minutes. Do not change the repository or open a pull request.
+const SETUP = `When the person asks you to set up the environment for this repository, you prepare the computers that later agents start on. Aim for less than 10 minutes. Do not change the repository or open a pull request. The person sees your progress as steps, not your commands. Only \`bridge step\` moves them on, so run it at the two places below, and again with other words when you move on to another part. Your last message is shown below the steps: two or three sentences on what works now and what does not.
 1. Read how the project installs and runs: its README, contributing guide, version files, lockfiles, checks, container files and setup files for other agents.
 2. Ask at once for the keys and websites it needs to run.
-3. Install it, start the app and see that it opens, and run one quick test command. That is enough. Do not run whole test suites, and do not build workarounds for parts that are hard to run here: write those in the notes.
-4. Save it with \`bridge save-setup FILE.json\`:
+3. Run \`bridge step install "System packages"\` (in your own two to four words), then install it.
+4. Run \`bridge step test "Starting the app"\`, then start the app and see that it opens, and run one quick test command. That is enough. Do not run whole test suites, and do not build workarounds for parts that are hard to run here: write those in the notes.
+5. Save it with \`bridge save-setup FILE.json\`:
 {
   "install": "script: system packages, toolchains at the versions the project pins, dependencies, generated code",
   "start": "script, optional: services that must be up before the app, such as a database",
@@ -58,6 +59,9 @@ export const firstPrompt = (setup: Setup | null, built: boolean, news: string): 
 
 /** After a stop, a sign-in or a restart in the middle of a turn. */
 export const carryOnPrompt = "You were interrupted. Programs you started may have stopped, so look at the state of things first, then carry on from where you were.";
+
+/** Goes with the message after a setup that ended without being saved. */
+export const unsavedPrompt = "(The setup of this repository is not saved yet. If you go on with it now, run `bridge step` again before anything else, so that the person sees the steps move.)";
 
 export const givenPrompt = (kind: "key" | "site", name: string): string => (kind === "key" ? `(${name} is set now, as an environment variable.)` : `(${name} is open now.)`);
 export const refusedPrompt = (kind: "key" | "site", name: string): string => `(The person does not want to ${kind === "key" ? "give" : "open"} ${name}. Do without it, and say what does not work because of it.)`;

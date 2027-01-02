@@ -23,7 +23,14 @@ export interface HomeView {
   canConnect: boolean;
   /** The agents the person signed in for the cloud, which count for every project, and how each one signs in. */
   agents: Partial<Record<AgentId, { way: string; at: number }>>;
-  projects: { id: string; repo: string; setUp: boolean; build: BuildView["state"] | null }[];
+  projects: {
+    id: string;
+    repo: string;
+    setUp: boolean;
+    build: BuildView["state"] | null;
+    /** The step an agent is at that sets it up right now, from 1. */
+    step?: number;
+  }[];
 }
 
 export interface ProjectView {
@@ -41,6 +48,8 @@ export type Phase = "preparing" | "signin" | "working" | "waiting" | "building" 
 export interface ChatView {
   phase: Phase;
   working: boolean;
+  /** The chat shows a setup as steps, with what it waits for among them. */
+  steps?: boolean;
   /** The agent that has to be signed in before the chat can go on. */
   signIn: AgentId | null;
   requests: { id: number; kind: "key" | "site"; name: string; why: string; optional: boolean }[];

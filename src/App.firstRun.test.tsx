@@ -32,6 +32,7 @@ const settle = (ms = 40) => act(async () => { await new Promise(resolve => setTi
 
 async function mount(query: string | null, initial: Record<string, string> = {}, keepStore = false) {
   (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
   if (!keepStore) store = new Map(Object.entries(initial));
   Object.defineProperty(globalThis, "localStorage", {
     configurable: true,
@@ -125,8 +126,12 @@ async function addProject() {
   await click(button("Add project"), 80);
 }
 const newChat = () => click(byLabel("New Chat"), 80);
-const settingsButton = () => [...container!.querySelectorAll<HTMLButtonElement>("button")].find(item => item.getAttribute("aria-label")?.startsWith("Open settings for"));
-const leaveForSettings = () => click(settingsButton(), 80);
+const accountRow = () => container!.querySelector<HTMLButtonElement>('button[aria-label^="Account menu for"]') ?? undefined;
+const settingsItem = () => [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find(item => item.textContent === "Settings");
+async function leaveForSettings() {
+  await click(accountRow());
+  await click(settingsItem(), 80);
+}
 /** No turn runs, so the guide stays on its review step. */
 const noTurns = () => vi.spyOn(api.bridgeApi, "submitInput").mockResolvedValue({ disposition: "startedNewTurn", interceptions: [] });
 const changesCallsFor = (spy: { mock: { calls: unknown[][] } }, sessionId: string) => spy.mock.calls.filter(call => call[0] === sessionId).length;
@@ -444,6 +449,7 @@ describe("the guide's changes poll", () => {
 });
 
 async function leaveForSettingsFake() {
-  await act(async () => settingsButton()!.click());
+  await act(async () => accountRow()!.click());
+  await act(async () => settingsItem()!.click());
   await act(async () => { await vi.advanceTimersByTimeAsync(100); });
 }

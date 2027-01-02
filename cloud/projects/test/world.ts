@@ -8,6 +8,7 @@ import type { ChangedFile } from "../src/pull-request";
 import type { Agents } from "../src/agents";
 import type { Built, TurnOptions } from "../src/computer";
 import type { NetworkRule } from "../src/sites";
+import type { SetupProgress } from "../../../shared/cloud-projects/setup-progress";
 import type { ChatView, HomeView, ProjectView, Setup } from "../../../shared/cloud-projects/view";
 
 const CLIENT = "client_projects_test";
@@ -29,6 +30,8 @@ export interface Turn {
 interface Machine {
   /** The saved computer it is a copy of. */
   from: string | null;
+  /** How many copies in a row led to it. */
+  depth: number;
   rules: NetworkRule[];
   shell: string;
   agents: Agents | null;
@@ -144,6 +147,10 @@ export class World {
     if (action === "fork") {
       const copy = String(body?.new_sprite_name);
       if (this.taken.has(copy)) return Response.json({ code: "name_taken" }, { status: 409 });
+      if (machine.depth >= 8) {
+        const details = { limit: 8, setting: "max_fork_depth", child_fork_depth: machine.depth + 1 };
+        return Response.json({ error: { code: "org_limit_exceeded", message: "Org limit exceeded.", details } }, { status: 429 });
+      }
       this.taken.add(copy);
       this.make(copy, name);
       return Response.json({}, { status: 201 });
@@ -159,7 +166,7 @@ export class World {
   }
 
   private make(name: string, from: string | null = null): void {
-    this.machines.set(name, { from, rules: [], shell: "", agents: null, pack: null, setup: null, checkouts: [] });
+    this.machines.set(name, { from, depth: from ? (this.machines.get(from)?.depth ?? 0) + 1 : 0, rules: [], shell: "", agents: null, pack: null, setup: null, checkouts: [] });
     this.state.set(name, { turn: null, handled: new Set(), built: null });
   }
 
@@ -167,6 +174,7 @@ export class World {
     const state = this.state.get(name);
     if (!state) return { code: 1 };
     if (command.startsWith("cat ~/.bridge/prepared")) return { out: "0\n--\n" };
+    if (command.includes("/etc/os-release")) return { out: "Ubuntu 26.04|8|16|99\n" };
     if (command.includes("git fetch")) machine.checkouts.push(given.BR ?? "");
     if (command === "bridge _keys") {
       Object.assign(machine, JSON.parse(decode(given)));
@@ -276,12 +284,20 @@ export class World {
   /** What a chat shows, in short: texts, commands with how they ended, and how each turn ended. */
   async shown(chat: number): Promise<string[]> {
     return (await this.chat(chat)).lines.flatMap(({ line }) => {
-      const { events = [] } = JSON.parse(line) as { events?: { kind: string; status: string; text: string; title: string }[] };
-      return events.map(({ kind, status, text, title }) => {
+      const { events = [] } = JSON.parse(line) as { events?: { kind: string; status: string; text: string; title: string; data?: { cloudSetup?: SetupProgress } }[] };
+      return events.filter(({ data }) => !data?.cloudSetup).map(({ kind, status, text, title }) => {
         if (kind === "turn.completed") return `= ${status}`;
         if (kind === "error") return `! ${text}`;
         return kind === "command.started" ? `$ ${title}` : kind === "command.completed" ? `> ${status === "failed" ? "failed: " : ""}${text}` : text;
       });
+    });
+  }
+
+  /** How a chat shows its setup, one entry for each time it changed. */
+  async progress(chat: number): Promise<SetupProgress[]> {
+    return (await this.chat(chat)).lines.flatMap(({ line }) => {
+      const { events = [] } = JSON.parse(line) as { events?: { data?: { cloudSetup?: SetupProgress } }[] };
+      return events.flatMap(({ data }) => data?.cloudSetup ?? []);
     });
   }
 
