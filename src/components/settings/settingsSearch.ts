@@ -58,6 +58,10 @@ export const SETTINGS_ROWS: RegistryRow[] = [
   { page: "composer", id: "search-deeper", label: "Search deeper", description: "Let chat search ask a small model when the index is unsure" },
   { page: "composer", id: "search-model", label: "Search model", description: "Which Claude model chat search uses" },
 
+  { page: "shortcuts", id: "hold-space", label: "Hold Space to dictate", description: "Press and hold the space bar to talk, let go to finish" },
+  { page: "shortcuts", id: "escape-to-stop", label: "Stop with Esc", description: "Press Escape twice, once, or never to stop or interrupt the agent" },
+  { page: "shortcuts", id: "chords", label: "Change a shortcut", description: "Rebind, customize or reset the keys for new chat, search, the sidebar, zoom and other commands" },
+
   { page: "everywhere", id: "everywhere-status", label: "Bridge Everywhere", description: "Turn suggestions in every app on or off, and pause them" },
   { page: "everywhere", id: "everywhere-last-try", label: "Last try", description: "Why a suggestion did or did not appear the last time you paused" },
   { page: "everywhere", id: "everywhere-practice", label: "Practice field", description: "Try a suggestion, Tab twice and Ask in a Bridge window" },
@@ -111,6 +115,8 @@ export const SETTINGS_ROWS: RegistryRow[] = [
 
   { page: "keys", id: "saved-keys", label: "Saved keys", description: "API keys agents can use on the sites you allow, without seeing them" },
   { page: "keys", id: "pasted-keys", label: "Pasted in chats", description: "Keys you pasted into a chat, and where each may be sent" },
+
+  { page: "machines", id: "machines", label: "Remote machines", description: "Add, use or forget a Linux machine over SSH" },
 
   { page: "cloud", id: "cloud-github", label: "Cloud projects", description: "The GitHub repositories cloud chats work on, with their keys, websites and agent sign-ins" },
 

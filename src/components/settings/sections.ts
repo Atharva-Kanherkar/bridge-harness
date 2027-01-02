@@ -4,8 +4,8 @@
 
 /** A page the rail can land on. */
 export type PageId =
-  | "account" | "general" | "themes" | "notifications" | "voice" | "composer" | "everywhere" | "menuBar" | "iphone" | "slack"
-  | "chatDefaults" | "codingAgents" | "models" | "agents" | "permissions" | "keys" | "cloud"
+  | "account" | "general" | "themes" | "notifications" | "voice" | "composer" | "shortcuts" | "everywhere" | "menuBar" | "iphone" | "slack"
+  | "chatDefaults" | "codingAgents" | "models" | "agents" | "permissions" | "keys" | "machines" | "cloud"
   | "import" | "archives" | "data"
   | "workers" | "prompts"
   | "updates";
@@ -26,6 +26,7 @@ export const PAGES: Record<PageId, PageInfo> = {
   notifications: { label: "Notifications", description: "Toasts, banners and sounds for each kind of notice, and quiet hours.", group: "basics" },
   voice: { label: "Voice", description: "Dictate, review, then send. Private English speech recognition on your Mac.", group: "basics" },
   composer: { label: "Typing & search", description: "Text suggestions while you type, and how Bridge searches chat history.", group: "basics" },
+  shortcuts: { label: "Keyboard shortcuts", description: "See and change the keys Bridge answers to.", group: "basics" },
   everywhere: { label: "Everywhere", description: "Suggestions, replies and answers in every app you type in, from your own work.", group: "basics" },
   menuBar: { label: "Menu bar", description: "Account limits, tokens, and spend at a glance.", group: "basics" },
   iphone: { label: "iPhone", description: "Notifications and agent limits on your iPhone's Dynamic Island.", group: "basics" },
@@ -36,6 +37,7 @@ export const PAGES: Record<PageId, PageInfo> = {
   agents: { label: "Your agents", description: "Reusable models and instructions to start a chat with.", group: "agents" },
   permissions: { label: "Permissions", description: "How much Bridge asks before an agent acts.", group: "agents" },
   keys: { label: "API keys", description: "Keys agents can use on the sites you allow, without ever seeing them.", group: "agents" },
+  machines: { label: "Machines", description: "Work on a Linux machine you reach with SSH instead of this computer. Its projects, chats and sign-ins stay there.", group: "agents" },
   cloud: { label: "Cloud", description: "Projects whose chats work on a computer Bridge runs: GitHub, keys and websites.", group: "agents" },
   import: { label: "Import", description: "Bring your chats and setup over from the tools you already use.", group: "data" },
   archives: { label: "Archived chats", description: "Search, read and bring back chats, closed terminals and projects.", group: "data" },
@@ -46,8 +48,8 @@ export const PAGES: Record<PageId, PageInfo> = {
 };
 
 export const RAIL_GROUPS: { id: RailGroupId; label: string; pages: PageId[] }[] = [
-  { id: "basics", label: "Basics", pages: ["account", "general", "themes", "notifications", "voice", "composer", "everywhere", "menuBar", "iphone", "slack"] },
-  { id: "agents", label: "Agents & models", pages: ["chatDefaults", "codingAgents", "models", "agents", "permissions", "keys", "cloud"] },
+  { id: "basics", label: "Basics", pages: ["account", "general", "themes", "notifications", "voice", "composer", "shortcuts", "everywhere", "menuBar", "iphone", "slack"] },
+  { id: "agents", label: "Agents & models", pages: ["chatDefaults", "codingAgents", "models", "agents", "permissions", "keys", "machines", "cloud"] },
   { id: "data", label: "Data", pages: ["import", "archives", "data"] },
   { id: "advanced", label: "Advanced", pages: ["workers", "prompts"] },
 ];

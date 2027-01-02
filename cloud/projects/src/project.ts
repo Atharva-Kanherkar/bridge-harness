@@ -12,7 +12,7 @@ import { redact } from "./redact";
 import { replyTo, type Reply } from "./reply";
 import { isKeyName, parseSetup } from "./setup";
 import { networkRules, parseSite } from "./sites";
-import { AWAKE_MS, ComputerError, GONE, Sprites } from "./sprites";
+import { AWAKE_MS, cannotCopy, ComputerError, MAX_DEPTH, Sprites } from "./sprites";
 import type { BuildView, HomeView, ProjectView, Setup } from "../../../shared/cloud-projects/view";
 
 export const project = (env: Env, id: string) => env.PROJECT.getByName(id);
@@ -45,6 +45,8 @@ interface Build {
   awakeAt: number;
   /** Starts from the plain computer instead of on top of the last build. */
   fresh: boolean;
+  /** How many copies in a row led to its computer. */
+  depth?: number;
   startedAt: number;
   sha: string | null;
   failures: number;
@@ -68,6 +70,8 @@ const MAX_FAILURES = 8;
 const BUILD_MS = 100 * 60_000;
 const DAY_MS = 24 * 60 * 60_000;
 const IN_USE_MS = 7 * DAY_MS;
+/** How long a project says that it is being set up, without news from the chat that does it. */
+const STEP_MS = 3 * 60 * 60_000;
 const MAX_KEY_BYTES = 40_000;
 
 export class Project extends DurableObject<Env> {
@@ -100,6 +104,11 @@ export class Project extends DurableObject<Env> {
   }
   private get active(): string | null {
     return this.kv.get<string>("active") ?? null;
+  }
+  /** How many copies in a row led to the newest build that worked. Not known for one that an older version made. */
+  private get depth(): number {
+    const kept = this.kv.get<{ name: string; depth: number }>("depth");
+    return kept && kept.name === this.active ? kept.depth : MAX_DEPTH;
   }
   private get last(): LastBuild | null {
     return this.kv.get<LastBuild>("last") ?? null;
@@ -138,17 +147,28 @@ export class Project extends DurableObject<Env> {
     return { identity, keys: await this.values(), sites, setup: this.setup, build: this.active };
   }
 
-  /** Forgets a build whose computer the provider no longer has, and makes it again. */
+  /** Forgets a build whose computer cannot be copied any more, and makes it again. */
   lost(name: string): void {
     if (this.active !== name) return;
     this.kv.delete("active");
+    this.ctx.waitUntil(this.sprites.remove(name).catch(() => this.log("remove_failed", { name })));
     this.log("build_lost");
     if (this.setup && !this.build) this.startBuild(true);
   }
 
   brief(): HomeView["projects"][number] | null {
     const identity = this.kv.get<Identity>("identity");
-    return identity ? { id: identity.id, repo: identity.repo.name, setUp: this.setup !== null, build: this.buildView()?.state ?? null } : null;
+    return identity ? { id: identity.id, repo: identity.repo.name, setUp: this.setup !== null, build: this.buildView()?.state ?? null, ...this.settingUp() } : null;
+  }
+
+  /** The step a chat is at that sets this project up, or null when it is over. */
+  atStep(step: number | null): void {
+    if (step === null) this.kv.delete("step");
+    else this.kv.put("step", { step, at: Date.now() });
+  }
+  private settingUp(): { step?: number } {
+    const found = this.kv.get<{ step: number; at: number }>("step");
+    return found && Date.now() - found.at < STEP_MS ? { step: found.step } : {};
   }
 
   /** Keeps a setup and builds it. The number names the build that shows whether it works. */
@@ -300,18 +320,21 @@ export class Project extends DurableObject<Env> {
     if (!setup) return void this.kv.delete("build");
     if (Date.now() - build.startedAt > BUILD_MS) throw new Problem("The build took too long.");
     if (build.sha === null || !build.computer) {
-      const top = build.fresh ? null : active;
+      // A build on top must leave room for the copy that a chat gets.
+      const { depth } = this;
+      const top = build.fresh || depth + 2 > MAX_DEPTH ? null : active;
       const plain = top ?? (await operator(this.env).plain());
       if (!plain) return this.again(build, LOOK_EVERY_MS);
       // Each try has a name of its own: the provider keeps one taken for a while after it is removed.
       if (build.computer) await this.sprites.remove(build.computer);
       const computer = new Computer(this.sprites, `bridge-${this.who.id}-b${build.number}-${randomHex(3)}`);
       if (this.build?.number !== build.number) return;
-      this.kv.put("build", { ...build, computer: computer.name } satisfies Build);
+      build = { ...build, computer: computer.name, depth: top ? depth + 1 : 1 };
+      this.kv.put("build", build);
       try {
         await this.sprites.fork(plain, top ? BUILT : CLEAN, computer.name);
       } catch (error) {
-        if (error instanceof ComputerError && error.status === GONE) await (top ? this.lost(top) : operator(this.env).lost(plain));
+        if (cannotCopy(error)) await (top ? this.lost(top) : operator(this.env).lost(plain));
         throw error;
       }
       await this.sprites.setNetwork(computer.name, networkRules(this.who.repo.name, this.sites));
@@ -322,7 +345,7 @@ export class Project extends DurableObject<Env> {
       await computer.giveSetup(setup);
       await computer.startBuild();
       if (this.build?.number !== build.number) return this.sprites.remove(computer.name);
-      return this.again({ ...build, computer: computer.name, awakeAt: Date.now(), sha, failures: 0 }, LOOK_EVERY_MS);
+      return this.again({ ...build, awakeAt: Date.now(), sha, failures: 0 }, LOOK_EVERY_MS);
     }
     const computer = new Computer(this.sprites, build.computer);
     const { awakeAt } = build;
@@ -344,7 +367,10 @@ export class Project extends DurableObject<Env> {
     const name = (this.build ?? build).computer;
     const old = ok ? this.active : name;
     this.kv.put("last", { number: build.number, ok, code, seconds, tail: ok ? "" : tail, at: Date.now(), sha: build.sha } satisfies LastBuild);
-    if (ok) this.kv.put("active", name);
+    if (ok) {
+      this.kv.put("active", name);
+      this.kv.put("depth", { name, depth: build.depth ?? MAX_DEPTH });
+    }
     this.kv.delete("build");
     void this.ctx.storage.setAlarm(Date.now() + DAY_MS);
     this.log("build_ended", { code: code ?? -1, seconds });

@@ -156,6 +156,7 @@ pub mod handoff;
 pub mod harness_lifecycle;
 pub mod health;
 pub mod handoff_facts;
+pub mod handoff_note;
 #[cfg(test)]
 mod handoff_eval;
 #[cfg(test)]

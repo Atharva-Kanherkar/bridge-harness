@@ -11,7 +11,7 @@ import type { ToolCallDisplay } from "./toolCall";
 export type ConversationItemType =
   | "message" | "reasoning" | "activity" | "plan" | "auto-plan" | "approval" | "permission"
   | "question" | "error" | "diff" | "artifact" | "delegation" | "checkpoint"
-  | "compaction" | "context-compacted" | "branch-summary" | "model-change"
+  | "compaction" | "context-compacted" | "branch-summary" | "model-change" | "handoff-note"
   | "raw";
 
 export interface ConversationItem {
@@ -79,6 +79,8 @@ export interface ConversationItem {
    * hand.
    */
   tool?: ToolCallDisplay;
+  /** On a model change: what came of the note its previous model was asked for. */
+  note?: { outcome: "saved" | "failed"; text: string };
 }
 
 /**
@@ -114,6 +116,7 @@ export function itemSignature(item: ConversationItem): string {
     item.tool?.background ?? false,
     item.tool?.passive ?? false,
     item.tool?.statusLabel ?? "",
+    item.note?.outcome ?? "",
   ].join("\u0000");
 }
 
@@ -147,6 +150,17 @@ export function subagentLabel(item: Pick<ConversationItem, "data">): string | un
   const source = subagentSource(item);
   if (!source) return undefined;
   return source.agent ?? source.title ?? "subagent";
+}
+
+/**
+ * A thought's data with how long it took, read off the clock when the provider
+ * did not say. No frame names a thought's length, so its first frame and its
+ * completion are the only evidence there is.
+ */
+export function withThoughtDuration(item: ConversationItem, startedAt: string | undefined, endedAt: string | undefined): ConversationItem["data"] {
+  if (typeof item.data.durationMs === "number") return item.data;
+  const ms = Date.parse(endedAt ?? "") - Date.parse(startedAt ?? "");
+  return ms > 0 ? { ...item.data, durationMs: ms } : item.data;
 }
 
 /** Whether two rows are the same row, saying the same thing. */
@@ -195,9 +209,7 @@ export function itemIdentity(item: Pick<ConversationItem, "data" | "entryId" | "
     const value = item.data[key];
     if (typeof value === "string" && value) return value;
   }
-  // A stored card is named by its entry. A checkpoint, a Bridge compaction and
-  // a branch summary are durable only, so nothing has to match it. An error and
-  // a harness compaction also arrive live, and their live copy carries the same
-  // entry id. A live-only item with none of these falls back to its event id.
+  // A row no provider named is named by its entry, which both copies carry. A
+  // live-only item with none of these falls back to its event id.
   return item.entryId ? `entry:${item.entryId}` : `${item.type}:${item.eventId}`;
 }

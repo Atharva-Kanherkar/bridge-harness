@@ -189,3 +189,30 @@ describe("browser metadata persistence", () => {
     expect(() => writeBrowserWorkspace("task", defaultBrowserWorkspace("example.com"), denied)).not.toThrow();
   });
 });
+
+describe("a link opened from outside the pane", () => {
+  const open = (state: BrowserWorkspaceState, url: string) => browserWorkspaceReducer(state, { type: "open", url });
+
+  it("takes the place of an empty tab, then opens beside a page", () => {
+    const first = open(initial(), "http://localhost:1420/");
+    expect(first.tabs.map(tab => tab.url)).toEqual(["http://localhost:1420/"]);
+    expect(first.tabs[0].id).not.toBe("first");
+    const second = open(first, "https://example.com/");
+    expect(second.tabs.map(tab => tab.url)).toEqual(["http://localhost:1420/", "https://example.com/"]);
+    expect(second.activeTabId).toBe(second.tabs[1].id);
+  });
+
+  it("goes back to the tab already on that page", () => {
+    const state = open(open(initial(), "http://localhost:1420/"), "https://example.com/");
+    const again = open(state, "http://localhost:1420");
+    expect(again.tabs).toHaveLength(2);
+    expect(again.activeTabId).toBe(state.tabs[0].id);
+  });
+
+  it("leaves a full browser and an address that is not a web page alone", () => {
+    let state = initial();
+    for (let index = 0; index < MAX_BROWSER_TABS; index++) state = open(state, `https://example.com/${index}`);
+    expect(open(state, "https://example.com/one-more")).toBe(state);
+    expect(open(state, "javascript:alert(1)")).toBe(state);
+  });
+});

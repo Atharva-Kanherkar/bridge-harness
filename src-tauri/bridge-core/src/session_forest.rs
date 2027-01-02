@@ -33,6 +33,8 @@ pub enum EntryKind {
     WorkerResult,
     Checkpoint,
     HandoffBrief,
+    /// The outgoing model wrote no handoff note. Details only, never context.
+    HandoffNoteFailed,
     CompactionRequested,
     Compaction,
     CompactionFailed,
@@ -614,6 +616,7 @@ impl EntryKind {
             Self::WorkerResult => "worker.result",
             Self::Checkpoint => "checkpoint",
             Self::HandoffBrief => "handoff.brief",
+            Self::HandoffNoteFailed => "handoff.note_failed",
             Self::CompactionRequested => "compaction.requested",
             Self::Compaction => "compaction",
             Self::CompactionFailed => "compaction.failed",
@@ -644,6 +647,7 @@ impl EntryKind {
             "worker.result" => Self::WorkerResult,
             "checkpoint" => Self::Checkpoint,
             "handoff.brief" => Self::HandoffBrief,
+            "handoff.note_failed" => Self::HandoffNoteFailed,
             "compaction.requested" => Self::CompactionRequested,
             "compaction" => Self::Compaction,
             "compaction.failed" => Self::CompactionFailed,
@@ -662,7 +666,7 @@ impl EntryKind {
     /// `hidden`: the projector admits only `eligible` entries.
     pub fn context_visibility(&self) -> &'static str {
         match self {
-            Self::ToolSelectionChanged => "hidden",
+            Self::ToolSelectionChanged | Self::HandoffNoteFailed => "hidden",
             _ => "eligible",
         }
     }
@@ -724,7 +728,7 @@ impl EntryKind {
                 require_number(payload, self, "schemaVersion")?;
                 require_string(payload, self, &["summary"])?;
             }
-            Self::CompactionFailed | Self::SessionResumeFailed => {
+            Self::CompactionFailed | Self::SessionResumeFailed | Self::HandoffNoteFailed => {
                 require_string(payload, self, &["reason"])?;
             }
             Self::BranchSummary => {
@@ -932,6 +936,7 @@ impl<'connection> SessionForest<'connection> {
             self.repository_state,
         )?;
         transaction.commit()?;
+        crate::runtime::publish_on_release(&entry.id);
         if crate::repo_stamp::changes_folder(kind.as_str()) {
             crate::repo_stamp::invalidate_session(self.db, session_id);
         }
@@ -1311,7 +1316,7 @@ pub(crate) fn append_in_transaction_with_repository_state(
             });
         }
     }
-    Ok(store::append_session_entry_tx_with_repository_state(
+    let entry = store::append_session_entry_tx_with_repository_state(
         transaction,
         session_id,
         parent_entry_id.as_deref(),
@@ -1321,7 +1326,9 @@ pub(crate) fn append_in_transaction_with_repository_state(
         kind.context_visibility(),
         None,
         repository_state,
-    )?)
+    )?;
+    crate::runtime::publish_on_release(&entry.id);
+    Ok(entry)
 }
 
 fn mark_typed_payload(mut payload: Value) -> Value {

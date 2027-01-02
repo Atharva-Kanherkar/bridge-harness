@@ -176,15 +176,13 @@ describe("harness branch gate", () => {
     expect(read("../utils.ts")).toContain("harnessLabel");
   });
 
-  it("keeps one component in charge of the thinking presentation", () => {
+  it("keeps the live mark to the one live row", () => {
     const source = read("../components/AgentConversation.tsx");
-    // One row, one call site for the class that animates it. Everything that
-    // means "there is more of this coming" goes through `ThinkingRow`.
-    const marks = source.split("\n").filter(line => line.includes("thinking-word"));
-    expect(marks, "the thinking pulse belongs to ThinkingRow and to nothing else").toHaveLength(1);
-    expect(marks[0]).toContain("cn(");
-    // And it is not decided by anything but the item's own status.
-    expect(source).toContain("function Reasoning({ item }: { item: ConversationItem })");
+    // Two call sites draw a breathing mark: the live run, and the status row
+    // that stands in while no run is live. A third would be a second signal.
+    const marks = source.split("\n").filter(line => line.includes("live={!reducedMotion}"));
+    expect(marks, "only the live run and the status row may breathe").toHaveLength(2);
+    // And a thought's state is not decided by anything but its own status.
     expect(source).toContain("const streaming = isStreamingText(item.status)");
   });
 

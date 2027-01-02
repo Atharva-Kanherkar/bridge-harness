@@ -75,7 +75,8 @@ automatic background updates, `linux-*-musl` targets.
      its levels. A chat applies the model first, then the level if that model offers
      it; a level it does not offer is left to the agent rather than failing the start.
    - The models a session proved are kept beside the install, so after a restart the
-     picker shows them before any session opens. That is not proof of sign-in.
+     picker shows them and remembers sign-in before any session opens; an
+     authentication failure clears the cache.
    - While a session check runs the snapshot marks the agent `checking`. The settings
      row says what it waits on (finishing sign-in, then loading models) and, once
      signed in, keeps the sign-in methods behind Change sign-in.
@@ -159,7 +160,9 @@ automatic background updates, `linux-*-musl` targets.
 - `an_agent_without_a_thinking_selector_is_not_probed`
 - `start_applies_the_model_then_a_thinking_level_that_model_offers`
 - `a_chat_session_keeps_the_thinking_levels_a_check_learned`
-- `a_restart_shows_the_models_the_last_session_proved_without_claiming_sign_in`
+- `a_restart_with_remembered_models_opens_no_session`
+- `a_restart_remembers_models_and_sign_in_from_the_last_session`
+- `auth_required_clears_remembered_sign_in_and_cached_models`
 
 `acp_agents`:
 - `a_panicking_operation_releases_its_agent`

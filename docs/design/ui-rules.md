@@ -91,7 +91,7 @@ button, field, row or tooltip looks like.
 | On or off | `Switch`; `SwitchTrack` for the picture inside a `menuitemcheckbox` row |
 | On or off, with a label | `Checkbox` |
 | A choice from a list | `SelectField` (value, options, onChange); compose `Select` parts only when an option needs more than a label |
-| A menu | `MenuPanel`, `MenuItem` |
+| A menu | `MenuPanel`, `MenuItem`; `MenuDetail` for the address or path it acts on |
 | A floating panel | `Popover` |
 | A dialog | `Dialog` and its parts |
 | A status label | `Badge` (`muted` for secondary facts, `dashed` for estimates) |

@@ -3,7 +3,7 @@ import { FitAddon } from "@xterm/addon-fit";
 import { SearchAddon } from "@xterm/addon-search";
 import { Unicode11Addon } from "@xterm/addon-unicode11";
 import { WebLinksAddon } from "@xterm/addon-web-links";
-import { openExternalUrl } from "../externalLinks";
+import { chooseLink } from "../externalLinks";
 import { bridgeApi } from "../api";
 import { friendlyError } from "../errors";
 import { terminalTheme } from "./theme";
@@ -99,6 +99,9 @@ export class TerminalEngine {
       allowProposedApi: true,
       theme: terminalTheme(),
       vtExtensions: { kittyKeyboard: true },
+      // A link an agent labelled itself (OSC 8). Without a handler xterm asks
+      // with `confirm()` and calls `window.open()`, which a webview blocks.
+      linkHandler: { activate: (event, url) => this.openLink(event, url) },
       // Option-drag selects text even while a TUI has the mouse; without it a
       // macOS user could never copy out of Claude Code, vim, or htop.
       macOptionClickForcesSelection: true,
@@ -107,9 +110,7 @@ export class TerminalEngine {
     this.terminal.loadAddon(this.search);
     this.terminal.loadAddon(new Unicode11Addon());
     this.terminal.unicode.activeVersion = "11";
-    this.terminal.loadAddon(new WebLinksAddon((event, url) => {
-      if ((event.metaKey || event.ctrlKey) && /^https?:\/\//i.test(url)) void openExternalUrl(url).catch(error => this.report(error, "Couldn't open the link."));
-    }));
+    this.terminal.loadAddon(new WebLinksAddon((event, url) => this.openLink(event, url)));
     this.input = new TerminalInput((data, binary) => bridgeApi.writeTerminal(workspaceId, terminalId, data, binary), error => this.report(error, "Couldn't send input to the terminal."));
     const accepts = () => !this.replaying && this.status === "running";
     const listeners = [
@@ -201,6 +202,18 @@ export class TerminalEngine {
   private setState(state: TerminalViewState) {
     this.viewState = state;
     this.view?.state(state);
+  }
+
+  private openLink(event: MouseEvent, url: string) {
+    if (!/^https?:\/\//i.test(url)) return;
+    const direct = event.metaKey || event.ctrlKey;
+    // xterm also reports a drag that began and ended on the link: that is someone selecting it.
+    if (!direct && this.terminal.hasSelection()) return;
+    const screen = (this.element.querySelector(".xterm-screen") ?? this.element).getBoundingClientRect();
+    const rowHeight = screen.height / this.terminal.rows;
+    const row = Math.floor((event.clientY - screen.top) / rowHeight);
+    void chooseLink({ url, beside: new DOMRect(event.clientX, screen.top + row * rowHeight, 0, rowHeight), direct })
+      .catch(error => this.report(error, "Couldn't open the link."));
   }
 
   /** Show a failure under the terminal as one plain sentence; `fallback` says

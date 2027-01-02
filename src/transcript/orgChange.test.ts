@@ -31,6 +31,15 @@ describe("organization changes in the transcript", () => {
     expect(orgChangeApprovalId(opencode(JSON.stringify(waiting)))).toBe(ID);
     expect(orgChangeApprovalId(acp({ rawOutput: { structuredContent: waiting } }))).toBe(ID);
     expect(orgChangeApprovalId(acp({ content: [{ type: "content", content: { type: "text", text: JSON.stringify(waiting) } }] }))).toBe(ID);
+    expect(orgChangeApprovalId(item({
+      kind: "execute",
+      update: { sessionUpdate: "tool_call", rawInput: { ServerName: "bridge-org", ToolName: "team_create", Arguments: args } },
+      content: [{ type: "content", content: { type: "text", text: JSON.stringify(waiting) } }],
+    }, { title: "MCP Tool team_create", status: "completed" }))).toBe(ID);
+    expect(orgChangeApprovalId(item({
+      bridgeMcp: { server: "bridge-org", tool: "team_create", arguments: args },
+      rawOutput: waiting,
+    }, { status: "completed" }))).toBe(ID);
   });
 
   it("never makes a card from another server, a read tool, a sharing id, tool input, or an error", () => {

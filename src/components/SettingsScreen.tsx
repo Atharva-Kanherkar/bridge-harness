@@ -37,10 +37,12 @@ import type { StorageCopilotHost } from "./settings/StorageCopilot";
 import { ArchivedChatsPage, type ArchivedReadTarget } from "./settings/ArchivedChatsPage";
 import { WorkersPage } from "./settings/WorkersPage";
 import { CloudPage } from "./settings/CloudPage";
+import { MachinesPage } from "./settings/MachinesPage";
 import { KeysPage } from "./settings/KeysPage";
 import { BENCH_ROWS, PAGE_ROWS, SETTINGS_ROWS, SYNC_ROWS, type SearchableRow } from "./settings/settingsSearch";
 import { canonicalSection, PAGES, type PageId, type Section } from "./settings/sections";
 import { ChatDefaultsPage } from "./settings/ChatDefaultsPage";
+import { ShortcutsPage } from "./settings/ShortcutsPage";
 import { VoiceSettingsPage } from "./settings/VoiceSettingsPage";
 import { useResetOnChange } from "../useResetOnChange";
 import { useAppOn } from "../apps/store";
@@ -301,6 +303,7 @@ export function SettingsScreen({ adapters, projects, autoApprovals = [], initial
       />}
 
       {section === "composer" && <ComposerPage adapters={adapters} onChange={onSuggestionSettingsChange} onError={onError} />}
+      {section === "shortcuts" && <ShortcutsPage />}
       {section === "everywhere" && <EverywherePage adapters={adapters} onError={onError} />}
       {section === "voice" && <VoiceSettingsPage onError={onError} onChanged={onVoiceChanged} />}
 
@@ -309,6 +312,7 @@ export function SettingsScreen({ adapters, projects, autoApprovals = [], initial
       {section === "archives" && <ArchivedChatsPage onOpenTerminal={onOpenTerminal} initialRead={archiveRead?.chat} backLabel={archiveRead?.backLabel} onBack={archiveRead?.onBack} />}
       {section === "workers" && <WorkersPage adapters={adapters} />}
       {section === "keys" && <KeysPage onError={onError} />}
+      {section === "machines" && <MachinesPage />}
       {section === "cloud" && <CloudPage />}
 
       {section === "agents" && config && <PresetsPage agents={config.agents} adapters={adapters} modelOptions={modelOptions} busy={busy} editor={presets} onError={onError} />}

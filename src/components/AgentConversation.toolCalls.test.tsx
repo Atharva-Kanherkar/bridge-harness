@@ -118,6 +118,21 @@ it("says Working while the turn works out of sight, and leaves nothing behind on
   expect(text()).not.toContain("Working");
 });
 
+it("keeps to one live row while it hides calls, thoughts at the foot of the turn included", () => {
+  const thinks = (id: number, status: string) => event(id, status === "streaming" ? "reasoning.started" : "reasoning.completed", { itemId: "r", status, text: "Checking the cap" });
+  const live = () => [...host.querySelectorAll("[data-live-row]")];
+  for (const mode of ["hideSuccessful", "hideAll", "zen"] as const) {
+    writeToolCallsInChat(mode);
+    for (const more of [[], [thinks(8, "streaming")], [thinks(8, "completed")], [thinks(8, "completed"), runs(9, "git status")]]) {
+      show([...FIRST, ask(7, "Now the tests"), ...more], { working: true });
+      expect(live(), `${mode} after ${more.length}`).toHaveLength(1);
+      expect(live()[0].hasAttribute("data-turn-status")).toBe(true);
+      expect(host.querySelectorAll(".harness-mark-live")).toHaveLength(1);
+      expect(text()).not.toContain("Checking the cap");
+    }
+  }
+});
+
 it("keeps the last answer on screen between Send and the message's own row", () => {
   writeToolCallsInChat("zen");
   show(FIRST);

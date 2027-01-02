@@ -16,6 +16,7 @@ let root: Root | undefined;
 
 async function mount(lastWorkspaceId: string | null) {
   (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
   const store = new Map<string, string>();
   if (lastWorkspaceId) store.set("bridge.chat.lastWorkspaceId", lastWorkspaceId);
   Object.defineProperty(globalThis, "localStorage", {
@@ -332,8 +333,8 @@ describe("new-chat draft prewarm", () => {
     const { cancel } = warmingHost();
     await act(async () => byLabel("New Chat")!.click());
     await settle(600);
-    const settings = [...container!.querySelectorAll<HTMLButtonElement>("button")]
-      .find(button => button.getAttribute("aria-label")?.startsWith("Open settings for"));
+    await act(async () => container!.querySelector<HTMLButtonElement>('button[aria-label^="Account menu for"]')!.click());
+    const settings = [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find(item => item.textContent === "Settings");
     await act(async () => settings!.click());
     await settle(40);
     expect(cancel).toHaveBeenCalledTimes(1);

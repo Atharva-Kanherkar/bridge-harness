@@ -152,6 +152,8 @@ turn shows a Now card. Frontend only; no wire change.
 
 ### Now card (`ActivityGroup`)
 
+Replaced by the one live row: see `testing/feat-single-live-row.md`.
+
 - While the group is live and its newest tool is not a check, a `data-now-card`
   card replaces today's one-line current-step row. It shows a spinner, the title
   (intent, or doing + target), elapsed seconds when the call has a parseable

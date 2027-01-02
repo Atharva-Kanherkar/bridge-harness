@@ -10,6 +10,7 @@ import {
   isHtmlRenderItem,
   isShellRunItem,
   keyRuns,
+  modelSwitchText,
   planSteps,
   questionFields,
   reasoningDisplayText,
@@ -149,13 +150,22 @@ function ItemRow(props: { item: ConversationItem; turnActive: boolean }) {
       return <Worker item={item} onOpen={actions.onOpenWorker} />
     case 'checkpoint':
     case 'compaction':
-      return <ForestLine label={item.title || t('row.checkpoint', 'Checkpoint saved')} text={item.text} />
+      return <ForestLine label={item.title || t('row.summarySaved', 'Summary saved')} text={item.text} />
     case 'context-compacted':
       return <ForestLine label={item.title || t('row.compacted', 'Context compacted')} text={item.text} />
     case 'branch-summary':
       return <ForestLine label={item.title || t('row.branchSummary', 'Branch summary')} text={item.text} />
-    case 'model-change':
-      return <Line text={item.title || item.text} />
+    case 'model-change': {
+      const { title, consequence, details } = modelSwitchText(item)
+      return (
+        <ForestLine
+          label={title}
+          note={consequence}
+          text={details.map(({ label, value }) => `${label}: ${value}`).join('\n')}
+        />
+      )
+    }
+    case 'handoff-note':
     case 'raw':
       return null
   }
@@ -623,44 +633,33 @@ function Failure(props: { title: string; message: string; onRetry?: () => Promis
   )
 }
 
-/** A one-line summary is shown whole only while it fits; past this it opens to show the rest. */
-const FOREST_LINE_FITS = 72
-
-/** A checkpoint, compaction or branch summary as one faint line that opens to its saved text (the desktop's ForestLine). */
-export function ForestLine(props: { label: string; text: string }) {
+/** A model switch, a compaction or a summary as one faint line that opens to its details (the desktop's MilestoneLine). */
+export function ForestLine(props: { label: string; text: string; note?: string | undefined }) {
   const [open, setOpen] = useState(false)
   const text = props.text.trim()
-  const preview = text
-    .split('\n')
-    .map((line) => line.trim())
-    .find(Boolean)
-  const line = preview ? `${props.label} · ${preview}` : props.label
-  const expandable = !!preview && (preview !== text || preview.length > FOREST_LINE_FITS)
-  if (!expandable) {
-    return <Line text={line} />
+  const line = (
+    <>
+      <Line text={props.label} />
+      {props.note ? <Line text={props.note} /> : null}
+    </>
+  )
+  if (!text) {
+    return line
   }
   return (
     <Pressable
       accessibilityRole="button"
       accessibilityState={{ expanded: open }}
-      accessibilityLabel={props.label}
+      accessibilityLabel={props.note ? `${props.label}. ${props.note}` : props.label}
       onPress={() => setOpen((value) => !value)}
       style={styles.forest}
     >
+      {line}
       {open ? (
-        <>
-          <AppText variant="caption" tone="muted" style={styles.line}>
-            {props.label}
-          </AppText>
-          <AppText variant="caption" tone="muted" style={styles.line}>
-            {text}
-          </AppText>
-        </>
-      ) : (
-        <AppText variant="caption" tone="muted" style={styles.line} numberOfLines={2}>
-          {line}
+        <AppText variant="caption" tone="muted" style={styles.line}>
+          {text}
         </AppText>
-      )}
+      ) : null}
     </Pressable>
   )
 }

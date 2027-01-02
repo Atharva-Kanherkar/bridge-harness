@@ -46,6 +46,7 @@ export type { HtmlRenderInput } from "./transcript/htmlRender";
 export { isToolItem } from "./transcript/grouping";
 export { isToolLive } from "./transcript/toolCall";
 export { composeTranscript, planSteps } from "./transcript/compose";
+export { modelSwitchText } from "./transcript/modelSwitch";
 export { summarizeRun } from "./transcript/runSummary";
 export { MAX_IMAGE_BYTES, MAX_IMAGE_EDGE, shrinkToFit } from "./imageFit";
 export type { ImageEncoder } from "./imageFit";

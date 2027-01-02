@@ -170,3 +170,40 @@ it("anchors to a trigger another control draws and hands focus back to it", asyn
   expect(panel()).toBeNull();
   expect(document.activeElement).toBe(anchor);
 });
+
+it("opens beside a link, follows it when the text scrolls, and closes once it is out of sight", async () => {
+  await act(async () => root.render(<Harness expose={value => { controller = value; }} />));
+  const link = document.createElement("a");
+  host.append(link);
+  let top = 100;
+  link.getBoundingClientRect = () => new DOMRect(40, top, 200, 20);
+  link.getClientRects = () => [new DOMRect(300, top - 20, 90, 20), new DOMRect(40, top, 60, 20)] as unknown as DOMRectList;
+  let shown: Element | null = link;
+  document.elementFromPoint = () => shown;
+
+  await act(async () => controller.openBeside(link, { x: 50, y: 110 }));
+  expect(panel()?.style.left).toBe("40px");
+  expect(panel()?.style.top).toBe("126px");
+
+  top = 80;
+  await act(async () => { document.dispatchEvent(new Event("scroll")); });
+  expect(panel()?.style.top).toBe("106px");
+
+  shown = document.body;
+  await act(async () => { document.dispatchEvent(new Event("scroll")); });
+  expect(panel()).toBeNull();
+});
+
+it("opens above a link with no room below it, and closes when the link is clicked again", async () => {
+  await act(async () => root.render(<Harness expose={value => { controller = value; }} />));
+  const link = document.createElement("a");
+  host.append(link);
+  link.getBoundingClientRect = () => new DOMRect(40, 560, 60, 20);
+  await act(async () => controller.openBeside(link));
+  expect(panel()?.style.bottom).toBe(`${600 - 560 + 6}px`);
+  await act(async () => {
+    link.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true }));
+    controller.openBeside(link);
+  });
+  expect(panel()).toBeNull();
+});

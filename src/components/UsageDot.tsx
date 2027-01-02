@@ -388,6 +388,7 @@ export const UsageDot = memo(function UsageDot({ overviews, adapters, refreshing
       id="usage-dot-panel"
       role="dialog"
       aria-label="Usage"
+      aria-hidden={!open}
       style={rail && railAnchor ? { left: railAnchor.left, bottom: railAnchor.bottom } : undefined}
       className={cn(
         rail ? "fixed z-50" : "absolute z-50",

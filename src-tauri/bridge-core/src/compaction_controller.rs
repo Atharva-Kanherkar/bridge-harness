@@ -13,6 +13,11 @@ use uuid::Uuid;
 
 pub const CONTEXT_PRESSURE_PERCENT: f64 = 75.0;
 pub const CHECKPOINT_TIMEOUT_SECONDS: i64 = 30;
+/// How long a compaction a person asked for may take. They are watching it and
+/// can stop it, so this only ends one that will never answer.
+pub const MANUAL_TIMEOUT_SECONDS: i64 = 300;
+/// The reason of a compaction the person stopped. It is not a failure.
+pub const STOPPED_BY_PERSON: &str = "stopped by the person";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -177,12 +182,6 @@ pub struct PendingCompaction {
     pub tokens_before: i64,
     pub requested_at: String,
     pub first_retained_entry_id: String,
-    /// Asked of a provider that no longer serves the session's conversation:
-    /// a model switch's outgoing runtime, detached and summarising after the
-    /// switch committed. The session's live reader must not treat the
-    /// incoming model's turns as this request's reply, and the reply may land
-    /// after the new model has already spoken.
-    pub background: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -198,13 +197,19 @@ pub struct CompactionFailurePresentation {
 /// log. Classification is deliberately conservative: a failure never claims
 /// history was lost, because compaction only moves the active boundary after a
 /// fully verified checkpoint commits.
-pub fn classify_failure(
-    reason: &str,
-    trigger: Option<CompactionReason>,
-) -> CompactionFailurePresentation {
+pub fn classify_failure(reason: &str) -> CompactionFailurePresentation {
     let lower = reason.to_ascii_lowercase();
+    if reason == STOPPED_BY_PERSON {
+        return CompactionFailurePresentation {
+            kind: "stopped",
+            message: "Compaction was stopped. The conversation history is intact.".into(),
+            retryable: false,
+            recovery_action: "Keep working with the original history.".into(),
+        };
+    }
     let kind = if [
         "timed out",
+        "before it finished",
         "without an assistant response",
         "adapter exited",
         "adapter exit",
@@ -244,25 +249,13 @@ pub fn classify_failure(
     } else {
         "unknown"
     };
-    let switching = trigger == Some(CompactionReason::BeforeDowngrade);
-    let message = if switching {
-        match kind {
-            "invalid_checkpoint" => "The previous model returned a checkpoint Bridge could not verify. The model switch continued with stored conversation history.",
-            _ => "The previous model did not finish the checkpoint. The model switch continued with stored conversation history.",
-        }
-    } else {
-        match kind {
-            "timeout_or_exit" => "The provider did not finish compaction. The original conversation history is intact.",
-            "provider_unavailable" => "Compaction could not reach a ready provider. The original conversation history is intact.",
-            "invalid_checkpoint" => "Bridge could not verify the provider's checkpoint, so no conversation history was replaced.",
-            _ => "Compaction failed before a verified checkpoint was stored. The original conversation history is intact.",
-        }
+    let message = match kind {
+        "timeout_or_exit" => "The provider did not finish compaction. The original conversation history is intact.",
+        "provider_unavailable" => "Compaction could not reach a ready provider. The original conversation history is intact.",
+        "invalid_checkpoint" => "Bridge could not verify the provider's checkpoint, so no conversation history was replaced.",
+        _ => "Compaction failed before a verified checkpoint was stored. The original conversation history is intact.",
     };
-    let recovery_action = if switching {
-        "Retry compaction after the new model starts, or keep working; the original history is intact."
-    } else {
-        "Retry compaction when the provider is ready, or keep working with the original history."
-    };
+    let recovery_action = "Retry compaction when the provider is ready, or keep working with the original history.";
     CompactionFailurePresentation {
         kind,
         message: message.to_owned(),
@@ -272,25 +265,14 @@ pub fn classify_failure(
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct CheckpointEvidence {
+pub(crate) struct CheckpointEvidence {
     decisions: BTreeSet<String>,
     files_touched: BTreeSet<String>,
 }
 
 impl CheckpointEvidence {
-    fn from_active_history(db: &Connection, session_id: &str) -> Result<Self, BridgeError> {
-        Self::collect(db, session_id, false)
-    }
-
-    /// The evidence the outgoing model could actually have seen: everything
-    /// since the last compaction up to (not including) its own request. A
-    /// background summary must not be rejected for omitting a decision or file
-    /// the incoming model produced while the summary was being written.
-    fn from_history_before_request(db: &Connection, session_id: &str) -> Result<Self, BridgeError> {
-        Self::collect(db, session_id, true)
-    }
-
-    fn collect(db: &Connection, session_id: &str, stop_at_request: bool) -> Result<Self, BridgeError> {
+    /// What the active branch holds since its last compaction.
+    pub(crate) fn from_active_history(db: &Connection, session_id: &str) -> Result<Self, BridgeError> {
         let branch = SessionForest::new(db)
             .active_branch(session_id)
             .map_err(|error| BridgeError::Invalid(error.to_string()))?;
@@ -299,22 +281,11 @@ impl CheckpointEvidence {
             .rposition(|entry| entry.kind == "compaction")
             .map(|index| index + 1)
             .unwrap_or(0);
-        let end = if stop_at_request {
-            branch
-                .iter()
-                .rposition(|entry| {
-                    entry.kind == "compaction.requested"
-                        && entry.payload.get("attempt").and_then(Value::as_u64).unwrap_or(0) == 0
-                })
-                .unwrap_or(branch.len())
-        } else {
-            branch.len()
-        };
         let mut evidence = Self {
             decisions: BTreeSet::new(),
             files_touched: BTreeSet::new(),
         };
-        for entry in &branch[start..end.max(start)] {
+        for entry in &branch[start..] {
             if matches!(entry.kind.as_str(), "worker.result" | "checkpoint") {
                 collect_strings(&entry.payload, "decisions", &mut evidence.decisions);
             }
@@ -378,14 +349,14 @@ impl CheckpointEvidence {
     /// Returns the provenance the boundary is stamped with: `agent` when the
     /// session accounted for its own evidence, `agent+controller` when Bridge
     /// had to add to it.
-    fn augment(&self, checkpoint: &mut Checkpoint) -> &'static str {
-        let missing_decisions = self.missing_from(&self.decisions, &checkpoint.decisions);
-        let missing_files = self.missing_from(&self.files_touched, &checkpoint.files_touched);
+    pub(crate) fn augment(&self, decisions: &mut Vec<String>, files_touched: &mut Vec<String>) -> &'static str {
+        let missing_decisions = self.missing_from(&self.decisions, decisions);
+        let missing_files = self.missing_from(&self.files_touched, files_touched);
         if missing_decisions.is_empty() && missing_files.is_empty() {
             return "agent";
         }
-        checkpoint.decisions.extend(missing_decisions);
-        checkpoint.files_touched.extend(missing_files);
+        decisions.extend(missing_decisions);
+        files_touched.extend(missing_files);
         "agent+controller"
     }
 
@@ -420,11 +391,6 @@ pub enum CheckpointOutcome {
         checkpoint_entry_id: String,
         compaction_entry_id: String,
     },
-    /// A valid model-switch handoff summary: recorded as a plain
-    /// `checkpoint`, no boundary moved.
-    HandoffCheckpoint {
-        checkpoint_entry_id: String,
-    },
     Repair {
         prompt: String,
     },
@@ -456,20 +422,17 @@ impl CompactionController {
     /// old prompt showed a model what it had missed only after rejecting it
     /// once, which spent a whole turn establishing something the request could
     /// have said up front.
-    fn checkpoint_prompt(
-        _session_id: &str,
-        pending: &PendingCompaction,
+    pub(crate) fn checkpoint_prompt(
+        reason: CompactionReason,
         repair_error: Option<&str>,
-        evidence: Option<&CheckpointEvidence>,
+        evidence: &CheckpointEvidence,
     ) -> String {
         let repair = repair_error
             .map(|error| {
                 format!(" Your previous reply could not be read as that object: {error}. Send the object.")
             })
             .unwrap_or_default();
-        let account_for = evidence
-            .map(CheckpointEvidence::prompt_section)
-            .unwrap_or_default();
+        let account_for = evidence.prompt_section();
         format!(
             "Bridge is asking, not the person you are talking to. {why} Reply \
              with one JSON object and nothing else: \
@@ -484,7 +447,7 @@ impl CompactionController {
              delegate; the only thing this turn may produce is that object. \
              Nothing you write here reaches the user and none of it becomes \
              part of your conversation with them.{repair}",
-            why = pending.reason.why_asked(),
+            why = reason.why_asked(),
         )
     }
 
@@ -493,28 +456,6 @@ impl CompactionController {
         session_id: &str,
         reason: CompactionReason,
         tokens_before: i64,
-    ) -> Result<CompactionStart, BridgeError> {
-        Self::begin_with_options(db, session_id, reason, tokens_before, false)
-    }
-
-    /// [`Self::begin`] for a request the session's *former* runtime will
-    /// answer after a model switch has committed. See
-    /// [`PendingCompaction::background`].
-    pub fn begin_background(
-        db: &Connection,
-        session_id: &str,
-        reason: CompactionReason,
-        tokens_before: i64,
-    ) -> Result<CompactionStart, BridgeError> {
-        Self::begin_with_options(db, session_id, reason, tokens_before, true)
-    }
-
-    fn begin_with_options(
-        db: &Connection,
-        session_id: &str,
-        reason: CompactionReason,
-        tokens_before: i64,
-        background: bool,
     ) -> Result<CompactionStart, BridgeError> {
         if Self::pending(db, session_id)?.is_some() {
             return Ok(CompactionStart::AlreadyPending);
@@ -545,7 +486,6 @@ impl CompactionController {
             tokens_before: tokens_before.max(0),
             requested_at: Utc::now().to_rfc3339(),
             first_retained_entry_id,
-            background,
         };
         SessionForest::new(db)
             .append(
@@ -558,7 +498,6 @@ impl CompactionController {
                     "sourceAgent": session_id,
                     "requestedAt": pending.requested_at,
                     "firstRetainedEntryId": pending.first_retained_entry_id,
-                    "background": background,
                 }),
             )
             .map_err(|error| BridgeError::Invalid(error.to_string()))?;
@@ -566,12 +505,7 @@ impl CompactionController {
         // repair is what made the opening attempt guess at a list Bridge had
         // already scanned, and then spend a turn being corrected.
         let evidence = CheckpointEvidence::from_active_history(db, session_id)?;
-        Ok(CompactionStart::Ready(Self::checkpoint_prompt(
-            session_id,
-            &pending,
-            None,
-            Some(&evidence),
-        )))
+        Ok(CompactionStart::Ready(Self::checkpoint_prompt(reason, None, &evidence)))
     }
 
     /// The unsettled `compaction.requested` nearest the active head, if any.
@@ -582,8 +516,11 @@ impl CompactionController {
     /// database lock held meanwhile stalled every other session's stream.
     /// Most sessions have never compacted at all — one indexed existence
     /// probe answers those. The rest walk parent pointers from the head and
-    /// stop at the first settlement marker, which is exactly the scan
-    /// [`pending_from_branch`] performs over a loaded branch.
+    /// stop at the first settlement marker.
+    ///
+    /// A handoff note is no marker ([`crate::handoff_note`]). Nor is the
+    /// `background` request older versions stored for one: its process died
+    /// with the Bridge that asked, so nothing will ever answer it.
     pub fn pending(
         db: &Connection,
         session_id: &str,
@@ -596,27 +533,40 @@ impl CompactionController {
         if !has_marker {
             return Ok(None);
         }
+        let marker_of = |entry: &str| {
+            format!(
+                "CASE {entry}.kind
+                    WHEN 'compaction' THEN 1
+                    WHEN 'compaction.failed' THEN 1
+                    WHEN 'checkpoint' THEN json_extract({entry}.payload,'$.landing') IS NULL
+                    WHEN 'compaction.requested' THEN json_extract({entry}.payload,'$.background') IS NOT 1
+                    ELSE 0 END"
+            )
+        };
+        let (head_marker, parent_marker) = (marker_of("e"), marker_of("p"));
         let marker: Option<(String, String, String)> = db
             .query_row(
-                // The walk carries ids and kinds only; the one marker's
-                // payload is read after the walk stops, so a long branch is
-                // not copied row by row on the way up.
-                "WITH RECURSIVE branch(id, parent_entry_id, kind, depth) AS (
-                     SELECT e.id, e.parent_entry_id, e.kind, 0
+                // The walk reads a payload only where the kind could be a
+                // marker, so a long branch is not copied row by row on the
+                // way up.
+                &format!(
+                "WITH RECURSIVE branch(id, parent_entry_id, marker, depth) AS (
+                     SELECT e.id, e.parent_entry_id, {head_marker}, 0
                      FROM session_heads h
                      JOIN session_entries e ON e.id=h.active_entry_id AND e.session_id=h.session_id
                      WHERE h.session_id=?1
                    UNION ALL
-                     SELECT p.id, p.parent_entry_id, p.kind, b.depth+1
+                     SELECT p.id, p.parent_entry_id, {parent_marker}, b.depth+1
                      FROM branch b
                      JOIN session_entries p ON p.id=b.parent_entry_id AND p.session_id=?1
-                     WHERE b.kind NOT IN ('compaction','compaction.failed','checkpoint','compaction.requested')
+                     WHERE b.marker=0
                        AND b.depth < 1000000
                  )
                  SELECT e.kind, e.payload, e.created_at
                  FROM branch b JOIN session_entries e ON e.id=b.id
-                 WHERE b.kind IN ('compaction','compaction.failed','checkpoint','compaction.requested')
-                 ORDER BY b.depth LIMIT 1",
+                 WHERE b.marker=1
+                 ORDER BY b.depth LIMIT 1"
+                ),
                 params![session_id],
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
@@ -647,11 +597,7 @@ impl CompactionController {
         };
         // The evidence Bridge scanned for itself. Read before the reply is
         // parsed because it is also what a repair request carries.
-        let evidence = if pending.background {
-            CheckpointEvidence::from_history_before_request(db, session_id)?
-        } else {
-            CheckpointEvidence::from_active_history(db, session_id)?
-        };
+        let evidence = CheckpointEvidence::from_active_history(db, session_id)?;
         let draft = match CheckpointDraft::parse(output) {
             Ok(draft) => draft,
             Err(error) if pending.attempt == 0 => {
@@ -679,17 +625,7 @@ impl CompactionController {
         };
         // An incomplete list is completed, not rejected: Bridge is holding the
         // missing items already, and the provenance says who supplied them.
-        let provenance = evidence.augment(&mut checkpoint);
-        if pending.background {
-            // A model switch's handoff summary never moves the boundary. The
-            // outgoing model saw only its own thread (after a round trip, a
-            // couple of turns), yet a boundary would let its paragraph stand
-            // in for the whole chat and drop every older entry from the next
-            // cold start. Kept as a plain checkpoint, it heads the projection
-            // while the stored history still fills the tail.
-            let late = conversation_appended_since_request(db, session_id)?;
-            return Self::record_switch_checkpoint(db, session_id, checkpoint, pending, provenance, late, repository_state);
-        }
+        let provenance = evidence.augment(&mut checkpoint.decisions, &mut checkpoint.files_touched);
         Self::record_checkpoint(
             db,
             session_id,
@@ -711,12 +647,7 @@ impl CompactionController {
         error: &str,
     ) -> Result<String, BridgeError> {
         let evidence = CheckpointEvidence::from_active_history(db, session_id)?;
-        Ok(Self::checkpoint_prompt(
-            session_id,
-            pending,
-            Some(error),
-            Some(&evidence),
-        ))
+        Ok(Self::checkpoint_prompt(pending.reason, Some(error), &evidence))
     }
 
     /// Ask once more, saying what could not be read and what to account for.
@@ -738,63 +669,12 @@ impl CompactionController {
                     "sourceAgent": session_id,
                     "requestedAt": Utc::now().to_rfc3339(),
                     "firstRetainedEntryId": pending.first_retained_entry_id,
-                    "background": pending.background,
                     "repairOf": error,
                 }),
             )
             .map_err(|forest_error| BridgeError::Invalid(forest_error.to_string()))?;
         Ok(CheckpointOutcome::Repair {
-            prompt: Self::checkpoint_prompt(
-                session_id,
-                &PendingCompaction {
-                    attempt: 1,
-                    ..pending.clone()
-                },
-                Some(error),
-                Some(evidence),
-            ),
-        })
-    }
-
-
-    /// Record a validated summary as a `checkpoint` entry only — no
-    /// `compaction` boundary, no retained-set change. `pending_from_branch`
-    /// treats a checkpoint newer than the request as its settlement.
-    /// A model switch's handoff summary: one `checkpoint` entry, with no
-    /// `compaction` and no `branch.summary`, and the head left where it is.
-    /// `late` says the incoming model had already replied when it landed.
-    fn record_switch_checkpoint(
-        db: &Connection,
-        session_id: &str,
-        checkpoint: Checkpoint,
-        pending: PendingCompaction,
-        provenance: &str,
-        late: bool,
-        repository_state: Option<&Value>,
-    ) -> Result<CheckpointOutcome, BridgeError> {
-        let mut payload = checkpoint_payload(&checkpoint, &pending, provenance);
-        payload["landing"] = json!(if late { "late" } else { "switch" });
-        let forest = repository_state.map_or_else(
-            || SessionForest::new(db),
-            |state| SessionForest::with_repository_state(db, state),
-        );
-        let entry = forest
-            .append(session_id, EntryKind::Checkpoint, payload)
-            .map_err(|error| BridgeError::Invalid(error.to_string()))?;
-        let (kind, body) = if late {
-            (
-                "checkpoint.landed_late",
-                "Background handoff summary recorded as a checkpoint after the new model had replied; no boundary moved",
-            )
-        } else {
-            (
-                "checkpoint.switch_recorded",
-                "Background handoff summary recorded as a checkpoint; stored history still carries, no boundary moved",
-            )
-        };
-        store::event(db, "compaction", kind, session_id, body)?;
-        Ok(CheckpointOutcome::HandoffCheckpoint {
-            checkpoint_entry_id: entry.id,
+            prompt: Self::checkpoint_prompt(pending.reason, Some(error), evidence),
         })
     }
 
@@ -843,7 +723,6 @@ impl CompactionController {
             tokens_before: active_token_estimate(db, session_id)?,
             requested_at: Utc::now().to_rfc3339(),
             first_retained_entry_id: checkpoint.first_retained_entry_id.clone(),
-            background: false,
         };
         Self::record_checkpoint(db, session_id, checkpoint, pending, "reconstructed", None, repository_state)
     }
@@ -948,14 +827,38 @@ impl CompactionController {
         Ok(outcome)
     }
 
+    /// Settle a pending compaction that no process is left to answer. Left
+    /// pending, it would refuse every later one and take the next checkpoint
+    /// reply for its own. Returns whether there was one.
+    pub fn abandon(db: &Connection, session_id: &str, reason: &str) -> Result<bool, BridgeError> {
+        let Some(pending) = Self::pending(db, session_id)? else { return Ok(false) };
+        Self::record_failure(db, session_id, reason, pending.attempt)?;
+        Ok(true)
+    }
+
+    /// [`Self::abandon`] for every chat at startup: no agent outlives Bridge.
+    pub fn abandon_all(db: &Connection) -> Result<usize, BridgeError> {
+        let asked = db
+            .prepare(
+                "SELECT id FROM sessions WHERE EXISTS(SELECT 1 FROM session_entries WHERE session_id=sessions.id AND kind='compaction.requested')",
+            )?
+            .query_map([], |row| row.get::<_, String>(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut abandoned = 0;
+        for session_id in asked {
+            abandoned += usize::from(Self::abandon(db, &session_id, "Bridge closed before it finished")?);
+        }
+        Ok(abandoned)
+    }
+
     pub fn record_failure(
         db: &Connection,
         session_id: &str,
         reason: &str,
         attempt: u8,
     ) -> Result<(), BridgeError> {
-        let trigger = Self::pending(db, session_id)?.map(|pending| pending.reason);
-        let presentation = classify_failure(reason, trigger);
+        let pending = Self::pending(db, session_id)?;
+        let presentation = classify_failure(reason);
         SessionForest::new(db)
             .append(
                 session_id,
@@ -968,7 +871,8 @@ impl CompactionController {
                     "message": presentation.message,
                     "retryable": presentation.retryable,
                     "recoveryAction": presentation.recovery_action,
-                    "trigger": trigger.map(CompactionReason::as_str),
+                    "trigger": pending.as_ref().map(|pending| pending.reason.as_str()),
+                    "firstRetainedEntryId": pending.map(|pending| pending.first_retained_entry_id),
                 }),
             )
             .map_err(|error| BridgeError::Invalid(error.to_string()))?;
@@ -1071,6 +975,7 @@ impl CompactionController {
             )?;
         }
         transaction.commit()?;
+        crate::runtime::publish_on_release(&checkpoint.first_retained_entry_id);
         Ok(CheckpointOutcome::Completed {
             checkpoint_entry_id: checkpoint_entry.id,
             compaction_entry_id: compaction_entry.id,
@@ -1097,10 +1002,9 @@ fn checkpoint_payload(
     })
 }
 
-/// Read the settlement marker nearest the head. A `checkpoint` is only ever
-/// appended as a request's answer — paired with a `compaction` by
-/// `record_checkpoint`, or alone by a late background landing — so one newer
-/// than the request settles it; only a `compaction.requested` is pending.
+/// Read the settlement marker nearest the head. A `checkpoint` among them is
+/// only ever a request's answer, so one newer than the request settles it;
+/// only a `compaction.requested` is pending.
 fn pending_from_marker(
     kind: &str,
     payload: &Value,
@@ -1134,36 +1038,7 @@ fn pending_from_marker(
             .and_then(Value::as_str)
             .unwrap_or_default()
             .to_owned(),
-        background: payload
-            .get("background")
-            .and_then(Value::as_bool)
-            .unwrap_or(false),
     }))
-}
-
-/// Whether any conversation entry landed after the pending request was first
-/// made (its attempt-0 `compaction.requested`). Only a background request can
-/// see this: a foreground checkpoint turn suppresses every conversation frame
-/// until it settles.
-pub fn conversation_appended_since_request(
-    db: &Connection,
-    session_id: &str,
-) -> Result<bool, BridgeError> {
-    let branch = SessionForest::new(db)
-        .active_branch(session_id)
-        .map_err(|error| BridgeError::Invalid(error.to_string()))?;
-    let mut spoke = false;
-    for entry in branch.iter().rev() {
-        if entry.kind == "compaction.requested"
-            && entry.payload.get("attempt").and_then(Value::as_u64).unwrap_or(0) == 0
-        {
-            return Ok(spoke);
-        }
-        if CONVERSATION_KINDS.contains(&entry.kind.as_str()) {
-            spoke = true;
-        }
-    }
-    Ok(false)
 }
 
 pub fn active_token_estimate(db: &Connection, session_id: &str) -> Result<i64, BridgeError> {
@@ -1182,27 +1057,6 @@ pub const CONVERSATION_KINDS: [&str; 4] = [
     "worker.result",
     "tool.completed",
 ];
-
-/// [`active_token_estimate`] restricted to [`CONVERSATION_KINDS`].
-///
-/// The full-branch estimate answers "how full is this context?" — it counts
-/// injected instructions, lifecycle entries, everything — and a fresh chat
-/// with a compiled prompt measures thousands of tokens before anyone says a
-/// word. A floor on *conversation size* has to count only the conversation,
-/// or a greeting clears it on the strength of context it did not write.
-pub fn conversation_token_estimate(
-    db: &Connection,
-    session_id: &str,
-) -> Result<i64, BridgeError> {
-    let branch = SessionForest::new(db)
-        .active_branch(session_id)
-        .map_err(|error| BridgeError::Invalid(error.to_string()))?;
-    Ok(branch
-        .iter()
-        .filter(|entry| CONVERSATION_KINDS.contains(&entry.kind.as_str()))
-        .map(entry_token_estimate)
-        .sum())
-}
 
 /// The whole stored payload, envelope included, as compaction has always
 /// counted it. The saved Claude session totals of a usage entry are the one
@@ -1288,15 +1142,8 @@ mod tests {
         }
     }
 
-    fn pending_for(reason: CompactionReason) -> PendingCompaction {
-        PendingCompaction {
-            reason,
-            attempt: 0,
-            tokens_before: 4_200,
-            requested_at: "now".into(),
-            first_retained_entry_id: "retained-1".into(),
-            background: false,
-        }
+    fn no_evidence() -> CheckpointEvidence {
+        CheckpointEvidence { decisions: BTreeSet::new(), files_touched: BTreeSet::new() }
     }
 
     /// The wording is load-bearing. An agent that cannot tell who is asking,
@@ -1304,8 +1151,7 @@ mod tests {
     /// is right to refuse, and a refusal is what the user ends up looking at.
     #[test]
     fn the_checkpoint_prompt_asks_for_meaning_and_nothing_else() {
-        let pending = pending_for(CompactionReason::BeforeDowngrade);
-        let prompt = CompactionController::checkpoint_prompt("s", &pending, None, None);
+        let prompt = CompactionController::checkpoint_prompt(CompactionReason::BeforeDowngrade, None, &no_evidence());
         assert!(
             prompt.starts_with("Bridge is asking, not the person you are talking to."),
             "the prompt must say who is asking: {prompt}"
@@ -1415,7 +1261,7 @@ mod tests {
                 "{reason:?} has no sentence explaining itself: {why}"
             );
             assert!(
-                CompactionController::checkpoint_prompt("s", &pending_for(reason), None, None).contains(why),
+                CompactionController::checkpoint_prompt(reason, None, &no_evidence()).contains(why),
                 "{reason:?} does not carry its explanation into the prompt"
             );
         }
@@ -1468,12 +1314,6 @@ mod tests {
             .map(|entry| (entry.payload.to_string().len() as i64 + 3) / 4)
             .sum();
         assert_eq!(active_token_estimate(&db, "s").unwrap(), envelope);
-        let conversation_envelope: i64 = branch
-            .iter()
-            .filter(|entry| CONVERSATION_KINDS.contains(&entry.kind.as_str()))
-            .map(|entry| (entry.payload.to_string().len() as i64 + 3) / 4)
-            .sum();
-        assert_eq!(conversation_token_estimate(&db, "s").unwrap(), conversation_envelope);
         assert!(envelope > stored, "compaction still counts the envelope ({envelope}), not the text ({stored})");
     }
 
@@ -1501,30 +1341,6 @@ mod tests {
             "modelUsage": {"claude-sonnet": {"inputTokens": 300, "outputTokens": 4000, "costUSD": 0.5}}
         });
         assert_eq!(estimate(saved), estimate(share));
-    }
-
-    /// The two estimates answer different questions and must be allowed to
-    /// disagree: the branch estimate counts everything context carries, the
-    /// conversation estimate only what was said and done.
-    #[test]
-    fn conversation_estimate_ignores_machine_entries_the_branch_counts() {
-        let db = database();
-        SessionForest::new(&db)
-            .append(
-                "s",
-                EntryKind::SessionStatus,
-                json!({"status": "ready", "detail": "x".repeat(8_000)}),
-            )
-            .unwrap();
-        let branch = active_token_estimate(&db, "s").unwrap();
-        let conversation = conversation_token_estimate(&db, "s").unwrap();
-        assert!(
-            branch > conversation + 1_500,
-            "the machine entry counts toward the branch ({branch}) but not the conversation ({conversation})"
-        );
-        // The fixture's one user message is conversation, so the filtered
-        // estimate is not simply zero.
-        assert!(conversation > 0);
     }
 
     #[test]
@@ -1625,10 +1441,9 @@ mod tests {
     }
 
     #[test]
-    fn compaction_failure_classification_explains_retry_and_model_switch_fallback() {
+    fn compaction_failure_classification_explains_retry() {
         let timeout = classify_failure(
             "checkpoint turn completed without an assistant response",
-            Some(CompactionReason::Manual),
         );
         assert_eq!(timeout.kind, "timeout_or_exit");
         assert!(timeout.retryable);
@@ -1636,199 +1451,61 @@ mod tests {
 
         let unavailable = classify_failure(
             "checkpoint turn could not start: provider pipe is closed",
-            Some(CompactionReason::Manual),
         );
         assert_eq!(unavailable.kind, "provider_unavailable");
         assert!(unavailable.recovery_action.contains("Retry compaction"));
 
-        let switching = classify_failure(
-            "checkpoint metadata does not match its controller request",
-            Some(CompactionReason::BeforeDowngrade),
-        );
-        assert_eq!(switching.kind, "invalid_checkpoint");
-        assert!(switching.message.contains("model switch continued"));
-        assert!(switching.recovery_action.contains("new model"));
-
         let evidence = classify_failure(
             "checkpoint omits durable evidence (decisions: Keep the API)",
-            Some(CompactionReason::ContextPressure),
         );
         assert_eq!(evidence.kind, "invalid_checkpoint");
         assert!(evidence.message.contains("could not verify"));
 
-        let unknown = classify_failure("unexpected controller failure", None);
+        let unknown = classify_failure("unexpected controller failure");
         assert_eq!(unknown.kind, "unknown");
         assert!(unknown.message.contains("original conversation history is intact"));
     }
 
     #[test]
-    fn background_requests_are_parsed_and_only_a_matching_checkpoint_settles_them() {
+    fn startup_settles_every_compaction_nobody_will_answer_and_only_once() {
         let db = database();
-        // A checkpoint OLDER than the request is history, not an answer.
-        SessionForest::new(&db)
-            .append("s", EntryKind::Checkpoint, json!({"schemaVersion":1,"summary":"earlier"}))
-            .unwrap();
-        CompactionController::begin_background(&db, "s", CompactionReason::BeforeDowngrade, 42)
-            .unwrap().prompt()
-            .expect("nothing pending");
-        let pending = CompactionController::pending(&db, "s").unwrap().unwrap();
-        assert!(pending.background);
-        assert_eq!(pending.reason, CompactionReason::BeforeDowngrade);
-        // A foreground request is refused while the background one is pending,
-        // and does not silently turn into a foreground parse of it.
-        assert!(CompactionController::begin(&db, "s", CompactionReason::Manual, 1).unwrap().prompt().is_none());
-        // A repair re-request keeps the flag.
-        assert!(matches!(
-            CompactionController::handle_output(&db, "s", "not json").unwrap(),
-            CheckpointOutcome::Repair { .. }
-        ));
-        let _ = &pending;
-        assert!(CompactionController::pending(&db, "s").unwrap().unwrap().background);
-        // A checkpoint NEWER than the request settles it.
-        SessionForest::new(&db)
-            .append("s", EntryKind::Checkpoint, json!({"schemaVersion":1,"summary":"the answer"}))
-            .unwrap();
-        assert!(CompactionController::pending(&db, "s").unwrap().is_none());
-        // Foreground requests default to not-background.
-        CompactionController::begin(&db, "s", CompactionReason::Manual, 1).unwrap().prompt().unwrap();
-        assert!(!CompactionController::pending(&db, "s").unwrap().unwrap().background);
+        CompactionController::begin(&db, "s", CompactionReason::Manual, 1).unwrap();
+        let asked = CompactionController::pending(&db, "s").unwrap().unwrap();
+        assert_eq!(CompactionController::abandon_all(&db).unwrap(), 1);
+        assert_eq!(CompactionController::abandon_all(&db).unwrap(), 0);
+        let failed = store::session_entries(&db, "s").unwrap().pop().unwrap();
+        assert_eq!(failed.kind, "compaction.failed");
+        assert_eq!(failed.payload["trigger"], "manual");
+        assert_eq!(failed.payload["failureKind"], "timeout_or_exit");
+        assert_eq!(failed.payload["firstRetainedEntryId"], json!(asked.first_retained_entry_id), "it names the compaction it ends");
+        assert!(CompactionController::begin(&db, "s", CompactionReason::Manual, 1).unwrap().is_ready());
     }
 
     #[test]
-    fn late_landing_records_a_checkpoint_without_moving_the_boundary() {
-        let db = database();
-        SessionForest::new(&db).append("s", EntryKind::WorkerResult, json!({
-            "status":"completed","summary":"verified",
-            "decisions":["Keep SQLite as source of truth"],
-            "filesChanged":["src-tauri/src/context.rs"]
-        })).unwrap();
-        CompactionController::begin_background(&db, "s", CompactionReason::BeforeDowngrade, 55)
-            .unwrap().prompt()
-            .unwrap();
-        let pending = CompactionController::pending(&db, "s").unwrap().unwrap();
-        assert!(!conversation_appended_since_request(&db, "s").unwrap());
-        // The incoming model speaks before the outgoing model's summary lands.
-        SessionForest::new(&db)
-            .append("s", EntryKind::UserMessage, json!({"text":"hello new model"}))
-            .unwrap();
-        SessionForest::new(&db)
-            .append("s", EntryKind::AssistantMessage, json!({"text":"hello, continuing"}))
-            .unwrap();
-        assert!(conversation_appended_since_request(&db, "s").unwrap());
-        let outcome = CompactionController::handle_output(
-            &db,
-            "s",
-            &valid_output(&pending, "What the old model knew"),
-        )
-        .unwrap();
-        assert!(matches!(outcome, CheckpointOutcome::HandoffCheckpoint { .. }), "{outcome:?}");
-        let entries = store::session_entries(&db, "s").unwrap();
-        let kinds = entries.iter().map(|entry| entry.kind.as_str()).collect::<Vec<_>>();
-        assert_eq!(
-            kinds,
-            vec!["user.message", "worker.result", "compaction.requested", "user.message", "assistant.message", "checkpoint"]
-        );
-        let late = entries.last().unwrap();
-        assert_eq!(late.payload["landing"], "late");
-        assert_eq!(late.payload["provenance"], "agent");
-        assert_eq!(late.payload["reason"], "before_downgrade");
-        assert!(CompactionController::pending(&db, "s").unwrap().is_none(), "the request is settled");
-        // No boundary moved: the new model's turns stay in the projection and
-        // there is no restoration header hiding them. The late checkpoint is a
-        // durable record, not re-injected conversation, so the projector's tail
-        // does not carry it (bare checkpoints never render as conversation).
-        let branch = SessionForest::new(&db).active_branch("s").unwrap();
-        let projection = crate::context::ContextProjector::project(&branch, 128_000).unwrap();
-        assert!(projection.restoration_context.is_none());
-        assert!(projection.render_entries.iter().any(|entry| entry.kind == "assistant.message"));
-        assert!(projection.render_entries.iter().all(|entry| entry.kind != "checkpoint"));
+    fn a_compaction_the_person_stopped_offers_no_retry() {
+        assert!(!classify_failure(STOPPED_BY_PERSON).retryable);
+        assert!(classify_failure("checkpoint turn timed out").retryable);
     }
 
     #[test]
-    fn a_switch_summary_that_lands_first_is_still_only_a_checkpoint() {
-        // The outgoing model saw its own thread, not the chat: after a round
-        // trip, two turns. Its summary must not stand in for everything older.
+    fn a_handoff_note_neither_blocks_nor_settles_a_compaction() {
         let db = database();
-        SessionForest::new(&db)
-            .append("s", EntryKind::AssistantMessage, json!({"text":"an hour of earlier work"}))
-            .unwrap();
-        CompactionController::begin_background(&db, "s", CompactionReason::BeforeDowngrade, 978_872)
-            .unwrap().prompt()
-            .unwrap();
-        let pending = CompactionController::pending(&db, "s").unwrap().unwrap();
-        assert!(!conversation_appended_since_request(&db, "s").unwrap(), "the new model has not spoken");
-        let outcome = CompactionController::handle_output(
-            &db,
-            "s",
-            &valid_output(&pending, "This session only attempted to inspect Safari"),
-        )
-        .unwrap();
-        assert!(matches!(outcome, CheckpointOutcome::HandoffCheckpoint { .. }), "{outcome:?}");
-        let entries = store::session_entries(&db, "s").unwrap();
-        assert_eq!(entries.last().unwrap().kind, "checkpoint");
-        assert_eq!(entries.last().unwrap().payload["landing"], "switch");
-        assert!(!entries.iter().any(|entry| entry.kind == "compaction"), "no boundary");
-        assert!(!entries.iter().any(|entry| entry.kind == "branch.summary"), "no retained marker");
-        // The head is the checkpoint itself, an ordinary append: not a
-        // pre-allocated retained marker that cuts everything before it.
-        let head: Option<String> = db
-            .query_row("SELECT active_entry_id FROM session_heads WHERE session_id='s'", [], |row| row.get(0))
-            .optional()
-            .unwrap()
-            .flatten();
-        assert_eq!(head.as_deref(), Some(entries.last().unwrap().id.as_str()));
-        assert!(CompactionController::pending(&db, "s").unwrap().is_none(), "the request is settled");
-        let branch = SessionForest::new(&db).active_branch("s").unwrap();
-        let projection = crate::context::ContextProjector::project(&branch, 128_000).unwrap();
-        assert!(projection.restoration_context.is_none());
-        assert!(projection
-            .render_entries
-            .iter()
-            .any(|entry| entry.payload["text"] == "an hour of earlier work"));
-    }
+        let forest = SessionForest::new(&db);
+        let pending = || CompactionController::pending(&db, "s").unwrap();
+        let older_version_asked = json!({"reason":"before_downgrade","attempt":0,"background":true});
+        forest.append("s", EntryKind::CompactionRequested, older_version_asked).unwrap();
+        assert!(pending().is_none(), "a note an older version asked for holds nothing up");
 
-    #[test]
-    fn background_evidence_is_scoped_to_what_the_outgoing_model_saw() {
-        let db = database();
-        CompactionController::begin_background(&db, "s", CompactionReason::BeforeDowngrade, 9)
-            .unwrap().prompt()
+        CompactionController::begin(&db, "s", CompactionReason::Manual, 1).unwrap().prompt().expect("free to start");
+        let asked = pending().unwrap();
+        forest
+            .append("s", EntryKind::Checkpoint, json!({"schemaVersion":1,"summary":"a note","landing":"late"}))
             .unwrap();
-        let pending = CompactionController::pending(&db, "s").unwrap().unwrap();
-        // The incoming model lands a decision the outgoing model never saw.
-        SessionForest::new(&db).append("s", EntryKind::WorkerResult, json!({
-            "status":"completed","summary":"new work","decisions":["Adopt the new API"],
-            "filesChanged":["src/new.rs"]
-        })).unwrap();
-        let output = json!({
-            "schemaVersion":1,"summary":"the old conversation","decisions":[],"filesTouched":[],
-            "sourceAgent":"s","firstRetainedEntryId":pending.first_retained_entry_id,
-            "tokensBefore":pending.tokens_before,"reason":pending.reason.as_str()
-        }).to_string();
-        let outcome = CompactionController::handle_output(&db, "s", &output).unwrap();
-        assert!(
-            matches!(outcome, CheckpointOutcome::HandoffCheckpoint { .. }),
-            "evidence the outgoing model could not have seen must not reject its summary: {outcome:?}"
-        );
-    }
+        forest.append("s", EntryKind::HandoffNoteFailed, json!({"reason":"timed out"})).unwrap();
+        assert_eq!(pending(), Some(asked), "the compaction still waits for its own answer");
 
-    #[test]
-    fn a_foreground_request_never_lands_late_even_with_a_stale_conversation_flag() {
-        // A foreground checkpoint turn suppresses conversation frames, so the
-        // late rule is gated on `background`; a foreground request that somehow
-        // sees a newer user message still commits the boundary.
-        let db = database();
-        CompactionController::begin(&db, "s", CompactionReason::Manual, 7).unwrap().prompt().unwrap();
-        let pending = CompactionController::pending(&db, "s").unwrap().unwrap();
-        SessionForest::new(&db)
-            .append("s", EntryKind::UserMessage, json!({"text":"racing frame"}))
-            .unwrap();
-        let output = json!({
-            "schemaVersion":1,"summary":"done","decisions":[],"filesTouched":[],
-            "sourceAgent":"s","firstRetainedEntryId":pending.first_retained_entry_id,
-            "tokensBefore":pending.tokens_before,"reason":pending.reason.as_str()
-        }).to_string();
-        let outcome = CompactionController::handle_output(&db, "s", &output).unwrap();
-        assert!(matches!(outcome, CheckpointOutcome::Completed { .. }), "{outcome:?}");
+        forest.append("s", EntryKind::Checkpoint, json!({"schemaVersion":1,"summary":"the answer"})).unwrap();
+        assert!(pending().is_none());
     }
 
     #[test]

@@ -17,6 +17,8 @@ describe("personal app draft transcript", () => {
       { name: "mcp__bridge__apps_draft", aggregatedOutput: JSON.stringify(answer) },
       { type: "mcpToolCall", server: "bridge", tool: "apps_draft", result: { structuredContent: answer } },
       { tool: "bridge_apps_draft", state: { output: JSON.stringify(answer) } },
+      { bridgeMcp: { server: "bridge", tool: "apps_draft" }, content: [{ type: "content", content: { type: "text", text: JSON.stringify(answer) } }] },
+      { update: { sessionUpdate: "tool_call", rawInput: { ServerName: "bridge", ToolName: "apps_draft", Arguments: {} } }, content: [{ type: "content", content: { type: "text", text: JSON.stringify(answer) } }] },
     ]) { expect(personalAppReference(row(data))).toEqual(reference); }
     const acp = (title: string, update: Record<string, unknown>): ConversationItem => ({ ...row({ update }), title });
     for (const update of [

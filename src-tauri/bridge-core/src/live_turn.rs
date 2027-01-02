@@ -1428,6 +1428,7 @@ pub fn start_session(
         .as_ref()
         .and_then(|(_, provider_id)| provider_id.clone());
     let checkpoint_context = if existing.is_some() {
+        state.session_context.lock().unwrap_or_else(std::sync::PoisonError::into_inner).projecting(&session_id);
         restoration::checkpoint_context(&db, &session_id)?
     } else {
         None
@@ -1856,6 +1857,10 @@ pub fn start_session(
     // This launch carries no tool choice. With no entry, a stored choice
     // makes the next send relaunch through `start_chat`.
     crate::tool_selection::forget_applied(state, &session_id);
+    // A compaction still pending was asked of a process that is gone.
+    compaction_controller::CompactionController::abandon(
+        &state.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner), &session_id, "the agent stopped before it finished",
+    )?;
     state
         .adapters
         .lock()
@@ -2303,6 +2308,7 @@ fn stored_handoff(state: &Arc<BridgeCore>, session_id: &str, has_prior_history: 
     if !has_prior_history {
         return Ok(None);
     }
+    state.session_context.lock().unwrap_or_else(std::sync::PoisonError::into_inner).projecting(session_id);
     state.with_read(|db| restoration::checkpoint_context(db, session_id))
 }
 
@@ -3382,6 +3388,10 @@ fn start_chat_claimed_when(core: &Arc<BridgeCore>, session_id: String, when: Sta
     // Before the runtime is visible, so a send never finds a warm runtime with
     // an old applied revision.
     crate::tool_selection::record_applied(state, &session_id, tool_record.applied(&thread_id, &started_at));
+    // A compaction still pending was asked of a process that is gone.
+    compaction_controller::CompactionController::abandon(
+        &state.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner), &session_id, "the agent stopped before it finished",
+    )?;
     state
         .adapters
         .lock()
@@ -4349,15 +4359,11 @@ fn handle_agent_value_timed(
         // path; the durable session status keeps the boundary alive after a
         // timeout records `compaction.failed` and until `turn.completed` closes
         // the provider turn.
-        // A background pending is a detached model-switch summary's request,
-        // answered by the outgoing runtime on a different reader; it must not
-        // make this (incoming model's) reader treat its own turn as a
-        // checkpoint. Only a foreground pending counts here.
         let checkpoint_turn_active =
             compaction_controller::CompactionController::pending(&db, session_id)
                 .ok()
                 .flatten()
-                .is_some_and(|pending| !pending.background)
+                .is_some()
                 || db
                     .query_row(
                         "SELECT status='checkpointing' FROM sessions WHERE id=?1",
@@ -4853,14 +4859,13 @@ fn handle_agent_value_timed(
             // persists or publishes, so neither a valid checkpoint's JSON nor a
             // refusal to write one can land in the conversation as prose.
             // Only a checkpoint turn can carry a checkpoint reply, and
-            // `checkpoint_turn_active` is already true whenever a foreground
+            // `checkpoint_turn_active` is already true whenever a
             // request is pending — so an ordinary turn skips the lookup
             // rather than re-walking the branch for every streamed event.
             let pending_compaction = if checkpoint_turn_active {
                 compaction_controller::CompactionController::pending(&db, session_id)
                     .ok()
                     .flatten()
-                    .filter(|pending| !pending.background)
             } else {
                 None
             };
@@ -4902,12 +4907,11 @@ fn handle_agent_value_timed(
                         checkpoint_prompt_after_turn = Some(prompt);
                     }
                     Ok(outcome @ (compaction_controller::CheckpointOutcome::Completed { .. }
-                    | compaction_controller::CheckpointOutcome::HandoffCheckpoint { .. }
                     | compaction_controller::CheckpointOutcome::Failed)) => {
                         recover_compaction = matches!(
                             outcome,
                             compaction_controller::CheckpointOutcome::Failed
-                        ) && should_recover_compaction(pending_compaction.as_ref());
+                        ) && pending_compaction.is_some();
                         finish_checkpointing = own_depth > 0;
                         finish_requested_shutdown = pending_compaction.is_some_and(|pending| {
                             pending.reason
@@ -5254,7 +5258,6 @@ fn handle_agent_value_timed(
             if let Some(pending) = compaction_controller::CompactionController::pending(&db, session_id)
                 .ok()
                 .flatten()
-                .filter(|pending| !pending.background)
             {
                 if pending.attempt == 1 {
                     let repair_already_scheduled = db
@@ -5274,7 +5277,7 @@ fn handle_agent_value_timed(
                             "checkpoint repair turn completed without an assistant response",
                             pending.attempt,
                         );
-                        recover_compaction = should_recover_compaction(Some(&pending));
+                        recover_compaction = true;
                         finish_checkpointing = own_depth > 0;
                         finish_requested_shutdown = shutdown;
                     } else {
@@ -5307,7 +5310,7 @@ fn handle_agent_value_timed(
                         "checkpoint turn completed without an assistant response",
                         pending.attempt,
                     );
-                    recover_compaction = should_recover_compaction(Some(&pending));
+                    recover_compaction = true;
                     finish_checkpointing = own_depth > 0;
                     finish_requested_shutdown = shutdown;
                 }
@@ -5517,7 +5520,7 @@ fn handle_agent_value_timed(
                     &format!("checkpoint turn could not start: {error}"),
                     attempt,
                 );
-                recover_compaction = should_recover_compaction(pending.as_ref());
+                recover_compaction = pending.is_some();
                 finish_checkpointing = true;
                 finish_requested_shutdown = shutdown;
             }
@@ -6103,13 +6106,6 @@ fn run_compaction_recovery(core: &Arc<BridgeCore>, session_id: &str) -> Result<(
     Ok(())
 }
 
-/// Model-switch compaction has its own safe fallback owned by the background
-/// waiter ([`crate::switch_summary`]): on a failed summary it reconstructs a
-/// `before_downgrade` checkpoint itself, but only while the incoming model has
-/// not spoken. The live reader must therefore never start generic
-/// reconstruction for `BeforeDowngrade` — doing so from this (incoming model's)
-/// reader would race the switch commit and append old-provider state past the
-/// new model boundary. Other compaction reasons keep the established path.
 /// Whether a frame arriving during Bridge's own checkpoint turn is still the
 /// session's business rather than the maintenance turn's.
 ///
@@ -6331,14 +6327,6 @@ fn release_native_compaction(db: &Connection, session_id: &str) -> bool {
         params![session_id, STARTED_IDLE_STATUS],
     )
     .is_ok_and(|rows| rows > 0)
-}
-
-fn should_recover_compaction(
-    pending: Option<&compaction_controller::PendingCompaction>,
-) -> bool {
-    pending.is_some_and(|pending| {
-        pending.reason != compaction_controller::CompactionReason::BeforeDowngrade
-    })
 }
 
 /// Spawn a child worker session in the parent's workspace and hand it its task.
@@ -12300,6 +12288,84 @@ fn worktree_release_due() -> bool {
     true
 }
 
+/// The top-level chats whose checkpoint turn has run out of time, and what it
+/// was for.
+fn unanswered_checkpoints(
+    db: &Connection,
+    now: chrono::DateTime<Utc>,
+) -> Vec<(String, compaction_controller::CompactionReason)> {
+    let checkpointing = || -> rusqlite::Result<Vec<String>> {
+        db.prepare_cached("SELECT id FROM sessions WHERE status='checkpointing' AND parent_session_id IS NULL ORDER BY id")?
+            .query_map([], |row| row.get(0))?
+            .collect()
+    };
+    checkpointing()
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|session_id| {
+            let pending = compaction_controller::CompactionController::pending(db, &session_id).ok()??;
+            let requested = chrono::DateTime::parse_from_rfc3339(&pending.requested_at).ok()?;
+            let limit = match pending.reason {
+                compaction_controller::CompactionReason::BeforeShutdown => compaction_controller::CHECKPOINT_TIMEOUT_SECONDS,
+                _ => compaction_controller::MANUAL_TIMEOUT_SECONDS,
+            };
+            (now.signed_duration_since(requested).num_seconds() >= limit).then_some((session_id, pending.reason))
+        })
+        .collect()
+}
+
+/// End a compaction whose agent never answered, and hand over what was sent
+/// while it ran. The process is stopped: it is still in that turn, and its
+/// thread resumes with the next message.
+fn give_up_compaction(core: &Arc<BridgeCore>, session_id: &str) {
+    let Ok(_lifecycle) = core.claim_session_lifecycle(session_id, "compaction timeout") else { return };
+    if let Err(error) = stop_turn_claimed(core, session_id, TurnStop::Unanswered) {
+        eprintln!("[compaction] {session_id} did not stop after its timeout: {error}");
+        return;
+    }
+    let waiting = core
+        .db
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM queued_session_input WHERE session_id=?1 AND state='queued')",
+            params![session_id],
+            |row| row.get::<_, bool>(0),
+        )
+        .unwrap_or(false);
+    if !waiting {
+        return;
+    }
+    match start_chat_claimed(core, session_id.to_owned()) {
+        Ok(()) => {
+            drain_queued_input_claimed(core, session_id);
+        }
+        Err(error) => {
+            let _ = store::event(&core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner), "session", "session.input.delivery_failed", session_id, &error.to_string());
+        }
+    }
+}
+
+/// End every top-level checkpoint turn that has run out of time by `now`.
+fn settle_unanswered_checkpoints(core: &Arc<BridgeCore>, now: chrono::DateTime<Utc>) {
+    // Bound first: in the `for` head the guard would live through the loop,
+    // and settling a chat takes the same lock.
+    let unanswered = unanswered_checkpoints(&core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner), now);
+    for (session_id, reason) in unanswered {
+        if reason == compaction_controller::CompactionReason::BeforeShutdown {
+            let _ = compaction_controller::CompactionController::record_failure(
+                &core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner),
+                &session_id,
+                "shutdown checkpoint timed out; termination continued",
+                1,
+            );
+            finish_orchestrator_shutdown(core, &session_id, adapters::ShutdownReason::UserStopped);
+        } else {
+            give_up_compaction(core, &session_id);
+        }
+    }
+}
+
 fn maintain_worker_pool(core: &Arc<BridgeCore>) {
     resume_quota_blocked_workers(core);
     let state = core.clone();
@@ -12395,49 +12461,7 @@ fn maintain_worker_pool(core: &Arc<BridgeCore>) {
         );
         finish_worker_checkpoint(core, &session_id, adapters::ShutdownReason::Failed);
     }
-    let shutdown_timeouts = {
-        let db = state.db.lock().unwrap();
-        let mut statement = match db.prepare_cached(
-            "SELECT id FROM sessions WHERE status='checkpointing' AND parent_session_id IS NULL ORDER BY id",
-        ) {
-            Ok(statement) => statement,
-            Err(_) => return,
-        };
-        let result = match statement.query_map([], |row| row.get::<_, String>(0)) {
-            Ok(rows) => rows
-                .filter_map(Result::ok)
-                .filter(|session_id| {
-                    compaction_controller::CompactionController::pending(&db, session_id)
-                        .ok()
-                        .flatten()
-                        .filter(|pending| {
-                            pending.reason
-                                == compaction_controller::CompactionReason::BeforeShutdown
-                        })
-                        .and_then(|pending| {
-                            chrono::DateTime::parse_from_rfc3339(&pending.requested_at).ok()
-                        })
-                        .is_some_and(|requested| {
-                            Utc::now()
-                                .signed_duration_since(requested.with_timezone(&Utc))
-                                .num_seconds()
-                                >= compaction_controller::CHECKPOINT_TIMEOUT_SECONDS
-                        })
-                })
-                .collect::<Vec<_>>(),
-            Err(_) => Vec::new(),
-        };
-        result
-    };
-    for session_id in shutdown_timeouts {
-        let _ = compaction_controller::CompactionController::record_failure(
-            &state.db.lock().unwrap(),
-            &session_id,
-            "shutdown checkpoint timed out; termination continued",
-            1,
-        );
-        finish_orchestrator_shutdown(core, &session_id, adapters::ShutdownReason::UserStopped);
-    }
+    settle_unanswered_checkpoints(core, Utc::now());
     let workspaces = {
         let db = state.db.lock().unwrap();
         if worker_pool::WorkerPool::maintain_queue(&db, Utc::now()).is_err() {
@@ -13496,23 +13520,7 @@ fn prepare_input(
             return Ok(InputPreparation::Handled { interceptions });
         }
         slash::SlashDispatch::Compact { focus } => {
-            // The harness owns its live context window, so `/compact` is its
-            // command wherever it has one. Only a harness with no compaction
-            // of its own falls back to a Bridge checkpoint, which summarises
-            // history for a later cold start without freeing a single
-            // provider token. See `docs/compaction-and-resume.md`.
-            let forwarded = forward_native_compaction(
-                core,
-                session_id,
-                &session_harness,
-                focus.as_deref(),
-                CompactOrigin::Person,
-            )?;
-            if forwarded == Forwarded::Yes {
-                return Ok(InputPreparation::Handled { interceptions });
-            }
-            let prompt = state.begin_manual_compaction(session_id)?;
-            send_internal_checkpoint_turn(core, session_id, &prompt)?;
+            compact_for_person(core, session_id, &session_harness, focus.as_deref())?;
             return Ok(InputPreparation::Handled { interceptions });
         }
         slash::SlashDispatch::Clear => {
@@ -15731,6 +15739,31 @@ pub enum CompactOrigin {
     Early,
 }
 
+/// Compact a chat because the person asked, by `/compact` or Retry.
+///
+/// The harness owns its live context window, so this is its command wherever
+/// it has one. Only a harness with no compaction of its own falls back to a
+/// Bridge checkpoint, which summarises history for a later cold start without
+/// freeing a single provider token. See `docs/compaction-and-resume.md`.
+pub fn compact_for_person(
+    core: &Arc<BridgeCore>,
+    session_id: &str,
+    harness: &str,
+    focus: Option<&str>,
+) -> Result<(), BridgeError> {
+    if forward_native_compaction(core, session_id, harness, focus, CompactOrigin::Person)? == Forwarded::Yes {
+        return Ok(());
+    }
+    let prompt = core.begin_manual_compaction(session_id)?;
+    if let Err(error) = send_internal_checkpoint_turn(core, session_id, &prompt) {
+        compaction_controller::CompactionController::abandon(
+            &core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner), session_id, &format!("checkpoint turn could not start: {error}"),
+        )?;
+        return Err(BridgeError::Invalid(format!("Compaction could not start: {error}. Your conversation history is intact.")));
+    }
+    Ok(())
+}
+
 /// Whether the harness took the compaction command.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Forwarded {
@@ -16275,6 +16308,9 @@ enum TurnStop {
     /// A steer whose in-band interrupt never settled. The steer itself is
     /// queued and still has to be delivered.
     Steered,
+    /// A compaction whose agent never answered. What waits behind it is still
+    /// to be delivered.
+    Unanswered,
 }
 
 fn stop_turn(core: &Arc<BridgeCore>, session_id: &str, cause: TurnStop) -> Result<(), BridgeError> {
@@ -16293,6 +16329,11 @@ fn stop_turn_claimed(core: &Arc<BridgeCore>, session_id: &str, cause: TurnStop) 
     let prepared = crate::repo_stamp::Prepared::for_session(&core.db, session_id)?;
     let runtime = {
         let (db, prepared) = prepared.lock_current(&core.db, session_id)?;
+        compaction_controller::CompactionController::abandon(&db, session_id, match cause {
+            TurnStop::User => compaction_controller::STOPPED_BY_PERSON,
+            TurnStop::Steered => "the agent was stopped before it finished",
+            TurnStop::Unanswered => "checkpoint turn timed out",
+        })?;
         let transaction = db.unchecked_transaction()?;
         let closed = crate::pending_requests::close_in_transaction(
             &transaction, session_id, "turn_cancelled", crate::pending_requests::Closing::ProcessGone,
@@ -16308,6 +16349,7 @@ fn stop_turn_claimed(core: &Arc<BridgeCore>, session_id: &str, cause: TurnStop) 
         let (title, reason) = match cause {
             TurnStop::User => ("Stopped", "user_stopped"),
             TurnStop::Steered => ("Redirected", "user_steered"),
+            TurnStop::Unanswered => ("Stopped", "compaction_timed_out"),
         };
         event.title = Some(title.into());
         event.data = serde_json::json!({"reason":reason});
@@ -16844,6 +16886,18 @@ mod compact_routing_tests {
             replies[0]
         );
         assert!(!replies[0].contains('\u{2014}'), "no em dashes in UI copy");
+    }
+
+    #[test]
+    fn retry_takes_the_same_path_as_the_command() {
+        let (_scratch, core, calls) = seeded(NativeCompaction::WholeConversation);
+        crate::api::compact_session(&core, "s").unwrap();
+        assert_eq!(*calls.lock().unwrap(), vec![None], "the harness compacts its own context");
+        let db = core.db.lock().unwrap();
+        assert!(!crate::store::session_entries(&db, "s").unwrap().iter().any(|entry| entry.kind == "compaction.requested"));
+        drop(db);
+        let busy = crate::api::compact_session(&core, "s").unwrap_err();
+        assert!(busy.to_string().contains("waits until"), "{busy}");
     }
 
     #[test]
@@ -18958,22 +19012,42 @@ mod submit_input_tests {
             .expect("checkpoint request remains pending")
     }
 
+    fn checkpoint_outcome(core: &Arc<BridgeCore>) -> (bool, serde_json::Value) {
+        let db = core.db.lock().unwrap();
+        let pending = compaction_controller::CompactionController::pending(&db, "chat").unwrap().is_some();
+        let failed = store::session_entries(&db, "chat").unwrap().into_iter().find(|entry| entry.kind == "compaction.failed");
+        (pending, failed.map_or(serde_json::Value::Null, |entry| entry.payload["failureKind"].clone()))
+    }
+
     #[test]
-    fn model_switch_failure_uses_projection_instead_of_racing_reconstruction() {
-        let mut switching = compaction_controller::PendingCompaction {
-            reason: compaction_controller::CompactionReason::BeforeDowngrade,
-            attempt: 1,
-            tokens_before: 42,
-            requested_at: "now".into(),
-            first_retained_entry_id: "retained".into(),
-            background: false,
-        };
-        assert!(!should_recover_compaction(Some(&switching)));
-        switching.reason = compaction_controller::CompactionReason::Manual;
-        assert!(should_recover_compaction(Some(&switching)));
-        switching.reason = compaction_controller::CompactionReason::ContextPressure;
-        assert!(should_recover_compaction(Some(&switching)));
-        assert!(!should_recover_compaction(None));
+    fn a_compaction_that_is_never_answered_ends_and_frees_the_chat() {
+        let (_fixture, core, _managed_root) = core_with_chat("ready");
+        attach_handles(&core, false);
+        let pending = begin_checkpoint(&core);
+        core.db.lock().unwrap().execute("UPDATE sessions SET status='checkpointing' WHERE id='chat'", []).unwrap();
+        let asked = chrono::DateTime::parse_from_rfc3339(&pending.requested_at).unwrap().with_timezone(&Utc);
+        let due = |seconds: i64| unanswered_checkpoints(&core.db.lock().unwrap(), asked + chrono::Duration::seconds(seconds));
+        assert!(due(compaction_controller::MANUAL_TIMEOUT_SECONDS - 1).is_empty(), "a long summary is not a stuck one");
+        assert_eq!(
+            due(compaction_controller::MANUAL_TIMEOUT_SECONDS),
+            [("chat".to_owned(), compaction_controller::CompactionReason::Manual)]
+        );
+
+        settle_unanswered_checkpoints(&core, asked + chrono::Duration::seconds(compaction_controller::MANUAL_TIMEOUT_SECONDS));
+        assert_eq!(checkpoint_outcome(&core), (false, serde_json::json!("timeout_or_exit")));
+        assert_eq!(session_status(&core), "stopped");
+        assert!(!core.adapters.lock().unwrap().contains_key("chat"), "the process is still in that turn, so it goes");
+        assert!(due(i64::from(u16::MAX)).is_empty(), "and it is settled once");
+    }
+
+    #[test]
+    fn stopping_a_compaction_is_not_a_failure() {
+        let (_fixture, core, _managed_root) = core_with_chat("ready");
+        attach_handles(&core, false);
+        begin_checkpoint(&core);
+        core.db.lock().unwrap().execute("UPDATE sessions SET status='checkpointing' WHERE id='chat'", []).unwrap();
+        cancel_visible_turn(&core, "chat").unwrap();
+        assert_eq!(checkpoint_outcome(&core), (false, serde_json::json!("stopped")));
     }
 
     #[test]
@@ -19111,17 +19185,27 @@ mod submit_input_tests {
         assert!(!leaked);
     }
 
+    fn published_kinds(published: &mut crate::events::EventReceiver) -> Vec<String> {
+        let mut kinds = Vec::new();
+        while let Ok(event) = published.try_recv() {
+            if let CoreEvent::Agent(event) = event {
+                kinds.push(event.kind);
+            }
+        }
+        kinds
+    }
+
     #[test]
-    fn typed_approval_without_an_agent_event_still_hints() {
+    fn a_typed_approval_hints() {
         let (_fixture, core, _managed_root) = core_with_chat("ready");
         let mut seen = crate::attention::revision(&core.db.lock().unwrap()).unwrap();
         let mut published = core.events.subscribe();
         // policy::record_decision appends a scope approval through the typed
-        // forest and publishes no agent event for it.
+        // forest: an entry, not an agent's own request.
         crate::session_forest::SessionForest::new(&core.db.lock().unwrap())
             .append("chat", crate::session_forest::EntryKind::ApprovalRequested, serde_json::json!({"approvalId": "scope:1"}))
             .unwrap();
-        assert!(published.try_recv().is_err(), "nothing was published for the typed write");
+        assert_eq!(published_kinds(&mut published), ["approval.requested"]);
 
         assert!(publish_attention_if_moved(&core, &mut seen), "the sweep sees the committed ledger move");
         assert!(matches!(published.try_recv(), Ok(CoreEvent::AttentionChanged)));
@@ -19197,7 +19281,7 @@ mod submit_input_tests {
                 .unwrap(),
             "the consumed reply still completes the checkpoint"
         );
-        assert!(published.try_recv().is_err(), "the raw reply must not be published live");
+        assert_eq!(published_kinds(&mut published), ["checkpoint", "compaction", "branch.summary"], "the stored outcome, never the reply");
     }
 
     #[test]
@@ -19294,51 +19378,6 @@ mod submit_input_tests {
     }
 
     #[test]
-    fn a_background_request_does_not_make_the_new_readers_reply_a_checkpoint() {
-        // A detached model-switch summary leaves a background `compaction.requested`
-        // on the shared session. The incoming model's live reader must treat its
-        // OWN reply as ordinary chat, never as an answer to that request.
-        let (_fixture, core, _managed_root) = core_with_chat("ready");
-        core.db
-            .lock()
-            .unwrap()
-            .execute("UPDATE sessions SET harness='codex' WHERE id='chat'", [])
-            .unwrap();
-        {
-            let db = core.db.lock().unwrap();
-            compaction_controller::CompactionController::begin_background(
-                &db,
-                "chat",
-                compaction_controller::CompactionReason::BeforeDowngrade,
-                100,
-            )
-            .unwrap().prompt()
-            .expect("a background request begins");
-        }
-
-        handle_agent_value(
-            &core,
-            "chat",
-            &Arc::new(Mutex::new(Some("turn-1".into()))),
-            &codex_agent_message("Sure — the retry lives in src/billing/retry.ts."),
-        );
-
-        assert_eq!(
-            assistant_message_count(&core),
-            1,
-            "the incoming model's reply is ordinary chat, not swallowed as a checkpoint"
-        );
-        let pending = compaction_controller::CompactionController::pending(
-            &core.db.lock().unwrap(),
-            "chat",
-        )
-        .unwrap()
-        .expect("the background request is still pending, untouched by the live reply");
-        assert!(pending.background);
-        assert_eq!(pending.attempt, 0, "the live reply neither settled nor repaired it");
-    }
-
-    #[test]
     fn invalid_checkpoint_reply_requests_repair_without_leaking_the_refusal() {
         let (_fixture, core, _managed_root) = core_with_chat("ready");
         core.db
@@ -19367,7 +19406,7 @@ mod submit_input_tests {
             .attempt,
             1
         );
-        assert!(published.try_recv().is_err(), "the refusal must not be published live");
+        assert_eq!(published_kinds(&mut published), ["compaction.requested"], "the second request, never the refusal");
     }
 
     #[test]

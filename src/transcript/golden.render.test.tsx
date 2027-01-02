@@ -19,8 +19,7 @@ import type { AgentEvent, SessionEntry, Session } from "../types";
  * temptation would be to edit the literal rather than to look. Cross-harness
  * equality is the claim this test actually wants to make, and it survives the
  * rewrite. What the digest does pin is the part that is a contract rather than
- * a layout: that a thought is a thought, in a named state, with the one thinking
- * mark on it while it streams.
+ * a layout: that work is folded, and that one row is live while it goes on.
  */
 
 const session = (harness: GoldenHarness): Session => ({
@@ -50,26 +49,17 @@ function opened(toggle: Element): boolean {
  * prose — provider wording differs and is allowed to.
  */
 function rowDigest(row: Element): string {
-  // The group is asked first. A run now carries the thoughts that fell inside
-  // it, drawn by the same `Reasoning` component and so wearing the same
-  // `data-thinking` marker; asking about the thought first would report a
-  // hundred-step run as a thought.
+  const live = row.matches("[data-live-row]") || row.querySelector("[data-live-row]") ? ":live" : "";
+  const thought = row.querySelector("[data-thought-run] > button");
+  if (thought) return `thought:${opened(thought) ? "open" : "closed"}${live}`;
   const toggle = [...row.querySelectorAll("button")].find(button => /\bsteps?\b/.test(button.textContent ?? ""));
   if (toggle) {
     const steps = /(\d+)\s+steps?/.exec(toggle.textContent ?? "")?.[1] ?? "?";
-    return `activity-group:${steps}:${opened(toggle) ? "open" : "closed"}`;
+    return `activity-group:${steps}:${opened(toggle) ? "open" : "closed"}${live}`;
   }
   const turnStatus = row.getAttribute("data-turn-status");
   if (turnStatus) {
-    return `turn-status:${turnStatus}:${row.querySelector("[data-thinking-row]") ? "mark" : "no-mark"}`;
-  }
-  const thought = row.querySelector("[data-thinking]");
-  if (thought) {
-    const state = thought.getAttribute("data-thinking");
-    if (state === "streaming") {
-      return `thought:streaming:${(thought as HTMLDetailsElement).open ? "open" : "closed"}`;
-    }
-    return `thought:completed:${(thought as HTMLDetailsElement).open ? "open" : "closed"}`;
+    return `turn-status:${turnStatus}${live}`;
   }
   if (row.querySelector('[class*="max-w-[85%]"]')) return "user-bubble";
   if (row.querySelector("[data-thinking-row]")) return "assistant-prose:pending";
@@ -133,18 +123,12 @@ describe("golden streams, rendered", () => {
     }
     // Not a snapshot of the grouping, which is free to change: the shape of a
     // turn. It opens with what the reader asked for, ends with the answer, and
-    // has thinking and tool work in between.
+    // has the work in between, settled and folded.
     const shape = drawn[HARNESSES[0]];
     expect(shape.at(0)).toBe("user-bubble");
     expect(shape.at(-1)).toBe("assistant-prose");
-    expect(shape.filter(row => row.startsWith("thought:")).length).toBeGreaterThan(0);
     expect(shape.filter(row => row.startsWith("activity-group:")).length).toBeGreaterThan(0);
-    // A settled thought is collapsed. (A finished group is too, unless it holds
-    // a patch, which opens itself on purpose: a diff the reader has to go
-    // digging for is not an inline diff.)
-    for (const row of shape) {
-      if (row.startsWith("thought:")) expect(row).toBe("thought:completed:closed");
-    }
+    for (const row of shape) expect(row).not.toMatch(/:live$|:open/);
   });
 
   it("draws one streaming thought mid-turn, whoever is thinking", async () => {
@@ -153,10 +137,9 @@ describe("golden streams, rendered", () => {
 
     for (const harness of HARNESSES) {
       expect(drawn[harness], `${harness} draws a thought in flight differently`).toEqual(drawn[HARNESSES[0]]);
-      // Same component, same state, same persistent tail mark: the one thing a
-      // reader must not be able to use to tell the agents apart.
-      expect(drawn[harness]).toContain("thought:streaming:closed");
-      expect(drawn[harness]).toContain("turn-status:streaming_thought:mark");
+      // One live row, and it is the thought's own: the one thing a reader must
+      // not be able to use to tell the agents apart.
+      expect(drawn[harness].filter(row => row.endsWith(":live"))).toEqual(["thought:closed:live"]);
     }
   });
 

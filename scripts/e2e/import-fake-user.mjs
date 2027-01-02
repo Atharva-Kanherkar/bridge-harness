@@ -125,6 +125,13 @@ async function click(label, selector = "button, a, [role=button], [role=switch]"
   await sleep(1200);
 }
 
+/** The account row opens a menu, or Settings itself in a build without sign-in. */
+async function openSettings() {
+  if (!await js(`!!document.querySelector('button[aria-label^="Account menu for"]')`)) return click("Open settings for");
+  await click("Account menu for");
+  await click("Settings", "[role=menuitem]");
+}
+
 async function details(tool) {
   await click("", `[data-import-tool="${tool}"] [data-slot="list-row-title"]`);
   await waitFor("source details", '!!document.querySelector("[role=dialog]")');
@@ -166,7 +173,7 @@ try {
     })()`);
     check("Setup completes for a returning Claude Code user", done === true);
     await send("Page.navigate", { url: LINK });
-    await waitFor("the app to load", `!!document.querySelector('button[aria-label^="Open settings for"]')`, 30000);
+    await waitFor("the app to load", `!!document.querySelector('button[aria-label^="Account menu for"], button[aria-label^="Open settings for"]')`, 30000);
     await sleep(1500);
   }
 
@@ -190,7 +197,7 @@ try {
   })()`);
   check("A work Claude account with its own folder is in Settings", accountSaved === 1, String(accountSaved));
   await caption("Open Settings, then Import");
-  await click("Open settings for");
+  await openSettings();
   await waitFor("Settings to open", `[...document.querySelectorAll("button, a, [role=button]")].some(el => el.offsetParent !== null && el.textContent.trim() === "Archived chats")`);
   const sections = await js(`[...document.querySelectorAll("button, a, [role=button]")].filter(el => el.offsetParent !== null).map(el => el.textContent.trim())`);
   check("Import has its own place in Settings, beside Archived chats", sections.includes("Import") && sections.includes("Archived chats"), JSON.stringify(sections).slice(0, 300));
@@ -344,7 +351,7 @@ try {
   await shot("05g-account-chat-dark");
 
   await caption("Conductor's workspaces come over where they are");
-  await click("Open settings for");
+  await openSettings();
   await waitFor("Settings to open", `[...document.querySelectorAll("button, a, [role=button]")].some(el => el.offsetParent !== null && el.textContent.trim() === "Archived chats")`);
   await click("Import");
   await waitFor("the tools list", `!!document.querySelector('[data-import-tool="conductor"]') && !document.body.innerText.includes("Looking for other tools")`);
@@ -435,7 +442,7 @@ try {
   check("T3 Code's worktree and its uncommitted work are untouched", t3Kept !== false, `kept=${t3Kept}`);
 
   await caption("Orca's chats, worktree and multi-agent run come over");
-  await click("Open settings for");
+  await openSettings();
   await waitFor("Settings to open", `[...document.querySelectorAll("button, a, [role=button]")].some(el => el.offsetParent !== null && el.textContent.trim() === "Archived chats")`);
   await click("Import");
   await waitFor("the tools list", `!!document.querySelector('[data-import-tool="orca"]') && !document.body.innerText.includes("Looking for other tools")`);
@@ -495,7 +502,7 @@ try {
   check("Orca's worktree and its uncommitted work are untouched", orcaKept !== false, `kept=${orcaKept}`);
 
   await caption("Superset's workspaces, chats and agent configuration come over");
-  await click("Open settings for");
+  await openSettings();
   await waitFor("Settings to open", `[...document.querySelectorAll("button, a, [role=button]")].some(el => el.offsetParent !== null && el.textContent.trim() === "Archived chats")`);
   await click("Import");
   await waitFor("the tools list", `!!document.querySelector('[data-import-tool="superset"]') && !document.body.innerText.includes("Looking for other tools")`);
@@ -593,7 +600,7 @@ try {
   await shot("05f-claude-subagent-open-dark");
 
   await caption("Import again: nothing lands twice");
-  await click("Open settings for");
+  await openSettings();
   await waitFor("Settings to open", `[...document.querySelectorAll("button, a, [role=button]")].some(el => el.offsetParent !== null && el.textContent.trim() === "Archived chats")`);
   await click("Import");
   await waitFor("the tools list", `document.body.innerText.includes("Found on this Mac") && !document.body.innerText.includes("Looking for other tools")`);

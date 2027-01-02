@@ -65,6 +65,7 @@ import type { AutomationSaveResult, SaveAutomationParams } from "./types";
 import type { AutoPlanProposal, AutoRunActionResult, AutoSandboxOffer, AutoSandboxSetup } from "./types";
 import type { AgentArtifactChange, CloudAgentSignIn, CloudProjectsAnswer, CloudProjectsVerb, OrgChange, Artifact, ArtifactImage, ArtifactList, ArtifactReading, ArtifactVersion, ArtifactVersionList, ArtifactsChangedPayload, CopySharedPageResult, DecideArtifactAccessRequestParams, DuplicateArtifactResult, OpenArtifactLinkResult, PublishArtifactResult, RemoveSharedPageResult, ShareArtifactParams, SharedPage } from "./types";
 import { isAgent } from "../shared/cloud-projects/agents";
+import { SETUP_STEPS } from "../shared/cloud-projects/setup-progress";
 import { mockCallCloudProjects, mockCloudTurn, mockSignInCloudAgent } from "./cloudProjectsMock";
 import { mockCopySharedPage, mockDecideAgentArtifactChange, mockDecideOrgChange, mockGetAgentArtifactChange, mockGetOrgChange, mockPinSharedPage, mockRemoveSharedPage, mockSyncSharedPage, mockListArtifacts, mockOpenArtifactLink, mockReadArtifact, mockReadArtifactImage, mockDecideArtifactAccessRequest, mockDeleteArtifactVersion, mockListArtifactVersions, mockListPageArtifacts, mockNameArtifactVersion, mockPublishArtifact, mockResetArtifactLink, mockPutArtifactOgImage, mockRestoreArtifactVersion, mockRevokeArtifactInvite, mockShareArtifact, mockShareTheme, mockUnpublishArtifact } from "./artifactsMock";
 import type { EarlyCompactionSettings } from "./types";
@@ -4900,7 +4901,7 @@ export const bridgeApi = {
     const compactionId = `compaction-${nextEventId++}`;
     const retainedId = `retained-${nextEventId++}`;
     forest.entries.push(
-      forestEntry(checkpointId, sessionId, sequence + 1, "checkpoint", { schemaVersion: 1, summary: "Manual checkpoint", sourceAgent: sessionId }, parent),
+      forestEntry(checkpointId, sessionId, sequence + 1, "checkpoint", { schemaVersion: 1, summary: "Manual compaction", reason: "manual", firstRetainedEntryId: retainedId, sourceAgent: sessionId }, parent),
       forestEntry(compactionId, sessionId, sequence + 2, "compaction", { schemaVersion: 1, summary: "Manual compaction", reason: "manual", firstRetainedEntryId: retainedId, sourceAgent: sessionId }, checkpointId),
       forestEntry(retainedId, sessionId, sequence + 3, "branch.summary", { summary: "Manual compaction boundary" }, compactionId)
     );
@@ -5568,8 +5569,10 @@ export const bridgeApi = {
     if (session.cloud) {
       mockCloudTurn(sessionId, session.harness, text, {
         say: words => appendAgent(sessionId, "message.completed", { itemId: `assistant-${nextEventId}`, role: "assistant", status: "completed", text: words }),
-        run: command => appendAgent(sessionId, "command.completed", { itemId: `command-${nextEventId}`, status: "completed", title: command, data: { type: "commandExecution", command, exitCode: 0, durationMs: 41_000 } }),
+        run: (command, output = "", seconds = 0.4) => appendAgent(sessionId, "command.completed", { itemId: `command-${nextEventId}`, status: "completed", title: command, text: output, data: { type: "commandExecution", command, aggregatedOutput: output, exitCode: 0, durationMs: seconds * 1_000 } }),
+        setup: progress => appendAgent(sessionId, "tool.completed", { itemId: `setup-${nextEventId}`, status: "completed", title: SETUP_STEPS[progress.now], data: { cloudSetup: progress } }),
         wait: () => { session.status = "waiting"; emitState(); },
+        goOn: () => { session.status = "working"; emitState(); },
         finish: () => { session.status = "ready"; session.activeTurnId = null; emitState(); },
       });
       return;
@@ -6021,6 +6024,14 @@ export const bridgeApi = {
         return unlisten;
       })
       : Promise.resolve(() => {}),
+  /** The chords the native menu should show and answer, by command id. Not a
+   *  protocol method — the shell listens on this event name. */
+  setMenuAccelerators: (accelerators: Record<string, string>): void => {
+    if (!isTauri()) return;
+    void import("@tauri-apps/api/event").then(({ emit }) => {
+      void emit("bridge-menu-accelerators", accelerators);
+    });
+  },
   /** In-app ⌥⌘F. Not a protocol method — the shell listens on this event name. */
   notifyLayoutFullscreen: (on: boolean): void => {
     if (!isTauri()) return;

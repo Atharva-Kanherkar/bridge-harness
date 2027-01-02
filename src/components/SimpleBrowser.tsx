@@ -2,7 +2,7 @@ import { useCallback, useEffect, useReducer, useRef, useState, useLayoutEffect }
 import { ArrowLeft, ArrowRight, ExternalLink, Globe, MousePointer2, Plus, RotateCw, Square, Undo2, X } from "lucide-react";
 import { openExternalUrl } from "../externalLinks";
 import { friendlyError } from "../errors";
-import { browserWorkspaceReducer, defaultBrowserWorkspace, normalizeBrowserUrl, readBrowserWorkspace, writeBrowserWorkspace } from "../browserWorkspace";
+import { MAX_BROWSER_TABS, browserWorkspaceReducer, defaultBrowserWorkspace, normalizeBrowserUrl, readBrowserWorkspace, writeBrowserWorkspace } from "../browserWorkspace";
 import { sanitizeBrowserSelection, type BrowserSelectionContext } from "../browserSelection";
 import { hasNativeBrowser, type BrowserAction, type BrowserPageSnapshot } from "../browserRuntime";
 import { BrowserPage, type BrowserPageHandle } from "./BrowserPage";
@@ -20,11 +20,15 @@ export type SimpleBrowserProps = {
   sessionId?: string;
   initialUrl?: string;
   visible?: boolean;
+  /** A page to show that was asked for outside the pane. A new object is a new request. */
+  openRequest?: { url: string };
+  /** The request was taken, so a later mount must not repeat it. */
+  onOpenRequestTaken?: () => void;
   onAttachSelection?: (context: BrowserSelectionContext) => void;
   onInvalidateSelection?: (tabId: string, navigationId?: number) => void;
 };
 
-export function SimpleBrowser({ sessionId = "preview", initialUrl = "", visible = true, onAttachSelection, onInvalidateSelection }: SimpleBrowserProps) {
+export function SimpleBrowser({ sessionId = "preview", initialUrl = "", visible = true, openRequest, onOpenRequestTaken, onAttachSelection, onInvalidateSelection }: SimpleBrowserProps) {
   const [workspace, dispatch] = useReducer(browserWorkspaceReducer, undefined, () => initialUrl ? defaultBrowserWorkspace(initialUrl) : readBrowserWorkspace(sessionId));
   const [snapshots, setSnapshots] = useState<Record<string, BrowserPageSnapshot>>({});
   // The address field starts on the open tab's address.
@@ -45,7 +49,7 @@ export function SimpleBrowser({ sessionId = "preview", initialUrl = "", visible 
   const addressFocusRevision = useRef(0);
   const stateRef = useLatest(workspace);
   const snapshotsRef = useLatest(snapshots);
-  const callbacks = useLatest({ onAttachSelection, onInvalidateSelection });
+  const callbacks = useLatest({ onAttachSelection, onInvalidateSelection, onOpenRequestTaken });
   const active = workspace.tabs.find(tab => tab.id === workspace.activeTabId)!;
   const live = snapshots[active.id];
   const mounted = useRef(true);
@@ -87,6 +91,17 @@ export function SimpleBrowser({ sessionId = "preview", initialUrl = "", visible 
   // Hiding the browser also tells the page to stop inspecting, so it is an effect.
   // oxlint-disable-next-line react/set-state-in-effect -- cancelSelection signals the page as well as clearing the pick
   useEffect(() => { if (!visible) cancelSelection(); }, [visible, cancelSelection]);
+  const takenRequest = useRef<{ url: string }>();
+  useEffect(() => {
+    if (!openRequest || takenRequest.current === openRequest) return;
+    takenRequest.current = openRequest;
+    cancelSelection();
+    const next = browserWorkspaceReducer(stateRef.current, { type: "open", url: openRequest.url });
+    // oxlint-disable-next-line react/set-state-in-effect -- the request arrives from outside the pane, often in the commit that mounts it
+    if (next === stateRef.current) setError(`Close a tab first. The browser holds ${MAX_BROWSER_TABS}.`);
+    else dispatch({ type: "open", url: openRequest.url });
+    callbacks.current.onOpenRequestTaken?.();
+  }, [openRequest, cancelSelection, stateRef, callbacks]);
   const invalidate = (tabId: string, navigationId?: number) => {
     callbacks.current.onInvalidateSelection?.(tabId, navigationId);
     if (stateRef.current.activeTabId === tabId) cancelSelection();

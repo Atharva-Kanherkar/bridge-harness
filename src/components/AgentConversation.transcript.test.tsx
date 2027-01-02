@@ -194,7 +194,7 @@ describe("observable background work", () => {
     const entries = durableEntriesFrom("s", firstTurn);
     const props = { session, working: true, activeProcessEntries: taskEntries, onResolve: () => {} };
     show(<AgentConversation {...props} forestEntries={entries} activeLeafId={entries.at(-1)?.id} />);
-    expect(host.querySelector("[data-check-list]")?.textContent).toContain("Running");
+    expect(host.querySelector("[data-live-row] [data-run-label]")?.textContent).toBe("Running cargo test");
     expect(taskRows()).toHaveLength(0);
     const laterEntries = durableEntriesFrom("s", [...firstTurn, event(3, "message.completed", { role: "user", text: "Next task" })]);
     show(<AgentConversation {...props} forestEntries={laterEntries} activeLeafId={laterEntries.at(-1)?.id} />);
@@ -205,9 +205,10 @@ describe("observable background work", () => {
     const start = running("heartbeats");
     const progress = (seconds: number) => event(0, "tool.progress", { sequence: 0, itemId: "heartbeats", status: "inProgress", data: { durationMs: seconds * 1000 } });
     mount([start, progress(7)]);
-    expect(host.querySelector("[data-check-list]")?.textContent).toContain("7s");
+    openActivity();
+    expect(host.querySelector("[data-run-rail]")?.textContent).toContain("7s");
     mount([start, progress(7), progress(8)]);
-    expect(host.querySelector("[data-check-list]")?.textContent).toContain("8s");
+    expect(host.querySelector("[data-run-rail]")?.textContent).toContain("8s");
   });
 
   it("labels argument composition as preparing rather than executing a process", () => {
@@ -231,8 +232,8 @@ describe("observable background work", () => {
       event(1, "command.started", { itemId: "launcher", status: "inProgress", data: { command: "cargo test" } }),
       { ...running("task", true), id: 2, sequence: 2, data: { background: true, command: "cargo test", sourceCallId: "launcher" } },
     ]);
-    expect(host.querySelector("[data-activity-group]")?.textContent).toContain("Running 1 command");
-    expect(host.querySelector("[data-activity-group]")?.textContent).not.toContain("2 commands");
+    expect(host.querySelector("[data-activity-group]")?.textContent).toContain("1 step");
+    expect(host.querySelector("[data-activity-group]")?.textContent).not.toContain("2 steps");
     expect(taskRows()).toHaveLength(1);
   });
 
@@ -413,17 +414,16 @@ describe("command rows", () => {
     act(() => buttonWith("Ran 1 command")!.click());
   }
 
-  it("never prints a command's exit code, and flags failed work for the agent", async () => {
+  it("never prints a command's exit code, and counts failed work", async () => {
     await openGroup([command({ exitCode: 2 })]);
     expect(host.textContent).not.toMatch(/exit \S/);
-    expect(buttonWith("needs the agent")).toBeDefined();
-    expect(buttonWith("needs attention")).toBeUndefined();
+    expect(buttonWith("1 failed")).toBeDefined();
   });
 
   it("says nothing about a zero exit", async () => {
     await openGroup([command({ exitCode: 0 })]);
     expect(host.textContent).not.toMatch(/exit \S/);
-    expect(buttonWith("needs the agent")).toBeUndefined();
+    expect(buttonWith("failed")).toBeUndefined();
   });
 
   it("renders no exit code when the provider reports none", async () => {
@@ -490,43 +490,30 @@ describe("readable commands", () => {
     expect(host.textContent).toContain('"number":70');
   });
 
-  describe("the Now card", () => {
-    const todos = event(1, "tool.completed", {
-      itemId: "todo", title: "TodoWrite",
-      data: { type: "tool_use", name: "TodoWrite", input: { todos: [
-        { content: "Understand PR #70", status: "completed" },
-        { content: "Verify the fix", status: "in_progress" },
-        { content: "Write the review", status: "pending" },
-      ] } },
-    });
+  describe("the live row's output", () => {
     const running = event(2, "command.started", {
       itemId: "run", title: "python3 repro.py", status: "inProgress",
       data: { type: "tool_use", name: "Bash", input: { command: "python3 repro.py --rounds 5", description: "Run the reproduction, 5 rounds" }, command: "python3 repro.py --rounds 5" },
     });
-    const progress = event(0, "command.output_delta", { itemId: "run", sequence: 3, status: "inProgress", text: "round 1/5 ok\n\nround 2/5 ok\nround 3/5 scheduling\n" });
+    const progress = event(0, "command.output_delta", { itemId: "run", sequence: 3, status: "inProgress", text: "round 0/5 ok\nround 1/5 ok\n\nround 2/5 ok\nround 3/5 scheduling\n" });
+    const tail = () => host.querySelector("[data-run-tail]");
 
-    it("says what the live call is for, its newest output, and the plan around it", () => {
-      mount([todos, running, progress]);
-      const card = host.querySelector("[data-now-card]")!;
-      expect(card).not.toBeNull();
-      expect(card.textContent).toContain("Run the reproduction, 5 rounds");
-      expect(card.textContent).toContain("python3 repro.py --rounds 5");
-      expect([...card.querySelectorAll("[data-now-tail] span")].map(line => line.textContent)).toEqual(["round 1/5 ok", "round 2/5 ok", "round 3/5 scheduling"]);
-      expect([...card.querySelectorAll("[data-now-plan] li")].map(step => step.getAttribute("data-state"))).toEqual(["done", "active", "pending"]);
+    it("says what the live call is for, and its newest three lines once it prints", () => {
+      mount([running]);
+      expect(host.querySelector("[data-run-label]")?.textContent).toBe("Run the reproduction, 5 rounds");
+      expect(host.querySelector("[data-run-detail]")?.textContent).toBe("python3 repro.py --rounds 5");
+      expect(tail()).toBeNull();
+      mount([running, progress]);
+      expect([...tail()!.querySelectorAll("span")].map(line => line.textContent)).toEqual(["round 1/5 ok", "round 2/5 ok", "round 3/5 scheduling"]);
     });
 
-    it("is gone once the turn ends", () => {
-      mount([todos, running, progress]);
-      act(() => {
-        root.render(<AgentConversation session={{ ...session, status: "idle" } as Session} events={[todos, running, progress]} onResolve={() => {}} />);
+    it("is gone once the turn ends", async () => {
+      mount([running, progress]);
+      await act(async () => {
+        root.render(<AgentConversation session={{ ...session, status: "idle" } as Session} events={[running, progress]} onResolve={() => {}} />);
       });
       expect(host.querySelector("[data-activity-group]")).not.toBeNull();
-      expect(host.querySelector("[data-now-card]")).toBeNull();
-    });
-
-    it("leaves a live check to its check row", () => {
-      mount([event(1, "command.started", { itemId: "t", title: "bun test", status: "inProgress", data: { type: "commandExecution", command: "bun test" } })]);
-      expect(host.querySelector("[data-now-card]")).toBeNull();
+      await vi.waitFor(() => expect(tail()).toBeNull());
     });
   });
 
@@ -613,8 +600,9 @@ describe("three layers", () => {
       event(1, "command.completed", { title: "bun test", data: { type: "commandExecution", command: "bun test" } }),
       event(2, "reasoning.completed", { itemId: "r-after", text: "Post-execution thought reflection", status: "completed" }),
     ]);
+    openActivity();
     const fullText = host.textContent ?? "";
-    const commandIndex = fullText.indexOf("Ran 1 command");
+    const commandIndex = fullText.indexOf("bun test");
     const reasoningIndex = fullText.indexOf("Thought for a moment");
     expect(commandIndex).toBeGreaterThan(-1);
     expect(reasoningIndex).toBeGreaterThan(commandIndex);
@@ -740,11 +728,12 @@ describe("three layers", () => {
     });
     // One card, settled, holding the thought once. It is the same component in
     // both states: nothing here hides thinking, it stops repeating it.
+    expect(host.querySelectorAll("[data-thought-run]")).toHaveLength(1);
+    expect(activityToggle().textContent).toContain(thought);
+    openActivity();
     const thinking = host.querySelector("[data-thinking]");
     expect(host.querySelectorAll("[data-thinking]")).toHaveLength(1);
     expect(thinking?.getAttribute("data-thinking")).toBe("completed");
-    expect(thinking?.querySelector("summary")?.textContent).toContain("Thought for a moment");
-    // Once as the collapsed summary's preview, once in the body it opens to.
     expect(thinking?.querySelector(".md")?.textContent?.split(thought).length ?? 0).toBe(2);
   });
 
@@ -767,15 +756,15 @@ describe("three layers", () => {
     act(() => {
       root.render(<AgentConversation session={session} events={live} forestEntries={[]} onResolve={() => {}} />);
     });
-    const streaming = host.querySelector("[data-thinking]");
-    expect(streaming?.getAttribute("data-thinking")).toBe("streaming");
+    const streaming = host.querySelector("[data-thought-run]");
+    expect(streaming?.hasAttribute("data-live-row")).toBe(true);
     expect(streaming?.textContent).toContain(opened);
     act(() => {
       root.render(<AgentConversation session={session} events={live} forestEntries={entries} activeLeafId="e2" onResolve={() => {}} />);
     });
-    const cards = [...host.querySelectorAll("[data-thinking]")];
-    expect(cards).toHaveLength(1);
-    expect(cards[0].getAttribute("data-thinking")).toBe("completed");
+    const cards = [...host.querySelectorAll("[data-thought-run]")];
+    expect(cards).toEqual([streaming]);
+    expect(cards[0].hasAttribute("data-live-row")).toBe(false);
     expect(cards[0].textContent).toContain(whole);
   });
 
@@ -791,28 +780,20 @@ describe("three layers", () => {
       root.render(<AgentConversation session={session} events={initial} onResolve={() => {}} />);
     });
 
-    const details = host.querySelector<HTMLDetailsElement>('[data-thinking="streaming"]')!;
-    expect(details).not.toBeNull();
-    expect(details.tagName).toBe("DETAILS");
-    expect(details.open).toBe(false);
-    // The live harness mark lives on the persistent tail row, not duplicated inside Reasoning.
-    expect(details.querySelector("[data-thinking-row]")).toBeNull();
-    expect(host.querySelectorAll("[data-turn-status] [data-thinking-row]")).toHaveLength(1);
-
-    const summary = details.querySelector("summary")!;
+    expect(host.querySelector("[data-thinking]")).toBeNull();
+    expect(host.querySelectorAll("[data-live-row]")).toHaveLength(1);
+    const summary = activityToggle();
     expect(summary.textContent).toContain("Thinking");
     expect(summary.textContent).toContain("Second paragraph of reasoning");
     expect(summary.textContent).not.toContain("First paragraph of reasoning");
 
-    const body = details.querySelector<HTMLElement>("[data-thinking-body]")!;
-    expect(body).not.toBeNull();
-    expect(body.className).toContain("max-h-48");
-    expect(body.className).toContain("overflow-y-auto");
-    expect(body.contains(summary)).toBe(false);
-
     // Expanding while streaming opens the body and keeps it open through new deltas and completion.
     act(() => { summary.click(); });
+    const details = host.querySelector<HTMLDetailsElement>('[data-thinking="streaming"]')!;
     expect(details.open).toBe(true);
+    const body = details.querySelector<HTMLElement>("[data-thinking-body]")!;
+    expect(body.className).toContain("max-h-48");
+    expect(body.className).toContain("overflow-y-auto");
 
     const updated = [
       event(1, "reasoning.started", {
@@ -841,7 +822,7 @@ describe("three layers", () => {
     const completed = host.querySelector<HTMLDetailsElement>('[data-thinking="completed"]')!;
     expect(completed).toBe(details);
     expect(completed.open).toBe(true);
-    expect(completed.querySelector("summary")?.textContent).toContain("Thought for 4s");
+    expect(activityToggle().textContent).toContain("Thought for 4s");
   });
 
   it("keeps a collapsed streaming thought collapsed when it settles", () => {
@@ -851,8 +832,8 @@ describe("three layers", () => {
     act(() => {
       root.render(<AgentConversation session={session} events={live} onResolve={() => {}} />);
     });
-    const streaming = host.querySelector<HTMLDetailsElement>('[data-thinking="streaming"]')!;
-    expect(streaming.open).toBe(false);
+    const streaming = activityToggle();
+    expect(streaming.getAttribute("aria-expanded")).toBe("false");
 
     const settled = [
       event(1, "reasoning.completed", { itemId: "r-closed", status: "completed", text: "Checking build graph", data: { durationMs: 2100 } }),
@@ -860,10 +841,9 @@ describe("three layers", () => {
     act(() => {
       root.render(<AgentConversation session={session} events={settled} onResolve={() => {}} />);
     });
-    const completed = host.querySelector<HTMLDetailsElement>('[data-thinking="completed"]')!;
-    expect(completed).toBe(streaming);
-    expect(completed.open).toBe(false);
-    expect(completed.querySelector("summary")?.textContent).toContain("Thought for 2s");
+    expect(activityToggle()).toBe(streaming);
+    expect(streaming.getAttribute("aria-expanded")).toBe("false");
+    expect(streaming.textContent).toContain("Thought for 2s");
   });
 
   it("auto-scrolls an expanded streaming thought, pauses on user scroll up, and resumes at the bottom", () => {
@@ -873,12 +853,14 @@ describe("three layers", () => {
     act(() => {
       root.render(<AgentConversation session={session} events={first} onResolve={() => {}} />);
     });
+    openActivity();
     const details = host.querySelector<HTMLDetailsElement>('[data-thinking="streaming"]')!;
     const body = details.querySelector<HTMLDivElement>("[data-thinking-body]")!;
     Object.defineProperty(body, "clientHeight", { configurable: true, value: 192 });
     Object.defineProperty(body, "scrollHeight", { configurable: true, value: 360 });
 
     // Opening jumps to the bottom (360 - 192 = 168).
+    act(() => { details.querySelector("summary")?.click(); });
     act(() => { details.querySelector("summary")?.click(); });
     expect(details.open).toBe(true);
     expect(body.scrollTop).toBe(168);
@@ -942,7 +924,7 @@ describe("thinking visibility", () => {
 
   it("still shows thinking by default", () => {
     mount([event(1, "reasoning.completed", { itemId: null, status: "completed", text: "All done thinking" })]);
-    expect(host.querySelector('[data-thinking="completed"]')).not.toBeNull();
+    expect(host.querySelector("[data-thought-run]")).not.toBeNull();
     expect(host.textContent).toContain("All done thinking");
   });
 });
@@ -977,7 +959,7 @@ describe("activity timeline", () => {
     expect(host.textContent).not.toContain("Activity");
   });
 
-  it("wears the git mark on git work and a connector logo on a known MCP server", () => {
+  it("wears a connector logo on a known MCP server, and leaves the rest to its dot", () => {
     mount([
       event(1, "command.completed", { itemId: "g", title: "git diff", data: { type: "commandExecution", command: "git diff", exitCode: 0 } }),
       event(2, "tool.completed", { itemId: "n", title: "search", data: { name: "mcp__notion__search" } }),
@@ -986,8 +968,7 @@ describe("activity timeline", () => {
     act(() => host.querySelector<HTMLButtonElement>("[data-activity-group] > button")!.click());
     const rows = [...host.querySelectorAll("[data-tool-row]")];
     expect(rows).toHaveLength(3);
-    // Stroke-drawn git mark, the Notion path, and the lucide wrench fallback.
-    expect(rows[0].querySelector('svg[stroke="currentColor"]')).not.toBeNull();
+    expect(rows[0].querySelector("[data-tool-title]")?.previousElementSibling).toBeNull();
     expect(rows[1].textContent).toContain("Used notion");
     expect(rows[1].querySelector("svg path[fill='currentColor']")).not.toBeNull();
     expect(rows[2].querySelector(".lucide-wrench")).not.toBeNull();
@@ -1045,27 +1026,26 @@ describe("check rows", () => {
     expect(list.textContent).not.toContain("rg TokenStore");
   });
 
-  it("marks a check failed on a nonzero exit or reported failures, and running while live", () => {
-    mount([
+  it("marks a check failed on a nonzero exit or reported failures, and running while it outlives the turn", () => {
+    act(() => root.render(<AgentConversation session={{ ...session, status: "ready" }} working={false} onResolve={() => {}} events={[
       run(1, "cargo test", { exitCode: 0, aggregatedOutput: "test result: FAILED. 214 passed; 2 failed; 0 ignored" }),
-      run(2, "bun run build", {}, { kind: asWireKind("command.started"), status: "inProgress" }),
-    ]);
+      run(2, "bun run build", { background: true }, { kind: asWireKind("command.started"), status: "inProgress" }),
+    ]} />));
     const rows = [...host.querySelectorAll("[data-check-list] [data-tool-row]")];
     expect(rows[0].textContent).toContain("Failed");
     expect(rows[0].textContent).toContain("2 failed · 214 passed");
     expect(rows[1].textContent).toContain("Running");
-    expect(rows[1].querySelector("[data-skeleton-dot]")).not.toBeNull();
+    expect(rows[1].querySelector("[data-check-running]")).not.toBeNull();
   });
 
-  it("fails a zero-exit run whose test file failed to collect, and flags the group for the agent", () => {
+  it("fails a zero-exit run whose test file failed to collect, and counts it on the run", () => {
     // `vitest run | cat` without pipefail exits 0 while a suite failed.
     mount([run(1, "bunx vitest run | cat", { exitCode: 0, aggregatedOutput: " Test Files  1 failed | 1 passed (2)\n      Tests  1 passed (1)" })]);
     const row = host.querySelector("[data-check-list] [data-tool-row]")!;
     expect(row.textContent).toContain("Failed");
     expect(row.textContent).toContain("1 file failed · 1 passed");
     expect(row.textContent).not.toContain("Passed");
-    expect(buttonWith("needs the agent")).toBeDefined();
-    expect(buttonWith("needs attention")).toBeUndefined();
+    expect(activityToggle().textContent).toContain("1 failed");
   });
 
   it("keeps only the latest run of a repeated check", () => {
@@ -1089,8 +1069,8 @@ describe("failed run expansion", () => {
       run(2, "git status", { exitCode: 0 }),
       run(3, "cargo build", { exitCode: 0 }),
     ]);
-    expect(buttonWith("needs the agent")).toBeDefined();
-    act(() => buttonWith("needs the agent")!.click());
+    expect(activityToggle().textContent).toContain("1 failed");
+    openActivity();
     const rows = [...host.querySelectorAll("[data-tool-row]")];
     expect(rows).toHaveLength(1);
     expect(rows[0].textContent).toContain("bun run test");
@@ -1118,8 +1098,7 @@ describe("turn liveness", () => {
 
   it("keeps a live check running while the turn is active", () => {
     mount([started()]);
-    expect(buttonWith("Working")).toBeDefined();
-    expect(host.textContent).toContain("Running");
+    expect(host.querySelector("[data-live-row] [data-run-label]")?.textContent).toBe("Running bun run test");
   });
 
   it("stops claiming live work once the turn is over", () => {
@@ -1153,20 +1132,31 @@ describe("forest bookkeeping", () => {
     expect(host.textContent).toContain("Explored the alternate");
   });
 
-  it("opens a long single-paragraph summary, and shows the whole text, first paragraph included", () => {
-    const long = "Workers own isolated paths and every write is scoped to the worktree the policy engine granted, so a stray edit can never land in the parent checkout.";
+  it("names a summary on the line and keeps its words for whoever opens it", () => {
     renderForest([
       forestEntry("u", null, 1, "user.message", { text: "Go", itemId: "u" }),
-      forestEntry("c", "u", 2, "checkpoint", { summary: long }),
-      forestEntry("b", "c", 3, "branch.summary", { summary: `${long}\nKept the store` }),
+      forestEntry("c", "u", 2, "checkpoint", { summary: "Workers own isolated paths.\nEvery write is scoped." }),
     ]);
-    const details = [...host.querySelectorAll<HTMLDetailsElement>("details[data-forest-line]")];
-    expect(details).toHaveLength(2);
-    const bodies = details.map(detail => detail.querySelector("[data-forest-detail]")!.textContent);
-    expect(bodies[0]).toBe(long);
-    expect(bodies[1]).toBe(`${long}\nKept the store`);
-    // The body is not a truncating element.
-    for (const detail of details) expect(detail.querySelector("[data-forest-detail]")!.className).not.toContain("truncate");
+    const line = host.querySelector<HTMLDetailsElement>("details[data-forest-line]")!;
+    expect(line.open).toBe(false);
+    expect(line.querySelector("summary")!.textContent).toBe("Summary saved");
+    expect(line.querySelector("[data-forest-detail]")!.textContent).toBe("Workers own isolated paths.\nEvery write is scoped.");
+  });
+
+  it("says a switch in one line, and only what it changes in a second", () => {
+    const change = forestEntry("m", "u", 2, "session.model_changed", {
+      title: "Chat model changed", itemId: "model-change-1",
+      data: { previousHarness: "codex", previousModel: "gpt-5.6-luna", harness: "claude", model: "opus", freshProviderSession: true, carriedContext: { summary: false, recentEntries: 159, storedEntries: 883 } },
+    });
+    const user = forestEntry("u", null, 1, "user.message", { text: "Go", itemId: "u" });
+    const words = () => host.querySelector("[data-forest-line] summary")!.textContent;
+    renderForest([user, change]);
+    expect(words()).toBe("Switched to OpusOnly recent messages carried over");
+    // The note lands on the row that is already drawn.
+    renderForest([user, change, forestEntry("n", "m", 3, "checkpoint", { summary: "We built the store.", landing: "late", switchItemId: "model-change-1" })]);
+    expect(words()).toBe("Switched to OpusOlder messages were summarised");
+    expect(host.querySelectorAll("[data-forest-line]")).toHaveLength(1);
+    expect(host.querySelector("[data-forest-detail]")!.textContent).toContain("We built the store.");
   });
 
   it("shows no card for a session-start branch summary", () => {
@@ -1201,8 +1191,8 @@ describe("harness subagents (issue #667)", () => {
     };
     await mountProjection([started]);
     expect(host.querySelectorAll("[data-activity-group]")).toHaveLength(1);
-    await act(async () => buttonWith("Using 1 tool")!.click());
-    await act(async () => buttonWith("Using a tool")!.click());
+    await act(async () => activityToggle().click());
+    await act(async () => host.querySelector<HTMLButtonElement>("[data-tool-row] button")!.click());
     expect(host.textContent).toContain("Map the login flow");
     expect(host.textContent).toContain("Running subagent");
 
@@ -1250,8 +1240,8 @@ describe("harness subagents (issue #667)", () => {
         input: { description: "Explore auth", prompt: "Map the login flow", subagent_type: "Explore" },
       },
     })]);
-    act(() => buttonWith("Using 1 tool")!.click());
-    act(() => buttonWith("Delegating Explore auth")!.click());
+    openActivity();
+    act(() => [...host.querySelectorAll<HTMLButtonElement>("[data-tool-row] button")][0].click());
     expect(host.textContent).toContain("Map the login flow");
     expect(host.textContent).toContain("the result will appear here");
   });
@@ -1302,91 +1292,152 @@ describe("harness subagents (issue #667)", () => {
   });
 });
 
-describe("persistent turn live state", () => {
-  it("keeps one persistent tail DOM node and never duplicates ThinkingRow across turn phases", () => {
-    const user = event(1, "message.completed", { role: "user", text: "Fix the bug" });
-    const renderTurn = (events: AgentEvent[], working = true) => {
-      act(() => {
-        root.render(<AgentConversation session={session} working={working} events={events} onResolve={() => {}} />);
-      });
-    };
+describe("the one live row", () => {
+  const at = (second: number) => `2026-04-12T10:00:${String(second).padStart(2, "0")}.000Z`;
+  const user = event(1, "message.completed", { role: "user", text: "Fix the bug", createdAt: at(0) });
+  const thoughtLive = event(2, "reasoning.started", { itemId: "r1", status: "streaming", text: "Inspecting state", createdAt: at(1) });
+  const thoughtDone = event(3, "reasoning.completed", { itemId: "r1", status: "completed", text: "Inspecting state", createdAt: at(4) });
+  const read = (done: boolean, id = "t1", file = "src/app.ts") => event(done ? 5 : 4, done ? "tool.completed" : "tool.started", {
+    itemId: id, title: "Read", status: done ? "completed" : "inProgress", createdAt: at(5),
+    data: { name: "Read", input: { file_path: file }, ...(done ? { durationMs: 2000 } : {}) },
+  });
+  const reply = (done: boolean) => event(6, done ? "message.completed" : "message.delta", { itemId: "m1", role: "assistant", status: done ? "completed" : "streaming", text: "Here is the fix.", createdAt: at(8) });
+  const turn = (events: AgentEvent[], props: Partial<Parameters<typeof AgentConversation>[0]> = {}) => act(() => {
+    root.render(<AgentConversation session={session} working events={events} onResolve={() => {}} {...props} />);
+  });
+  const live = () => [...host.querySelectorAll<HTMLElement>("[data-live-row]")];
+  const group = () => host.querySelector<HTMLElement>("[data-activity-group]");
+  const label = (node = live()[0]) => node?.querySelector("[data-run-label]")?.textContent ?? node?.textContent;
+  const wait = (ms: number) => act(() => { vi.advanceTimersByTime(ms); });
 
-    // 1. Initial thinking gap before any item arrives.
-    renderTurn([user]);
-    const tail = host.querySelector("[data-turn-status]")!;
-    expect(tail).not.toBeNull();
-    expect(tail.getAttribute("data-turn-status")).toBe("thinking_gap");
-    expect(host.querySelectorAll("[data-thinking-row]")).toHaveLength(1);
+  beforeEach(() => { vi.useFakeTimers(); });
+  afterEach(() => { vi.useRealTimers(); });
 
-    // 2. Streaming thought: same DOM node, still exactly one ThinkingRow.
-    const thoughtLive = event(2, "reasoning.started", { itemId: "r1", status: "streaming", text: "Inspecting state" });
-    renderTurn([user, thoughtLive]);
-    expect(host.querySelector("[data-turn-status]")).toBe(tail);
-    expect(tail.getAttribute("data-turn-status")).toBe("streaming_thought");
-    expect(host.querySelectorAll("[data-thinking-row]")).toHaveLength(1);
+  it("is one row, in one place, from the first thought to the finished line", () => {
+    turn([user]);
+    expect(live()).toHaveLength(1);
+    expect(label()).toBe("Thinking");
 
-    // 3. Gap after thought settles: same DOM node, no blank frame.
-    const thoughtDone = event(3, "reasoning.completed", { itemId: "r1", status: "completed", text: "Inspecting state", data: { durationMs: 1200 } });
-    renderTurn([user, thoughtDone]);
-    expect(host.querySelector("[data-turn-status]")).toBe(tail);
-    expect(tail.getAttribute("data-turn-status")).toBe("thinking_gap");
-    expect(host.querySelectorAll("[data-thinking-row]")).toHaveLength(1);
-
-    // 4. Running tool: same DOM node switches label to Working.
-    const toolLive = event(4, "tool.started", { itemId: "t1", title: "Read", status: "inProgress", data: { name: "Read", input: { file_path: "src/app.ts" } } });
-    renderTurn([user, thoughtDone, toolLive]);
-    expect(host.querySelector("[data-turn-status]")).toBe(tail);
-    expect(tail.getAttribute("data-turn-status")).toBe("running_tool");
-    expect(tail.textContent).toContain("Working");
-    expect(host.querySelectorAll("[data-thinking-row]")).toHaveLength(1);
-
-    // 5. Gap after tool completes: same DOM node returns to Thinking, open ActivityGroup stays Working.
-    const toolDone = event(5, "tool.completed", {
-      itemId: "t1", title: "Read", status: "completed",
-      createdAt: "2026-04-12T10:00:00Z",
-      data: { name: "Read", input: { file_path: "src/app.ts" }, durationMs: 1200 },
-    });
-    renderTurn([user, thoughtDone, toolDone]);
-    expect(host.querySelector("[data-turn-status]")).toBe(tail);
-    expect(tail.getAttribute("data-turn-status")).toBe("thinking_gap");
-    expect(host.querySelector("[data-activity-group]")?.textContent).toContain("Working");
-    expect(host.querySelector("[data-activity-group]")?.textContent).not.toContain("Worked for");
-
-    // 6. Streaming reply: same DOM node stays mounted in quiet mark-only mode.
-    const replyLive = event(6, "message.delta", { itemId: "m1", role: "assistant", status: "streaming", text: "Here is the fix." });
-    renderTurn([user, thoughtDone, toolDone, replyLive]);
-    expect(host.querySelector("[data-turn-status]")).toBe(tail);
-    expect(tail.getAttribute("data-turn-status")).toBe("streaming_reply");
-    expect(tail.textContent).toBe("");
-    expect(host.querySelectorAll("[data-thinking-row]")).toHaveLength(1);
-
-    // 7. Turn settles: tail unmounts and ActivityGroup settles to Worked for.
-    const replyDone = event(7, "message.completed", { itemId: "m1", role: "assistant", status: "completed", text: "Here is the fix." });
-    renderTurn([user, thoughtDone, toolDone, replyDone], false);
+    turn([user, thoughtLive]);
+    const row = group()!;
+    const button = row.querySelector("button");
+    expect(live()).toEqual([row]);
     expect(host.querySelector("[data-turn-status]")).toBeNull();
-    expect(host.querySelector("[data-activity-group]")?.textContent).toContain("Worked for");
+    expect(row.querySelector("[data-run-detail]")?.textContent).toBe("Inspecting state");
+
+    for (const [events, says] of [
+      [[user, thoughtLive, thoughtDone], "Thinking"],
+      [[user, thoughtLive, thoughtDone, read(false)], "Reading app.ts"],
+      [[user, thoughtLive, thoughtDone, read(false), read(true)], "Thinking"],
+    ] as const) {
+      turn([...events]);
+      wait(400);
+      expect(live()).toEqual([row]);
+      expect(row.querySelector("button")).toBe(button);
+      expect(label()).toBe(says);
+      expect(host.querySelectorAll(".harness-mark-live")).toHaveLength(1);
+    }
+
+    turn([user, thoughtLive, thoughtDone, read(true), reply(false)]);
+    expect(live()).toHaveLength(0);
+    expect(group()).toBe(row);
+    // One clock: from the thought's first word to the end of the last call.
+    expect(label(row)).toBe("Worked for 6s");
+    expect(row.querySelector("[data-run-detail]")?.textContent).toBe("Read 1 file");
+
+    turn([user, thoughtLive, thoughtDone, read(true), reply(true)], { working: false });
+    expect(live()).toHaveLength(0);
+    expect(group()).toBe(row);
   });
 
-  it("delays NowCard for silent sub-second tool calls and reveals it after 350ms", () => {
-    vi.useFakeTimers();
-    try {
-      const readLive = event(1, "tool.started", {
-        itemId: "r-fast",
-        title: "Read",
-        status: "inProgress",
-        data: { name: "Read", input: { file_path: "src/index.ts" } },
-      });
-      act(() => {
-        root.render(<AgentConversation session={session} working events={[readLive]} onResolve={() => {}} />);
-      });
-      // Immediately after starting, no 80px NowCard flashes for a silent read.
-      expect(host.querySelector("[data-now-card]")).toBeNull();
-      act(() => { vi.advanceTimersByTime(349); });
-      expect(host.querySelector("[data-now-card]")).toBeNull();
-      act(() => { vi.advanceTimersByTime(1); });
-      expect(host.querySelector("[data-now-card]")).not.toBeNull();
-    } finally {
-      vi.useRealTimers();
+  it("leaves a cloud setup to its own card until the setup is over", () => {
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
+    const setup = (id: number, state: "working" | "ready") => event(id, "tool.completed", {
+      itemId: `setup-${id}`, title: "read", status: "completed", createdAt: at(id),
+      data: { cloudSetup: { repo: "acme/api", began: 1, state, at: id, now: state === "ready" ? "clean" : "read", steps: { computer: { ms: 1000, words: "" }, read: { ms: 1000, words: "" } }, needs: [], signIn: null } },
+    });
+    const command = event(4, "command.started", { itemId: "c1", title: "npm ci", status: "inProgress", createdAt: at(4), data: { type: "commandExecution", command: "npm ci" } });
+    for (const events of [[user, setup(2, "working")], [user, setup(2, "working"), command]]) {
+      turn(events);
+      wait(400);
+      expect(host.textContent).toContain("Setting up");
+      expect(live()).toHaveLength(0);
+      expect(host.querySelector("[data-turn-status]")).toBeNull();
     }
+
+    turn([user, setup(2, "working"), command, setup(5, "ready"), event(6, "message.completed", { role: "user", text: "Now fix the cart", createdAt: at(6) })]);
+    wait(400);
+    expect(live()).toHaveLength(1);
+  });
+
+  it("holds a step's name long enough to read, then shows the newest", () => {
+    turn([user, read(false, "a", "a.ts")]);
+    expect(label()).toBe("Reading a.ts");
+    turn([user, read(true, "a", "a.ts"), { ...read(false, "b", "b.ts"), id: 6, sequence: 6 }]);
+    wait(100);
+    turn([user, read(true, "a", "a.ts"), { ...read(true, "b", "b.ts"), id: 6, sequence: 6 }, { ...read(false, "c", "c.ts"), id: 7, sequence: 7 }]);
+    wait(299);
+    expect(label()).toBe("Reading a.ts");
+    wait(1);
+    expect(label()).toBe("Reading c.ts");
+  });
+
+  it("comes back under words the agent has stopped writing", () => {
+    turn([user, reply(false)]);
+    expect(live()).toHaveLength(0);
+    wait(1_199);
+    expect(live()).toHaveLength(0);
+    wait(1);
+    expect(live()).toHaveLength(1);
+    expect(label()).toBe("Thinking");
+  });
+
+  it("does not wake the last turn's run when the next message is sent", () => {
+    const settled = [user, read(true)];
+    turn(settled, { working: false });
+    turn(settled, { pendingMessages: [{ text: "And the docs" }] as never });
+    expect(live()).toHaveLength(1);
+    expect(live()[0].hasAttribute("data-turn-status")).toBe(true);
+    expect(label(group()!)).toBe("Worked for 2s");
+  });
+
+  it("leaves a turn that waits for an answer to the card that asks", () => {
+    turn([user, read(true), event(6, "permission.requested", { itemId: "p", status: "pending", title: "git push", data: { requestId: "p" } })]);
+    expect(live()).toHaveLength(0);
+  });
+
+  it("says Stopping in place, and then that the run was stopped", () => {
+    turn([user, read(false)]);
+    const row = group()!;
+    turn([user, read(false)], { stopping: true });
+    expect(live()).toEqual([row]);
+    expect(label()).toBe("Stopping");
+    expect(row.querySelector('[role="status"]')?.textContent).toBe("Stopping");
+    turn([user, read(true)], { working: false, stopping: false });
+    expect(label(row)).toBe("Stopped after 2s");
+  });
+
+  it("turns red only when the turn failed, and counts a failed step in quiet ink", () => {
+    const ran = event(5, "command.completed", { itemId: "c", title: "git push", status: "failed", createdAt: at(5), data: { type: "commandExecution", command: "git push", exitCode: 1, durationMs: 3000 } });
+    turn([user, ran, reply(true)], { working: false });
+    expect(label(group()!)).toBe("Worked for 3s");
+    expect(group()!.querySelector("[data-run-detail]")?.textContent).toMatch(/, 1 failed$/);
+    expect(group()!.querySelector(".text-destructive")).toBeNull();
+    turn([user, ran, event(6, "error", { itemId: null, status: "failed", text: "The provider closed the connection." })], { working: false });
+    expect(label(group()!)).toBe("Failed after 3s");
+    expect(group()!.querySelector(".text-destructive")).not.toBeNull();
+  });
+
+  it("opens on a rail whose dots say each step's state, and stays open as the run goes on", () => {
+    turn([user, thoughtLive]);
+    act(() => group()!.querySelector("button")!.click());
+    expect(host.querySelector("[data-thinking-body]")?.textContent).toContain("Inspecting state");
+    turn([user, thoughtLive, thoughtDone, read(false)]);
+    wait(400);
+    expect([...host.querySelectorAll("[data-rail-step]")].map(step => step.getAttribute("data-rail-step"))).toEqual(["thought", "now"]);
+    // The words the reader opened are still open now that they are one step of two.
+    expect(host.querySelector<HTMLDetailsElement>("details[data-thinking]")?.open).toBe(true);
+    expect(host.querySelector("details[data-thinking] summary")?.textContent).toContain("Thought for 3s");
+    expect(host.querySelectorAll(".harness-mark-live")).toHaveLength(1);
   });
 });

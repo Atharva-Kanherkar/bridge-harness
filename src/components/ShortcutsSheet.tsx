@@ -1,18 +1,25 @@
 import { Keyboard } from "lucide-react";
+import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogPanel, DialogTitle } from "@/components/ui/dialog";
-import { formatChord, SHORTCUT_GROUPS, shortcutsInGroup, type Shortcut } from "../keymap";
+import { formatChord, SHORTCUT_GROUPS, shortcutsInGroup } from "../keymap";
+import { HOLD_SPACE_KEYS, useHoldSpaceToDictate, useShortcutRevision } from "../shortcutSettings";
+import { ESCAPE_STOP_KEYS, useEscapeStopBehavior } from "../escapeStopSettings";
 
 // The cheatsheet is rendered from the keymap, never from a second list. A
 // shortcut that exists but is not written down here would mean the table and
 // the sheet had drifted, which is the thing the table exists to prevent.
 
-function Chord({ shortcut }: { shortcut: Shortcut }) {
+function Chord({ keys }: { keys: string }) {
   return <kbd className="shrink-0 rounded-md border border-border bg-muted px-1.5 py-0.5 font-mono text-caption font-medium text-foreground">
-    {formatChord(shortcut)}
+    {keys}
   </kbd>;
 }
 
-export function ShortcutsSheet({ open, onClose }: { open: boolean; onClose: () => void }) {
+export function ShortcutsSheet({ open, onClose, onCustomize }: { open: boolean; onClose: () => void; /** Opens the settings page that changes them. */ onCustomize?: () => void }) {
+  useShortcutRevision();
+  const holdSpace = useHoldSpaceToDictate();
+  const [escapeStop] = useEscapeStopBehavior();
+  const escapeKeys = ESCAPE_STOP_KEYS[escapeStop]?.sheet;
   return <Dialog open={open} onOpenChange={next => { if (!next) onClose(); }}>
     <DialogContent aria-label="Keyboard shortcuts">
       <DialogHeader>
@@ -31,10 +38,16 @@ export function ShortcutsSheet({ open, onClose }: { open: boolean; onClose: () =
             <ul className="grid gap-0.5">
               {shortcutsInGroup(group).map(shortcut => <li key={shortcut.id} className="flex min-h-8 items-center gap-3 rounded-lg px-1.5 py-1 text-meta text-muted-foreground">
                 <span className="min-w-0 flex-1 truncate text-foreground">{shortcut.label}</span>
-                <Chord shortcut={shortcut} />
+                {shortcut.id === "interrupt-turn" && escapeKeys && <Chord keys={escapeKeys} />}
+                <Chord keys={formatChord(shortcut)} />
               </li>)}
+              {group === "Chat" && holdSpace && <li className="flex min-h-8 items-center gap-3 rounded-lg px-1.5 py-1 text-meta text-muted-foreground">
+                <span className="min-w-0 flex-1 truncate text-foreground">Dictate</span>
+                <Chord keys={HOLD_SPACE_KEYS} />
+              </li>}
             </ul>
           </section>)}
+          {onCustomize && <Button variant="outline" className="justify-self-start" onClick={onCustomize}>Change shortcuts</Button>}
         </div>
       </DialogPanel>
     </DialogContent>
