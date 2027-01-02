@@ -15,11 +15,15 @@ export function MachinesPage() {
   const { state, active, connect, add, reinstall, forget, leave, dialog } = useMachines();
   return <SettingsPage title={PAGES.machines.label} description={PAGES.machines.description}
     action={state && <Button variant="outline" onClick={add}><Plus aria-hidden="true" />Add a machine</Button>}>
-    {state === undefined ? <SkeletonRows label="Loading machines" rows={2} lead="icon" trailing /> : <SettingsGroup anchor="machines">
+    {state === undefined && <SkeletonRows label="Loading machines" rows={2} lead="icon" trailing />}
+    {/* A browser tab may reach Bridge on another computer, so no machine is named here. */}
+    {state === null && <SettingsGroup anchor="machines">
+      <SettingsRow label="Machines cannot be changed here" description="Use the Bridge app to change machines. If this is the app, its background service is not running." />
+    </SettingsGroup>}
+    {state && <SettingsGroup anchor="machines">
       <SettingsRow lead={<Laptop size={16} strokeWidth={1.6} aria-hidden="true" />} label={THIS_COMPUTER}
-        description={state ? undefined : "Bridge is running without its background service, so this window cannot change machines."}
         control={active ? <Button variant="outline" aria-label={`Use ${THIS_COMPUTER}`} onClick={leave}>Use</Button> : <InUse />} />
-      {state?.machines.map(machine => {
+      {state.machines.map(machine => {
         const inUse = machine.id === active?.id;
         return <SettingsRow key={machine.id} lead={<Server size={16} strokeWidth={1.6} aria-hidden="true" />} label={machine.name} description={machine.address} mono
           control={<>
