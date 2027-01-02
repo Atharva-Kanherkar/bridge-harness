@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { Check, ChevronsUpDown, Laptop, Plus, RefreshCw, Server, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogPanel, DialogTitle } from "@/components/ui/dialog";
@@ -7,12 +7,14 @@ import { Label } from "@/components/ui/label";
 import { MenuItem, MenuPanel, MenuSeparator, useMenuPanel } from "@/components/ui/menu-panel";
 import { RowButton } from "@/components/ui/row";
 import {
-  THIS_COMPUTER, addMachine, connectMachine, forgetMachine, machineFailure, readMachines, readSshHosts, showThisComputer,
+  THIS_COMPUTER, addMachine, connectMachine, forgetMachine, machineFailure, readMachines, readSshHosts, showThisComputer, shownMachine,
   type Connecting, type Machine, type MachineFailure, type MachinesState, type SshHost,
 } from "../machines";
 
 const MENU_WIDTH = 220;
-const MENU_ROW = 28;
+const MENU_ROW = 36;
+/** The menu's padding, border and separator. */
+const MENU_FRAME = 23;
 
 type Step =
   | { kind: "add"; error?: string }
@@ -62,14 +64,28 @@ function SshHosts({ address, onPick }: { address: string; onPick: (name: string)
   );
 }
 
-/** Which machine this window works on, and the way to another one. */
-export function MachineMenu() {
+/** The icon sits in a column as wide as the account picture below it, so both
+ *  rows' text starts at the same place. */
+function MachineName({ machine }: { machine: Machine | null }) {
+  const Icon = machine ? Server : Laptop;
+  return (
+    <>
+      <span className="flex w-6.5 shrink-0 justify-center"><Icon size={16} strokeWidth={1.6} aria-hidden="true" /></span>
+      <span className="min-w-0 flex-1 truncate text-meta">{machine?.name ?? THIS_COMPUTER}</span>
+    </>
+  );
+}
+
+/** Which machine this window works on, and the way to another one. `trailing`
+ *  sits at the end of the row. With it, a window that cannot change machines
+ *  still names the one it is on, so the row never loses its left half. */
+export function MachineMenu({ trailing }: { trailing?: ReactNode }) {
   const [state, setState] = useState<MachinesState | null>(null);
   const [step, setStep] = useState<Step | null>(null);
   const [address, setAddress] = useState("");
   const [name, setName] = useState("");
-  const rows = (state?.machines.length ?? 0) + 5;
-  const menu = useMenuPanel<HTMLButtonElement>({ width: MENU_WIDTH, height: rows * MENU_ROW });
+  const rows = (state?.machines.length ?? 0) + (state?.active ? 4 : 2);
+  const menu = useMenuPanel<HTMLButtonElement>({ width: MENU_WIDTH, height: rows * MENU_ROW + MENU_FRAME, beside: true });
 
   useEffect(() => {
     let live = true;
@@ -81,7 +97,12 @@ export function MachineMenu() {
   const attempt = step?.kind === "connecting" ? step.attempt : null;
   useEffect(() => () => attempt?.cancel(), [attempt]);
 
-  if (!state) return null;
+  if (!state) return trailing ? (
+    <div className="flex items-center gap-0.5">
+      <div className="flex min-h-8 min-w-0 flex-1 items-center gap-2.5 px-2.5 text-muted-foreground"><MachineName machine={shownMachine()} /></div>
+      {trailing}
+    </div>
+  ) : null;
   const active = state.machines.find(machine => machine.id === state.active) ?? null;
 
   const connect = (machine: Machine, replaceServer = false) => {
@@ -123,11 +144,13 @@ export function MachineMenu() {
 
   return (
     <>
-      <RowButton ref={menu.triggerRef} tone="muted" shape="card" onClick={menu.toggle} aria-haspopup="menu" aria-expanded={menu.open} aria-label={`Working on ${active?.name ?? THIS_COMPUTER}. Change machine`}>
-        {active ? <Server size={16} strokeWidth={1.6} aria-hidden="true" /> : <Laptop size={16} strokeWidth={1.6} aria-hidden="true" />}
-        <span className="min-w-0 flex-1 truncate text-meta">{active?.name ?? THIS_COMPUTER}</span>
-        <ChevronsUpDown size={12} strokeWidth={1.7} aria-hidden="true" />
-      </RowButton>
+      <div className="flex items-center gap-0.5">
+        <RowButton ref={menu.triggerRef} tone="muted" shape="card" className="flex-1 gap-2.5 px-2.5" onClick={menu.toggle} aria-haspopup="menu" aria-expanded={menu.open} aria-label={`Working on ${active?.name ?? THIS_COMPUTER}. Change machine`}>
+          <MachineName machine={active} />
+          <ChevronsUpDown size={12} strokeWidth={1.7} className="shrink-0" aria-hidden="true" />
+        </RowButton>
+        {trailing}
+      </div>
       <MenuPanel controller={menu} label="Machines">
         <MenuItem role="menuitemradio" checked={!active} label={THIS_COMPUTER} leading={<Laptop size={13} aria-hidden="true" />} trailing={active ? undefined : <Check aria-hidden="true" />}
           onClick={pick(() => { if (active) void leave(); })} />

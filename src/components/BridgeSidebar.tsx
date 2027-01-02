@@ -1,6 +1,6 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
-import { Archive, ArrowUpToLine, AtSign, Bot, Check, CheckCheck, ChevronRight, CircleDot, Copy, CornerUpLeft, Folder, FolderPlus, FolderTree, GitFork, MoreHorizontal, PencilLine, Search, Square, SquareCheck, SquarePen, type LucideIcon } from "lucide-react";
+import { Archive, ArrowUpToLine, AtSign, Bot, Check, CheckCheck, ChevronRight, CircleDot, Copy, CornerUpLeft, Download, Folder, FolderPlus, FolderTree, GitFork, MoreHorizontal, PencilLine, Search, Square, SquareCheck, SquarePen, type LucideIcon } from "lucide-react";
 import { HatGlasses } from "./hatGlassesIcon";
 import { Pin, PinOff, Pinned } from "./pinIcons";
 import { WindowNavButtons } from "./WindowNavButtons";
@@ -1829,10 +1829,17 @@ export function BridgeSidebar({
           <Button variant="ghost" size="compact" onClick={() => setBenchPicks(null)}>Cancel</Button>
           <Button size="compact" disabled={benchPicks.size === 0} onClick={() => { onBenchmarkChats?.([...benchPicks]); setBenchPicks(null); }}>Benchmark</Button>
         </div>}
-        {/* A rail pinned to the bottom: the machine, then who is using Bridge
-            and the usage dot. */}
+        {/* A rail pinned to the bottom: the machine with the usage dot at its
+            end, then who is using Bridge. */}
         <div className="mt-1 shrink-0 border-t border-sidebar-border pt-1.5">
-          <MachineMenu />
+          <MachineMenu trailing={<>
+            {updateVersion && onShowUpdate && (
+              <Button variant="ghost" size="icon-compact" tooltip={`Bridge ${updateVersion} is ready`} aria-label={`Update to Bridge ${updateVersion}`} onClick={onShowUpdate}>
+                <Download size={14} aria-hidden="true" />
+              </Button>
+            )}
+            {railTrailing}
+          </>} />
           <SidebarAccount
             localName={accountName}
             account={account}
@@ -1840,9 +1847,6 @@ export function BridgeSidebar({
             onOpenSettings={onOpenSettings}
             onOpenAccount={onOpenAccount}
             onSignOut={onSignOut}
-            updateVersion={updateVersion}
-            onShowUpdate={onShowUpdate}
-            trailing={railTrailing}
           />
         </div>
       </div>

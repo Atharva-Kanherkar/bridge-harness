@@ -204,7 +204,7 @@ try {
   check(`Bridge recorded each ${LABEL} session id`, !!firstImported && !!secondImported);
   const before = { first: entries(firstImported), second: entries(secondImported) };
   await send("Page.navigate", { url: LINK });
-  await waitFor("the app to load", `!!document.querySelector('button[aria-label^="Open settings for"]')`, 30000);
+  await waitFor("the app to load", `!!document.querySelector('button[aria-label^="Account menu for"], button[aria-label^="Open settings for"]')`, 30000);
   await sleep(1500);
 
   await caption(`An imported ${LABEL} chat: ${LABEL} still has the session`);

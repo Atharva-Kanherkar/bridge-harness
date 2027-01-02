@@ -1,6 +1,4 @@
-import { ChevronUp, CircleUser, Download, LogIn, LogOut, Settings2 } from "lucide-react";
-import type { ReactNode } from "react";
-import { Button } from "@/components/ui/button";
+import { ChevronsUpDown, CircleUser, LogIn, LogOut, Settings2 } from "lucide-react";
 import { MenuItem, MenuPanel, MenuSeparator, useMenuPanel } from "@/components/ui/menu-panel";
 import { RowButton } from "@/components/ui/row";
 import { Tip } from "@/components/ui/tooltip";
@@ -19,49 +17,36 @@ export type SidebarAccountProps = {
   onOpenSettings: () => void;
   onOpenAccount?: () => void;
   onSignOut?: () => void;
-  /** The version waiting to be installed, once its notice was dismissed. */
-  updateVersion?: string;
-  onShowUpdate?: () => void;
-  trailing?: ReactNode;
 };
 
-/** The sidebar's last row: who is using Bridge, and the way to Settings. An
- *  account is optional, so signed out it shows the local name and does not ask
- *  for a sign-in. A build without sign-in shows no account menu at all. */
-export function SidebarAccount({ localName, account, settingsActive, onOpenSettings, onOpenAccount, onSignOut, updateVersion, onShowUpdate, trailing }: SidebarAccountProps) {
-  const menu = useMenuPanel<HTMLButtonElement>({ width: MENU_WIDTH, height: MENU_HEIGHT, gap: 12, beside: true, alignEnd: true });
+/** The sidebar's last row: who is using Bridge. The whole row opens one menu,
+ *  which holds Settings and the account. An account is optional, so signed out
+ *  it shows the local name and does not ask for a sign-in. A build without
+ *  sign-in has only Settings to offer, so there the row opens it. */
+export function SidebarAccount({ localName, account, settingsActive, onOpenSettings, onOpenAccount, onSignOut }: SidebarAccountProps) {
+  const menu = useMenuPanel<HTMLButtonElement>({ width: MENU_WIDTH, height: MENU_HEIGHT, beside: true });
   const user = account?.state === "signed_in" ? account.user : undefined;
   const name = user ? user.name.trim() || user.email : localName;
+  const hasMenu = !!account && (!!user || account.available);
   const pick = (action?: () => void) => () => { menu.close(); action?.(); };
+  const trigger = hasMenu
+    ? { onClick: menu.toggle, "aria-label": `Account menu for ${name}`, "aria-haspopup": "menu" as const, "aria-expanded": menu.open }
+    : { onClick: onOpenSettings, "aria-label": `Open settings for ${name}` };
 
   return (
-    <div className="flex items-center gap-0.5">
-      <Tip label={user ? `Settings for ${user.email}` : "Settings"}>
-        <RowButton size="lg" tone="selection" shape="card" active={settingsActive} onClick={onOpenSettings} aria-label={`Open settings for ${name}`} aria-current={settingsActive ? "page" : undefined} className="flex-1">
+    <>
+      <Tip label={user?.email}>
+        <RowButton ref={menu.triggerRef} size="lg" tone="selection" shape="card" active={settingsActive} aria-current={settingsActive ? "page" : undefined} {...trigger}>
           <AccountAvatar name={name} url={user?.avatarUrl} className="size-6.5 bg-foreground/8" />
           <span className="min-w-0 flex-1">
             <span className="block truncate text-ui leading-tight font-medium">{name}</span>
             {user && name !== user.email && <span className="block truncate text-caption leading-tight text-muted-foreground">{user.email}</span>}
           </span>
+          {hasMenu
+            ? <ChevronsUpDown size={12} strokeWidth={1.7} className="shrink-0 text-muted-foreground" aria-hidden="true" />
+            : account && <Settings2 size={14} className="shrink-0 text-muted-foreground" aria-hidden="true" />}
         </RowButton>
       </Tip>
-      {updateVersion && onShowUpdate && (
-        <Button variant="ghost" size="icon-compact" tooltip={`Bridge ${updateVersion} is ready`} aria-label={`Update to Bridge ${updateVersion}`} onClick={onShowUpdate}>
-          <Download size={14} aria-hidden="true" />
-        </Button>
-      )}
-      {trailing}
-      {account && (user || account.available
-        ? (
-          <Button ref={menu.triggerRef} variant="ghost" size="icon-compact" aria-label="Account menu" aria-haspopup="menu" aria-expanded={menu.open} onClick={menu.toggle}>
-            <ChevronUp size={14} aria-hidden="true" />
-          </Button>
-        )
-        : (
-          <Button variant="ghost" size="icon-compact" tooltip="Settings" aria-label="Settings" onClick={onOpenSettings}>
-            <Settings2 size={14} aria-hidden="true" />
-          </Button>
-        ))}
       <MenuPanel controller={menu} label="Account">
         <MenuItem label="Settings" leading={<Settings2 aria-hidden="true" />} onClick={pick(onOpenSettings)} />
         {user
@@ -75,6 +60,6 @@ export function SidebarAccount({ localName, account, settingsActive, onOpenSetti
               <MenuItem label="Sign in to Bridge" leading={<LogIn aria-hidden="true" />} onClick={pick(onOpenAccount)} />
             </>}
       </MenuPanel>
-    </div>
+    </>
   );
 }
