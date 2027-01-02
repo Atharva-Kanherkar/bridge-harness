@@ -369,8 +369,18 @@ pub struct ContinueImportedChatParams {
     pub session_id: String,
 }
 
+/// `imports/continue_native_session`: a chat of another agent to continue in
+/// Bridge as a copy, named the way that agent names it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ContinueNativeSessionParams {
+    /// `claude`, `codex` or `opencode`.
+    pub harness: String,
+    pub native_session_id: String,
+}
+
 /// How an imported chat continues: `native` resumes the tool's own session,
-/// `history` starts a new chat seeded with the imported history.
+/// `fork` has the tool copy it into a session of its own, `history` starts a new chat seeded with the imported history.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ImportContinuation {

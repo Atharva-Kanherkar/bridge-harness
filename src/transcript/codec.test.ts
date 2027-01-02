@@ -329,9 +329,9 @@ describe("normalizeSessionEntry", () => {
     // session head. It never touches the adapter, so on a hot session the
     // provider's context is exactly as full as it was.
     expect(normalizeSessionEntry(durable("compaction", { summary: "Kept the API stable", reason: "phase_boundary" })))
-      .toMatchObject({ type: "compaction", phase: "completed", title: "Checkpoint saved", text: "Kept the API stable" });
+      .toMatchObject({ type: "compaction", phase: "completed", title: "Summary saved", text: "Kept the API stable" });
     expect(normalizeSessionEntry(durable("compaction.requested", { reason: "manual" })))
-      .toMatchObject({ type: "compaction", phase: "requested", title: "Compaction requested" });
+      .toMatchObject({ type: "compaction", phase: "requested", status: "requested" });
     expect(normalizeSessionEntry(durable("compaction.requested", { reason: "before_downgrade", background: true })))
       .toMatchObject({ type: "compaction", phase: "requested", background: true });
     expect(normalizeAgentEvent(live("compaction.requested", { data: { reason: "before_downgrade", background: true } })))

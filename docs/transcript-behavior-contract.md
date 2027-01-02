@@ -204,7 +204,8 @@ what settles it, per item type:
 | `plan` | the provider's status | the newest plan is the plan | replaced wholesale by the next plan |
 | `error` | `failed` | the turn hit something it could not continue past | nothing; an error is terminal |
 | `delegation` | the worker's status | the worker's own lifecycle | the worker's result |
-| `checkpoint`, `compaction`, `branch-summary` | the operation's status | durable history events | their own completion or failure |
+| `checkpoint`, `compaction`, `branch-summary` | the operation's status; a `compaction` still running is `requested` | durable history events; one compaction draws one row, and a running one draws none (`foldContextRows`) | their own completion or failure |
+| `handoff-note` | `saved`, `failed` | what came of a model switch's note | nothing; it is told on its `model-change` row and never drawn |
 | `context.compacting` (live only) | `inProgress` | the harness is compacting its context | the boundary, or the end of the turn; it draws no row of its own, only the live row's label |
 | `model-change` | the switch's status (normally `ready`) | the model/harness switch milestone divider | nothing; a switch is terminal history |
 | `raw` | none | a frame kept for inspection | nothing |

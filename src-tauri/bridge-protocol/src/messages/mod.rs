@@ -248,6 +248,7 @@ typed_methods![
     (ImportStatus, _, ImportJobStatus),
     (ImportContinuation, ImportContinuationParams, ImportContinuation),
     (ContinueImportedChat, ContinueImportedChatParams, ContinuedImportedChat),
+    (ContinueNativeSession, ContinueNativeSessionParams, ContinuedImportedChat),
     // github
     (GithubStatus, GithubStatusParams, GithubStatusResult),
     (GithubPullRequests, GithubPrsParams, GithubPullRequestsResult),

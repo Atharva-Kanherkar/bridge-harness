@@ -2,7 +2,7 @@
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { READING_BACK, chatViewState } from "../chatViewState";
+import { READING_BACK, chatViewState, requestFollow } from "../chatViewState";
 import { AgentConversation } from "./AgentConversation";
 import { INITIAL_TRANSCRIPT_ROWS } from "./transcriptWindow";
 import type { Session, SessionEntry } from "../types";
@@ -463,6 +463,35 @@ describe("AgentConversation scroll placement", () => {
         await act(async () => { await new Promise(resolve => setTimeout(resolve, 50)); });
         expect(jumpButton()).toBeNull();
       }, { timeout: 4000 });
+    });
+
+    it("follows a steer sent from further up while a turn is running", async () => {
+      const session = { ...chat("steer"), status: "working" as const };
+      const el = await longer(session, "steer", 40);
+      await scrollTo(el, 300);
+      const entries = history("steer", 40);
+      await show({ session, working: true, forestEntries: entries, activeLeafId: entries[entries.length - 1].id, pendingMessages: [{ text: "Use the other worktree", attachments: [], delivery: "steered" }] }, 41);
+      expect(el.scrollTop).toBe(bottom());
+    });
+
+    it("follows a send that lands as a real row in the same commit", async () => {
+      const session = { ...chat("landed"), status: "working" as const };
+      const el = await longer(session, "landed", 40);
+      await scrollTo(el, 300);
+      // No optimistic bubble ever shows: the send is signalled, then its row is here.
+      await act(async () => { requestFollow("landed"); });
+      const entries = history("landed", 41);
+      await show({ session, working: true, forestEntries: entries, activeLeafId: entries[entries.length - 1].id }, 41);
+      expect(el.scrollTop).toBe(bottom());
+    });
+
+    it("does not pull a reader down for a row nobody sent", async () => {
+      const session = { ...chat("nosend"), status: "working" as const };
+      const el = await longer(session, "nosend", 40);
+      await scrollTo(el, 300);
+      const entries = history("nosend", 41);
+      await show({ session, working: true, forestEntries: entries, activeLeafId: entries[entries.length - 1].id }, 41);
+      expect(el.scrollTop).toBe(300);
     });
 
     describe("when the layout changes on its own", () => {

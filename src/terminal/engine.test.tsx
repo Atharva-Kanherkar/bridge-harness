@@ -31,7 +31,8 @@ const { FakeTerminal, terminals, fit, unlisten } = vi.hoisted(() => {
     focus() { this.focusCalls++; }
     blur() {}
     refresh() {}
-    hasSelection() { return false; }
+    selected = false;
+    hasSelection() { return this.selected; }
     dispose() { this.disposed = true; }
   }
   return { FakeTerminal, terminals, fit: { proposed: { cols: 100, rows: 30 } as { cols: number; rows: number } | undefined }, unlisten: vi.fn() };
@@ -41,7 +42,12 @@ vi.mock("@xterm/xterm", () => ({ Terminal: FakeTerminal }));
 vi.mock("@xterm/addon-fit", () => ({ FitAddon: class { proposeDimensions() { return fit.proposed; } } }));
 vi.mock("@xterm/addon-search", () => ({ SearchAddon: class { onDidChangeResults() { return { dispose() {} }; } } }));
 vi.mock("@xterm/addon-unicode11", () => ({ Unicode11Addon: class {} }));
-vi.mock("@xterm/addon-web-links", () => ({ WebLinksAddon: class {} }));
+vi.mock("@xterm/addon-web-links", () => ({ WebLinksAddon: class { constructor(handler: (event: MouseEvent, url: string) => void) { webLink.activate = handler; } } }));
+const { chooseLink, webLink } = vi.hoisted(() => ({
+  chooseLink: vi.fn(async (_choice: unknown) => {}),
+  webLink: { activate: (_event: MouseEvent, _url: string) => {} },
+}));
+vi.mock("../externalLinks", async original => ({ ...await original<typeof import("../externalLinks")>(), chooseLink }));
 vi.mock("./webgl", () => ({ attachWebgl: () => () => undefined }));
 vi.mock("../api", () => ({
   bridgeApi: {
@@ -100,6 +106,39 @@ describe("TerminalEngine", () => {
     expect(term.options.convertEol).toBeFalsy();
     expect(term.options.macOptionClickForcesSelection).toBe(true);
     expect(term.options.allowProposedApi).toBe(true);
+  });
+
+  it("asks where to open a printed address, beside the row that was clicked", () => {
+    const { engine } = mounted();
+    engine.element.getBoundingClientRect = () => new DOMRect(100, 50, 800, 480);
+    webLink.activate(new MouseEvent("mouseup", { clientX: 240, clientY: 115 }), "http://localhost:1420/");
+    expect(chooseLink).toHaveBeenCalledWith({ url: "http://localhost:1420/", beside: new DOMRect(240, 110, 0, 20), direct: false });
+  });
+
+  it("does the same for a link the program labelled, and only for web addresses", () => {
+    const { term } = mounted();
+    const { activate } = term.options.linkHandler as { activate: (event: MouseEvent, url: string) => void };
+    activate(new MouseEvent("mouseup", { metaKey: true }), "https://example.com/pull/1");
+    expect(chooseLink).toHaveBeenCalledWith(expect.objectContaining({ url: "https://example.com/pull/1", direct: true }));
+    chooseLink.mockClear();
+    activate(new MouseEvent("mouseup"), "file:///etc/passwd");
+    expect(chooseLink).not.toHaveBeenCalled();
+  });
+
+  it("lets a drag across an address select it", () => {
+    const { term } = mounted();
+    term.selected = true;
+    webLink.activate(new MouseEvent("mouseup"), "http://localhost:1420/");
+    expect(chooseLink).not.toHaveBeenCalled();
+  });
+
+  it("shows a link that would not open as a terminal problem", async () => {
+    const { engine, term } = mounted();
+    await restored(term);
+    await new Promise(resolve => setTimeout(resolve, 0));
+    chooseLink.mockRejectedValueOnce(new Error("denied"));
+    webLink.activate(new MouseEvent("mouseup"), "http://localhost:1420/");
+    await vi.waitFor(() => expect((engine as unknown as { viewState: { error?: string } }).viewState.error).toBeTruthy());
   });
 
   it("never fits or resizes the PTY while its host is hidden", async () => {

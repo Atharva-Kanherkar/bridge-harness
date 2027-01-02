@@ -8,7 +8,8 @@ import { Tip } from "@/components/ui/tooltip";
 // would otherwise clip an absolutely positioned panel — and for the same reason it
 // closes on scroll rather than drifting away from the control that opened it.
 // `openAt` opens the same panel at a pointer position, for a context menu; focus
-// then returns to the element that was focused when it opened.
+// then returns to the element that was focused when it opened. `openBeside`
+// opens it against a link, and stays with the link when the text scrolls.
 
 type MenuAnchor = {
   left: number;
@@ -29,6 +30,12 @@ function besideTrigger(rect: DOMRect, width: number, height: number, gap: number
     : { left, top: 8, bottom: window.innerHeight - rect.top + gap, room: above };
 }
 
+type Beside = { target: Element | DOMRect; line: number };
+
+function besideRect({ target, line }: Beside): DOMRect {
+  return target instanceof Element ? target.getClientRects()[line] ?? target.getBoundingClientRect() : target;
+}
+
 export type MenuPanelController<T extends HTMLElement> = {
   open: boolean;
   openSeq: number;
@@ -40,6 +47,9 @@ export type MenuPanelController<T extends HTMLElement> = {
   toggle: () => void;
   /** Open at a viewport point (a right-click), clamped to stay on screen. */
   openAt: (point: { x: number; y: number }, returnFocus?: HTMLElement | null) => void;
+  /** Open beside an element or a place on screen; `point` picks the line of an
+   *  element that wraps. The element that opened it closes it again. */
+  openBeside: (target: Element | DOMRect, point?: { x: number; y: number }) => void;
   close: () => void;
   /** Hand focus back to the trigger, or to what had it before `openAt`. */
   restoreFocus: () => void;
@@ -62,6 +72,7 @@ export function useMenuPanel<T extends HTMLElement>({ width, height, gap = 6, be
   const panelRef = useRef<HTMLDivElement>(null);
   const origin = useRef<HTMLElement | null>(null);
   const openedFrom = useRef<HTMLElement | null>(null);
+  const besideRef = useRef<Beside | null>(null);
 
   const close = useCallback(() => setOpen(false), []);
   const restoreFocus = useCallback(() => {
@@ -80,6 +91,7 @@ export function useMenuPanel<T extends HTMLElement>({ width, height, gap = 6, be
   const openAt = useCallback((point: { x: number; y: number }, returnFocus?: HTMLElement | null) => {
     const clampedWidth = Math.min(width, Math.max(0, window.innerWidth - 16));
     const active = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    besideRef.current = null;
     openedFrom.current = active;
     origin.current = returnFocus ?? (active && active !== document.body ? active : null);
     setAnchor({
@@ -90,7 +102,23 @@ export function useMenuPanel<T extends HTMLElement>({ width, height, gap = 6, be
     setOpenSeq(n => n + 1);
   }, [width, height]);
 
+  const openBeside = useCallback((target: Element | DOMRect, point?: { x: number; y: number }) => {
+    const again = target instanceof Element && besideRef.current?.target === target;
+    const active = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const line = point && target instanceof Element
+      ? [...target.getClientRects()].findIndex(rect => point.x >= rect.left && point.x <= rect.right && point.y >= rect.top && point.y <= rect.bottom)
+      : 0;
+    const next = { target, line: Math.max(0, line) };
+    besideRef.current = next;
+    openedFrom.current = active;
+    origin.current = active && active !== document.body ? active : null;
+    setAnchor(besideTrigger(besideRect(next), Math.min(width, Math.max(0, window.innerWidth - 16)), height, gap));
+    setOpen(current => !(current && again));
+    setOpenSeq(n => n + 1);
+  }, [width, height, gap]);
+
   const toggle = useCallback(() => {
+    besideRef.current = null;
     origin.current = null;
     openedFrom.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     setOpen(current => {
@@ -132,6 +160,8 @@ export function useMenuPanel<T extends HTMLElement>({ width, height, gap = 6, be
     const onPointerDown = (event: Event) => {
       const target = event.target as Node;
       if (triggerRef.current?.contains(target) || panelRef.current?.contains(target)) return;
+      const opener = besideRef.current?.target;
+      if (opener instanceof Element && opener.contains(target)) return;
       close();
     };
     const onKeyDown = (event: KeyboardEvent) => {
@@ -143,7 +173,12 @@ export function useMenuPanel<T extends HTMLElement>({ width, height, gap = 6, be
     };
     const onScroll = (event: Event) => {
       if (panelRef.current?.contains(event.target as Node)) return;
-      close();
+      const opener = besideRef.current;
+      if (!(opener?.target instanceof Element) || !opener.target.isConnected) return close();
+      const rect = besideRect(opener);
+      const top = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
+      if (!top || !(opener.target.contains(top) || panelRef.current?.contains(top))) return close();
+      setAnchor(besideTrigger(rect, Math.min(width, Math.max(0, window.innerWidth - 16)), height, gap));
     };
     document.addEventListener("pointerdown", onPointerDown);
     document.addEventListener("keydown", onKeyDown);
@@ -155,9 +190,9 @@ export function useMenuPanel<T extends HTMLElement>({ width, height, gap = 6, be
       window.removeEventListener("scroll", onScroll, true);
       window.removeEventListener("resize", close);
     };
-  }, [open, beside, close, restoreFocus, triggerRef]);
+  }, [open, beside, width, height, gap, close, restoreFocus, triggerRef]);
 
-  return { open, openSeq, anchor, triggerRef, panelRef, width, height, toggle, openAt, close, restoreFocus, isOrigin };
+  return { open, openSeq, anchor, triggerRef, panelRef, width, height, toggle, openAt, openBeside, close, restoreFocus, isOrigin };
 }
 
 /**
@@ -232,7 +267,7 @@ export function MenuPanel<T extends HTMLElement>({
       aria-hidden={open ? undefined : true}
       onClickCapture={event => {
         const item = (event.target as Element).closest<HTMLElement>('[role^="menuitem"]');
-        if (!item || item.hasAttribute("disabled")) return;
+        if (!item || item.hasAttribute("disabled") || item.hasAttribute("data-keep-open")) return;
         controller.restoreFocus();
       }}
       onKeyDown={event => {
@@ -290,9 +325,12 @@ export function MenuItem({
   disabled,
   ariaLabel,
   hint,
+  keepOpen,
 }: {
   label: string;
   onClick: () => void;
+  /** The menu stays, and keeps focus, because the row shows its own result. */
+  keepOpen?: boolean;
   /** Names the item when the visible label needs its subject, e.g. "Archive <chat>". */
   ariaLabel?: string;
   /** Hover hint: what the choice means. */
@@ -312,6 +350,7 @@ export function MenuItem({
       aria-label={ariaLabel}
       aria-checked={role === "menuitem" ? undefined : !!checked}
       disabled={disabled}
+      data-keep-open={keepOpen || undefined}
       tabIndex={-1}
       onClick={onClick}
       className={cn(
@@ -327,6 +366,11 @@ export function MenuItem({
     </button>
     </Tip>
   );
+}
+
+/** What the menu acts on, above its rows: an address or a path, in full up to three lines. */
+export function MenuDetail({ children }: { children: string }) {
+  return <p className="line-clamp-3 px-2.5 pt-1 pb-1.5 font-mono text-caption break-all text-muted-foreground">{children}</p>;
 }
 
 export function MenuSeparator() {

@@ -265,7 +265,7 @@ function connectorsOffOptions() {
   };
 }
 
-export function buildOptions({ sessionId, model, cwd, resume, instructions, writeMode, networkAllowed = false, outputDir = null, plugins = [], mcpServers = {}, briefing = null, effort = null, speed = null, projectTrusted = false, toolSelection = null, incognito = false }, ask = null, commitRules = null, sessionFrame = null) {
+export function buildOptions({ sessionId, model, cwd, resume, instructions, writeMode, networkAllowed = false, outputDir = null, plugins = [], mcpServers = {}, briefing = null, effort = null, speed = null, projectTrusted = false, toolSelection = null, incognito = false, forkFrom = null }, ask = null, commitRules = null, sessionFrame = null) {
   // Only a chat applies its tool choice. A briefing or a workflow keeps the
   // authority that Bridge compiled for it.
   const selection = isBriefing({ briefing }) ? null : chatToolSelection(toolSelection);
@@ -336,7 +336,9 @@ export function buildOptions({ sessionId, model, cwd, resume, instructions, writ
     ...(resolvedEffort ? { effort: resolvedEffort } : {}),
     ...(model ? { model } : {}),
     ...(cwd ? { cwd } : {}),
-    ...(resume && sessionId ? { resume: sessionId } : sessionId ? { sessionId } : {}),
+    ...(forkFrom && sessionId
+      ? { resume: forkFrom, forkSession: true, sessionId }
+      : resume && sessionId ? { resume: sessionId } : sessionId ? { sessionId } : {}),
     includePartialMessages: true,
     forwardSubagentText: true,
     perTaskStopAffordance: true,

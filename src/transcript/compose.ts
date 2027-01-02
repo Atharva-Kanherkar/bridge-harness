@@ -1,5 +1,6 @@
 import { alignTurns, foldHarnessSubagents, foldWorkerDelegations, mergeConversationProjections } from "../conversation";
 import { foldRepeatedFailures } from "../providerFailure";
+import { foldContextRows } from "./contextRows";
 import type { ConversationItem } from "./item";
 
 /**
@@ -20,11 +21,14 @@ function isSessionStartMarker(item: ConversationItem): boolean {
  * once its action or output is known, so an early empty frame cannot flash a
  * generic tool group. Terminal results always remain.
  *
+ * One compaction is one row, and a switch's note is told on the switch: see
+ * `foldContextRows`.
+ *
  * One provider failure is one card: Codex reports it twice and older Claude
  * rows kept its synthesized "API Error" message as a reply.
  */
 export function composeTranscript(durable: ConversationItem[], live: ConversationItem[]): ConversationItem[] {
-  const items = mergeConversationProjections(durable, live);
+  const items = foldContextRows(mergeConversationProjections(durable, live));
   const folded = foldWorkerDelegations(foldRepeatedFailures(foldHarnessSubagents(items)).filter(item => item.type !== "raw"
     && !(item.type === "activity" && item.tool?.pendingIdentity)
     && !isSessionStartMarker(item)));

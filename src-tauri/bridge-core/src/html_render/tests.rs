@@ -264,6 +264,23 @@ fn a_block_is_previewed_with_the_style_and_limits_its_frame_in_a_note_has() {
     assert!(!document.contains(PAGE_BASE_CSS.trim()), "chat's gutter is not in a note");
 }
 
+#[test]
+fn a_block_gets_the_pen_only_when_it_draws_a_sketch() {
+    assert!(include_str!("../../../../shared/interactive/sketch.ts").contains(&format!("/{SKETCH_CALL}/")));
+    let pen = "window.sketch = sketch";
+    let sketch = "<script>\nsketch(\"Nothing ships early\", \"\", s => {});\n</script>";
+    let document = block_document(sketch, Appearance::Dark);
+    assert!(document.contains(pen) && document.contains(".sk-paper{") && document.ends_with(sketch));
+    for html in ["<p>sketch</p>", "<script>function sketch(p) {}\nnew p5(sketch)</script>", "<script>p.sketch('x')</script>"] {
+        assert_eq!(sketch_call(html), None, "{html}");
+        assert!(!block_document(html, Appearance::Dark).contains(pen), "{html}");
+    }
+    for source in [SKETCH_KIT, SKETCH_CSS] {
+        let lower = source.to_lowercase();
+        assert!(!lower.contains("</script") && !lower.contains("</style") && !lower.contains("http"), "nothing closes its element or names a host");
+    }
+}
+
 /// A real browser reports a script that never yields as [`preview::TOO_LONG`],
 /// which is what `notes_html` refuses on.
 #[cfg(target_os = "macos")]

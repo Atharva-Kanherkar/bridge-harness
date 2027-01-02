@@ -312,7 +312,6 @@
     "src-tauri/bridge-core/src/reviews/prepare.rs": 1,
     "src-tauri/bridge-core/src/reviews/session_tests.rs": 4,
     "src-tauri/bridge-core/src/runtime.rs": 1,
-    "src-tauri/bridge-core/src/sessions.rs": 1,
     "src-tauri/bridge-core/src/shared_skills.rs": 1,
     "src-tauri/bridge-core/src/skill_marketplace/shared.rs": 1,
     "src-tauri/bridge-core/src/store.rs": 5,

@@ -13,6 +13,8 @@ import { decideForestPoll, EMPTY_FOREST_KEYS, SAFETY_NET_POLL_INTERVAL, type For
 import { FIRST_HISTORY_PAGE, HistoryCursors, OLDER_HISTORY_PAGE, RECONNECT_PAGES, detailsMatchHistory, foldHistory, forestFromHistory, historyFromSnapshot, joinsHeld, newestHistorySequence, withDetails } from "./sessionHistory";
 import { useEarlierHistory } from "./earlierHistory";
 import { useSessionStops } from "./sessionStop";
+import { useEscapeStop } from "./useEscapeStop";
+import { ESCAPE_STOP_KEYS, useEscapeStopBehavior } from "./escapeStopSettings";
 import { type ClipboardEvent, type ComponentProps, lazy, Suspense, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { appendFileMention, appendFileMentions, applyFileMention as insertFileMention, fileMentionQuery, mentionCandidates, rankFileMentions } from "./fileMentions";
@@ -27,6 +29,8 @@ import { Activity, Bot, Braces, Bug, Check, Clock3, FileCode2, FileDiff, FolderG
 import { BUILT_IN_HARNESSES, registryAgentName } from "./acpRegistry";
 import { asksBeforeWarmStart, mayWarmStart, useWarmStart } from "./warmStart";
 import { WarmStartDialog } from "./components/WarmStartDialog";
+import { BridgeCommandDialog } from "./components/BridgeCommandDialog";
+import { useBridgeCommandQuestion } from "./bridgeCommand";
 import { FolderTrustToast } from "./components/FolderTrustToast";
 import { useFolderTrust } from "./folderTrust";
 import { watchLinkCards } from "./linkCard";
@@ -51,6 +55,7 @@ import type { NewChatChoices } from "./draftFile";
 import { indexedDbDraftImages } from "./draftImages";
 import { addReplyTarget, formatReplyPrompt, parseReplyPrompt, REPLY_TOTAL_LIMIT, replyTargetFits, replyTargetFor, withReplyEntry, type ReplyTarget } from "./replyTo";
 import { openExternalUrl, openInSystemBrowser, setInternalLinkRouter, type LinkClick } from "./externalLinks";
+import { isLocalUrl } from "./externalUrl";
 import { parseNoteLink } from "./noteLinks";
 import { parseArtifactLink, setPagesOrigin } from "./artifactLinks";
 import { parseInsightLink } from "./insightLinks";
@@ -58,6 +63,7 @@ import { AllEventsFeed, ChatEventsFeed, createLiveEvents, useChatEvents } from "
 import { createDisplayScheduler } from "./displayScheduler";
 import { createLiveReplay } from "./liveReplay";
 import type { AgentDefinition, AgentEvent, ApprovalDecision, AttentionItem, AutoSandboxSetup, BridgeState, Harness, HarnessConfig, ModelSetupState, PermissionPolicy, Session, SessionEntry, SessionForestSnapshot, SessionHistoryPage, SessionStatus, WorkerRepositoryBinding, Workspace, WorkspaceSessionKind } from "./types";
+import { requestFollow } from "./chatViewState";
 import { addSession, upsertSession } from "./sessionState";
 import { AgentConversation } from "./components/AgentConversation";
 import { ApprovalSlot } from "./components/ApprovalDock";
@@ -95,6 +101,7 @@ import { speedTiersOf } from "./components/effort/SpeedToggle";
 export { ChatModelControl };
 import { SessionDock, type DockPaneDescriptor } from "./components/SessionDock";
 import { BrowserPane } from "./components/BrowserPane";
+import { LinkMenu, type BridgeLinkTarget } from "./components/LinkMenu";
 import { DevicePane } from "./components/DevicePane";
 import { sanitizeBrowserSelection, serializeBrowserSelections, type BrowserSelectionContext } from "./browserSelection";
 import { validateBrowserSelectionPage } from "./browserRuntime";
@@ -140,6 +147,8 @@ import { decide, TOAST_QUEUE_MAX, type Presence } from "./attentionPolicy";
 import { useAttentionFeed } from "./useAttentionFeed";
 import { useBannerOwner } from "./useBannerOwner";
 import { LimitRecoveryBanner } from "./components/LimitRecoveryBanner";
+import { HandoffNotice, HandoffToast, type HandoffArrival } from "./components/HandoffNotice";
+import type { HandoffCopy } from "./handoff";
 import { useUnreadSummary } from "./useUnreadSummary";
 import { useWindowFocused } from "./useWindowFocused";
 import { attentionCopy, attentionToastKey } from "./attentionCopy";
@@ -246,6 +255,7 @@ import { approvalTarget, type LaunchRequest } from "./launch";
 import { WEB_NOTIFICATION_OPEN } from "./webNotify";
 import { ACTION_EVENT, parseNotificationAction } from "./nativeNotify";
 import { installZoom, nudgeZoom, ownsZoom, resetZoom } from "./zoom";
+import { isRecordingChord, menuAccelerators, useShortcutRevision } from "./shortcutSettings";
 import { ShortcutsSheet } from "./components/ShortcutsSheet";
 import { cn } from "@/lib/utils";
 import { extractUsageSnapshot, type UsageProvider, type UsageSnapshot } from "./usage";
@@ -1307,6 +1317,8 @@ function AppContent() {
   }, [session?.id, session?.kind]);
   const continuation = session?.kind === "imported" && importContinuation?.sessionId === session.id
     ? continuationNotice(importContinuation.plan, importedSource?.tool) : undefined;
+  const [handoffCopies, setHandoffCopies] = useState<HandoffCopy[]>([]);
+  const handoffCopy = handoffCopies.find(copy => copy.sessionId === session?.id);
 
   // The dock is a workspace possession: width, active pane, and expand state
   // belong to the tree being worked on, so direct chats key by session instead.
@@ -1591,6 +1603,7 @@ function AppContent() {
   const [trailOffer, setTrailOffer] = useState<TrailGroupingPreview>();
   const [trailId, setTrailId] = useState<string | null>(null);
   const [linkedTheme, setLinkedTheme] = useState<LinkedTheme | null>(null);
+  const [handoffArrival, setHandoffArrival] = useState<HandoffArrival | null>(null);
   const [trailToasts, setTrailToasts] = useState<TrailToast[]>([]);
   // A chat (its menu) or a note (its page's menu) on its way onto a trail.
   const [addToTrail, setAddToTrail] = useState<{ member: TrailMemberRef; title: string; workspaceId: string | null } | null>(null);
@@ -1660,9 +1673,7 @@ function AppContent() {
     return true;
   }, [githubWorkspaceId, resolveGithubRepository]);
 
-  const confirmGithubLinkInline = useCallback(async (): Promise<void> => {
-    const choice = githubLinkChoice;
-    if (!choice) return;
+  const openGithubLinkInline = useCallback(async (choice: { url: string; link: GithubLink; workspaceId: string }): Promise<void> => {
     setGithubLinkChoice(undefined);
 
     const repository = githubWorkspaceIdRef.current === choice.workspaceId
@@ -1678,7 +1689,29 @@ function AppContent() {
       return;
     }
     openGithubPane(choice.link.view);
-  }, [githubLinkChoice, openGithubPane, resolveGithubRepository]);
+  }, [openGithubPane, resolveGithubRepository]);
+
+  // A page the chat's Browser pane was asked to show, until the pane takes it.
+  const [browserRequest, setBrowserRequest] = useState<{ sessionId: string; page: { url: string } }>();
+  const takeBrowserRequest = useCallback(() => setBrowserRequest(undefined), []);
+  // Where the link menu can show a link inside Bridge. Both panes are in the
+  // chat's dock, so without one on screen there is nowhere.
+  const linkSessionId = chatOnScreen && !fullscreen ? session?.id : undefined;
+  const bridgeLinkTarget = useCallback((url: string): BridgeLinkTarget | undefined | Promise<BridgeLinkTarget> => {
+    if (!linkSessionId) return undefined;
+    const browser: BridgeLinkTarget = {
+      leads: isLocalUrl(url),
+      open: () => {
+        setBrowserRequest({ sessionId: linkSessionId, page: { url } });
+        dispatchDock({ type: "open-pane", pane: "browser" });
+      },
+    };
+    const link = parseGithubLink(url);
+    if (!link || !githubWorkspaceId) return browser;
+    return resolveGithubRepository(githubWorkspaceId).then(repository => githubLinkMatchesRepository(link, repository)
+      ? { leads: true, open: () => void openGithubLinkInline({ url, link, workspaceId: githubWorkspaceId }) }
+      : browser);
+  }, [linkSessionId, githubWorkspaceId, resolveGithubRepository, openGithubLinkInline, dispatchDock]);
 
   const openInNotes = useCallback((id: string) => {
     setView("notes");
@@ -2141,6 +2174,8 @@ function AppContent() {
   const askWarmStart = draftOpen && asksBeforeWarmStart(prewarmHarness) && warmStart.choices !== undefined
     && warmStart.choices[prewarmHarness] === undefined && !warmStartDismissed.has(prewarmHarness) ? prewarmHarness : undefined;
   const askWarmStartName = askWarmStart ? adapters.find(adapter => adapter.id === askWarmStart)?.label ?? registryAgentName(askWarmStart) ?? askWarmStart : "";
+  // Asked on the new-chat screen, once it is known that the warm-start question isn't coming.
+  const bridgeCommand = useBridgeCommandQuestion(draftOpen && !draftSettings.loading && warmStart.choices !== undefined && !askWarmStart && !newProjectOpen);
   const folderTrust = useFolderTrust(
     draftOpen && prewarmHarness === "claude" ? resolvedWelcomeWorkspaceId : null,
     (prewarmOverrides.model ?? draftSettings.settings?.model)?.account,
@@ -2596,6 +2631,11 @@ function AppContent() {
   const requestStop = useCallback(() => {
     if (session) sessionStops.request(session);
   }, [session, sessionStops]);
+  const chatIsNearestLayer = chatOnScreen && !isWorkerView && session?.kind !== "harness_subagent"
+    && !fullscreen && !(dock.open && dock.expanded) && !recallOpen && !asideSession;
+  const [escapeStopBehavior] = useEscapeStopBehavior();
+  const escapeStopTarget = chatIsNearestLayer && turnActive && !stopping ? `${session?.id}:${session?.activeTurnId ?? ""}` : undefined;
+  const escapeStopArmed = useEscapeStop({ target: escapeStopTarget, behavior: escapeStopBehavior, composer: composerRef, onStop: requestStop });
 
   useEffect(() => {
     const sessionId = session?.id;
@@ -3920,6 +3960,7 @@ function AppContent() {
     // Read now: an updater can run after this send's own turn is in the stream.
     const after = sendWatermark(target.id, submittedText);
     setPending(current => [...current, { key, sessionId: target.id, text: submittedText, after, ...pendingAttachments(sentAttachments ?? []) }]);
+    requestFollow(target.id);
     try {
       if (flight.ready) await flight.ready;
       if (flight.cancelled) return;
@@ -4170,6 +4211,7 @@ function AppContent() {
     // Read now: an updater can run after this send's own turn is in the stream.
     const after = sendWatermark(target.id, promptBody);
     setPending(current => [...current, { key, sessionId: target.id, text: promptBody, after, ...pendingAttachments(sentAttachments) }]);
+    requestFollow(target.id);
     let localOnly = false;
     const validateSelectedPage = async () => {
       const valid = await Promise.all(selectedBrowserContexts.map(context => validateBrowserSelectionPage(context.sessionId, context.tabId, context.navigationId)));
@@ -4678,10 +4720,31 @@ function AppContent() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [dispatchDock]);
 
+  // `/bridge` in another agent: bring that chat over and open the copy.
+  async function openHandoff({ harness, nativeSessionId }: HandoffArrival) {
+    const arrival = { harness, nativeSessionId };
+    const isThis = (current: HandoffArrival | null) => current?.harness === harness && current.nativeSessionId === nativeSessionId;
+    setHandoffArrival(arrival);
+    try {
+      const continued = await bridgeApi.continueNativeSession(harness, nativeSessionId);
+      setState(await bridgeApi.state());
+      openSessionRef.current(continued.sessionId);
+      if (continued.mode !== "native") {
+        const copy: HandoffCopy = { sessionId: continued.sessionId, harness, nativeSessionId, reason: continued.reason ?? undefined };
+        setHandoffCopies(current => [...current.filter(item => item.sessionId !== copy.sessionId), copy]);
+      }
+      setHandoffArrival(current => isThis(current) ? null : current);
+    } catch (reason) {
+      const error = friendlyError(reason, "Bridge couldn't open this chat.");
+      setHandoffArrival(current => isThis(current) ? { ...arrival, error } : current);
+    }
+  }
+
   // Command-line launches (desktop actions, notifications, the Omarchy bar).
   const launchRef = useRef<(launch: LaunchRequest) => void>(() => {});
   launchRef.current = launch => {
     if (launch.kind === "open") openSession(launch.sessionId);
+    else if (launch.kind === "continue") void openHandoff(launch);
     else if (launch.kind === "approvals") {
       const waiting = approvalTarget(visibleSessions);
       if (waiting) openSession(waiting);
@@ -4703,12 +4766,15 @@ function AppContent() {
     return () => { cancelled = true; unlisten?.(); };
   }, []);
 
+  const shortcutRevision = useShortcutRevision();
+  useEffect(() => { bridgeApi.setMenuAccelerators(menuAccelerators()); }, [shortcutRevision]);
+
   // A menu pick carries the same command id a chord does, so both land on the
   // same handler. Outside the desktop shell there is no menu and no listener.
   useEffect(() => {
     let unlisten: (() => void) | undefined;
     let cancelled = false;
-    void bridgeApi.onMenuCommand(id => commandRef.current(id)).then(dispose => {
+    void bridgeApi.onMenuCommand(id => { if (!isRecordingChord()) commandRef.current(id); }).then(dispose => {
       if (cancelled) dispose();
       else unlisten = dispose;
     });
@@ -5595,6 +5661,7 @@ function AppContent() {
                   </div>
                 </div>}
                 {!isWorkerView && <LimitRecoveryBanner sessionId={session.id} sessionStatus={session.status} adapters={adapters} onError={message => setError(message)} />}
+                {handoffCopy && <HandoffNotice key={session.id} copy={handoffCopy} session={session} entries={forest?.entries ?? []} onDismiss={() => setHandoffCopies(current => current.filter(item => item !== handoffCopy))} />}
                 {continuation && <div data-own-look="" className="mx-auto mb-2 flex max-w-conversation justify-center px-4 sm:px-6">
                   <div data-import-continuation={importContinuation?.plan.mode} className="u-glass-soft flex max-w-full items-start gap-2 rounded-card px-3.5 py-2 text-xs text-muted-foreground" role="status">
                     <History size={12} className="mt-0.5 shrink-0" aria-hidden="true" />
@@ -5731,6 +5798,8 @@ function AppContent() {
                     stopping={stopping}
                     agentsWorking={stoppableAgentIds.length > 0}
                     onStop={session ? stopChat : undefined}
+                    stopKeys={ESCAPE_STOP_KEYS[escapeStopBehavior]?.tip}
+                    escapeStopArmed={escapeStopArmed}
                     voiceAvailable={voice.available}
                     voiceState={voice.state}
                     voicePreview={voice.preview}
@@ -5832,6 +5901,8 @@ function AppContent() {
                 key={session.id}
                 sessionId={session.id}
                 visible={dock.open && dock.pane === "browser" && !fullscreen && !modal && !loginTarget && !newProjectOpen && !forkDraft && !shortcutsOpen && !contextLensFor && !githubLinkChoice && !recallOpen && !navOpen}
+                openRequest={browserRequest?.sessionId === session.id ? browserRequest.page : undefined}
+                onOpenRequestTaken={takeBrowserRequest}
                 onAttachSelection={attachBrowserSelection}
                 onInvalidateSelection={(tabId, navigationId) => invalidateBrowserSelection(session.id, tabId, navigationId)}
               />;
@@ -5984,11 +6055,12 @@ function AppContent() {
       onDismiss={() => setArchiveNotice(undefined)}
     />}
     {codexUpdateOverlays}
+    <LinkMenu bridgeTarget={bridgeLinkTarget} onError={reason => setError(friendlyError(reason, "Couldn't open the link."))} />
     {githubLinkChoice && <GithubLinkDestinationDialog
       subject={describeGithubLink(githubLinkChoice.link)}
       repository={`${githubLinkChoice.link.owner}/${githubLinkChoice.link.name}`}
       url={githubLinkChoice.url}
-      onOpenInline={() => void confirmGithubLinkInline()}
+      onOpenInline={() => void openGithubLinkInline(githubLinkChoice)}
       onOpenInBrowser={() => { void openInSystemBrowser(githubLinkChoice.url); setGithubLinkChoice(undefined); }}
       onCancel={() => setGithubLinkChoice(undefined)}
     />}
@@ -6051,6 +6123,11 @@ function AppContent() {
       }}
       onDismiss={() => setLinkedTheme(null)}
     />}
+    {handoffArrival && <HandoffToast
+      arrival={handoffArrival}
+      onRetry={() => void openHandoff(handoffArrival)}
+      onDismiss={() => setHandoffArrival(null)}
+    />}
     {importToast && <ImportToast
       job={importToast}
       onOpen={() => { setImportToast(null); setSettingsSection("import"); setView("settings"); }}
@@ -6108,6 +6185,7 @@ function AppContent() {
       onChoose={on => warmStart.choose(askWarmStart, on)}
       onDismiss={() => setWarmStartDismissed(dismissed => new Set(dismissed).add(askWarmStart))}
     />}
+    {bridgeCommand.overview && <BridgeCommandDialog overview={bridgeCommand.overview} onClose={bridgeCommand.close} />}
     <NewProjectDialog
       open={newProjectOpen}
       busy={busy}
@@ -6127,7 +6205,7 @@ function AppContent() {
       onFork={(title, worktree) => void runFork(title, worktree)}
       onClose={() => { if (!forkBusy) { setForkDraft(null); setForkError(null); } }}
     />
-    <ShortcutsSheet open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
+    <ShortcutsSheet open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} onCustomize={() => { setShortcutsOpen(false); setSettingsSection("shortcuts"); setView("settings"); }} />
     <AppLauncher
       open={launcherOpen}
       onClose={() => setLauncherOpen(false)}

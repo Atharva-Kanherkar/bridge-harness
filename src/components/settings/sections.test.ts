@@ -5,7 +5,7 @@ describe("settings pages", () => {
   it("puts every page in the rail, grouped, with Updates in the footer", () => {
     expect(RAIL_GROUPS.map(group => group.label)).toEqual(["Basics", "Agents & models", "Data", "Advanced"]);
     expect(RAIL_GROUPS.map(group => group.pages)).toEqual([
-      ["account", "general", "themes", "notifications", "voice", "composer", "everywhere", "menuBar", "iphone", "slack"],
+      ["account", "general", "themes", "notifications", "voice", "composer", "shortcuts", "everywhere", "menuBar", "iphone", "slack"],
       ["chatDefaults", "codingAgents", "models", "agents", "permissions", "keys", "machines", "cloud"],
       ["import", "archives", "data"],
       ["workers", "prompts"],

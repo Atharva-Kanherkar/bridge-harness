@@ -134,6 +134,7 @@ pub mod everywhere;
 pub mod external_import;
 pub mod factory;
 pub mod import_bundle;
+pub mod continue_command;
 pub mod import_continue;
 pub mod import_flags;
 pub mod incognito;
@@ -155,6 +156,7 @@ pub mod handoff;
 pub mod harness_lifecycle;
 pub mod health;
 pub mod handoff_facts;
+pub mod handoff_note;
 #[cfg(test)]
 mod handoff_eval;
 #[cfg(test)]

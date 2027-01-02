@@ -21,13 +21,15 @@ export function voiceIsBusy(state: VoiceState): boolean {
 }
 
 /** The same controls serve the composer and the settings microphone test. */
-export function VoiceControls({ state, available, disabled, unavailableReason, providerLabel, error, recovery,
+export function VoiceControls({ state, available, disabled, unavailableReason, providerLabel, holdSpace = false, error, recovery,
   onStart, onStop, onCancel, onRetry, onSetup, onPrewarm }: {
   state: VoiceState;
   available: boolean;
   disabled?: boolean;
   unavailableReason?: string;
   providerLabel?: string;
+  /** Holding Space dictates here too, so the microphone says so. */
+  holdSpace?: boolean;
   error?: string;
   recovery?: VoiceRecoveryAction;
   onStart(): void;
@@ -83,7 +85,7 @@ export function VoiceControls({ state, available, disabled, unavailableReason, p
     <Button variant={state === "recording" ? "destructive-ghost" : "ghost"} size="icon" data-voice-control disabled={disabled || (!available && !busy && !setup) || state === "stopping"}
       aria-label={busy ? "Stop dictating" : setup ? "Set up voice" : "Hold to dictate"} aria-pressed={busy} loading={pending}
       aria-description={!available && !busy ? unavailableReason : providerLabel}
-      tooltip={setup ? [unavailableReason, "Click to set up voice"].filter(Boolean).join(". ") : !available && !busy ? unavailableReason ?? "Dictation unavailable" : [providerLabel, busy ? "Finish dictation" : "Click to dictate, or hold to talk"].filter(Boolean).join(". ")}
+      tooltip={setup ? [unavailableReason, "Click to set up voice"].filter(Boolean).join(". ") : !available && !busy ? unavailableReason ?? "Dictation unavailable" : busy ? "Finish dictation" : holdSpace ? "Dictate (hold Space)" : "Dictate"}
       onPointerEnter={() => { if (!busy && available) onPrewarm?.(); }}
       onFocus={() => { if (!busy && available) onPrewarm?.(); }}
       onPointerDown={event => {

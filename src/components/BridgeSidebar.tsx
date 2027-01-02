@@ -1175,7 +1175,7 @@ export function BridgeSidebar({
   const pickingForBench = benchPicks !== null;
   useEffect(() => {
     if (!pickingForBench) return;
-    const leave = (event: KeyboardEvent) => { if (event.key === "Escape" && !event.defaultPrevented) setBenchPicks(null); };
+    const leave = (event: KeyboardEvent) => { if (event.key === "Escape" && !event.defaultPrevented) { event.preventDefault(); setBenchPicks(null); } };
     document.addEventListener("keydown", leave);
     return () => document.removeEventListener("keydown", leave);
   }, [pickingForBench]);

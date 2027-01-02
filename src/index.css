@@ -51,6 +51,7 @@
     --color-cursor-facet-lightest: var(--cursor-facet-lightest);
     /* Reveal motion for charts and meters: marks grow from their baseline once. */
     --animate-import-transfer: import-transfer-flow 0.8s linear infinite;
+    --animate-chat-arrive: chat-arrive 1.5s cubic-bezier(0.22, 1, 0.36, 1) 0.5s 2 both;
     --animate-meter-fill: meter-fill 600ms ease-out both;
     --animate-chart-rise: chart-rise 600ms ease-out both;
     --animate-insight-rise: insight-rise 420ms ease-out both;
@@ -1574,6 +1575,13 @@ html[data-kit="next"] {
   .import-progress-sweep { animation: none; }
 }
 
+/* A chat leaves the terminal and lands in the Bridge window beside it. The
+   card's own place is the window, so without motion it is already there. */
+@keyframes chat-arrive {
+  0%, 20% { translate: calc(-100% - 5rem) 0; }
+  70%, 100% { translate: 0 0; }
+}
+
 @keyframes import-transfer-flow {
   to { stroke-dashoffset: -8.8; }
 }
@@ -2538,6 +2546,7 @@ html[data-kit="next"] {
   border: 1px solid var(--color-border);
   color: var(--color-code-ink);
 }
+.md a > code { color: inherit; }
 
 /* ── Math / Mermaid copy affordance ────────────────────────────────────────
    These blocks have no header like code does, so the copy button floats in

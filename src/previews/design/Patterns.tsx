@@ -15,7 +15,7 @@ import { FilterMenu } from "@/components/ui/filter-menu";
 import { ImagePreview } from "@/components/ui/image-preview";
 import { Kbd, KbdGroup } from "@/components/ui/kbd";
 import { ListRow } from "@/components/ui/list-row";
-import { MenuItem, MenuPanel, MenuSeparator, useMenuPanel } from "@/components/ui/menu-panel";
+import { MenuDetail, MenuItem, MenuPanel, MenuSeparator, useMenuPanel } from "@/components/ui/menu-panel";
 import { MoreMenu } from "@/components/ui/more-menu";
 import { PaneState } from "@/components/ui/pane";
 import { Popover, PopoverClose, PopoverDescription, PopoverPopup, PopoverTitle, PopoverTrigger } from "@/components/ui/popover";
@@ -30,6 +30,7 @@ export function Menus() {
   const [pinned, pin] = useState(false);
   const [details, show] = useState(true);
   const menu = useMenuPanel<HTMLButtonElement>({ width: 220, height: 96 });
+  const link = useMenuPanel<HTMLButtonElement>({ width: 240, height: 96 });
   return <div className="flex flex-wrap items-center gap-3">
     <FilterMenu label="Date range" icon={Filter} value={range} onChange={setRange}
       options={[{ value: "7", label: "Last 7 days" }, { value: "30", label: "Last 30 days" }]} />
@@ -43,6 +44,12 @@ export function Menus() {
       { label: pinned ? "Unpin" : "Pin", icon: pinned ? PinOff : Pin, onSelect: () => pin(!pinned) },
       { label: "Remove", destructive: true, disabled: true, onSelect: () => {} },
     ]} />
+    <Button variant="link" size="inline" aria-haspopup="menu" aria-expanded={link.open} onClick={event => link.openBeside(event.currentTarget)}>example.com/docs</Button>
+    <MenuPanel controller={link} label="Open https://example.com/docs">
+      <MenuDetail>https://example.com/docs</MenuDetail>
+      <MenuSeparator />
+      <MenuItem label="Open in browser" onClick={link.close} />
+    </MenuPanel>
     {pinned && <span className="flex items-center gap-1 text-meta"><Pinned aria-hidden="true" />Pinned</span>}
     {details && <KbdGroup aria-label={modKey("K")}><Kbd>{isMacPlatform() ? MAC_GLYPHS.meta : "Ctrl"}</Kbd><Kbd>K</Kbd></KbdGroup>}
   </div>;

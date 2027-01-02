@@ -243,14 +243,15 @@ export function applyEvent(fold: Fold, event: TranscriptEvent): void {
   // conversation. A background model-switch request runs on a detached outgoing
   // runtime, so it never opens a window on this stream. Both a settled
   // compaction (`compaction` / `compaction.failed`) and a standalone
-  // `checkpoint` (written by a background handoff) close the window, matching
-  // `CompactionController::pending` on the backend.
+  // `checkpoint` close the window, matching `CompactionController::pending` on
+  // the backend. A note that names its switch answers no request here.
   if (event.type === "compaction" && event.phase === "requested" && !event.background) {
     fold.compacting = true;
   }
   const internalProse = (event.type === "message.delta" || event.type === "message.completed")
     && (fold.compacting || isInternalCompactionEnvelope("", envelope.providerData));
-  if ((event.type === "compaction" && event.phase !== "requested") || event.type === "checkpoint") {
+  if ((event.type === "compaction" && event.phase !== "requested") || event.type === "checkpoint"
+    || (event.type === "handoff.note" && event.switchItemId === undefined)) {
     fold.compacting = false;
   }
 
@@ -382,7 +383,7 @@ export function applyEvent(fold: Fold, event: TranscriptEvent): void {
       item.title = event.title ?? item.title;
       item.role = event.role ?? item.role;
       if (event.text) item.text = event.text;
-      item.data = { ...item.data, ...envelope.providerData };
+      item.data = mergeToolData(item.data, envelope.providerData);
       restat(item);
       return;
     }
@@ -393,7 +394,7 @@ export function applyEvent(fold: Fold, event: TranscriptEvent): void {
       item.text += event.outputDelta;
       item.status = event.status ?? item.status;
       if (event.title?.trim()) item.title = event.title;
-      item.data = { ...item.data, ...envelope.providerData };
+      item.data = mergeToolData(item.data, envelope.providerData);
       restat(item);
       return;
     }
@@ -842,6 +843,14 @@ export function applyEvent(fold: Fold, event: TranscriptEvent): void {
       return;
     }
 
+    case "handoff.note": {
+      const item = upsert(fold, event, "handoff-note", { status: event.outcome });
+      item.status = event.outcome;
+      item.text = event.text;
+      item.data = { ...item.data, ...envelope.providerData };
+      return;
+    }
+
     case "model.change": {
       // The switch milestone: its own item type, so grouping and rendering
       // never branch on a payload field to find it.
@@ -1087,6 +1096,24 @@ function interactionIdentity(item: ConversationItem): string | undefined {
     .find((value): value is string => typeof value === "string" && value !== "");
   if (!request && !item.callId) return undefined;
   return `${item.type}:${item.callId ?? ""}:${request ?? ""}`;
+}
+
+function plainRecord(value: unknown): Record<string, unknown> | undefined {
+  return value !== null && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
+}
+
+/** Merge tool event payloads while preserving canonical `bridgeMcp.arguments` across partial updates. */
+function mergeToolData(previous: Record<string, unknown>, next: Record<string, unknown>): Record<string, unknown> {
+  const merged = { ...previous, ...next };
+  const prevMcp = plainRecord(previous.bridgeMcp);
+  const nextMcp = plainRecord(next.bridgeMcp);
+  if (prevMcp && nextMcp) {
+    const prevArgs = plainRecord(prevMcp.arguments);
+    const nextArgs = plainRecord(nextMcp.arguments);
+    const args = nextArgs && Object.keys(nextArgs).length > 0 ? nextArgs : (prevArgs ?? nextArgs);
+    merged.bridgeMcp = { ...prevMcp, ...nextMcp, ...(args ? { arguments: args } : {}) };
+  }
+  return merged;
 }
 
 function withIdentity(item: ConversationItem): ConversationItem {

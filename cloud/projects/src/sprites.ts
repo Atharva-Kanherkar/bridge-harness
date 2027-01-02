@@ -18,6 +18,12 @@ export class ComputerError extends Error {
 export const UNPAID = 402;
 /** The status of an answer about a computer the provider does not have. */
 export const GONE = 404;
+/** How many copies of copies the provider makes in a row. Removing the older ones does not make room. */
+export const MAX_DEPTH = 8;
+const TOO_DEEP = "max_fork_depth";
+
+/** Whether a saved computer can never be copied again: it is gone, or too many copies deep. */
+export const cannotCopy = (error: unknown): boolean => error instanceof ComputerError && (error.status === GONE || error.code === TOO_DEEP);
 
 export interface Output {
   code: number;
@@ -59,7 +65,8 @@ export class Sprites {
     }
     if (response.ok) return response;
     const answer = await response.json<{ code?: unknown; error?: unknown }>().catch(() => null);
-    const code = [answer?.code, answer?.error].find((value): value is string => typeof value === "string" && /^[a-z0-9_ .-]{1,60}$/i.test(value));
+    const inner = answer?.error as { code?: unknown; details?: { setting?: unknown } } | null | undefined;
+    const code = [inner?.details?.setting, inner?.code, answer?.code, answer?.error].find((value): value is string => typeof value === "string" && /^[a-z0-9_ .-]{1,60}$/i.test(value));
     throw new ComputerError(response.status, code ?? "refused");
   }
 

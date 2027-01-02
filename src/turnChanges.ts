@@ -520,7 +520,7 @@ export function turnModels(items: readonly ConversationItem[], sessionModel?: st
 /** Bookkeeping a turn carries past its last real row: never the place its end is drawn. */
 function isBookkeeping(item: ConversationItem): boolean {
   return item.type === "checkpoint" || item.type === "compaction" || item.type === "context-compacted"
-    || item.type === "branch-summary" || item.type === "model-change" || item.type === "raw"
+    || item.type === "branch-summary" || item.type === "model-change" || item.type === "handoff-note" || item.type === "raw"
     || item.data.staleBase === true || (item.type === "error" && item.status === "retrying");
 }
 

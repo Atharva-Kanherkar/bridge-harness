@@ -79,6 +79,9 @@ const exactButton = (text: string) => [...document.body.querySelectorAll("button
 const confirmButton = () => document.querySelector<HTMLButtonElement>("button[data-confirm]")!;
 const buttonByText = (text: string) => [...document.body.querySelectorAll("button")].find(candidate => candidate.textContent?.includes(text)) as HTMLButtonElement;
 
+const surfaceTab = (label: string) => [...host!.querySelectorAll<HTMLButtonElement>('[aria-label="GitHub views"] [role="tab"]')]
+  .find(tab => tab.textContent === label)!;
+
 afterEach(async () => {
   await act(async () => { root?.unmount(); });
   host?.remove(); root = undefined; host = undefined; vi.restoreAllMocks();
@@ -102,7 +105,7 @@ describe("GitHubPane", () => {
     expect(host!.querySelector("script")).toBeNull();
     expect(host!.innerHTML).toContain("&lt;script&gt;");
 
-    await click(host!.querySelector('button[role="tab"]:nth-of-type(2)') as HTMLButtonElement);
+    await click(host!.querySelector('[aria-label="Pull request detail"] button[role="tab"]:nth-of-type(2)') as HTMLButtonElement);
     expect(host!.textContent).toContain("src/api.ts");
     expect(host!.textContent).toContain("Binary file or patch unavailable");
 
@@ -128,7 +131,7 @@ describe("GitHubPane", () => {
     const sized = (width: number) => measure.mockImplementation(function (this: HTMLElement) {
       return { width: this.hasAttribute("data-gh-pane-root") ? width : 0, height: 0, top: 0, left: 0, right: 0, bottom: 0, x: 0, y: 0, toJSON: () => ({}) } as DOMRect;
     });
-    const tabs = () => host!.querySelector('[aria-label="GitHub repository actions"]')!;
+    const tabs = () => host!.querySelector('[aria-label="GitHub views"]')!;
 
     sized(1200);
     await mount({ layout: "page" });
@@ -140,9 +143,7 @@ describe("GitHubPane", () => {
     host?.remove();
     sized(560);
     await mount({ layout: "page" });
-    // Narrow: icon tabs, no table header, and the pull request is still listed.
-    expect(tabs().textContent).not.toContain("Pull requests");
-    expect(tabs().querySelector('[aria-label="Pull requests"]')).not.toBeNull();
+    expect(surfaceTab("Pull requests").getAttribute("aria-selected")).toBe("true");
     expect(host!.textContent).not.toContain("Checks");
     expect(host!.textContent).toContain("Safe GitHub surface");
   });
@@ -160,18 +161,18 @@ describe("GitHubPane", () => {
     vi.spyOn(bridgeApi, "githubRepository").mockResolvedValue({ nameWithOwner: "bridge/harness", description: "Repository overview", visibility: "PRIVATE", defaultBranch: "main", primaryLanguage: "Rust", url: "https://example.test", openIssues: 1, openPullRequests: 2, labels: [] });
     await mount();
 
-    await click(host!.querySelector('button[aria-label="Issues"]') as HTMLButtonElement);
+    await click(surfaceTab("Issues"));
     expect(host!.textContent).toContain("Stay inside Bridge");
     await click(buttonByText("Stay inside Bridge"));
     expect(host!.textContent).toContain("Issue comment");
     expect(host!.querySelector("script")).toBeNull();
 
-    await click(host!.querySelector('button[aria-label="Repository"]') as HTMLButtonElement);
+    await click(surfaceTab("Repository"));
     expect(host!.textContent).toContain("Repository overview");
     expect(host!.textContent).toContain("Default branch");
   });
 
-  it("keeps header actions in one even toolbar", async () => {
+  it("keeps repository actions separate from keyboard navigable views", async () => {
     mockReads();
     vi.spyOn(bridgeApi, "githubIssues").mockResolvedValue({ issues: [] });
     vi.spyOn(bridgeApi, "githubRepository").mockResolvedValue({
@@ -179,22 +180,16 @@ describe("GitHubPane", () => {
       defaultBranch: "main", primaryLanguage: "Rust", url: "https://example.test", openIssues: 1, openPullRequests: 2, labels: [],
     });
     await mount();
-    const toolbar = host!.querySelector('[role="toolbar"][aria-label="GitHub repository actions"]')!;
-    expect([...toolbar.children].map(node => node.getAttribute("aria-label"))).toEqual([
-      "Pull requests",
-      "Issues",
-      "Repository",
-      "Open bridge/harness on GitHub",
-      "Refresh GitHub",
-    ]);
-    expect([...toolbar.children].map(node => node.className.match(/(?:^| )(size-7|h-control)(?: |$)/)?.[1])).toEqual(["size-7", "size-7", "size-7", "h-control", "h-control"]);
-    const copy = host!.querySelector('button[aria-label="Copy bridge/harness"]')!;
-    const copyClasses = copy.className.split(/\s+/);
-    expect(copyClasses).toContain("min-w-0");
-    expect(copyClasses).toContain("shrink");
-    expect(copyClasses).not.toContain("shrink-0");
-    expect(host!.querySelector("header")!.className).toContain("p-1.5");
-    expect(host!.querySelector("header")!.className).not.toContain("u-glass");
+    const views = host!.querySelector('[role="tablist"][aria-label="GitHub views"]')!;
+    expect([...views.querySelectorAll('[role="tab"]')].map(tab => tab.textContent)).toEqual(["Pull requests", "Issues", "Repository"]);
+    expect(host!.querySelector('a[aria-label="Open bridge/harness on GitHub"]')?.hasAttribute("data-system-browser")).toBe(true);
+    expect(host!.querySelector('button[aria-label="Refresh GitHub"]')).not.toBeNull();
+    expect(host!.querySelector('button[aria-label="Copy bridge/harness"]')).not.toBeNull();
+    await act(async () => { surfaceTab("Pull requests").dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true })); });
+    expect(document.activeElement).toBe(surfaceTab("Issues"));
+    expect(surfaceTab("Issues").getAttribute("aria-selected")).toBe("true");
+    expect(host!.querySelector('button[aria-label^="Pull request filters"]')).toBeNull();
+    expect(host!.querySelector('button[aria-label="Filter issues"]')).not.toBeNull();
   });
 
   it("confirms label changes before calling the typed action", async () => {
@@ -248,7 +243,7 @@ describe("GitHubPane", () => {
     });
     await mount();
     await click(buttonByText("Safe GitHub surface"));
-    await click(host!.querySelector('button[role="tab"]:nth-of-type(2)') as HTMLButtonElement);
+    await click(host!.querySelector('[aria-label="Pull request detail"] button[role="tab"]:nth-of-type(2)') as HTMLButtonElement);
     expect(host!.textContent).toContain("src/file-0.ts");
     expect(host!.querySelector('[aria-label="File patch"]')).toBeNull();
 
@@ -380,9 +375,9 @@ describe("GitHubPane", () => {
     vi.mocked(bridgeApi.githubStatus).mockReturnValue(new Promise(() => {}));
     await mount();
     expect(host!.textContent).toContain("Safe GitHub surface");
-    await click(host!.querySelector('button[aria-label="Issues"]') as HTMLButtonElement);
+    await click(surfaceTab("Issues"));
     expect(host!.textContent).toContain("Remembered issue");
-    await click(host!.querySelector('button[aria-label="Repository"]') as HTMLButtonElement);
+    await click(surfaceTab("Repository"));
     expect(host!.textContent).toContain("Remembered overview");
   });
 
@@ -815,12 +810,24 @@ describe("GitHubPane", () => {
     await mount();
     expect(host!.textContent).toContain("Draft groundwork");
 
-    await click(buttonByText("Draft"));
+    const filters = host!.querySelector<HTMLButtonElement>('button[aria-label="Pull request filters: All"]')!;
+    expect(filters.getAttribute("aria-expanded")).toBe("false");
+    await click(filters);
+    expect([...document.querySelectorAll('[role="menuitemradio"]')].map(item => item.textContent)).toEqual([
+      "All", "Ready", "Draft", "Failing", "Approved",
+    ]);
+    await click(exactButton("Draft"));
+    expect(filters.getAttribute("aria-label")).toBe("Pull request filters: Draft");
+    expect(filters.getAttribute("aria-expanded")).toBe("false");
     expect(host!.textContent).not.toContain("Safe GitHub surface");
     expect(host!.textContent).toContain("Draft groundwork");
 
-    await click(buttonByText("All"));
+    await click(filters);
+    expect(document.querySelector('[role="menuitemradio"][aria-checked="true"]')?.textContent).toBe("Draft");
+    await click(exactButton("All"));
+    await click(host!.querySelector<HTMLButtonElement>('button[aria-label="Filter pull requests"]')!);
     const search = host!.querySelector('input[aria-label="Filter pull requests"]') as HTMLInputElement;
+    expect(document.activeElement).toBe(search);
     await type(search, "#1");
     expect(host!.textContent).toContain("Safe GitHub surface");
     expect(host!.textContent).not.toContain("Draft groundwork");
@@ -1323,7 +1330,7 @@ describe("GitHubPane", () => {
     const action = vi.spyOn(bridgeApi, "githubAct").mockResolvedValue({ executed: true, message: "Commented." });
     await mount();
     await click(buttonByText("Safe GitHub surface"));
-    await click(host!.querySelector('button[role="tab"]:nth-of-type(2)') as HTMLButtonElement);
+    await click(host!.querySelector('[aria-label="Pull request detail"] button[role="tab"]:nth-of-type(2)') as HTMLButtonElement);
 
     // A hunk header is not a line, so it offers nothing.
     expect(host!.querySelector('button[aria-label="Comment on line 10"]')).not.toBeNull();
@@ -1349,7 +1356,7 @@ describe("GitHubPane", () => {
     vi.spyOn(bridgeApi, "githubPullRequest").mockResolvedValue({ ...detail, pullRequest: { ...detail.pullRequest, summary: { ...summary, state: "merged" } } });
     await mount();
     await click(buttonByText("Safe GitHub surface"));
-    await click(host!.querySelector('button[role="tab"]:nth-of-type(2)') as HTMLButtonElement);
+    await click(host!.querySelector('[aria-label="Pull request detail"] button[role="tab"]:nth-of-type(2)') as HTMLButtonElement);
     expect(host!.querySelector('[aria-label="File patch"]')).not.toBeNull();
     expect(host!.querySelector('button[aria-label^="Comment on line"]')).toBeNull();
   });
@@ -1460,7 +1467,7 @@ describe("GitHubPane", () => {
     });
     const action = vi.spyOn(bridgeApi, "githubAct").mockResolvedValue({ executed: true, message: "Closed issue #17." });
     await mount();
-    await click(host!.querySelector('button[aria-label="Issues"]') as HTMLButtonElement);
+    await click(surfaceTab("Issues"));
     await click(buttonByText("Stay inside Bridge"));
 
     await click(buttonByText("Close"));
@@ -1658,7 +1665,7 @@ describe("GitHubPane deep links", () => {
     mockReads(); issues(); overview();
     await mount({ intent: { view: { kind: "issue", number: 17 }, nonce: 1 } });
 
-    expect(host!.querySelector('button[aria-label="Issues"]')?.getAttribute("aria-pressed")).toBe("true");
+    expect(surfaceTab("Issues").getAttribute("aria-selected")).toBe("true");
     expect(host!.textContent).toContain("Issue comment");
   });
 
@@ -1672,7 +1679,7 @@ describe("GitHubPane deep links", () => {
     };
 
     await render({ kind: "issues" }, 2);
-    expect(host!.querySelector('button[aria-label="Issues"]')?.getAttribute("aria-pressed")).toBe("true");
+    expect(surfaceTab("Issues").getAttribute("aria-selected")).toBe("true");
     expect(host!.textContent).toContain("Stay inside Bridge");
     expect(host!.textContent).not.toContain("Issue comment");
 
@@ -1680,7 +1687,7 @@ describe("GitHubPane deep links", () => {
     expect(host!.textContent).toContain("Repository overview");
 
     await render({ kind: "pulls" }, 4);
-    expect(host!.querySelector('button[aria-label="Pull requests"]')?.getAttribute("aria-pressed")).toBe("true");
+    expect(surfaceTab("Pull requests").getAttribute("aria-selected")).toBe("true");
     // The pushed-out detail is still mid-exit when the flush resolves; let
     // the transition's frames run out under act before asserting it's gone.
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 450)); await flush(); });

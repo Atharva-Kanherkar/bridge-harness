@@ -30,6 +30,8 @@ export interface Turn {
 interface Machine {
   /** The saved computer it is a copy of. */
   from: string | null;
+  /** How many copies in a row led to it. */
+  depth: number;
   rules: NetworkRule[];
   shell: string;
   agents: Agents | null;
@@ -145,6 +147,10 @@ export class World {
     if (action === "fork") {
       const copy = String(body?.new_sprite_name);
       if (this.taken.has(copy)) return Response.json({ code: "name_taken" }, { status: 409 });
+      if (machine.depth >= 8) {
+        const details = { limit: 8, setting: "max_fork_depth", child_fork_depth: machine.depth + 1 };
+        return Response.json({ error: { code: "org_limit_exceeded", message: "Org limit exceeded.", details } }, { status: 429 });
+      }
       this.taken.add(copy);
       this.make(copy, name);
       return Response.json({}, { status: 201 });
@@ -160,7 +166,7 @@ export class World {
   }
 
   private make(name: string, from: string | null = null): void {
-    this.machines.set(name, { from, rules: [], shell: "", agents: null, pack: null, setup: null, checkouts: [] });
+    this.machines.set(name, { from, depth: from ? (this.machines.get(from)?.depth ?? 0) + 1 : 0, rules: [], shell: "", agents: null, pack: null, setup: null, checkouts: [] });
     this.state.set(name, { turn: null, handled: new Set(), built: null });
   }
 

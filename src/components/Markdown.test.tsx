@@ -354,6 +354,25 @@ describe("GFM table rendering", () => {
 // need it loaded up front.
 beforeAll(() => loadMath());
 
+describe("web addresses in backticks", () => {
+  const html = (text: string) => renderToStaticMarkup(<Markdown text={text} />);
+
+  it("links an address and keeps its code look", () => {
+    expect(html("live at `http://127.0.0.1:1420/?preview=design-system`."))
+      .toContain('<a href="http://127.0.0.1:1420/?preview=design-system" target="_blank" rel="noreferrer"><code>http://127.0.0.1:1420/?preview=design-system</code></a>.');
+  });
+
+  it.each(["curl https://example.com", "http://localhost:<port>", "http://localhost:port", "https://example.com/{id}", "https://", "javascript:alert(1)", "example.com"])("leaves `%s` as code", text => {
+    expect(html(`run \`${text}\` now`)).not.toContain("<a ");
+  });
+
+  it("never nests a link in a link", () => {
+    const linked = html("[`https://example.com/a`](https://example.com/b)");
+    expect(linked.match(/<a /g)).toHaveLength(1);
+    expect(linked).toContain('href="https://example.com/b"');
+  });
+});
+
 describe("math loading", () => {
   it("keeps KaTeX out of the module graph until math is shown", async () => {
     vi.resetModules();

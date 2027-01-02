@@ -1429,14 +1429,14 @@ pub fn job_work(roots: &[PathBuf]) -> Result<JobWork, BridgeError> {
 /// sessions by id): each one's own transcript, `<root>/projects/<slug>/<session>.jsonl`.
 /// Folders are listed but only the named files are opened, so this stays
 /// fast however many chats Claude Code holds. Background runs are left out
-/// as in [`job_work`].
-pub fn job_work_for_sessions(roots: &[PathBuf], sessions: &HashSet<&str>) -> Result<JobWork, BridgeError> {
+/// as in [`job_work`], unless `temporary` asks for them too.
+pub fn job_work_for_sessions(roots: &[PathBuf], sessions: &HashSet<&str>, temporary: bool) -> Result<JobWork, BridgeError> {
     let mut artifacts = Vec::new();
     for root in roots {
         let Ok(projects) = fs::read_dir(root.join("projects")) else { continue };
         for project in projects.flatten() {
             let folder = project.path();
-            if !project.file_type().is_ok_and(|kind| kind.is_dir()) || crate::import_sources::is_temp_project(&folder) {
+            if !project.file_type().is_ok_and(|kind| kind.is_dir()) || (!temporary && crate::import_sources::is_temp_project(&folder)) {
                 continue;
             }
             let Ok(files) = fs::read_dir(&folder) else { continue };

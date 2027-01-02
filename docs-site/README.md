@@ -22,10 +22,8 @@ that resolves to an honest "not drafted yet" placeholder rather than a dead
 link — the structure is intentionally locked before the remaining content is.
 
 The Session forest page's diagram is hand-authored inline SVG following the
-same visual grammar as Bridge's in-app diagram renderer
-(`src/components/DiagramFigure.tsx`) and the locked skill at
-`.claude/skills/bridge-diagram/`. When adding a diagram to a new page, follow
-that skill rather than inventing a new visual style.
+visual grammar of `src/components/DiagramFigure.tsx`, which still draws the
+figures in older chats. Copy an existing figure when adding one to a page.
 
 ## Why plain HTML instead of the Vite/React app
 

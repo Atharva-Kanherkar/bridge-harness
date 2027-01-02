@@ -1,3 +1,4 @@
+import type { BridgeCommandOverview } from "./bridgeCommand";
 import { errorMessage } from "./errors";
 import { createAppStateReader } from "./appStateDelta";
 import { mockDefaultsView, mockSaveDefaults, mockResolveSettings, mockSessionSettings } from "./chatDefaultsMock";
@@ -1807,6 +1808,7 @@ function applyMockLoad(load: MockLoad) {
     }
   }, 50);
 }
+let mockBridgeCommand: BridgeCommandOverview = { on: false, ask: false, unavailable: null, agents: [{ id: "claude", state: "missing" }, { id: "codex", state: "missing" }, { id: "opencode", state: "missing" }] };
 const mockLoad = typeof window !== "undefined" && !isTauri() && !webDaemon() ? parseMockLoad(window.location.search) : null;
 if (mockLoad) applyMockLoad(mockLoad);
 
@@ -3047,6 +3049,15 @@ export const bridgeApi = {
     mockState.sessions.unshift({ ...source, id, kind: "direct", status: "idle", forkParentSessionId: sessionId });
     return { sessionId: id, mode: "history", reason: "Mock mode has no Claude Code sessions to resume." };
   },
+  /** Continue another agent's chat, named by that agent's id, as a copy. */
+  continueNativeSession: async (harness: string, nativeSessionId: string): Promise<ContinuedImportedChat> => {
+    if (hasBackend()) return call("imports/continue_native_session", { harness, nativeSessionId });
+    const source = mockState.sessions.find(session => session.harness === harness);
+    if (!source) throw new Error("Bridge couldn't find this chat.");
+    const id = crypto.randomUUID();
+    mockState.sessions.unshift({ ...source, id, kind: "direct", status: "idle", parentSessionId: null, activeTurnId: null, title: "Fix the login redirect", providerSessionId: nativeSessionId });
+    return { sessionId: id, mode: "fork" };
+  },
   detectImportSources: (): Promise<ImportSourcesDetection> => {
     if (hasBackend()) return call("imports/detect_import_sources");
     return Promise.resolve(mockImportSources());
@@ -3940,6 +3951,20 @@ export const bridgeApi = {
   requestEverywhereScreenRecording: async (): Promise<EverywhereNativeStatus> => {
     if (isTauri()) return invoke<EverywhereNativeStatus>("request_everywhere_screen_recording");
     return hasBackend() ? NATIVE_UNSUPPORTED : mockEverywhereNativeStatus();
+  },
+  /** `/bridge` in the other agents on this computer. Only the desktop app can add it. */
+  bridgeCommandStatus: async (): Promise<BridgeCommandOverview | null> => {
+    if (isTauri()) return invoke<BridgeCommandOverview>("bridge_command_status");
+    return hasBackend() ? null : structuredClone(mockBridgeCommand);
+  },
+  turnBridgeCommand: async (on: boolean): Promise<BridgeCommandOverview> => {
+    if (isTauri()) return invoke<BridgeCommandOverview>(on ? "turn_bridge_command_on" : "turn_bridge_command_off");
+    mockBridgeCommand = { ...mockBridgeCommand, on, ask: false, agents: mockBridgeCommand.agents.map(({ id }) => ({ id, state: on ? "installed" : "missing" })) };
+    return structuredClone(mockBridgeCommand);
+  },
+  declineBridgeCommand: async (): Promise<void> => {
+    if (isTauri()) await invoke<null>("decline_bridge_command");
+    else mockBridgeCommand = { ...mockBridgeCommand, ask: false };
   },
   /** A window the Mac app captured with both Option keys. Only the desktop app has one. */
   onAppshot: (handler: (event: AppshotEvent) => void): Promise<UnlistenFn> =>
@@ -4892,7 +4917,7 @@ export const bridgeApi = {
     const compactionId = `compaction-${nextEventId++}`;
     const retainedId = `retained-${nextEventId++}`;
     forest.entries.push(
-      forestEntry(checkpointId, sessionId, sequence + 1, "checkpoint", { schemaVersion: 1, summary: "Manual checkpoint", sourceAgent: sessionId }, parent),
+      forestEntry(checkpointId, sessionId, sequence + 1, "checkpoint", { schemaVersion: 1, summary: "Manual compaction", reason: "manual", firstRetainedEntryId: retainedId, sourceAgent: sessionId }, parent),
       forestEntry(compactionId, sessionId, sequence + 2, "compaction", { schemaVersion: 1, summary: "Manual compaction", reason: "manual", firstRetainedEntryId: retainedId, sourceAgent: sessionId }, checkpointId),
       forestEntry(retainedId, sessionId, sequence + 3, "branch.summary", { summary: "Manual compaction boundary" }, compactionId)
     );
@@ -6015,6 +6040,14 @@ export const bridgeApi = {
         return unlisten;
       })
       : Promise.resolve(() => {}),
+  /** The chords the native menu should show and answer, by command id. Not a
+   *  protocol method — the shell listens on this event name. */
+  setMenuAccelerators: (accelerators: Record<string, string>): void => {
+    if (!isTauri()) return;
+    void import("@tauri-apps/api/event").then(({ emit }) => {
+      void emit("bridge-menu-accelerators", accelerators);
+    });
+  },
   /** In-app ⌥⌘F. Not a protocol method — the shell listens on this event name. */
   notifyLayoutFullscreen: (on: boolean): void => {
     if (!isTauri()) return;

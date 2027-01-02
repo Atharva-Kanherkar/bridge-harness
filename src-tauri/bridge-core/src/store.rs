@@ -13,7 +13,7 @@ use uuid::Uuid;
 #[cfg(test)]
 mod test_template;
 
-const LATEST_SCHEMA_VERSION: i64 = 158;
+const LATEST_SCHEMA_VERSION: i64 = 159;
 pub(crate) const MIGRATION_BACKUP_TIMESTAMP_FORMAT: &str = "%Y%m%dT%H%M%S%fZ";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1213,6 +1213,8 @@ fn replay_migrations(connection: &mut Connection, current: i64) -> Result<(), Br
             157 => crate::everywhere::store::clear_kept_answers(&transaction)?,
             // A sign-in that ran out no longer ends the capture of its person.
             158 => crate::team_telemetry::outbox::install_holds(&transaction)?,
+            // A copy waiting to be made is not a session Bridge ran.
+            159 => crate::external_import::install_pending_fork_identity(&transaction)?,
             _ => {
                 return Err(BridgeError::Invalid(format!(
                     "unknown schema migration {version}"
@@ -4503,23 +4505,44 @@ pub fn session_events_after(
         "SELECT id,session_id,parent_entry_id,sequence,semantic_schema_version,kind,payload,provider_event_id,context_visibility,token_estimate,created_at
          FROM session_entries WHERE session_id=?1 AND sequence>?2 ORDER BY sequence LIMIT ?3",
         params![session_id, after_sequence, limit],
-        |row| {
-            Ok(SessionEntry {
-                id: row.get(0)?,
-                session_id: row.get(1)?,
-                parent_entry_id: row.get(2)?,
-                sequence: row.get(3)?,
-                semantic_schema_version: row.get(4)?,
-                kind: row.get(5)?,
-                payload: parse_json_column(row, 6),
-                provider_event_id: row.get(7)?,
-                context_visibility: row.get(8)?,
-                token_estimate: row.get(9)?,
-                created_at: row.get(10)?,
-            })
-        },
+        session_entry_from_row,
     )?;
     session_entries_to_events(db, entries)
+}
+
+/// The stored entries named by `ids` as durable events, in the order given. An
+/// id with no row (its transaction rolled back) is left out.
+pub(crate) fn session_events_by_id(
+    db: &Connection,
+    ids: &[String],
+) -> Result<Vec<AgentEvent>, BridgeError> {
+    let mut entries = Vec::with_capacity(ids.len());
+    for id in ids {
+        entries.extend(query_with_params(
+            db,
+            "SELECT id,session_id,parent_entry_id,sequence,semantic_schema_version,kind,payload,provider_event_id,context_visibility,token_estimate,created_at
+             FROM session_entries WHERE id=?1",
+            params![id],
+            session_entry_from_row,
+        )?);
+    }
+    session_entries_to_events(db, entries)
+}
+
+fn session_entry_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionEntry> {
+    Ok(SessionEntry {
+        id: row.get(0)?,
+        session_id: row.get(1)?,
+        parent_entry_id: row.get(2)?,
+        sequence: row.get(3)?,
+        semantic_schema_version: row.get(4)?,
+        kind: row.get(5)?,
+        payload: parse_json_column(row, 6),
+        provider_event_id: row.get(7)?,
+        context_visibility: row.get(8)?,
+        token_estimate: row.get(9)?,
+        created_at: row.get(10)?,
+    })
 }
 
 pub fn session_events_tail(
@@ -4535,21 +4558,7 @@ pub fn session_events_tail(
              FROM session_entries WHERE session_id=?1 ORDER BY sequence DESC LIMIT ?2
          ) ORDER BY sequence",
         params![session_id, limit],
-        |row| {
-            Ok(SessionEntry {
-                id: row.get(0)?,
-                session_id: row.get(1)?,
-                parent_entry_id: row.get(2)?,
-                sequence: row.get(3)?,
-                semantic_schema_version: row.get(4)?,
-                kind: row.get(5)?,
-                payload: parse_json_column(row, 6),
-                provider_event_id: row.get(7)?,
-                context_visibility: row.get(8)?,
-                token_estimate: row.get(9)?,
-                created_at: row.get(10)?,
-            })
-        },
+        session_entry_from_row,
     )?;
     session_entries_to_events(db, entries)
 }
@@ -4609,7 +4618,7 @@ fn session_entries_to_events(
                     .and_then(serde_json::Value::as_i64)
                     .is_some();
             let provider_meta = forest_identity(
-                &entry.id, &entry.kind, payload.get("providerMeta").unwrap_or(&serde_json::json!({})),
+                &entry.id, payload.get("providerMeta").unwrap_or(&serde_json::json!({})),
             );
             AgentEvent {
                 id: entry.sequence,
@@ -4657,21 +4666,7 @@ pub fn session_entries(
         "SELECT id,session_id,parent_entry_id,sequence,semantic_schema_version,kind,payload,provider_event_id,context_visibility,token_estimate,created_at
          FROM session_entries WHERE session_id=?1 ORDER BY sequence",
         params![session_id],
-        |row| {
-            Ok(SessionEntry {
-                id: row.get(0)?,
-                session_id: row.get(1)?,
-                parent_entry_id: row.get(2)?,
-                sequence: row.get(3)?,
-                semantic_schema_version: row.get(4)?,
-                kind: row.get(5)?,
-                payload: parse_json_column(row, 6),
-                provider_event_id: row.get(7)?,
-                context_visibility: row.get(8)?,
-                token_estimate: row.get(9)?,
-                created_at: row.get(10)?,
-            })
-        },
+        session_entry_from_row,
     )
 }
 
@@ -5346,21 +5341,7 @@ pub fn session_leaf_entries(db: &Connection, session_id: &str) -> Result<Vec<Ses
                            WHERE child.session_id=?1 AND child.parent_entry_id=entry.id)
          ORDER BY entry.sequence",
         params![session_id],
-        |row| {
-            Ok(SessionEntry {
-                id: row.get(0)?,
-                session_id: row.get(1)?,
-                parent_entry_id: row.get(2)?,
-                sequence: row.get(3)?,
-                semantic_schema_version: row.get(4)?,
-                kind: row.get(5)?,
-                payload: parse_json_column(row, 6),
-                provider_event_id: row.get(7)?,
-                context_visibility: row.get(8)?,
-                token_estimate: row.get(9)?,
-                created_at: row.get(10)?,
-            })
-        },
+        session_entry_from_row,
     )
 }
 
@@ -5936,13 +5917,13 @@ pub(crate) fn session_event_with_repository_state(
     Ok(stored)
 }
 
-/// Stamps the forest entry id on the events that carry no id of their own.
+/// Stamps the forest entry id on a durable event.
 ///
-/// An error and a harness's own compaction reach the transcript twice, once
-/// live and once from the forest. Neither has a provider item id, so this is
-/// the only name both copies share. The stored payload stays as it was written.
-fn forest_identity(entry_id: &str, kind: &str, provider_meta: &serde_json::Value) -> serde_json::Value {
-    if !matches!(kind, "error" | "runtime.failed" | crate::agent::NATIVE_COMPACTION_KIND) { return provider_meta.clone(); }
+/// Every stored event can reach the transcript twice, once live or replayed
+/// and once from the forest. The entry id is the one name both copies always
+/// share, whatever kind they are and whether or not the provider named them.
+/// The stored payload stays as it was written.
+fn forest_identity(entry_id: &str, provider_meta: &serde_json::Value) -> serde_json::Value {
     let mut meta = provider_meta.as_object().cloned().unwrap_or_default();
     meta.insert("bridgeEntryId".into(), serde_json::Value::String(entry_id.to_owned()));
     serde_json::Value::Object(meta)
@@ -5998,6 +5979,15 @@ pub(crate) fn session_event_in_transaction_with_repository_state(
             |row| row.get(0),
         )
         .unwrap_or_else(|_| session_id.to_owned());
+    let mut data = event.data.clone();
+    // Stamp canonical Bridge MCP metadata once at ingestion so every frontend
+    // consumer reads one harness-agnostic shape regardless of which agent
+    // protocol (Claude, Codex, OpenCode, ACP, or a future harness) ran the tool.
+    if event.kind.starts_with("tool.") {
+        if let Some(canonical) = crate::mcp_apps::tool::canonical_call(event.title.as_deref(), &data) {
+            data["bridgeMcp"] = canonical;
+        }
+    }
     let mut payload = serde_json::json!({
         "protocolVersion": 1,
         "itemId": event.item_id,
@@ -6005,7 +5995,7 @@ pub(crate) fn session_event_in_transaction_with_repository_state(
         "status": event.status,
         "title": event.title,
         "text": event.text,
-        "data": event.data,
+        "data": data,
         "providerMeta": provider_meta,
         "traceId": trace_id,
     });
@@ -6062,7 +6052,7 @@ pub(crate) fn session_event_in_transaction_with_repository_state(
             status: event.status.clone(),
             title: event.title.clone(),
             text: event.text.clone(),
-            data: event.data.clone(),
+            data,
             provider_meta: provider_meta.clone(),
             created_at: Utc::now().to_rfc3339(),
         });
@@ -6094,8 +6084,8 @@ pub(crate) fn session_event_in_transaction_with_repository_state(
         status: event.status.clone(),
         title: event.title.clone(),
         text: event.text.clone(),
-        data: event.data.clone(),
-        provider_meta: forest_identity(&entry.id, &event.kind, provider_meta),
+        data,
+        provider_meta: forest_identity(&entry.id, provider_meta),
         created_at: entry.created_at,
     })
 }
@@ -6341,6 +6331,46 @@ mod tests {
     }
 
     #[test]
+    fn session_event_stamps_canonical_bridge_mcp_on_live_and_persisted_rows() {
+        let db = open(Path::new(":memory:")).unwrap();
+        db.execute(
+            "INSERT INTO sessions(id,harness,label,status,kind) VALUES('s','antigravity-acp','Chat','ready','direct')",
+            [],
+        )
+        .unwrap();
+        let page = json!({"html": "<p>ok</p>", "title": "Chart", "height": 220});
+        let mut started = crate::agent::NormalizedEvent::new("tool.started");
+        started.item_id = Some("call_1".into());
+        started.status = Some("inProgress".into());
+        started.title = Some("MCP Tool html_render".into());
+        started.data = json!({
+            "kind": "execute",
+            "update": {
+                "sessionUpdate": "tool_call",
+                "rawInput": {
+                    "ServerName": "bridge",
+                    "ToolName": "html_render",
+                    "Arguments": page
+                }
+            }
+        });
+
+        let live = session_event(&db, "s", &started, &json!({})).unwrap();
+        let expected = json!({"server": "bridge", "tool": "html_render", "arguments": page});
+        assert_eq!(live.data["bridgeMcp"], expected);
+
+        let stored_payload: String = db
+            .query_row(
+                "SELECT payload FROM session_entries WHERE session_id='s' AND sequence=?1",
+                [live.sequence],
+                |row| row.get(0),
+            )
+            .unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&stored_payload).unwrap();
+        assert_eq!(parsed["data"]["bridgeMcp"], expected);
+    }
+
+    #[test]
     fn a_failing_attention_write_never_costs_the_forest_entry() {
         let db = open(Path::new(":memory:")).unwrap();
         db.execute("INSERT INTO sessions(id,harness,label,status,kind) VALUES('s','codex','Chat','ready','direct')", []).unwrap();
@@ -6557,9 +6587,27 @@ mod tests {
         // The same figures twice are still two compactions.
         let second = session_event(&db, "s", &event, &json!({"adapter":"claude"})).unwrap();
         assert_ne!(second.provider_meta["bridgeEntryId"], live.provider_meta["bridgeEntryId"]);
-        // Every other kind already has a name both copies share.
-        let turn = session_event(&db, "s", &crate::agent::NormalizedEvent::new("turn.completed"), &json!({})).unwrap();
-        assert!(turn.provider_meta.get("bridgeEntryId").is_none());
+    }
+
+    #[test]
+    fn every_durable_event_names_its_forest_entry_live_and_on_replay() {
+        let db = open(Path::new(":memory:")).unwrap();
+        db.execute("INSERT INTO sessions(id,harness,label,status,metric_source) VALUES('s','claude','Chat','ready','reported')", []).unwrap();
+        let live = session_event(&db, "s", &crate::agent::NormalizedEvent::new("turn.completed"), &json!({})).unwrap();
+        for (kind, payload) in [
+            (crate::session_forest::EntryKind::CompactionRequested, json!({"reason":"manual"})),
+            (crate::session_forest::EntryKind::BranchSummary, json!({"summary":"Kept"})),
+        ] {
+            crate::session_forest::SessionForest::new(&db).append("s", kind, payload).unwrap();
+        }
+        let entries = session_entries(&db, "s").unwrap();
+        let ids = entries.iter().map(|entry| entry.id.clone()).collect::<Vec<_>>();
+        assert_eq!(live.provider_meta["bridgeEntryId"], ids[0]);
+        let replayed = session_entries_to_events(&db, entries).unwrap();
+        assert_eq!(
+            replayed.iter().map(|event| event.provider_meta["bridgeEntryId"].as_str().unwrap().to_owned()).collect::<Vec<_>>(),
+            ids,
+        );
     }
 
     #[test]

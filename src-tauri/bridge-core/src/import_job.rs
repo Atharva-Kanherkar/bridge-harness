@@ -141,7 +141,7 @@ impl Source {
             _ => None,
         }
     }
-    fn label(self) -> &'static str {
+    pub(crate) fn label(self) -> &'static str {
         match self {
             Self::Claude => "Claude Code",
             Self::Codex => "Codex",
@@ -154,7 +154,7 @@ impl Source {
     }
     /// The folders this machine keeps the tool's data in, and each account
     /// folder for it in Settings.
-    fn machine_roots(self, core: &BridgeCore) -> Vec<PathBuf> {
+    pub(crate) fn machine_roots(self, core: &BridgeCore) -> Vec<PathBuf> {
         let host = HostHomes::from_env();
         let homes = {
             let db = core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -534,7 +534,7 @@ fn native_id(source: Source, artifact: &DiscoveredArtifact) -> Option<String> {
     }
 }
 
-fn harness_of(source: Source) -> Option<&'static str> {
+pub(crate) fn harness_of(source: Source) -> Option<&'static str> {
     match source {
         Source::Claude => Some("claude"),
         Source::Codex => Some("codex"),
@@ -650,8 +650,8 @@ fn list_native_sessions(
         let mut artifacts: Vec<DiscoveredArtifact> = Vec::new();
         if let Some(wanted) = by_id {
             let listed = match source {
-                Source::Claude => claude_import::job_work_for_sessions(&source_roots, wanted),
-                Source::Codex => codex_import::job_work_for_threads(&source_roots, wanted),
+                Source::Claude => claude_import::job_work_for_sessions(&source_roots, wanted, false),
+                Source::Codex => codex_import::job_work_for_threads(&source_roots, wanted, false),
                 _ => source.work(&source_roots),
             };
             match listed {
@@ -1217,6 +1217,16 @@ fn import_batch(
     roots: &[PathBuf],
     artifacts: Vec<DiscoveredArtifact>,
 ) -> Result<BatchOutcome, BridgeError> {
+    import_batch_as(core, source, roots, artifacts, ConflictPolicy::ImportAlongside)
+}
+
+fn import_batch_as(
+    core: &Arc<BridgeCore>,
+    source: Source,
+    roots: &[PathBuf],
+    artifacts: Vec<DiscoveredArtifact>,
+    conflict_policy: ConflictPolicy,
+) -> Result<BatchOutcome, BridgeError> {
     // The report needs each candidate's id, kind and diagnostics, never its
     // messages: keep a copy without the payload, and move the payload on to
     // the commit instead of holding a second copy of every chat.
@@ -1246,7 +1256,7 @@ fn import_batch(
         .collect();
     let plan = ImportPlan {
         selected_candidate_ids: selected.iter().map(|id| (*id).to_owned()).collect(),
-        conflict_policy: ConflictPolicy::ImportAlongside,
+        conflict_policy,
         setup_activation_policy: SetupActivationPolicy::Disabled,
         memory_scope: None,
         dry_run: false,
@@ -1279,6 +1289,46 @@ fn import_batch(
         core.events.publish(CoreEvent::StateChanged);
     }
     Ok(BatchOutcome { candidates: previewed, commit: Some(commit), refusals, background })
+}
+
+/// Import the one chat `session` of `source`, found by its native id, and file
+/// it under its project. A chat that grew since its last import comes over
+/// again as a new revision. An error is written for the person.
+pub(crate) fn import_native_session(
+    core: &Arc<BridgeCore>,
+    source: Source,
+    session: &str,
+    agent_roots: &dyn Fn(Source) -> Vec<PathBuf>,
+) -> Result<(), BridgeError> {
+    let label = source.label();
+    let roots = agent_roots(source);
+    let wanted = HashSet::from([session]);
+    let artifacts = match source {
+        Source::Claude => claude_import::job_work_for_sessions(&roots, &wanted, true),
+        Source::Codex => codex_import::job_work_for_threads(&roots, &wanted, true),
+        Source::OpenCode => opencode_import::job_work_for_session(&roots, session),
+        _ => Err(BridgeError::Invalid(format!("Bridge cannot continue one {label} chat by its id"))),
+    }?
+    .artifacts;
+    if artifacts.is_empty() {
+        return Err(BridgeError::Invalid(format!("Bridge couldn't find this {label} chat. Send it a message first, then try again.")));
+    }
+    let outcome = import_batch_as(core, source, &roots, artifacts, ConflictPolicy::ImportAsNewHistoricalRevision)?;
+    if let Some(refusal) = outcome.refusals.first() {
+        return Err(BridgeError::Invalid(format!("Bridge couldn't bring over this {label} chat: {}", refusal.reason)));
+    }
+    if outcome.commit.is_none() {
+        let why = match outcome.candidates.iter().flat_map(|candidate| &candidate.diagnostics).next() {
+            Some(diagnostic) => diagnostic.message.clone(),
+            None if outcome.background > 0 => "it was a background run, not a chat".into(),
+            None => "it could not be read".into(),
+        };
+        return Err(BridgeError::Invalid(format!("Bridge couldn't bring over this {label} chat: {why}")));
+    }
+    if outcome.commit.is_some_and(|commit| commit.imported > 0) {
+        crate::import_placement::place(&core.db, &crate::import_placement::Rules::for_core(core))?;
+    }
+    Ok(())
 }
 
 fn merge_commit(total: &mut Option<ImportCommit>, next: ImportCommit) {

@@ -24,6 +24,8 @@ import type { VoiceMeter } from "@/voiceMeter";
 import type { VoiceRecoveryAction } from "@/protocol/generated/protocol";
 import { shellCommand } from "@/transcript/shellRun";
 import { chordLabel } from "../keymap";
+import { useHoldSpaceToDictate } from "../shortcutSettings";
+import { useHoldToDictate } from "../useHoldToDictate";
 
 /// The model slot of a chat drawn without the model picker (an imported chat):
 /// the harness's name as plain text. It truncates like the picker's chip, so a
@@ -31,6 +33,12 @@ import { chordLabel } from "../keymap";
 export function ComposerHarnessLabel({ harness }: { harness: string }) {
   const label = harnessLabel(harness);
   return <span data-composer-harness-label="" className="inline-flex h-control min-w-0 max-w-full items-center overflow-hidden rounded-control px-1.5 text-ui text-foreground/75"><span className="truncate">{label}</span></span>;
+}
+
+function EscapeStopHint() {
+  return <div role="status" className="pointer-events-none flex justify-end">
+    <span className="u-glass-popover rounded-float px-3 py-2 text-meta text-popover-foreground">Press Esc again to stop</span>
+  </div>;
 }
 
 export type ComposerCaretRequest = { text: string; caret: number; nonce: number };
@@ -92,6 +100,10 @@ export type ComposerPillProps = {
   activeAction?: "steer" | "queue";
   activeActionNote?: string;
   onStop?: () => void;
+  /// The Escape presses that also stop the turn here, for Stop's tooltip.
+  stopKeys?: string;
+  /// Escape was pressed once: says a second press stops the turn.
+  escapeStopArmed?: boolean;
   voiceAvailable?: boolean;
   voiceState?: VoiceState;
   voicePreview?: string;
@@ -197,6 +209,8 @@ export function ComposerPill(props: ComposerPillProps) {
   activeAction,
   activeActionNote,
   onStop,
+  stopKeys,
+  escapeStopArmed = false,
   voiceAvailable = false,
   voiceState = "idle",
   voicePreview,
@@ -299,6 +313,10 @@ export function ComposerPill(props: ComposerPillProps) {
     : "";
   const smoothDictation = useSmoothDictation(dictatedTarget, voiceBusy);
   const showVoiceOverlay = voiceBusy && dictatedTarget.length > 0;
+  const followSpoken = showVoiceOverlay ? {
+    at: (voiceSegments ? voiceSegments.before.length + voiceSegments.lead.length : 0) + smoothDictation.text.length,
+    rest: voiceSegments ? voiceSegments.trail.length + voiceSegments.after.length : 0,
+  } : undefined;
   // The live caret, read in render on purpose: `caretEpoch` re-renders when it moves.
   // A suggestion continues the owner's text, so it waits until the owner has the box's.
   // oxlint-disable-next-line react/refs -- the caret position lives in the DOM, not in state
@@ -324,6 +342,22 @@ export function ComposerPill(props: ComposerPillProps) {
   // at all (`activeAction` omitted) the old behaviour stands.
   const steerable = !!working && !!activeAction;
   const locked = !!disabled || (!!working && !activeAction);
+  const holdSpace = useHoldSpaceToDictate();
+  useHoldToDictate({
+    enabled: holdSpace && voiceAvailable && !locked && !!onVoiceStart && !!onVoiceStop,
+    busy: voiceBusy,
+    composer: textareaRef,
+    onRestore: ({ text, start, end }) => {
+      draftRef.current = text;
+      handedRef.current.length = 0;
+      // Dictation reads the owner's draft and the live selection as it starts.
+      flushSync(() => { setDraft(text); propsRef.current.onChange(text); });
+      textareaRef.current?.setSelectionRange(start, end);
+      noteCaret();
+    },
+    onStart: () => propsRef.current.onVoiceStart?.(),
+    onStop: () => propsRef.current.onVoiceStop?.(),
+  });
   const hasAttachments = !!attachments && attachments.length > 0;
   // An image is a message on its own: a send with no text must stay possible.
   // A bare `!` has nothing to run.
@@ -376,7 +410,7 @@ export function ComposerPill(props: ComposerPillProps) {
       flush={flush}
       formRef={formRef}
       header={frameHeader}
-      popover={popover}
+      popover={popover || (escapeStopArmed && <EscapeStopHint />)}
       footer={footer}
       status={status}
       onSubmit={event => {
@@ -490,6 +524,7 @@ export function ComposerPill(props: ComposerPillProps) {
           hideInputText={showVoiceOverlay}
           overlay={fieldOverlay}
           overlayProps={showVoiceOverlay ? { "data-voice-overlay": "" } : undefined}
+          follow={followSpoken}
           value={displayValue}
           data-appshot-target={appshotTarget}
           aria-label="Message Bridge"
@@ -569,7 +604,7 @@ export function ComposerPill(props: ComposerPillProps) {
             {leading}
             {modelControl && <div className="flex min-w-0">{modelControl}</div>}
             {onVoiceStart && onVoiceStop && <VoiceControls state={voiceState} available={voiceAvailable} disabled={locked}
-              unavailableReason={voiceUnavailableReason} providerLabel={voiceProviderLabel} error={voiceError} recovery={voiceRecovery}
+              unavailableReason={voiceUnavailableReason} providerLabel={voiceProviderLabel} holdSpace={holdSpace} error={voiceError} recovery={voiceRecovery}
               onStart={onVoiceStart} onStop={onVoiceStop} onCancel={onVoiceCancel} onRetry={onVoiceRetry} onSetup={onVoiceSetup} onPrewarm={onVoicePrewarm} />}
             {/* Stop and submit are separate actions, and while a turn is running
                 both are present: sending guidance must never read as cancelling
@@ -580,7 +615,7 @@ export function ComposerPill(props: ComposerPillProps) {
                 size="icon"
                 onClick={onStop}
                 disabled={stopping}
-                tooltip={!working && agentsWorking ? "Stop the agents this chat started" : `Stop (${chordLabel("interrupt-turn")})`}
+                tooltip={!working && agentsWorking ? "Stop the agents this chat started" : `Stop (${chordLabel("interrupt-turn")}${stopKeys ? ` or ${stopKeys}` : ""})`}
                 loading={stopping}
                 aria-label={stopping ? "Stopping" : "Stop"}
               >

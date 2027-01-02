@@ -232,13 +232,27 @@ enum SessionKind<'a> {
     Reviewer,
 }
 
+/// The stored session a launch continues.
+#[derive(Clone, Copy)]
+struct Continued<'a> {
+    session_id: &'a str,
+    /// Copy it into a new session and never write to it.
+    fork: bool,
+}
+
+impl<'a> Continued<'a> {
+    fn of(request: &ResumeRequest<'a>) -> Self {
+        Self { session_id: request.provider_session_id, fork: request.fork }
+    }
+}
+
 pub fn resume_with_settings(
     request: ResumeRequest<'_>,
     settings: &OpenCodeSettings,
 ) -> Result<StartedOpenCode, BridgeError> {
     launch(
         request.as_start(),
-        Some(request.provider_session_id),
+        Some(Continued::of(&request)),
         settings,
         SessionKind::Chat,
         None,
@@ -252,7 +266,7 @@ pub fn resume_chat_with_settings(
     settings: &OpenCodeSettings,
     tools: Option<&ToolLaunch>,
 ) -> Result<StartedOpenCode, BridgeError> {
-    launch(request.as_start(), Some(request.provider_session_id), settings, SessionKind::Chat, tools)
+    launch(request.as_start(), Some(Continued::of(&request)), settings, SessionKind::Chat, tools)
 }
 
 /// The `OPENCODE_CONFIG_CONTENT` a session runs with: unchanged for a worker,
@@ -475,6 +489,7 @@ impl<'a> Launcher<'a> {
             crate::credential_broker::apply_proxy_pass(&mut command);
         }
         crate::adapters::configure_process_group(&mut command);
+        command.env(crate::continue_command::CHAT_ENV, "1");
         Ok(command)
     }
 
@@ -607,11 +622,11 @@ impl Server {
         }));
     }
 
-    /// Open the session of `request` in the server, or `resume_session_id`.
+    /// Open the session of `request` in the server, or the one `continued` names.
     fn open_session(
         mut self,
         request: &StartRequest<'_>,
-        resume_session_id: Option<&str>,
+        continued: Option<Continued<'_>>,
         kind: SessionKind<'_>,
     ) -> Result<StartedOpenCode, BridgeError> {
         let client = match &self.running {
@@ -621,7 +636,7 @@ impl Server {
         let (api, base_url, directory) = (self.api, self.base_url.clone(), self.directory.clone());
         let (model, variant) = model_and_variant(request);
         prepare_session(kind, &client, api, &base_url, &directory)?;
-        let session = create_or_load_session(&client, api, &base_url, &directory, resume_session_id, || {
+        let session = create_or_load_session(&client, api, &base_url, &directory, continued, || {
             session_body(kind, model.as_ref(), variant.as_deref(), request.write_mode)
         })?;
         let session_id = session
@@ -631,7 +646,7 @@ impl Server {
             .to_owned();
         validate_path_id("session id", &session_id)?;
         if api == ServerApi::V2 {
-            attach_instructions(&client, &base_url, &session_id, request.instructions, resume_session_id.is_some())?;
+            attach_instructions(&client, &base_url, &session_id, request.instructions, continued.is_some())?;
         }
 
         let pending = opencode_v2::PendingRequests::default();
@@ -657,7 +672,7 @@ impl Server {
             "properties": { "sessionID": session_id, "info": session }
         })];
         let lifecycle_phase =
-            if resume_session_id.is_some() { ContextLifecyclePhase::Resume } else { ContextLifecyclePhase::Start };
+            if continued.is_some() { ContextLifecyclePhase::Resume } else { ContextLifecyclePhase::Start };
         let context_inventory = Mutex::new(opencode_context_inventory(lifecycle_phase)?);
         let Some(Running { child, client, ledger, stderr_tail }) = self.running.take() else {
             return Err(BridgeError::Adapter("OpenCode server is gone".into()));
@@ -705,21 +720,37 @@ fn session_body(kind: SessionKind<'_>, model: Option<&ModelRef>, variant: Option
     }
 }
 
-/// The session `resume_session_id`, or a new one from `new_session`.
+/// The session `continued` names, a fork of it, or a new one from `new_session`.
+/// A fork starts with OpenCode's own permissions, so it gets the rules of a
+/// new session before anything can run in it.
 fn create_or_load_session(
     client: &Client,
     api: ServerApi,
     base_url: &str,
     directory: &str,
-    resume_session_id: Option<&str>,
+    continued: Option<Continued<'_>>,
     new_session: impl FnOnce() -> Value,
 ) -> Result<Value, BridgeError> {
     let prefix = match api {
         ServerApi::V1 => "/session",
         ServerApi::V2 => "/api/session",
     };
-    let (request, action) = match resume_session_id {
-        Some(session_id) => {
+    let (request, action) = match continued {
+        Some(Continued { session_id, fork: true }) => {
+            if api == ServerApi::V2 {
+                return Err(BridgeError::Invalid("This OpenCode version cannot set permissions on a copied session".into()));
+            }
+            let url = api.url(base_url, &format!("{prefix}/{session_id}/fork"), directory);
+            let action = "fork OpenCode session";
+            let response = client.post(url).json(&json!({})).timeout(Duration::from_secs(10)).send().map_err(http_error(action))?;
+            let copy = checked_json(response, action)?;
+            let id = copy.get("id").and_then(Value::as_str).unwrap_or_default();
+            validate_path_id("session id", id)?;
+            let rules = new_session().get("permission").cloned().unwrap_or_else(|| permission_rules(Some(WriteMode::ReadOnly)));
+            let url = api.url(base_url, &format!("{prefix}/{id}"), directory);
+            (client.patch(url).json(&json!({ "permission": rules })), "set permissions on the copied OpenCode session")
+        }
+        Some(Continued { session_id, .. }) => {
             (client.get(api.url(base_url, &format!("{prefix}/{session_id}"), directory)), "resume OpenCode session")
         }
         None => {
@@ -767,15 +798,15 @@ fn attach_instructions(
 
 fn launch(
     request: StartRequest<'_>,
-    resume_session_id: Option<&str>,
+    continued: Option<Continued<'_>>,
     settings: &OpenCodeSettings,
     kind: SessionKind<'_>,
     tools: Option<&ToolLaunch>,
 ) -> Result<StartedOpenCode, BridgeError> {
-    if let Some(session_id) = resume_session_id {
-        validate_path_id("session id", session_id)?;
+    if let Some(continued) = continued {
+        validate_path_id("session id", continued.session_id)?;
     }
-    Launcher::new(request, settings, kind, tools)?.start()?.open_session(&request, resume_session_id, kind)
+    Launcher::new(request, settings, kind, tools)?.start()?.open_session(&request, continued, kind)
 }
 
 /// The server [`start_chat_with_settings`] would start for `request`, with no
@@ -3302,6 +3333,13 @@ mod tests {
     }
 
     #[test]
+    fn a_chat_knows_it_is_in_bridge() {
+        let folder = tempfile::tempdir().unwrap();
+        let command = launcher(chat_request(folder.path().to_str().unwrap())).command(4096, "secret").unwrap();
+        assert!(command.get_envs().any(|(name, value)| name == crate::continue_command::CHAT_ENV && value == Some("1".as_ref())));
+    }
+
+    #[test]
     fn a_warm_server_is_the_launch_of_the_same_request_and_of_no_other() {
         let folder = tempfile::tempdir().unwrap();
         let cwd = folder.path().to_str().unwrap();
@@ -3400,6 +3438,54 @@ mod tests {
         drop(server);
         // SAFETY: signal 0 only asks whether the process exists.
         assert_eq!(unsafe { libc::kill(pid as i32, 0) }, -1, "stopped and reaped");
+    }
+
+    #[test]
+    fn a_fork_gets_the_chats_permissions_before_it_runs_and_a_resume_only_reads() {
+        use std::io::{BufRead, BufReader, Read, Write};
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let base_url = format!("http://{}", listener.local_addr().unwrap());
+        let (sender, asked) = mpsc::channel();
+        let server = thread::spawn(move || {
+            for reply in [r#"{"id":"ses_copy"}"#, r#"{"id":"ses_copy"}"#, r#"{"id":"ses_source"}"#] {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                let mut length = 0;
+                loop {
+                    let mut header = String::new();
+                    reader.read_line(&mut header).unwrap();
+                    if header.trim().is_empty() {
+                        break;
+                    }
+                    if let Some(value) = header.to_ascii_lowercase().strip_prefix("content-length:") {
+                        length = value.trim().parse().unwrap();
+                    }
+                }
+                let mut body = vec![0; length];
+                reader.read_exact(&mut body).unwrap();
+                sender.send((line.trim_end().to_owned(), serde_json::from_slice(&body).unwrap_or(Value::Null))).unwrap();
+                write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}", reply.len()).unwrap();
+            }
+        });
+        let client = Client::new();
+        let open = |api, fork| {
+            let continued = Continued { session_id: "ses_source", fork };
+            create_or_load_session(&client, api, &base_url, "/work", Some(continued), || session_create_body(None, None, Some(WriteMode::Shared)))
+        };
+        assert!(open(ServerApi::V2, true).is_err(), "no copy at all where its permissions cannot be set");
+        assert_eq!(open(ServerApi::V1, true).unwrap()["id"], "ses_copy");
+        assert_eq!(open(ServerApi::V1, false).unwrap()["id"], "ses_source");
+        server.join().unwrap();
+        assert_eq!(
+            asked.iter().collect::<Vec<_>>(),
+            [
+                ("POST /session/ses_source/fork?directory=%2Fwork HTTP/1.1".to_owned(), json!({})),
+                ("PATCH /session/ses_copy?directory=%2Fwork HTTP/1.1".to_owned(), json!({ "permission": permission_rules(Some(WriteMode::Shared)) })),
+                ("GET /session/ses_source?directory=%2Fwork HTTP/1.1".to_owned(), Value::Null),
+            ]
+        );
     }
 
     #[test]

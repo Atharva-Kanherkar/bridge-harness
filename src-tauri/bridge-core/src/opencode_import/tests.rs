@@ -38,6 +38,25 @@ fn the_work_list_puts_parents_first_and_leaves_background_runs_out() {
 }
 
 #[test]
+fn one_session_asked_for_by_id_is_listed_wherever_it_ran() {
+    let dir = tempfile::tempdir().unwrap();
+    let fixture = store(dir.path());
+    let listed = |id: &str| -> Vec<String> {
+        let work = job_work_for_session(&[fixture.home.clone()], id).unwrap();
+        work.artifacts.iter().map(|artifact| parse_source_ref(&artifact.canonical_source_ref).unwrap().1).collect()
+    };
+    assert_eq!(listed("ses_c"), ["ses_c"]);
+    assert_eq!(listed("ses_d_temp"), ["ses_d_temp"]);
+    assert!(listed("ses_missing").is_empty());
+
+    let broken = tempfile::tempdir().unwrap();
+    std::fs::write(broken.path().join(STORE_FILE), "not a database").unwrap();
+    let roots = [broken.path().to_path_buf(), fixture.home.clone()];
+    assert_eq!(job_work_for_session(&roots, "ses_c").unwrap().artifacts.len(), 1, "another account's broken store is not in the way");
+    assert!(job_work_for_session(&roots, "ses_missing").is_err(), "it may be in the store that cannot be read");
+}
+
+#[test]
 fn a_data_home_or_a_data_folder_both_find_the_store() {
     let dir = tempfile::tempdir().unwrap();
     let fixture = store(dir.path());

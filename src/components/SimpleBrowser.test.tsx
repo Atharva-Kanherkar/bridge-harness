@@ -335,3 +335,27 @@ describe("SimpleBrowser selected component context", () => {
     expect(onInvalidate).toHaveBeenCalledWith(page.props.tabId, 2);
   });
 });
+
+describe("a page asked for outside the pane", () => {
+  it("opens once per request, also when the pane mounts again", async () => {
+    const taken = vi.fn();
+    const request = { url: "http://localhost:1420/" };
+    await act(async () => root.render(<SimpleBrowser sessionId="task" openRequest={request} onOpenRequestTaken={taken} />));
+    expect(activePage().props.initialUrl).toBe("http://localhost:1420/");
+    expect(container.querySelectorAll('[role="tab"]')).toHaveLength(1);
+    expect(taken).toHaveBeenCalledOnce();
+    await act(async () => root.render(<SimpleBrowser sessionId="task" openRequest={request} onOpenRequestTaken={taken} />));
+    expect(taken).toHaveBeenCalledOnce();
+    await act(async () => root.render(<SimpleBrowser sessionId="task" openRequest={{ url: "https://example.com/" }} onOpenRequestTaken={taken} />));
+    expect(container.querySelectorAll('[role="tab"]')).toHaveLength(2);
+    expect(address().value).toBe("https://example.com/");
+  });
+
+  it("says why when there is no room for another tab", async () => {
+    await act(async () => root.render(<SimpleBrowser sessionId="task" initialUrl="example.com" />));
+    for (let index = 1; index < 20; index++) await click("New browser tab");
+    await submit("example.org");
+    await act(async () => root.render(<SimpleBrowser sessionId="task" openRequest={{ url: "http://localhost:1420/" }} />));
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain("Close a tab first");
+  });
+});
