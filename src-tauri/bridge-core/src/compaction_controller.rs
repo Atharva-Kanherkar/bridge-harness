@@ -13,6 +13,11 @@ use uuid::Uuid;
 
 pub const CONTEXT_PRESSURE_PERCENT: f64 = 75.0;
 pub const CHECKPOINT_TIMEOUT_SECONDS: i64 = 30;
+/// How long a compaction a person asked for may take. They are watching it and
+/// can stop it, so this only ends one that will never answer.
+pub const MANUAL_TIMEOUT_SECONDS: i64 = 300;
+/// The reason of a compaction the person stopped. It is not a failure.
+pub const STOPPED_BY_PERSON: &str = "stopped by the person";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -194,8 +199,17 @@ pub struct CompactionFailurePresentation {
 /// fully verified checkpoint commits.
 pub fn classify_failure(reason: &str) -> CompactionFailurePresentation {
     let lower = reason.to_ascii_lowercase();
+    if reason == STOPPED_BY_PERSON {
+        return CompactionFailurePresentation {
+            kind: "stopped",
+            message: "Compaction was stopped. The conversation history is intact.".into(),
+            retryable: false,
+            recovery_action: "Keep working with the original history.".into(),
+        };
+    }
     let kind = if [
         "timed out",
+        "before it finished",
         "without an assistant response",
         "adapter exited",
         "adapter exit",
@@ -813,6 +827,30 @@ impl CompactionController {
         Ok(outcome)
     }
 
+    /// Settle a pending compaction that no process is left to answer. Left
+    /// pending, it would refuse every later one and take the next checkpoint
+    /// reply for its own. Returns whether there was one.
+    pub fn abandon(db: &Connection, session_id: &str, reason: &str) -> Result<bool, BridgeError> {
+        let Some(pending) = Self::pending(db, session_id)? else { return Ok(false) };
+        Self::record_failure(db, session_id, reason, pending.attempt)?;
+        Ok(true)
+    }
+
+    /// [`Self::abandon`] for every chat at startup: no agent outlives Bridge.
+    pub fn abandon_all(db: &Connection) -> Result<usize, BridgeError> {
+        let asked = db
+            .prepare(
+                "SELECT id FROM sessions WHERE EXISTS(SELECT 1 FROM session_entries WHERE session_id=sessions.id AND kind='compaction.requested')",
+            )?
+            .query_map([], |row| row.get::<_, String>(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut abandoned = 0;
+        for session_id in asked {
+            abandoned += usize::from(Self::abandon(db, &session_id, "Bridge closed before it finished")?);
+        }
+        Ok(abandoned)
+    }
+
     pub fn record_failure(
         db: &Connection,
         session_id: &str,
@@ -1426,6 +1464,27 @@ mod tests {
         let unknown = classify_failure("unexpected controller failure");
         assert_eq!(unknown.kind, "unknown");
         assert!(unknown.message.contains("original conversation history is intact"));
+    }
+
+    #[test]
+    fn startup_settles_every_compaction_nobody_will_answer_and_only_once() {
+        let db = database();
+        CompactionController::begin(&db, "s", CompactionReason::Manual, 1).unwrap();
+        let asked = CompactionController::pending(&db, "s").unwrap().unwrap();
+        assert_eq!(CompactionController::abandon_all(&db).unwrap(), 1);
+        assert_eq!(CompactionController::abandon_all(&db).unwrap(), 0);
+        let failed = store::session_entries(&db, "s").unwrap().pop().unwrap();
+        assert_eq!(failed.kind, "compaction.failed");
+        assert_eq!(failed.payload["trigger"], "manual");
+        assert_eq!(failed.payload["failureKind"], "timeout_or_exit");
+        assert_eq!(failed.payload["firstRetainedEntryId"], json!(asked.first_retained_entry_id), "it names the compaction it ends");
+        assert!(CompactionController::begin(&db, "s", CompactionReason::Manual, 1).unwrap().is_ready());
+    }
+
+    #[test]
+    fn a_compaction_the_person_stopped_offers_no_retry() {
+        assert!(!classify_failure(STOPPED_BY_PERSON).retryable);
+        assert!(classify_failure("checkpoint turn timed out").retryable);
     }
 
     #[test]

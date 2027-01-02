@@ -1317,16 +1317,7 @@ impl BridgeCore {
     pub fn begin_manual_compaction(&self, session_id: &str) -> Result<String, BridgeError> {
         let db = self.db.lock().unwrap();
         crate::harness_subagents::require_process_session(&db, session_id)?;
-        let status: String = db.query_row(
-            "SELECT status FROM sessions WHERE id=?1",
-            params![session_id],
-            |row| row.get(0),
-        )?;
-        if matches!(status.as_str(), "working" | "waiting" | "checkpointing") {
-            return Err(BridgeError::Invalid(
-                "Compaction waits until the active tool, approval, or turn finishes".into(),
-            ));
-        }
+        require_idle_for_compaction(&db, session_id)?;
         let branch = session_forest::SessionForest::new(&db)
             .active_branch(session_id)
             .map_err(|error| BridgeError::Invalid(error.to_string()))?;
@@ -1791,6 +1782,21 @@ impl BridgeCore {
             .publish(crate::events::CoreEvent::Agent(event.clone()));
         Ok(event)
     }
+}
+
+/// A compaction is a turn of its own, so it starts only between turns.
+pub(crate) fn require_idle_for_compaction(db: &Connection, session_id: &str) -> Result<(), BridgeError> {
+    let status: String = db.query_row(
+        "SELECT status FROM sessions WHERE id=?1",
+        params![session_id],
+        |row| row.get(0),
+    )?;
+    if matches!(status.as_str(), "working" | "waiting" | "checkpointing") {
+        return Err(BridgeError::Invalid(
+            "Compaction waits until the active tool, approval, or turn finishes".into(),
+        ));
+    }
+    Ok(())
 }
 
 /// Read Codex's rate limits from `sessions_dir` and publish them on the

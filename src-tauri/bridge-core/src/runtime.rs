@@ -1128,6 +1128,10 @@ impl BridgeCore {
             let _ = crate::process_ledger::sweep_legacy_opencode_orphans(&connection);
         }
         session_supervisor::SessionSupervisor::recover_orphaned_workers(&connection)?;
+        // One chat's damaged history must not keep Bridge from starting.
+        if let Err(error) = crate::compaction_controller::CompactionController::abandon_all(&connection) {
+            eprintln!("[startup] unfinished compactions not settled: {error}");
+        }
         // Adoption state must survive restart: a pending row whose worktree is
         // gone would otherwise block its parent forever.
         crate::worker_adoption::recover(&connection)?;

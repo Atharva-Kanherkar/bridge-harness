@@ -4116,31 +4116,13 @@ pub fn dispatch_agent_shortcut(
 }
 
 pub fn compact_session(core: &Arc<BridgeCore>, session_id: &str) -> Result<(), BridgeError> {
-    let prompt = core.begin_manual_compaction(session_id)?;
-    match live_turn::send_internal_checkpoint_turn(core, session_id, &prompt) {
-        Ok(()) => Ok(()),
-        Err(error) => {
-            // `begin_manual_compaction` already appended the request. Settle it
-            // on delivery failure or every later retry sees a phantom pending
-            // compaction and is refused forever.
-            let attempt = compaction_controller::CompactionController::pending(
-                &core.db.lock().unwrap(),
-                session_id,
-            )?
-            .map_or(0, |pending| pending.attempt);
-            let reason = format!("checkpoint turn could not start: {error}");
-            compaction_controller::CompactionController::record_failure(
-                &core.db.lock().unwrap(),
-                session_id,
-                &reason,
-                attempt,
-            )?;
-            Err(BridgeError::Invalid(
-                "Compaction could not start because the provider is unavailable. Your conversation history is intact; reconnect the provider and retry."
-                    .into(),
-            ))
-        }
-    }
+    let harness = {
+        let db = core.db.lock().unwrap();
+        crate::harness_subagents::require_process_session(&db, session_id)?;
+        crate::sessions::require_idle_for_compaction(&db, session_id)?;
+        db.query_row("SELECT harness FROM sessions WHERE id=?1", params![session_id], |row| row.get::<_, String>(0))?
+    };
+    live_turn::compact_for_person(core, session_id, &harness, None)
 }
 
 pub fn search_session_entries(
