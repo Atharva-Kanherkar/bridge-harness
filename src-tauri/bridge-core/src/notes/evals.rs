@@ -21,6 +21,7 @@ use super::jobs::ProjectChoice;
 
 mod artifacts;
 mod html;
+mod sketch;
 use super::{structure, tasks};
 use crate::title_jobs::Generation;
 

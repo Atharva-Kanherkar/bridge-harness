@@ -4,6 +4,10 @@
 // scores both. Run score.mjs on both directories first (it writes the PNGs).
 //
 //   node scripts/drawing-bench/judge.mjs <dir A> <dir B> [--model claude-opus-5-5]
+//   node scripts/drawing-bench/judge.mjs <dir A> <dir B> --sketch
+//
+// --sketch compares what notes::evals::sketch::live_sketch kept, which has its
+// own pictures and needs no score.mjs, on what makes a good sketch.
 //
 // Uses the `claude` CLI. Results go to <dir B>/judge.json and are printed.
 
@@ -14,16 +18,29 @@ import path from "node:path";
 const args = process.argv.slice(2);
 const modelAt = args.indexOf("--model");
 const model = modelAt >= 0 ? args.splice(modelAt, 2)[1] : "claude-opus-5-5";
+const sketchAt = args.indexOf("--sketch");
+const sketch = sketchAt >= 0;
+if (sketch) args.splice(sketchAt, 1);
 const [dirA, dirB] = args.map(dir => path.resolve(dir));
 if (!dirA || !dirB) {
-  console.error("usage: judge.mjs <dir A> <dir B> [--model id]");
+  console.error("usage: judge.mjs <dir A> <dir B> [--model id] [--sketch]");
   process.exit(2);
 }
-const rowsOf = dir => JSON.parse(fs.readFileSync(path.join(dir, "scores.json"), "utf8")).rows.filter(row => row.png);
+const rowsOf = dir => sketch
+  ? fs.readdirSync(dir).filter(name => /-\d+\.json$/.test(name)).map(name => JSON.parse(fs.readFileSync(path.join(dir, name), "utf8"))).filter(row => row.sketch && row.png)
+  : JSON.parse(fs.readFileSync(path.join(dir, "scores.json"), "utf8")).rows.filter(row => row.png);
 const [rowsA, rowsB] = [rowsOf(dirA), rowsOf(dirB)];
 const ask = (dir, row) => JSON.parse(fs.readFileSync(path.join(dir, `${row.id}-${row.run}.json`), "utf8")).ask;
 
-const RUBRIC = `Score each image from 1 to 10 on:
+const KEYS = sketch ? ["onehand", "fiveseconds", "clean", "faithful", "overall"] : ["faithful", "readable", "layout", "overall"];
+const SKETCH_RUBRIC = `Score each image from 1 to 10 on:
+- onehand: looks drawn by one hand, with one style of line, type and color
+- fiveseconds: the point is clear in five seconds
+- clean: nothing overlaps, every word is whole and every arrow is easy to follow
+- faithful: what the request asks for is there, joined the right way, nothing invented
+- overall: how glad a person would be to find it in their notes
+Reply with only this JSON: {"first": {"onehand": n, "fiveseconds": n, "clean": n, "faithful": n, "overall": n, "claim": whether the title says the point and not only the topic (true or false), "issues": "one short line"}, "second": {same}, "better": "first" | "second" | "tie"}`;
+const RUBRIC = sketch ? SKETCH_RUBRIC : `Score each image from 1 to 10 on:
 - faithful: every part and connection the request asks for is there, joined the right way, nothing invented
 - readable: every label is whole and inside its shape, nothing sits on top of anything, arrows and their labels are clear, text is large enough to read at this size
 - layout: the flow reads in one direction, shapes are aligned and evenly spaced, the drawing uses the space well
@@ -57,7 +74,7 @@ const mean = (list, side, key) => list.length ? list.reduce((total, r) => total 
 const summary = Object.fromEntries(["all", "dev", "holdout"].map(group => {
   const list = results.filter(r => group === "all" || (group === "holdout") === Boolean(r.holdout));
   const stats = { n: list.length, Bwins: list.filter(r => r.better === "B").length, Awins: list.filter(r => r.better === "A").length, ties: list.filter(r => r.better === "tie").length };
-  for (const key of ["faithful", "readable", "layout", "overall"]) stats[key] = { A: +mean(list, "A", key).toFixed(2), B: +mean(list, "B", key).toFixed(2) };
+  for (const key of KEYS) stats[key] = { A: +mean(list, "A", key).toFixed(2), B: +mean(list, "B", key).toFixed(2) };
   return [group, stats];
 }));
 fs.writeFileSync(path.join(dirB, "judge.json"), JSON.stringify({ model, a: dirA, b: dirB, summary, results }, null, 2));

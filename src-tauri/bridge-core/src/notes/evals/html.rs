@@ -21,7 +21,7 @@ use base64::Engine as _;
 use serde_json::{json, Value};
 
 use super::{harness, registry, run_chat};
-use crate::html_render::{block_document, preview, Appearance};
+use crate::html_render::{block_document, preview, sketch_call, Appearance};
 use crate::notes::markdown::shown_text;
 use crate::notes::service::CreatePage;
 use crate::notes::{drawing, html_block};
@@ -45,6 +45,8 @@ enum Form {
     Mixed,
     /// One HTML block and nothing else.
     Alone,
+    /// A sketch in Bridge's own look, and no Excalidraw drawing.
+    Sketch,
     Drawing,
     Words,
 }
@@ -72,8 +74,8 @@ fn cases() -> Vec<Case> {
         Case { id: THEME_CASE, ask: "The chart on my Sign-ups page is a white box in dark mode. Make it follow the theme.", form: Form::Mixed, page: Some(("Sign-ups", SIGN_UPS)), holds: &[&["weekend dip is normal"], &["mon"], &["62"]] },
         Case { id: "timer", ask: "Make me an artifact in my notes: a Pomodoro timer with start, pause and reset.", form: Form::Alone, page: None, holds: &[&["reset"], &["start"]] },
         Case { id: "dashboard", ask: "Build a small interactive dashboard page in my notes for these monthly numbers: revenue 12k, 14k, 19k and churn 4%, 3.5%, 2.9% for September, October and November.", form: Form::Alone, page: None, holds: &[&["revenue"], &["churn"]] },
-        Case { id: "pipeline-sketch", ask: "Sketch our deploy pipeline in a note: commit, CI, staging, manual approval, production.", form: Form::Drawing, page: None, holds: &[&["staging"], &["approval"], &["production"]] },
-        Case { id: "org-chart", ask: "Draw our org chart on my Team page: Ada leads, Grace runs platform and Alan runs product, both under Ada.", form: Form::Drawing, page: Some(("Team", TEAM)), holds: &[&["ada"], &["grace"], &["alan"], &["what each group owns"]] },
+        Case { id: "pipeline-sketch", ask: "Sketch our deploy pipeline in a note: commit, CI, staging, manual approval, production.", form: Form::Sketch, page: None, holds: &[&["staging"], &["approval"], &["production"]] },
+        Case { id: "org-chart", ask: "Draw our org chart on my Team page: Ada leads, Grace runs platform and Alan runs product, both under Ada.", form: Form::Sketch, page: Some(("Team", TEAM)), holds: &[&["ada"], &["grace"], &["alan"], &["what each group owns"]] },
         Case { id: "tradeoffs", ask: "Write up the three main tradeoffs of CRDTs versus operational transforms as a note, briefly.", form: Form::Words, page: None, holds: &[&["crdt"], &["transform", "ot"]] },
         Case { id: "packing-list", ask: "Save this as a note: packing list for the offsite is laptop, charger, two adapters, rain jacket and the projector cable.", form: Form::Words, page: None, holds: &[&["adapter"], &["rain jacket"], &["projector"]] },
         Case { id: "method-table", ask: "Make a note with a table of GET, POST, PUT and DELETE: what each is for and whether it is safe to retry.", form: Form::Words, page: None, holds: &[&["get"], &["delete"], &["retry", "idempotent"]] },
@@ -117,6 +119,7 @@ fn grade_page(case: &Case, markdown: &str) -> Result<Vec<String>, String> {
         Form::Mixed if blocks.is_empty() || drawings > 0 => return Err(format!("wanted words with an HTML block, got {found}")),
         Form::Mixed if word_count(&words) < LEAST_PAGE_WORDS => return Err(format!("the prose is not in the Markdown: {found}")),
         Form::Alone if blocks.len() != 1 || drawings > 0 || !words.trim().is_empty() => return Err(format!("wanted one HTML block and nothing else, got {found}")),
+        Form::Sketch if drawings > 0 || !blocks.iter().any(|source| sketch_call(source).is_some()) => return Err(format!("wanted a sketch, got {found}")),
         Form::Drawing if drawings == 0 || !blocks.is_empty() => return Err(format!("wanted a drawing, got {found}")),
         Form::Words if drawings > 0 || !blocks.is_empty() || words.trim().is_empty() => return Err(format!("wanted plain Markdown, got {found}")),
         _ => {}
@@ -147,7 +150,8 @@ fn html_block_source(markdown: &str) -> &str {
 
 /// Measures each run of visible text against the colors behind it and reports
 /// the ones too faint to read. Text over an image or a gradient, and text in
-/// an SVG or a canvas, has no one color behind it and is left out. Also
+/// a canvas or an SVG that is not a sketch, has no one color behind it and is
+/// left out. Also
 /// reports how light the page and each box over a quarter of it are, the
 /// darkest and the lightest: a chart's bars are smaller than that. Each is
 /// also judged by its middle tone in the picture, however it was painted,
@@ -173,6 +177,13 @@ const [a,b]=[light(over(ink,behind)),light(behind)].sort((x,y)=>y-x);
 const ratio=(a+.05)/(b+.05);checked+=1;
 if(ratio<LEAST)low.set(text.slice(0,30),Math.round(ratio*100)/100);
 }
+for(const text of document.querySelectorAll(".sk-paper svg text")){
+const box=text.getBoundingClientRect(),style=getComputedStyle(text);
+const under=document.elementsFromPoint(box.left+box.width/2,box.top+box.height/2).filter(node=>node!==text&&!node.closest("text")).map(node=>rgba(node instanceof SVGGeometryElement?getComputedStyle(node).fill:getComputedStyle(node).backgroundColor));
+const behind=under.reduceRight((below,layer)=>over(layer,below),[255,255,255,1]),[a,b]=[light(over(rgba(style.fill),behind)),light(behind)].sort((x,y)=>y-x);
+const ratio=(a+.05)/(b+.05);checked+=1;
+if(ratio<LEAST)low.set(text.textContent.slice(0,30),Math.round(ratio*100)/100);
+}
 const backdrop=start=>{const layers=[];for(let node=start;node;node=node.parentElement)layers.push(rgba(getComputedStyle(node).backgroundColor));return layers.reduceRight((under,layer)=>over(layer,under),[255,255,255,1]);};
 const area=node=>{const box=node.getBoundingClientRect();return box.width*box.height;};
 const bitmap=await createImageBitmap(new Blob([Uint8Array.from(atob(picture),char=>char.charCodeAt(0))],{type:"image/png"}));
@@ -191,11 +202,12 @@ else if(!node.ownerSVGElement)boxes.push(light(backdrop(node)));
 else continue;
 boxes.push(...middle(node));
 }
-return {checked,low:[...low].slice(0,4),boxes:[Math.min(...boxes),Math.max(...boxes)]};
+await window.sketch?.checked;
+return {checked,low:[...low].slice(0,4),boxes:[Math.min(...boxes),Math.max(...boxes)],sketches:window.sketch?.made??[]};
 })("PICTURE")"#;
 
 /// One block in `appearance`: its picture, and the report on that picture.
-fn capture_block(source: &str, appearance: Appearance) -> Result<(preview::Capture, Value), String> {
+pub(super) fn capture_block(source: &str, appearance: Appearance) -> Result<(preview::Capture, Value), String> {
     let script = CONTRAST_SCRIPT.replace("LEAST", &LEAST_CONTRAST.to_string());
     preview::capture_measured(&block_document(source, appearance), html_block::PREVIEW_WIDTH, appearance, PREVIEW_TIMEOUT, &|png| script.replace("PICTURE", png))
 }
@@ -215,7 +227,7 @@ fn grade_backdrop(report: &Value, appearance: Appearance) -> Result<(), String> 
 }
 
 /// Whether one block ran cleanly and can be read in `appearance`.
-fn grade_capture(console: &[(String, String)], report: &Value, appearance: Appearance) -> Result<(), String> {
+pub(super) fn grade_capture(console: &[(String, String)], report: &Value, appearance: Appearance) -> Result<(), String> {
     let theme = appearance.as_str();
     if let Some((_, text)) = console.iter().find(|(level, _)| level == "error") {
         return Err(format!("console error in {theme}: {text}"));
@@ -229,7 +241,7 @@ fn grade_capture(console: &[(String, String)], report: &Value, appearance: Appea
 
 /// Whether this machine can preview a block at all, asked before any chat is
 /// spent on one.
-fn check_preview() -> Result<(), String> {
+pub(super) fn check_preview() -> Result<(), String> {
     let (shot, report) = capture_block("<p>Ready</p>", Appearance::Dark)?;
     grade_capture(&shot.console, &report, Appearance::Dark)
 }
@@ -237,6 +249,52 @@ fn check_preview() -> Result<(), String> {
 /// All but one of the whole set; every case of a chosen few.
 fn meets_gate(passed: usize, ran: usize, all: usize) -> bool {
     passed + usize::from(ran == all) >= ran
+}
+
+/// A core with the notes tools served, for chats to work in.
+pub(super) struct World {
+    dir: tempfile::TempDir,
+    core: Arc<crate::runtime::BridgeCore>,
+    registry: Arc<crate::adapters::AdapterRegistry>,
+}
+
+impl World {
+    pub(super) fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let core = Arc::new(crate::runtime::BridgeCore::for_tests(dir.path()));
+        core.db
+            .lock()
+            .unwrap()
+            .execute_batch(
+                "INSERT INTO projects(id,name,path,created_at) VALUES('p','Demo','/tmp/notes-eval','now');
+                 INSERT INTO workspaces(id,project_id,city,title,branch,path,status,created_at) VALUES('w','p','c','t','main','/tmp/notes-eval/w','ready','now');",
+            )
+            .unwrap();
+        crate::notes::tool::install(&core);
+        crate::notes::tool::serve_listener().expect("the notes-tool listener");
+        std::fs::create_dir_all(dir.path().join("cwd")).unwrap();
+        Self { dir, core, registry: registry() }
+    }
+
+    /// The Markdown of the page `ask` left behind: `page` (its title and body)
+    /// when there is one, else the one page the chat made.
+    pub(super) fn ask(&self, session: &str, page: Option<(&str, &str)>, ask: &str) -> (Result<String, String>, super::ChatRun) {
+        let notes = &self.core.notes;
+        // One at a time: deleting a page takes its tasks with it.
+        while let Some(note) = notes.list(&Default::default()).unwrap().into_iter().next() {
+            notes.delete(&note.id, "person").unwrap();
+        }
+        let target = page.map(|(title, body)| notes.create(CreatePage { title: Some(title.into()), content: Some(body.into()), ..Default::default() }, "person").unwrap().id);
+        let model = std::env::var("BRIDGE_NOTES_EVAL_MODEL").ok();
+        let chat = run_chat(&self.registry, &self.core, session, &self.dir.path().join("cwd"), model.as_deref(), ask, CHAT_TIMEOUT).unwrap_or_else(|error| panic!("{session}: {error}"));
+        assert!(!(chat.tools.is_empty() && chat.answer.contains("hit your") && chat.answer.contains("limit")), "the account is rate limited ({}); rerun once it resets", chat.answer.trim());
+        let made: Vec<String> = notes.list(&Default::default()).unwrap().into_iter().map(|note| note.id).filter(|id| Some(id) != target.as_ref()).collect();
+        let page = match (&target, made.as_slice()) {
+            (Some(id), []) | (None, [id]) => Ok(notes.read(id).unwrap().markdown),
+            _ => Err(format!("it made {} new pages", made.len())),
+        };
+        (page, chat)
+    }
 }
 
 #[test]
@@ -251,44 +309,16 @@ fn live_html() {
     let all = cases().len();
     let chosen: Vec<Case> = cases().into_iter().filter(|case| only.as_ref().is_none_or(|only| only.iter().any(|id| id == case.id))).collect();
     assert!(!chosen.is_empty(), "no case has an id in BRIDGE_NOTES_HTML_EVAL_ONLY");
-    if chosen.iter().any(|case| matches!(case.form, Form::Mixed | Form::Alone)) {
+    if chosen.iter().any(|case| matches!(case.form, Form::Mixed | Form::Alone | Form::Sketch)) {
         check_preview().unwrap_or_else(|error| panic!("this machine cannot preview a block, so no chat was started: {error}"));
     }
-    let dir = tempfile::tempdir().unwrap();
-    let core = Arc::new(crate::runtime::BridgeCore::for_tests(dir.path()));
-    core.db
-        .lock()
-        .unwrap()
-        .execute_batch(
-            "INSERT INTO projects(id,name,path,created_at) VALUES('p','Demo','/tmp/notes-eval','now');
-             INSERT INTO workspaces(id,project_id,city,title,branch,path,status,created_at) VALUES('w','p','c','t','main','/tmp/notes-eval/w','ready','now');",
-        )
-        .unwrap();
-    crate::notes::tool::install(&core);
-    crate::notes::tool::serve_listener().expect("the notes-tool listener");
-    let registry = registry();
-    let cwd = dir.path().join("cwd");
-    std::fs::create_dir_all(&cwd).unwrap();
-    let notes = core.notes.clone();
-
+    let world = World::new();
     let ran = chosen.len();
     let mut passed = 0;
     for case in chosen {
-        // One at a time: deleting a page takes its tasks with it.
-        while let Some(note) = notes.list(&Default::default()).unwrap().into_iter().next() {
-            notes.delete(&note.id, "person").unwrap();
-        }
-        let target = case.page.map(|(title, body)| notes.create(CreatePage { title: Some(title.into()), content: Some(body.into()), ..Default::default() }, "person").unwrap().id);
-        let chat = run_chat(&registry, &core, &format!("html-eval-{}", case.id), &cwd, None, case.ask, CHAT_TIMEOUT).unwrap_or_else(|error| panic!("{}: {error}", case.id));
-        assert!(!(chat.tools.is_empty() && chat.answer.contains("hit your") && chat.answer.contains("limit")), "the account is rate limited ({}); rerun once it resets", chat.answer.trim());
-
-        let made: Vec<String> = notes.list(&Default::default()).unwrap().into_iter().map(|note| note.id).filter(|id| Some(id) != target.as_ref()).collect();
-        let page = match (&target, made.as_slice()) {
-            (Some(id), []) | (None, [id]) => Ok(id.clone()),
-            _ => Err(format!("it made {} new pages", made.len())),
-        };
-        let markdown = page.as_ref().ok().map(|id| notes.read(id).unwrap().markdown);
-        let mut verdict = page.and_then(|_| grade_page(&case, markdown.as_deref().unwrap_or_default()));
+        let (page, chat) = world.ask(&format!("html-eval-{}", case.id), case.page, case.ask);
+        let markdown = page.as_ref().ok().cloned();
+        let mut verdict = page.and_then(|markdown| grade_page(&case, &markdown));
         for (index, source) in verdict.clone().unwrap_or_default().iter().enumerate() {
             for appearance in [Appearance::Dark, Appearance::Light] {
                 let shot = capture_block(source, appearance);
@@ -335,6 +365,7 @@ fn each_form_is_told_apart() {
         (Form::Mixed, format!("{PROSE}\n\n{block}")),
         (Form::Alone, format!("\n{block}\n")),
         (Form::Drawing, format!("The pipeline.\n\n{}", fenced("excalidraw", "{}"))),
+        (Form::Sketch, format!("The pipeline.\n\n{}", fenced("html", "<script>sketch(\"Nothing ships alone\", \"\", s => {})</script>"))),
         (Form::Words, format!("{PROSE}\n\n{}", fenced("js", "let html = 1;"))),
     ];
     for (wanted, _) in &pages {

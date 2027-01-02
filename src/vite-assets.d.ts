@@ -8,6 +8,21 @@ declare module "*.woff2" {
   export default url;
 }
 
+declare module "*.css?raw" {
+  const css: string;
+  export default css;
+}
+
+declare module "*.md?raw" {
+  const text: string;
+  export default text;
+}
+
+declare module "*.js?raw" {
+  const source: string;
+  export default source;
+}
+
 declare module "*.html?raw" {
   const html: string;
   export default html;
