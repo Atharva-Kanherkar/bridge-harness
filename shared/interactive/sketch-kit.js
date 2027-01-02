@@ -285,6 +285,7 @@
     sketch.made.push(record);
 
     if (arrows.length === 0 && boxes.length === 0) say("nothing is drawn; add boxes with s.box and join them with s.arrow");
+    if (record.accents > 2) say(`${record.accents} boxes and arrows have the accent; keep it on the one thing to remember, and at most its arrow`);
     boxes.forEach((a, i) => {
       if (a.x < 0 || a.x + a.w > WIDTH) say(`"${a.name}" is outside the picture, which is ${WIDTH} wide`);
       for (const b of boxes.slice(i + 1)) if (hits(a, b) && !inside(a, b) && !inside(b, a)) say(`"${a.name}" and "${b.name}" overlap; move them apart`);

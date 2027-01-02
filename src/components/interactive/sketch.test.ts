@@ -118,6 +118,7 @@ describe("the check", () => {
     ["a tone that does not exist", s => s.box(0, 0, 120, 90, { title: "One", tone: "red" }), /no tone "red"/],
     ["an arrow to nothing", s => s.arrow(two(s)[0], undefined), /joins two different boxes/],
     ["a place that is not a number", s => s.box(undefined, 0, 120, 90, { title: "One" }), /"One" needs numbers/],
+    ["an accent on everything", s => { for (const x of [0, 200, 400]) s.box(x, 0, 120, 80, { title: `Box ${x}`, tone: "accent" }); }, /3 boxes and arrows have the accent/],
     ["an empty picture", () => undefined, /nothing is drawn/],
   ];
 
