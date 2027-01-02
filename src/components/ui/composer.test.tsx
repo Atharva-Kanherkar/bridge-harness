@@ -2,7 +2,7 @@
 import { act, createRef } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { caretBox, ComposerField, ComposerFrame } from "./composer";
+import { caretBox, ComposerField, ComposerFrame, type ComposerFollow } from "./composer";
 import type { CaretPreference } from "@/protocol/generated/protocol";
 import { CARET_EVENT, CARET_STORAGE_KEY } from "@/caretSettings";
 
@@ -145,6 +145,89 @@ describe("ComposerField", () => {
     });
     expect(overlay.scrollTop).toBe(42);
     expect(onScroll).toHaveBeenCalledTimes(1);
+  });
+
+  describe("following arriving text", () => {
+    const LINE = 24;
+    const BOX = 120;
+    const lines = (count: number) => Array.from({ length: count }, (_, index) => `line ${index}`).join("\n");
+    const field = () => container.querySelector<HTMLTextAreaElement>("textarea")!;
+    const overlay = () => container.querySelector<HTMLElement>("[data-test-overlay]")!;
+    const show = (value: string, follow?: ComposerFollow) => act(() => {
+      root.render(
+        <ComposerField value={value} onChange={() => {}} follow={follow} hideInputText={!!follow}
+          overlay={follow && <span>{value}</span>} overlayProps={{ "data-test-overlay": "" }} />,
+      );
+    });
+    const atEnd = (value: string) => show(value, { at: value.length, rest: 0 });
+    const scrollBy = (top: number) => act(() => {
+      field().scrollTop = top;
+      field().dispatchEvent(new Event("scroll", { bubbles: true }));
+    });
+
+    beforeEach(() => {
+      // jsdom has no layout: the marker sits on the line its text puts it on.
+      vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+        const line = this.dataset.composerCaretMarker === undefined ? 0 : (this.previousSibling?.textContent ?? "").split("\n").length - 1;
+        return new DOMRect(0, line * LINE, 0, LINE);
+      });
+      vi.spyOn(Element.prototype, "clientHeight", "get").mockReturnValue(BOX);
+    });
+    afterEach(() => { vi.restoreAllMocks(); });
+
+    it("stays put while the text fits, then keeps the newest line in view on both layers", () => {
+      atEnd(lines(5));
+      expect(field().scrollTop).toBe(0);
+      atEnd(lines(12));
+      expect(field().scrollTop).toBe(12 * LINE - BOX);
+      expect(overlay().scrollTop).toBe(12 * LINE - BOX);
+    });
+
+    it("holds the reader's place after a scroll away, and follows again once the newest line is back", () => {
+      atEnd(lines(12));
+      scrollBy(30);
+      field().scrollTop = 0;
+      atEnd(lines(14));
+      expect(field().scrollTop).toBe(30);
+      expect(overlay().scrollTop).toBe(30);
+
+      scrollBy(14 * LINE - BOX);
+      atEnd(lines(16));
+      expect(field().scrollTop).toBe(16 * LINE - BOX);
+    });
+
+    it("does not take its own scroll for the reader's", () => {
+      atEnd(lines(12));
+      act(() => { field().dispatchEvent(new Event("scroll", { bubbles: true })); });
+      atEnd(lines(14));
+      expect(field().scrollTop).toBe(14 * LINE - BOX);
+    });
+
+    it("follows the arriving text, not the end of the draft after it", () => {
+      const spoken = lines(8);
+      const after = `\n${lines(10)}`;
+      show(spoken + after, { at: spoken.length, rest: after.length });
+      expect(field().scrollTop).toBe(8 * LINE - BOX);
+    });
+
+    it("rests on the last arrived line when the finished text lands a render after following ends", () => {
+      const spoken = lines(8);
+      const finished = lines(10);
+      const after = `\n${lines(6)}`;
+      show(spoken + after, { at: spoken.length, rest: after.length });
+      show("old draft");
+      field().scrollTop = 0;
+      show(finished + after);
+      expect(field().scrollTop).toBe(10 * LINE - BOX);
+    });
+
+    it("starts the next take following, even if the last one was scrolled away from", () => {
+      atEnd(lines(12));
+      scrollBy(0);
+      show(lines(12));
+      atEnd(lines(13));
+      expect(field().scrollTop).toBe(13 * LINE - BOX);
+    });
   });
 
   it("gives the textarea, both mirrors and the overlay one fixed line height, empty and filled", () => {

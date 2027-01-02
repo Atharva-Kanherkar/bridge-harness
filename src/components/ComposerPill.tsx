@@ -311,6 +311,10 @@ export function ComposerPill(props: ComposerPillProps) {
     : "";
   const smoothDictation = useSmoothDictation(dictatedTarget, voiceBusy);
   const showVoiceOverlay = voiceBusy && dictatedTarget.length > 0;
+  const followSpoken = showVoiceOverlay ? {
+    at: (voiceSegments ? voiceSegments.before.length + voiceSegments.lead.length : 0) + smoothDictation.text.length,
+    rest: voiceSegments ? voiceSegments.trail.length + voiceSegments.after.length : 0,
+  } : undefined;
   // The live caret, read in render on purpose: `caretEpoch` re-renders when it moves.
   // A suggestion continues the owner's text, so it waits until the owner has the box's.
   // oxlint-disable-next-line react/refs -- the caret position lives in the DOM, not in state
@@ -502,6 +506,7 @@ export function ComposerPill(props: ComposerPillProps) {
           hideInputText={showVoiceOverlay}
           overlay={fieldOverlay}
           overlayProps={showVoiceOverlay ? { "data-voice-overlay": "" } : undefined}
+          follow={followSpoken}
           value={displayValue}
           data-appshot-target={appshotTarget}
           aria-label="Message Bridge"
