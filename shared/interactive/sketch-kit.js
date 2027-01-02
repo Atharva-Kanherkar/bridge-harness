@@ -332,8 +332,11 @@
           else say(`"${value}" runs into "${other.name}"; move it`);
         }
         for (const other of seen.slice(i + 1)) if (hits(box, other.box)) say(`"${value}" and "${other.value}" are on top of each other`);
-        if (!owner) {
-          for (const arrow of arrows) if (arrow.name !== word.of && points(arrow).some(point => holds(grown(box, -2), point))) say(`${arrow.name} runs through the words "${value}"; move them`);
+        for (const arrow of arrows) {
+          // An arrow into a box that holds others may cross its words; through any other box it is already said.
+          const enters = owner && (inside(arrow.from, owner) || inside(arrow.to, owner));
+          if ((owner ? !enters : arrow.name === word.of) || !points(arrow).some(point => holds(grown(box, -2), point))) continue;
+          say(`${arrow.name} runs through the words "${value}"; ${owner ? "let it enter that box from another side" : "move them"}`);
         }
       });
       for (const problem of problems) console.error(`sketch: ${problem}`);

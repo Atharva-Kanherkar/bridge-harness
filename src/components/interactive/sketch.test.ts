@@ -119,6 +119,11 @@ describe("the check", () => {
     }, /from "One" to "Two" and the arrow from .+ lie on top of each other/],
     ["an arrow through a box", s => { const [one] = two(s); s.arrow(one, s.box(440, 0, 120, 80, { title: "Three" })); }, /to "Three" runs through "Two"/],
     ["an inner box on its outer box's words", s => { s.box(0, 0, 300, 200, { title: "Outer" }); s.box(80, 60, 140, 80, { title: "Inner" }); }, /"Inner" covers the words "Outer"/],
+    ["an arrow through the words of the box it enters", s => {
+      const outside = s.box(200, 0, 120, 60, { title: "Outside" });
+      s.box(100, 120, 320, 240, { title: "Group", top: true });
+      s.arrow(outside, s.box(200, 200, 120, 60, { title: "Inside" }));
+    }, /to "Inside" runs through the words "Group"; let it enter that box from another side/],
     ["an icon that does not exist", s => s.box(0, 0, 120, 90, { title: "One", icon: "rocket" }), /no icon "rocket"; there is person, laptop/],
     ["a tone that does not exist", s => s.box(0, 0, 120, 90, { title: "One", tone: "red" }), /no tone "red"/],
     ["an arrow to nothing", s => s.arrow(two(s)[0], undefined), /joins two different boxes/],
