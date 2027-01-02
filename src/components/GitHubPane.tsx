@@ -20,7 +20,7 @@ import {
   GitMerge,
   GitPullRequest,
   GitPullRequestDraft,
-  Info,
+  GitBranch,
   ListFilter,
   ListTodo,
   MessageSquare,
@@ -33,7 +33,6 @@ import {
   Tag,
   ThumbsUp,
   TriangleAlert,
-  X,
   MessageSquarePlus,
   MessageSquareDot,
   Plus,
@@ -57,7 +56,7 @@ import { PaneState } from "@/components/ui/pane";
 import { RowButton } from "@/components/ui/row";
 import { ScreenHeading } from "@/components/ui/screen";
 import { SearchReveal } from "@/components/ui/search-reveal";
-import { Segmented } from "@/components/ui/segmented";
+import { CONNECTOR_LOGOS } from "./connectorLogos";
 import { Tip } from "@/components/ui/tooltip";
 import { Skeleton, SkeletonRegion, SkeletonRows, SkeletonText, SkeletonDot } from "@/components/ui/skeleton";
 import { Avatar, AvatarScope, Monogram } from "./github/Avatar";
@@ -101,7 +100,7 @@ import type {
   ReviewDecision,
   ReviewJob,
 } from "../protocol/generated/protocol";
-import { SegmentedItem } from "@/components/ui/segmented";
+
 import { useNow } from "../useNow";
 import { useResetOnChange } from "../useResetOnChange";
 
@@ -367,26 +366,8 @@ function LabelControls({ available, current, disabled, onChange }: {
   </div>;
 }
 
-/** The list search field. One control for both lists; the placeholder says
- * which one it is filtering. */
-function ListSearch({ value, onChange, placeholder }: { value: string; onChange: (next: string) => void; placeholder: string }) {
-  return <label className="u-glass-soft flex min-w-44 flex-1 basis-44 items-center rounded-md border border-border pl-2 pr-0.5 text-meta text-foreground">
-    <Search size={11.5} className="shrink-0 text-muted-foreground" aria-hidden="true" />
-    <Input
-      type="search"
-      unstyled
-      size="sm"
-      value={value}
-      onChange={event => onChange(event.target.value)}
-      placeholder={placeholder}
-      aria-label={placeholder}
-      className="min-w-0 flex-1"
-    />
-    {value && <Button variant="ghost" size="icon-compact" onClick={() => onChange("")} aria-label="Clear the filter">
-      <X className="size-2.5" aria-hidden="true" />
-    </Button>}
-  </label>;
-}
+const GitHubLogo = CONNECTOR_LOGOS.github;
+const COMPACT_LIST = "@container/rows min-h-0 flex-1 divide-y divide-foreground/8 overflow-y-auto px-4";
 
 /** Narrowest pane that still fits the page layout: the labelled tabs beside
  *  the repository slug, and a four-column pull request table whose fixed
@@ -666,10 +647,8 @@ export function GitHubPane({ workspaceId, workspaceBranch, sessionId, intent, on
         {visiblePrs.map(pr => <PullRequestTableRow key={pr.number} pr={pr} onOpen={() => void openDetail(pr.number)} />)}
       </DataGrid>
     </div>
-    : <div className="min-h-0 flex-1 overflow-y-auto px-3 py-3 sm:px-4">
-      <div className="divide-y divide-border overflow-hidden rounded-panel border border-border bg-card">
-        {visiblePrs.map((pr, index) => <PullRequestRow key={pr.number} pr={pr} index={index} active={pr.number === selected} onOpen={() => void openDetail(pr.number)} />)}
-      </div>
+    : <div className={COMPACT_LIST}>
+      {visiblePrs.map((pr, index) => <PullRequestRow key={pr.number} pr={pr} index={index} active={pr.number === selected} onOpen={() => void openDetail(pr.number)} />)}
     </div>);
   const issueList = visibleIssues && <IssueList issues={visibleIssues} wide={wide} active={selectedIssue} onOpen={number => void openIssue(number)} />;
   // Beside an open item on a wide page: the list it was opened from.
@@ -766,9 +745,9 @@ export function GitHubPane({ workspaceId, workspaceBranch, sessionId, intent, on
       : "repository";
 
   const surfaces = [
-    ["pulls", "Pull requests", GitPullRequest, prs?.length],
-    ["issues", "Issues", ListTodo, issues?.length],
-    ["repository", "Repository", Info, undefined],
+    { value: "pulls", label: "Pull requests", count: prs?.length },
+    { value: "issues", label: "Issues", count: issues?.length },
+    { value: "repository", label: "Repository" },
   ] as const;
   const pickSurface = (id: SurfaceTab) => { setPushDirection("back"); setSurfaceTab(id); setSelected(undefined); setSelectedIssue(undefined); setQuery(""); };
   const refresh = () => { void loadSurface(true); if (selected !== undefined) void openDetail(selected, true); if (selectedIssue !== undefined) void openIssue(selectedIssue, true); };
@@ -779,7 +758,12 @@ export function GitHubPane({ workspaceId, workspaceBranch, sessionId, intent, on
   const facetOptions = PULL_REQUEST_FACETS.map(choice => ({ value: choice.id, label: choice.label }));
   const pageFacets = facetOptions.map(option => option.value === "all" ? { ...option, label: "All states" } : option);
   const surfaceTabs = <AppTabs label="GitHub repository actions" value={surfaceTab} onChange={pickSurface}
-    tabs={surfaces.map(([value, label, , count]) => ({ value, label, count }))} />;
+    tabs={page ? surfaces : surfaces.map(({ value, label }) => ({ value, label }))} />;
+  const filters = showsFilters && <>
+    <SearchReveal key={surfaceTab} label={surfaceTab === "pulls" ? "Filter pull requests" : "Filter issues"} value={query} onChange={setQuery} />
+    {surfaceTab === "pulls" && <FilterMenu label="Pull request filters" value={facet} options={page ? pageFacets : facetOptions}
+      onChange={setFacet} icon={page ? ListFilter : undefined} tone={page ? "outline" : "ghost"} />}
+  </>;
 
   return <GithubMediaScope.Provider value={mediaScope}><section ref={paneRef} data-gh-pane-root="" className="relative flex h-full w-full min-w-0 flex-col" aria-label="GitHub repository">
     {toolbar?.({ run: refresh, busy: refreshing })}
@@ -791,36 +775,30 @@ export function GitHubPane({ workspaceId, workspaceBranch, sessionId, intent, on
           <CopyButton value={repoLabel!} label={`Copy ${repoLabel}`} />
           {repositoryUrl && <OpenOnGithub url={repositoryUrl} what={repoLabel!} />}
         </span>}
-        action={showsFilters && <>
-          <SearchReveal label={surfaceTab === "pulls" ? "Filter pull requests" : "Filter issues"} value={query} onChange={setQuery} />
-          {surfaceTab === "pulls" && <FilterMenu label="Pull request filters" value={facet} options={pageFacets} onChange={setFacet} icon={ListFilter} />}
-        </>} />}
+        action={filters} />}
       {status?.repository && surfaceTabs}
-    </header> : <header className="flex shrink-0 flex-col gap-1.5 border-b border-border bg-background picture:bg-transparent p-1.5">
-      <div className="flex h-8 items-center gap-1.5">
-        <div className="flex min-w-0 flex-1 items-center gap-1.5">
-          <span className="inline-flex size-7 shrink-0 items-center justify-center text-muted-foreground">
-            <FolderGit2 size={13} strokeWidth={1.7} aria-hidden="true" />
-          </span>
-          {repoLabel && <CopyButton value={repoLabel} label={`Copy ${repoLabel}`} className="min-w-0 shrink">
-            <span className="min-w-0 truncate font-mono text-caption">{repoLabel}</span>
-          </CopyButton>}
+    </header> : <header className="@container shrink-0 bg-background px-4 pt-3 picture:bg-transparent">
+      <div className="flex flex-wrap items-center gap-y-1">
+        <div className="group/repo flex min-w-0 grow basis-48 items-center gap-2 @md:basis-full">
+          <span className="shrink-0"><GitHubLogo size={18} /></span>
+          {repoLabel && status?.repository && <div className="@container/slug flex min-w-0 flex-1 items-center gap-1 text-ui">
+            <span className="flex min-w-0 items-baseline gap-1.5">
+              <span className="hidden min-w-0 shrink-[3] truncate text-foreground/65 @min-[10rem]/slug:inline">{status.repository.owner}</span>
+              <span className="hidden text-foreground/50 @min-[10rem]/slug:inline">/</span>
+              <span className="truncate font-semibold">{status.repository.name}</span>
+            </span>
+            <span className="opacity-0 transition-opacity group-hover/repo:opacity-100 focus-within:opacity-100">
+              <CopyButton value={repoLabel} label={`Copy ${repoLabel}`} />
+            </span>
+          </div>}
+          <div className="ml-auto flex items-center">
+            {repositoryUrl && <OpenOnGithub url={repositoryUrl} what={repoLabel ?? "the repository"} />}
+            {!toolbar && refreshButton}
+          </div>
         </div>
-        <div className="u-segmented flex shrink-0 items-center p-0.5" role="toolbar" aria-label="GitHub repository actions">
-          {surfaces.map(([id, label, Icon]) => <Tip key={id} label={label}><SegmentedItem
-            aria-label={label}
-            active={surfaceTab === id}
-            onClick={() => pickSurface(id)}
-            icon
-          ><Icon size={13} strokeWidth={1.7} aria-hidden="true" /></SegmentedItem></Tip>)}
-          {repositoryUrl && <OpenOnGithub url={repositoryUrl} what={repoLabel ?? "the repository"} />}
-          {!toolbar && refreshButton}
-        </div>
+        <div className="order-last w-full @md:order-none @md:grow @md:basis-64">{surfaceTabs}</div>
+        {filters && <div className="ml-auto flex min-w-0 max-w-full items-center gap-1 @max-md:has-[[role=search]]:basis-full">{filters}</div>}
       </div>
-      {showsFilters && <div className="flex flex-wrap items-center gap-1.5 pb-0.5">
-        <ListSearch value={query} onChange={setQuery} placeholder={surfaceTab === "pulls" ? "Filter pull requests" : "Filter issues"} />
-        {surfaceTab === "pulls" && <Segmented label="Pull request filters" value={facet} options={facetOptions} onChange={setFacet} />}
-      </div>}
     </header>}
     {connectOpen && <ConnectRepositoryDialog
       workspaceId={workspaceId}
@@ -898,50 +876,61 @@ function PullRequestTableRow({ pr, onOpen }: { pr: PullRequestListItem; onOpen: 
   </DataGridRow>;
 }
 
-/** A pull request in a narrow list: chat's dock, or the list beside an open
- *  item on the page. */
+function CompactRow({ item, index, active, onOpen, status, children }: {
+  item: PullRequestListItem | GithubIssuesResult["issues"][number];
+  index: number;
+  active: boolean;
+  onOpen: () => void;
+  status?: React.ReactNode;
+  children: React.ReactNode;
+}) {
+  return <div
+    className={cn("github-row-enter group relative flex transition-colors hover:bg-accent/50", active && "bg-accent/60")}
+    style={{ "--github-row-delay": `${Math.min(index, 12) * 28}ms` } as React.CSSProperties}
+  >
+    <RowButton size="bare" tone="plain" shape="flush" onClick={onOpen} aria-current={active || undefined}>
+      <span className="min-w-0 flex-1 py-3 @lg/rows:py-3.5">
+        <span className="flex items-start justify-between gap-3">
+          <span className="min-w-0 text-ui font-medium leading-5 wrap-anywhere text-foreground @lg/rows:text-body">{item.title}</span>
+          {status}
+        </span>
+        <span className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 pr-16 text-meta text-foreground/65">
+          <span className="tabular-nums">#{item.number}</span>
+          <span aria-hidden="true">·</span>
+          <span className="max-w-full truncate">{item.author?.login ?? "ghost"}</span>
+          {children}
+        </span>
+      </span>
+    </RowButton>
+    <span className="absolute right-0 bottom-1.5 flex items-center opacity-0 transition-opacity focus-within:opacity-100 group-hover:opacity-100 @lg/rows:bottom-2">
+      <CopyButton value={item.url} label={`Copy the link to #${item.number}`} />
+      <OpenOnGithub url={item.url} what={`#${item.number}`} />
+    </span>
+  </div>;
+}
+
 function PullRequestRow({ pr, index, active, onOpen }: { pr: PullRequestListItem; index: number; active: boolean; onOpen: () => void }) {
   const rollup = ROLLUP[rollupState(pr)];
   const RollupIcon = rollup.icon;
   const review = REVIEW[pr.reviewDecision];
-  const stateTone = pr.isDraft || pr.state === "merged" ? "text-muted-foreground" : "text-foreground";
-  const actions = <span className="u-glass-soft absolute bottom-2.5 right-1.5 flex items-center rounded-md opacity-0 transition-opacity focus-within:opacity-100 group-hover:opacity-100">
-    <CopyButton value={pr.url} label={`Copy the link to #${pr.number}`} />
-    <OpenOnGithub url={pr.url} what={`#${pr.number}`} />
-  </span>;
-  const rowClass = cn("github-row-enter group relative transition-colors hover:bg-accent/50", active && "bg-accent/60");
-  const delay = { "--github-row-delay": `${Math.min(index, 12) * 28}ms` } as React.CSSProperties;
-
-  return <div className={cn(rowClass, "flex items-start")} style={delay}>
-    <RowButton size="bare" tone="plain" shape="flush" onClick={onOpen} className="flex-1"><span className="flex min-w-0 flex-1 items-start gap-2.5 px-3 py-3">
-      <PullRequestStateGlyph pr={pr} size={15} className={cn("mt-0.5 shrink-0", stateTone)} />
-      <span className="min-w-0 flex-1">
-        <span className="flex flex-wrap items-start gap-x-1.5 gap-y-1">
-          {/* A real basis: with `flex-1` the badges never wrap, and a 320px
-              dock squeezed the title into a column three words wide. */}
-          <span className="min-w-0 grow basis-48 text-ui font-medium leading-5 text-foreground">{pr.title}</span>
-          {pr.mergeability === "conflicting" && <Badge variant="warning" size="sm">Conflicts</Badge>}
-          {pr.isDraft && <Badge variant="outline" size="sm">Draft</Badge>}
-          {review && <Badge variant={review.variant} size="sm">{review.label}</Badge>}
-          {pr.checks.total > 0 && <Tip label={`${rollup.label} — ${pr.checks.passed}/${pr.checks.total} checks passed`}><span className={cn("inline-flex shrink-0 items-center gap-1 font-mono text-caption tabular-nums", rollup.className)}>
-            <RollupIcon size={12} aria-hidden="true" className={cn(rollup.live && "github-check-live")} />
-            {pr.checks.passed}/{pr.checks.total}
-          </span></Tip>}
-        </span>
-        <span className="mt-1 flex items-center gap-1.5 pr-14 text-caption text-muted-foreground">
-          <span className="shrink-0 tabular-nums">#{pr.number}</span>
-          <span aria-hidden="true">·</span>
-          <span className="truncate font-mono">{pr.headBranch}</span>
-          <span aria-hidden="true">·</span>
-          <span className="shrink-0">{pr.author?.login ?? "ghost"}</span>
-        </span>
-        {pr.checks.total > 0 && <RollupMeter checks={pr.checks} className="mt-2 w-full max-w-40" />}
-      </span>
-    </span></RowButton>
-    {/* Absolute, so the affordances cost the title no width until a pointer
-        (or the keyboard) is actually on the row. */}
-    {actions}
-  </div>;
+  const checks = pr.checks.total > 0 && <Tip label={`${rollup.label}, ${pr.checks.passed}/${pr.checks.total} checks passed`}>
+    <span className="inline-flex shrink-0 items-center gap-1.5 text-meta leading-5 tabular-nums text-foreground/65">
+      <RollupIcon size={13} aria-hidden="true" className={cn(rollup.className, rollup.live && "github-check-live")} />
+      <span className="sr-only">{rollup.label}, </span>{pr.checks.passed}/{pr.checks.total}<span className="sr-only"> checks passed</span>
+    </span>
+  </Tip>;
+  return <CompactRow item={pr} index={index} active={active} onOpen={onOpen} status={checks}>
+    {pr.isDraft && <span className="inline-flex items-center gap-1"><GitPullRequestDraft size={12} aria-hidden="true" />Draft</span>}
+    {pr.state === "merged" && <span className="text-info">Merged</span>}
+    {pr.mergeability === "conflicting" && <span className="inline-flex items-center gap-1 text-warning"><TriangleAlert size={12} aria-hidden="true" />Conflicts</span>}
+    {review && <Badge variant={review.variant} size="sm">{review.label}</Badge>}
+    <span className="@container/branch min-w-0 flex-1">
+      <Tip label={pr.headBranch}><span className="hidden items-center gap-1 text-caption @min-[4rem]/branch:flex">
+        <GitBranch size={11} className="shrink-0" aria-hidden="true" />
+        <span className="truncate font-mono">{pr.headBranch}</span>
+      </span></Tip>
+    </span>
+  </CompactRow>;
 }
 
 /** Every rendered patch line is a DOM node; unbounded patches froze the
@@ -1136,27 +1125,12 @@ function IssueList({ issues, wide, active, onOpen }: { issues: GithubIssuesResul
         <span className="flex items-center opacity-0 transition-opacity group-hover/row:opacity-100 focus-within:opacity-100"><CopyButton value={issue.url} label={`Copy the link to #${issue.number}`} /><OpenOnGithub url={issue.url} what={`#${issue.number}`} /></span>
       </>} /></div>)}
   </div>;
-  return <div className={"min-h-0 flex-1 overflow-y-auto px-3 py-3 sm:px-4"}>
-    <div className="divide-y divide-border overflow-hidden rounded-panel border border-border bg-card">
-      {issues.map((issue, index) => <div
-        key={issue.number}
-        className={cn("github-row-enter group relative flex items-start transition-colors hover:bg-accent/50", active === issue.number && "bg-accent/60")}
-        style={{ "--github-row-delay": `${Math.min(index, 12) * 28}ms` } as React.CSSProperties}
-      >
-        <RowButton size="bare" tone="plain" shape="flush" onClick={() => onOpen(issue.number)} className="flex-1"><span className="flex min-w-0 flex-1 items-start gap-2.5 px-3 py-3">
-          <CircleDot size={14} strokeWidth={1.8} className={cn("mt-0.5 shrink-0", issue.state === "open" ? "text-foreground" : "text-muted-foreground")} aria-hidden="true" />
-          <span className="min-w-0 flex-1">
-            <span className="block pr-14 text-ui font-medium leading-5 text-foreground">{issue.title}</span>
-            <span className="mt-1 flex items-center gap-1.5 text-caption text-muted-foreground"><span className="font-mono tabular-nums">#{issue.number}</span><span aria-hidden="true">·</span><span>{issue.author?.login ?? "ghost"}</span>{!Number.isNaN(Date.parse(issue.updatedAt)) && <><span aria-hidden="true">·</span><span>updated {relativeTime(issue.updatedAt, new Date())}</span></>}</span>
-            {!!issue.labels.length && <span className="mt-2 flex flex-wrap gap-1">{issue.labels.map(label => <LabelBadge key={label.name} label={label} />)}</span>}
-          </span>
-        </span></RowButton>
-        <span className="u-glass-soft absolute right-1.5 top-2.5 flex items-center rounded-md opacity-0 transition-opacity focus-within:opacity-100 group-hover:opacity-100">
-          <CopyButton value={issue.url} label={`Copy the link to #${issue.number}`} />
-          <OpenOnGithub url={issue.url} what={`#${issue.number}`} />
-        </span>
-      </div>)}
-    </div>
+  return <div className={COMPACT_LIST}>
+    {issues.map((issue, index) => <CompactRow key={issue.number} item={issue} index={index} active={active === issue.number} onOpen={() => onOpen(issue.number)}>
+      {issue.state !== "open" && <span>Closed</span>}
+      {!Number.isNaN(Date.parse(issue.updatedAt)) && <span>updated {relativeTime(issue.updatedAt, new Date())}</span>}
+      {issue.labels.map(label => <LabelBadge key={label.name} label={label} />)}
+    </CompactRow>)}
   </div>;
 }
 
