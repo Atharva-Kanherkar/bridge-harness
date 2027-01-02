@@ -5,7 +5,8 @@ import { useLatest } from "./useLatest";
 /** How long the first Escape waits for the second. */
 export const ESCAPE_STOP_MS = 2000;
 
-const OPEN_LAYER = ["dialog", "alertdialog", "menu", "listbox"]
+/** Anything open over the page that owns the keyboard. */
+export const OPEN_LAYER = ["dialog", "alertdialog", "menu", "listbox"]
   .map(role => `[role="${role}"]:not([aria-hidden="true"])`).join(",");
 
 /** WebKit reports the key that ends an IME conversion after `compositionend`,

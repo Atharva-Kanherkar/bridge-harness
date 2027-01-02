@@ -1428,7 +1428,7 @@ pub fn start_session(
         .as_ref()
         .and_then(|(_, provider_id)| provider_id.clone());
     let checkpoint_context = if existing.is_some() {
-        state.session_context.lock().unwrap().projecting(&session_id);
+        state.session_context.lock().unwrap_or_else(std::sync::PoisonError::into_inner).projecting(&session_id);
         restoration::checkpoint_context(&db, &session_id)?
     } else {
         None
@@ -1859,7 +1859,7 @@ pub fn start_session(
     crate::tool_selection::forget_applied(state, &session_id);
     // A compaction still pending was asked of a process that is gone.
     compaction_controller::CompactionController::abandon(
-        &state.db.lock().unwrap(), &session_id, "the agent stopped before it finished",
+        &state.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner), &session_id, "the agent stopped before it finished",
     )?;
     state
         .adapters
@@ -2308,7 +2308,7 @@ fn stored_handoff(state: &Arc<BridgeCore>, session_id: &str, has_prior_history: 
     if !has_prior_history {
         return Ok(None);
     }
-    state.session_context.lock().unwrap().projecting(session_id);
+    state.session_context.lock().unwrap_or_else(std::sync::PoisonError::into_inner).projecting(session_id);
     state.with_read(|db| restoration::checkpoint_context(db, session_id))
 }
 
@@ -3380,7 +3380,7 @@ fn start_chat_claimed_when(core: &Arc<BridgeCore>, session_id: String, when: Sta
     crate::tool_selection::record_applied(state, &session_id, tool_record.applied(&thread_id, &started_at));
     // A compaction still pending was asked of a process that is gone.
     compaction_controller::CompactionController::abandon(
-        &state.db.lock().unwrap(), &session_id, "the agent stopped before it finished",
+        &state.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner), &session_id, "the agent stopped before it finished",
     )?;
     state
         .adapters
@@ -12316,7 +12316,7 @@ fn give_up_compaction(core: &Arc<BridgeCore>, session_id: &str) {
     let waiting = core
         .db
         .lock()
-        .unwrap()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
         .query_row(
             "SELECT EXISTS(SELECT 1 FROM queued_session_input WHERE session_id=?1 AND state='queued')",
             params![session_id],
@@ -12331,7 +12331,27 @@ fn give_up_compaction(core: &Arc<BridgeCore>, session_id: &str) {
             drain_queued_input_claimed(core, session_id);
         }
         Err(error) => {
-            let _ = store::event(&core.db.lock().unwrap(), "session", "session.input.delivery_failed", session_id, &error.to_string());
+            let _ = store::event(&core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner), "session", "session.input.delivery_failed", session_id, &error.to_string());
+        }
+    }
+}
+
+/// End every top-level checkpoint turn that has run out of time by `now`.
+fn settle_unanswered_checkpoints(core: &Arc<BridgeCore>, now: chrono::DateTime<Utc>) {
+    // Bound first: in the `for` head the guard would live through the loop,
+    // and settling a chat takes the same lock.
+    let unanswered = unanswered_checkpoints(&core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner), now);
+    for (session_id, reason) in unanswered {
+        if reason == compaction_controller::CompactionReason::BeforeShutdown {
+            let _ = compaction_controller::CompactionController::record_failure(
+                &core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner),
+                &session_id,
+                "shutdown checkpoint timed out; termination continued",
+                1,
+            );
+            finish_orchestrator_shutdown(core, &session_id, adapters::ShutdownReason::UserStopped);
+        } else {
+            give_up_compaction(core, &session_id);
         }
     }
 }
@@ -12431,19 +12451,7 @@ fn maintain_worker_pool(core: &Arc<BridgeCore>) {
         );
         finish_worker_checkpoint(core, &session_id, adapters::ShutdownReason::Failed);
     }
-    for (session_id, reason) in unanswered_checkpoints(&state.db.lock().unwrap(), Utc::now()) {
-        if reason == compaction_controller::CompactionReason::BeforeShutdown {
-            let _ = compaction_controller::CompactionController::record_failure(
-                &state.db.lock().unwrap(),
-                &session_id,
-                "shutdown checkpoint timed out; termination continued",
-                1,
-            );
-            finish_orchestrator_shutdown(core, &session_id, adapters::ShutdownReason::UserStopped);
-        } else {
-            give_up_compaction(core, &session_id);
-        }
-    }
+    settle_unanswered_checkpoints(core, Utc::now());
     let workspaces = {
         let db = state.db.lock().unwrap();
         if worker_pool::WorkerPool::maintain_queue(&db, Utc::now()).is_err() {
@@ -15739,7 +15747,7 @@ pub fn compact_for_person(
     let prompt = core.begin_manual_compaction(session_id)?;
     if let Err(error) = send_internal_checkpoint_turn(core, session_id, &prompt) {
         compaction_controller::CompactionController::abandon(
-            &core.db.lock().unwrap(), session_id, &format!("checkpoint turn could not start: {error}"),
+            &core.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner), session_id, &format!("checkpoint turn could not start: {error}"),
         )?;
         return Err(BridgeError::Invalid(format!("Compaction could not start: {error}. Your conversation history is intact.")));
     }
@@ -19015,7 +19023,7 @@ mod submit_input_tests {
             [("chat".to_owned(), compaction_controller::CompactionReason::Manual)]
         );
 
-        give_up_compaction(&core, "chat");
+        settle_unanswered_checkpoints(&core, asked + chrono::Duration::seconds(compaction_controller::MANUAL_TIMEOUT_SECONDS));
         assert_eq!(checkpoint_outcome(&core), (false, serde_json::json!("timeout_or_exit")));
         assert_eq!(session_status(&core), "stopped");
         assert!(!core.adapters.lock().unwrap().contains_key("chat"), "the process is still in that turn, so it goes");

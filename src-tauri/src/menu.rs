@@ -6,14 +6,20 @@
 //! implementation. The predefined Edit items are not decoration: a custom
 //! macOS menu without them takes copy and paste away from the webview.
 
+use std::collections::HashMap;
+
 use tauri::{
-    menu::{Menu, MenuEvent, MenuItem, MenuItemBuilder, SubmenuBuilder},
+    menu::{Menu, MenuEvent, MenuItem, MenuItemBuilder, MenuItemKind, SubmenuBuilder},
     AppHandle, Emitter, Runtime,
 };
 
 /// The event the webview listens on. Mirrors `MENU_COMMAND_EVENT` in
 /// `src/keymap.ts`.
 pub const MENU_COMMAND_EVENT: &str = "bridge-menu-command";
+
+/// The event the webview sends its current chords on, by command id, after
+/// loading and whenever the person changes one.
+pub const MENU_ACCELERATORS_EVENT: &str = "bridge-menu-accelerators";
 
 /// Command id, menu label, accelerator. Mirrors the keymap entries that name a
 /// submenu; the ids are the contract, the labels are Apple's title casing.
@@ -170,6 +176,35 @@ pub fn build<R: Runtime>(handle: &AppHandle<R>) -> tauri::Result<Menu<R>> {
     )
 }
 
+/// The chords in a `MENU_ACCELERATORS_EVENT` payload that belong to this menu.
+/// One without a command modifier would take a plain key away from every text
+/// field, so it is dropped.
+fn parse_accelerators(payload: &str) -> HashMap<String, String> {
+    serde_json::from_str::<HashMap<String, String>>(payload)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|(id, accelerator)| is_command(id) && accelerator.contains("CmdOrCtrl"))
+        .collect()
+}
+
+/// Show and answer the person's own chords. Without this the menu would keep
+/// firing the chord a command was moved away from.
+pub fn set_accelerators<R: Runtime>(app: &AppHandle<R>, payload: &str) {
+    let Some(menu) = app.menu() else { return };
+    let accelerators = parse_accelerators(payload);
+    for entry in menu.items().unwrap_or_default() {
+        let MenuItemKind::Submenu(submenu) = entry else { continue };
+        for item in submenu.items().unwrap_or_default() {
+            let MenuItemKind::MenuItem(item) = item else { continue };
+            if let Some(accelerator) = accelerators.get(item.id().as_ref()) {
+                if let Err(error) = item.set_accelerator(Some(accelerator)) {
+                    crate::diagnostics::record(&format!("menu shortcut {accelerator} was refused: {error}"));
+                }
+            }
+        }
+    }
+}
+
 /// Forward a Bridge menu pick to the webview, which dispatches it exactly as
 /// it dispatches the same command's chord.
 pub fn dispatch<R: Runtime>(app: &AppHandle<R>, event: MenuEvent) {
@@ -191,6 +226,16 @@ mod tests {
         // Predefined ids belong to the platform, not to the webview.
         assert!(!is_command("quit"));
         assert!(!is_command("copy"));
+    }
+
+    #[test]
+    fn only_command_chords_for_menu_commands_are_accepted() {
+        let accepted = parse_accelerators(
+            r#"{"new-chat":"CmdOrCtrl+J","open-notes":"N","quit":"CmdOrCtrl+Y"}"#,
+        );
+        assert_eq!(accepted.len(), 1);
+        assert_eq!(accepted["new-chat"], "CmdOrCtrl+J");
+        assert!(parse_accelerators("not json").is_empty());
     }
 
     #[test]
