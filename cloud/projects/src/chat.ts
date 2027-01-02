@@ -17,7 +17,7 @@ import { keyIn, redact } from "./redact";
 import { replyTo, type Reply } from "./reply";
 import { isKeyName, parseSetup } from "./setup";
 import { networkRules, parseSite, type NetworkRule } from "./sites";
-import { AWAKE_MS, ComputerError, GONE, Sprites, UNPAID } from "./sprites";
+import { AWAKE_MS, cannotCopy, ComputerError, GONE, Sprites, UNPAID } from "./sprites";
 import { CLOUD_AGENTS, type AgentId } from "../../../shared/cloud-projects/agents";
 import { COMPUTER_PARTS, isOver, SET_UP_MESSAGE, SETUP_ORDER, type SetupProgress } from "../../../shared/cloud-projects/setup-progress";
 import type { ChatView, Phase } from "../../../shared/cloud-projects/view";
@@ -389,7 +389,7 @@ export class Chat extends DurableObject<Env> {
     try {
       await this.sprites.fork(from, build ? BUILT : CLEAN, name);
     } catch (error) {
-      if (error instanceof ComputerError && error.status === GONE) await (build ? project(this.env, this.who.project).lost(build) : operator(this.env).lost(from));
+      if (cannotCopy(error)) await (build ? project(this.env, this.who.project).lost(build) : operator(this.env).lost(from));
       throw error;
     }
     await this.sprites.setNetwork(name, await this.rules());
