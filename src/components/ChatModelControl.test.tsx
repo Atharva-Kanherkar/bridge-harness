@@ -78,6 +78,7 @@ const row = (name: string) => [...panel().querySelectorAll<HTMLButtonElement>('b
 const slider = () => panel().querySelector<HTMLElement>('[role="slider"]')!;
 /** The level the slider rests on, or null for the provider's default. */
 const level = () => { const text = slider().getAttribute("aria-valuetext"); return text === "Default" ? null : text; };
+const pressOn = (target: Element) => act(async () => { target.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, cancelable: true })); });
 const key = (target: Element, name: string) => act(async () => { target.dispatchEvent(new KeyboardEvent("keydown", { key: name, bubbles: true, cancelable: true })); });
 
 describe("ChatModelControl accounts", () => {
@@ -304,6 +305,45 @@ describe("ChatModelControl", () => {
     await showProvider("cursor");
     await act(async () => row("Claude Opus 4.1").click());
     expect(onChange).toHaveBeenCalledWith("cursor", "cursor/claude-opus-4.1", null);
+  });
+
+  it("closes on a press outside, even one the page stops, and not on a press inside", async () => {
+    const outside = document.createElement("div");
+    outside.addEventListener("pointerdown", event => event.stopPropagation());
+    document.body.append(outside);
+    try {
+      await act(async () => root.render(<ChatModelControl adapters={claudeAdapters} harness="claude" model="opus" onChange={vi.fn()} />));
+      await openPicker();
+      await pressOn(panel().querySelector("input")!);
+      expect(panel()).not.toBeNull();
+      await pressOn(outside);
+      expect(panel()).toBeNull();
+    } finally {
+      outside.remove();
+    }
+  });
+
+  it("toggles closed from its own pill instead of closing and reopening", async () => {
+    await act(async () => root.render(<ChatModelControl adapters={claudeAdapters} harness="claude" model="opus" onChange={vi.fn()} />));
+    await openPicker();
+    await pressOn(trigger());
+    await act(async () => trigger().click());
+    expect(panel()).toBeNull();
+  });
+
+  it("closes when a press moves focus into an embedded page, not when the window loses focus", async () => {
+    const frame = document.createElement("iframe");
+    document.body.append(frame);
+    try {
+      await act(async () => root.render(<ChatModelControl adapters={claudeAdapters} harness="claude" model="opus" onChange={vi.fn()} />));
+      await openPicker();
+      await act(async () => { window.dispatchEvent(new Event("blur")); });
+      expect(panel()).not.toBeNull();
+      await act(async () => { frame.focus(); window.dispatchEvent(new Event("blur")); });
+      expect(panel()).toBeNull();
+    } finally {
+      frame.remove();
+    }
   });
 
   it("closes an open picker on Escape without letting the key reach modal hosts", async () => {
@@ -678,7 +718,7 @@ describe("ChatModelControl effort control", () => {
       await act(async () => root.render(<ChatModelControl {...props} disabled />));
       await pickStop(slider(), 4);
       // "I'm done": dismiss while the provider is still restarting.
-      await act(async () => container.querySelector<HTMLElement>(".fixed.inset-0")!.click());
+      await pressOn(document.body);
       expect(panel()).toBeNull();
       expect(onEffortChange).not.toHaveBeenCalled();
       await act(async () => root.render(<ChatModelControl {...props} model="opus" />));
@@ -1087,6 +1127,8 @@ describe("ChatModelControl speed", () => {
     await act(async () => bolt()!.click());
     expect(speedItems().map(item => item.textContent)).toEqual(["Standard", "Fast", "Ultrafast"]);
     expect(speedItems().find(item => item.getAttribute("aria-checked") === "true")?.textContent).toBe("Standard");
+    await pressOn(speedItems()[0]);
+    expect(panel()).not.toBeNull();
     await act(async () => speedItems().find(item => item.textContent === "Ultrafast")!.click());
     expect(onSpeedChange).toHaveBeenCalledWith("ultrafast");
   });
