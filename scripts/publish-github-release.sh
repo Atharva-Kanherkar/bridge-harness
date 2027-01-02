@@ -70,18 +70,27 @@ fetch_remote_assets() {
   gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' > "$assets_file"
 }
 
+# The Android release workflow may add its APK and checksum after publication.
 require_exact_remote_assets() {
   asset_count=$(awk 'NF { count += 1 } END { print count + 0 }' "$assets_file")
-  if [ "$asset_count" -ne 5 ]; then
-    echo "publish release: expected exactly five release assets, found $asset_count" >&2
-    return 1
-  fi
+  required_count=0
   for name in "$dmg_name" "$dmg_name.sha256" "$(basename -- "$updater_tar")" "$(basename -- "$updater_sig")" latest.json; do
     if ! grep -F -x "$name" "$assets_file" >/dev/null; then
       echo "publish release: uploaded asset is not visible: $name" >&2
       return 1
     fi
+    required_count=$((required_count + 1))
   done
+  android_count=0
+  for name in "Bridge-Android_$RELEASE_VERSION.apk" "Bridge-Android_$RELEASE_VERSION.apk.sha256"; do
+    if grep -F -x "$name" "$assets_file" >/dev/null; then
+      android_count=$((android_count + 1))
+    fi
+  done
+  if [ "$asset_count" -ne $((required_count + android_count)) ]; then
+    echo "publish release: expected the five macOS release assets and at most the Android APK, found $asset_count assets" >&2
+    return 1
+  fi
 }
 
 release_is_draft=$(gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)

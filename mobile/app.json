@@ -109,6 +109,7 @@
         }
       ],
       "./plugins/with-local-network",
+      "./plugins/with-release-signing",
       [
         "expo-audio",
         {
