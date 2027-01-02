@@ -479,17 +479,11 @@ test("the issue passes the issue-format gate and bolds the tables Bridge reads",
   assert.match(body, /`CHAT_VERSIONS\.newest_checked` to `3`/);
   assert.match(body, /Conductor is not watched/);
   assert.match(body, /still read when every table and column Bridge reads is present/);
-  assert.doesNotMatch(body, /```mermaid/);
 
-  const spec = JSON.parse(/```diagram\n(.+)\n```/.exec(body)[1]);
-  assert.ok(spec.nodes.length > 0 && spec.edges.length > 0 && spec.caption && spec.ariaLabel);
-  const ids = new Set(spec.nodes.map((node) => node.id));
-  for (const node of spec.nodes) {
-    assert.equal(typeof node.row, "number");
-    assert.equal(typeof node.col, "number");
-    assert.ok(node.label.length <= 18, node.label);
-  }
-  for (const edge of spec.edges) assert.ok(ids.has(edge.from) && ids.has(edge.to));
+  const chart = /```mermaid\n([\s\S]+?)\n```/.exec(body)[1].split("\n");
+  assert.equal(chart[0], "flowchart TD");
+  assert.ok(chart.length > 1);
+  for (const line of chart.slice(1)) assert.match(line, /^  up\d+\["[^"]+"\] (==>|-->) ck\d+\["checked [^"]+"\] --> fix\["Re-check, bump"\]$/);
 });
 
 test("the title is a conventional commit title", async () => {

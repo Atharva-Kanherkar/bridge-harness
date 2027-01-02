@@ -101,7 +101,7 @@ When you do run them, turn each crash, invariant violation and non-equivalent su
 
 **Every issue must have a `## For humans` section followed by a `## For agents` section. An issue without both is closed automatically** by [`.github/workflows/issue-format.yml`](.github/workflows/issue-format.yml) — commented, labelled `needs-format`, closed as not planned. Editing the body to add the sections reopens it.
 
-- **For humans** — TL;DR, a diagram, the system design, the high-level architecture, the decision and why. Short. Lead with the diagram; Bridge's own `diagram` grammar, not Mermaid.
+- **For humans** — TL;DR, a diagram, the system design, the high-level architecture, the decision and why. Short. Lead with the diagram, in a `mermaid` block that GitHub draws.
 - **For agents** — repro, suspected cause with `file:line`, files and symbols to touch, wire/protocol changes, acceptance criteria, tests to add, what is out of scope. Exhaustive, because an agent that re-derives context re-derives it wrong.
 
 Start from a template in [`.github/ISSUE_TEMPLATE/`](.github/ISSUE_TEMPLATE) and you pass by filling it in. `gh issue create` bypasses templates, so write both sections by hand. The rule lives in [`scripts/issue-format.mjs`](scripts/issue-format.mjs) and is tested under `bun run test`; the full spec, including the `format-exempt` escape hatch, is [`docs/issue-format.md`](docs/issue-format.md).

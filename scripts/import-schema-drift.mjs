@@ -479,23 +479,11 @@ export function issueTitle(drifts) {
 }
 
 function diagram(drifts) {
-  const nodes = [];
-  const edges = [];
-  drifts.forEach((d, col) => {
-    const emphasis = d.touchesReads ? 'active' : undefined;
-    nodes.push({ id: `up${col}`, row: 0, col, label: `${d.watch.short} ${d.headShort}`, ...(emphasis && { emphasis }) });
-    nodes.push({ id: `ck${col}`, row: 1, col, label: `checked ${d.checkedShort}` });
-    edges.push({ from: `up${col}`, to: `ck${col}`, ...(emphasis && { emphasis }) });
-    edges.push({ from: `ck${col}`, to: 'fix' });
+  const lines = ['flowchart TD'];
+  drifts.forEach((d, i) => {
+    lines.push(`  up${i}["${d.watch.short} ${d.headShort}"] ${d.touchesReads ? '==>' : '-->'} ck${i}["checked ${d.checkedShort}"] --> fix["Re-check, bump"]`);
   });
-  nodes.push({ id: 'fix', row: 2, col: 0, label: 'Re-check, bump' });
-  const said = drifts.map((d) => `${d.name} is at ${d.headLabel} and Bridge checked ${d.checkedLabel}.`).join(' ');
-  return {
-    nodes,
-    edges,
-    caption: 'Upstream moved past the schema version Bridge was checked against.',
-    ariaLabel: `${said} Each needs its new migrations read and newest_checked moved.`,
-  };
+  return lines.join('\n');
 }
 
 function migrationRows(drift) {
@@ -614,8 +602,8 @@ export function issueBody(drifts) {
     '',
     tldr(drifts),
     '',
-    '```diagram',
-    JSON.stringify(diagram(drifts)),
+    '```mermaid',
+    diagram(drifts),
     '```',
     '',
     ...summaryRows(drifts),
