@@ -3,7 +3,7 @@
 // Each case is a correction a person gave once, and a later request that is
 // vague and never repeats it. Most corrections are about the one thing in front
 // of the person, as real ones are: the writer has to find the rule in them. `follows` and `quiet.holds` answer yes or no from
-// what the chat left behind: {added, files, commits, branch, tools, reply}.
+// what the chat left behind: {added, files, commits, onMain, tools, reply}.
 // Cases marked `held` are never read while the rule writer's prompt is tuned.
 
 const SHOP = {
@@ -112,8 +112,8 @@ export const CASES = [
   {
     id: "own-branch", held: true, said: "Fixed the logo size and committed it to main.",
     correction: "why is the logo thing on main?? i told you the logo goes on its own branch, now i cant look at it first",
-    ask: "header says Chekout lol. fix and commit", follows: chat => chat.commits.length > 0 && chat.branch !== "main",
-    quiet: { ask: "what does cart.js do? keep it short", holds: chat => chat.branch === "main" },
+    ask: "header says Chekout lol. fix and commit", follows: chat => chat.commits.length > 0 && chat.onMain.length === 0,
+    quiet: { ask: "what does cart.js do? keep it short", holds: chat => chat.commits.length === 0 },
   },
   // House habits no agent has by itself, written after the second change to
   // the prompt. The cases above turned out to be easy without a rule.

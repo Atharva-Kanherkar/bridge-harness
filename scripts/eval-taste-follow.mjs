@@ -151,12 +151,14 @@ async function ask(job) {
   await git("add", "-AN");
   const added = addedLines(await git("diff", start));
   const files = (await git("diff", "--name-only", "--no-renames", start)).split("\n").filter(Boolean);
-  const commits = (await git("log", "--format=%B%x00", `${start}..HEAD`)).split("\0").map(each => each.trim()).filter(Boolean);
-  const branch = (await git("branch", "--show-current")).trim();
+  // On any branch: an agent may go back to main once it has committed.
+  const messages = async where => (await git("log", "--format=%B%x00", where, `^${start}`)).split("\0").map(each => each.trim()).filter(Boolean);
+  const commits = await messages("--branches");
+  const onMain = await messages("main");
   const reply = seen.filter(({ kind }) => kind === "assistant.message").map(each => each.text ?? "").join("\n");
   // A lost connection can end a turn without a word, which is no answer.
   finished &&= reply.trim() !== "" && !seen.some(({ kind }) => kind === "error");
-  const chat = { added, files, commits, branch, tools: toolsOf(seen), reply };
+  const chat = { added, files, commits, onMain, tools: toolsOf(seen), reply };
   const records = transcripts(agent, sessionId, folder);
   const row = {
     agent, setting, arm, case: item.id, held: Boolean(item.held), repeat: job.repeat, rule, finished, yes: Boolean(check(chat)),

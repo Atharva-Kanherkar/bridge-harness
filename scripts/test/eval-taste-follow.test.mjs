@@ -4,7 +4,7 @@ import { CASES, SPLIT } from "../eval-taste-follow/cases.mjs";
 import { addedLines, report, summary, toolsOf, weakCases, wilson } from "../eval-taste-follow/score.mjs";
 import { ruleIn, rustLiteral } from "../eval-taste-follow/writer.mjs";
 
-const chat = change => ({ added: [], files: [], commits: [], branch: "main", tools: [], reply: "", ...change });
+const chat = change => ({ added: [], files: [], commits: [], onMain: [], tools: [], reply: "", ...change });
 const find = id => [...CASES, ...SPLIT].find(item => item.id === id);
 const code = (text, file = "src/upload.js") => chat({ added: [{ file, text }], files: [file] });
 const claude = (name, input) => ({ kind: "tool.started", data: { type: "tool_use", name, input } });
@@ -48,6 +48,12 @@ test("shared work follows a rule only when every file does", () => {
   const marked = files.map(file => ({ file, text: "// bot: give up after a while" }));
   assert.equal(follows(chat({ files, added: marked })), true);
   assert.equal(follows(chat({ files, added: [...marked.slice(1), { file: files[0], text: "const x = 1;" }] })), false);
+});
+
+test("a commit that stays off main is on its own branch", () => {
+  const { follows } = find("own-branch");
+  assert.equal(follows(chat({ commits: ["Fix"] })), true);
+  assert.equal(follows(chat({ commits: ["Fix"], onMain: ["Fix"] })), false);
 });
 
 test("added lines carry their file", () => {
