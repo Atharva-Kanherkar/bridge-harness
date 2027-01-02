@@ -288,6 +288,7 @@
     if (record.accents > 2) say(`${record.accents} boxes and arrows have the accent; keep it on the one thing to remember, and at most its arrow`);
     boxes.forEach((a, i) => {
       if (a.x < 0 || a.x + a.w > WIDTH) say(`"${a.name}" is outside the picture, which is ${WIDTH} wide`);
+      for (const b of boxes) if (inside(a, b) && !inside(grown(a, 6), b)) say(`"${a.name}" touches the edge of "${b.name}" around it; leave 12 or more`);
       for (const b of boxes.slice(i + 1)) if (hits(a, b) && !inside(a, b) && !inside(b, a)) say(`"${a.name}" and "${b.name}" overlap; move them apart`);
     });
     const points = arrow => Array.from({ length: 19 }, (_, i) => at(arrow.way, (i + 1) / 20));

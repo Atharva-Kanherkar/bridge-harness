@@ -119,6 +119,7 @@ describe("the check", () => {
     }, /from "One" to "Two" and the arrow from .+ lie on top of each other/],
     ["an arrow through a box", s => { const [one] = two(s); s.arrow(one, s.box(440, 0, 120, 80, { title: "Three" })); }, /to "Three" runs through "Two"/],
     ["an inner box on its outer box's words", s => { s.box(0, 0, 300, 200, { title: "Outer" }); s.box(80, 60, 140, 80, { title: "Inner" }); }, /"Inner" covers the words "Outer"/],
+    ["an inner box on its outer box's edge", s => { s.box(0, 0, 300, 200, { title: "Outer", top: true }); s.box(180, 80, 120, 80, { title: "Inner" }); }, /"Inner" touches the edge of "Outer" around it; leave 12 or more/],
     ["an arrow through the words of the box it enters", s => {
       const outside = s.box(200, 0, 120, 60, { title: "Outside" });
       s.box(100, 120, 320, 240, { title: "Group", top: true });

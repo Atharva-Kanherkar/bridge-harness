@@ -23,7 +23,9 @@ joined by lines on a grid, is no longer offered to agents.
 Each of these is a console error that starts with `sketch:` and says how to fix it: boxes that
 overlap, words wider than their box, a box too low for its words, anything outside the picture, an
 arrow without room, an arrow through a box, a label or remark on a box or on other words, two arrows
-on one line, more than two accents, an unknown icon or tone. The guide's example reports nothing.
+on one line, more than two accents, a label on the edge of a box its arrow passes, an arrow through
+words, a box on the edge of the box around it, an unknown icon or tone. The guide's example reports
+nothing.
 
 ### The guide
 - `notes/sketch-guide.md` is part of the `notes_html` description, under 2,600 characters, and names
