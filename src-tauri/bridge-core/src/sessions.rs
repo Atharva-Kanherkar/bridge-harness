@@ -43,42 +43,6 @@ fn aside_fork_eligible(
         && codex_supports_fork
 }
 
-/// Below this many tokens on the active branch, a model switch asks for no
-/// handoff summary.
-///
-/// The summary exists to *compress* context the incoming model could not
-/// otherwise carry. Under the floor there is nothing to compress —
-/// `start_chat`'s mechanical projection replays the whole branch verbatim — so
-/// the round trip buys nothing and can only cost: a visible pause, and an agent
-/// asked to checkpoint a conversation that has barely started.
-pub const SWITCH_SUMMARY_MIN_TOKENS: i64 = 1_500;
-
-/// A pending request for the outgoing provider to summarise the conversation
-/// before a model switch tears it down. Delivery and settlement are host-side
-/// live-turn orchestration; this is the durable, validated part.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SwitchSummaryRequest {
-    pub session_id: String,
-    pub prompt: String,
-    /// The sequence of this request's own `compaction.requested` entry.
-    /// Outcome reads only consider terminal entries with a greater sequence,
-    /// so a stale terminal from an earlier checkpoint can never answer for
-    /// this request.
-    pub after_sequence: i64,
-}
-
-/// What became of a [`SwitchSummaryRequest`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SwitchSummaryOutcome {
-    /// A valid typed summary landed in the forest (a `checkpoint` entry).
-    Summarised,
-    /// The pipeline recorded a failure (`compaction.failed`) — parse errors,
-    /// repair exhaustion, or a cancelled request.
-    Failed,
-    /// Still awaiting the provider (including its single repair retry).
-    Pending,
-}
-
 /// What a switched chat will actually inherit from its previous turns, as
 /// reported by the `session.model_changed` transcript event.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -272,6 +236,16 @@ impl ChatModelChange {
     /// The model the plan selected (visible for logging and tests).
     pub fn selected_model(&self) -> Option<&str> {
         self.selected.as_ref().map(|model| model.id.as_str())
+    }
+
+    /// How much room the incoming model has.
+    pub fn window_tokens(&self) -> i64 {
+        crate::model_catalog::context_window_tokens(&self.adapter_id, self.selected_model())
+    }
+
+    /// The earlier provider thread this change goes back to, if any.
+    pub fn returning_thread(&self) -> Option<&str> {
+        self.returning_to.as_ref().map(|thread| thread.provider_session_id.as_str())
     }
 
     /// Whether this change resumes the stored provider thread under the new
@@ -1112,9 +1086,6 @@ impl BridgeCore {
                 self.events.publish(crate::events::CoreEvent::Agent(event));
             }
         }
-        // A model switch's outgoing runtime lives outside the adapter map while
-        // it summarises; stopping the session must not leave it running.
-        crate::switch_summary::stop_for_session(self, session_id, reason);
     }
 
     /// Stop an adapter for a clean host exit and durably retire its process
@@ -1396,19 +1367,17 @@ impl BridgeCore {
         }
     }
 
-    /// Ask the outgoing provider to summarise the conversation before a model
-    /// switch tears it down. The request rides the existing validated
-    /// compaction pipeline: `compaction.requested` entry, one internal turn,
-    /// typed parse/validate with a single repair retry. Only a hot, idle chat
-    /// with meaningful history *and* enough of it to be worth compressing can be
-    /// asked; anything else — cold process, active turn, in-flight compaction,
-    /// empty conversation, or a branch under
-    /// [`SWITCH_SUMMARY_MIN_TOKENS`] — returns `None` and the switch falls back
-    /// to the mechanical projection, which loses nothing at that size.
-    pub fn plan_switch_summary(
+    /// Plan the note the outgoing model leaves for the incoming one, which has
+    /// `window_tokens` of room.
+    ///
+    /// `None` when there is nobody to ask (no live, idle provider with quota)
+    /// or nothing to ask for: a chat that is handed over whole needs no
+    /// summary of itself.
+    pub fn plan_handoff_note(
         &self,
         session_id: &str,
-    ) -> Result<Option<SwitchSummaryRequest>, BridgeError> {
+        window_tokens: i64,
+    ) -> Result<Option<crate::handoff_note::HandoffNote>, BridgeError> {
         if self.adapters.lock().unwrap().get(session_id).is_none() {
             return Ok(None);
         }
@@ -1421,105 +1390,18 @@ impl BridgeCore {
         if matches!(status.as_str(), "working" | "waiting" | "checkpointing") {
             return Ok(None);
         }
-        let branch = session_forest::SessionForest::new(&db)
-            .active_branch(session_id)
-            .map_err(|error| BridgeError::Invalid(error.to_string()))?;
-        let meaningful = branch.iter().any(|entry| {
-            compaction_controller::CONVERSATION_KINDS.contains(&entry.kind.as_str())
-        });
-        if !meaningful {
-            return Ok(None);
-        }
-        // Never disturb an in-flight compaction; its outcome is already owned.
+        // The process is busy answering a compaction; its reply belongs to that.
         if compaction_controller::CompactionController::pending(&db, session_id)?.is_some() {
             return Ok(None);
         }
-        // The floor reads the *conversation* estimate, not the full branch: a
-        // fresh chat's compiled prompt alone measures thousands of tokens, and
-        // a greeting was clearing the floor on the strength of context it did
-        // not write. The checkpoint request below still records the full
-        // estimate, because `tokensBefore` describes context pressure, not
-        // conversation size. A floor under the "meaningful work" gate above,
-        // not a replacement for it.
-        if compaction_controller::conversation_token_estimate(&db, session_id)?
-            < SWITCH_SUMMARY_MIN_TOKENS
-        {
+        let handoff = restoration::restoration_handoff(&db, session_id, window_tokens)?;
+        if handoff.is_none_or(|handoff| handoff.complete) {
             return Ok(None);
         }
-        let tokens =
-            compaction_controller::active_token_estimate(&db, session_id)?;
-        // Background: the request is answered by the outgoing runtime *after*
-        // the switch commits, on a reader that shares this session id with the
-        // incoming model, so the live reader must never treat it as its own.
-        let Some(prompt) = compaction_controller::CompactionController::begin_background(
-            &db,
-            session_id,
-            compaction_controller::CompactionReason::BeforeDowngrade,
-            tokens,
-        )?
-        .prompt()
-        else {
+        if crate::learning_router::session_harness_cooldown(&db, session_id).is_some() {
             return Ok(None);
-        };
-        // The request's own sequence scopes outcome reads to THIS request, so
-        // a terminal from an older checkpoint is never mistaken for its answer.
-        let after_sequence: i64 = db.query_row(
-            "SELECT COALESCE(MAX(sequence),0) FROM session_entries WHERE session_id=?1 AND kind='compaction.requested'",
-            params![session_id],
-            |row| row.get(0),
-        )?;
-        Ok(Some(SwitchSummaryRequest {
-            session_id: session_id.to_owned(),
-            prompt,
-            after_sequence,
-        }))
-    }
-
-    /// Cancel an outstanding summary request so normal replies are never
-    /// misparsed as checkpoint output. This is the timeout path's cleanup and
-    /// the delivery-failure path's cleanup.
-    pub fn cancel_switch_summary(
-        &self,
-        session_id: &str,
-        reason: &str,
-        attempt: u8,
-    ) -> Result<(), BridgeError> {
-        compaction_controller::CompactionController::record_failure(
-            &self.db.lock().unwrap(),
-            session_id,
-            reason,
-            attempt,
-        )
-    }
-
-    /// Read what became of a summary request without blocking. Terminal
-    /// entries are scoped to sequences after this request's own
-    /// `compaction.requested` row, so the verdict always describes *this*
-    /// request — never a previous checkpoint's leftover.
-    pub fn switch_summary_outcome(
-        &self,
-        request: &SwitchSummaryRequest,
-    ) -> Result<SwitchSummaryOutcome, BridgeError> {
-        let db = self.db.lock().unwrap();
-        if compaction_controller::CompactionController::pending(&db, &request.session_id)?.is_some()
-        {
-            return Ok(SwitchSummaryOutcome::Pending);
         }
-        let kind: Option<String> = db
-            .query_row(
-                "SELECT kind FROM session_entries WHERE session_id=?1 AND sequence > ?2 AND kind IN ('compaction','compaction.failed','checkpoint') ORDER BY sequence DESC LIMIT 1",
-                params![request.session_id, request.after_sequence],
-                |row| row.get(0),
-            )
-            .optional()?;
-        match kind.as_deref() {
-            // A switch summary lands as a lone `checkpoint`. A `compaction` here
-            // is a boundary some other request committed after this one (or an
-            // entry written before switch summaries stopped moving the boundary);
-            // either way the request was answered.
-            Some("compaction") | Some("checkpoint") => Ok(SwitchSummaryOutcome::Summarised),
-            _ => Ok(SwitchSummaryOutcome::Failed),
-        }
+        crate::handoff_note::HandoffNote::plan(&db, session_id).map(Some)
     }
 
     /// Wait for a torn-down session's turn bookkeeping to settle, clearing it
@@ -1820,7 +1702,7 @@ impl BridgeCore {
             // runtime already stopped, only its reader still draining) is no
             // longer preparing anything and must not be claimed as such.
             if crate::switch_summary::is_detached(self, session_id) {
-                // A background summary from the outgoing model is on its way; the
+                // A background note from the outgoing model is on its way; the
                 // mechanical projection above is what the new model inherits now.
                 carry_note.push_str("; a handoff summary from the previous model is being prepared in the background");
             }
@@ -1884,10 +1766,7 @@ impl BridgeCore {
                             &change.previous_harness,
                             change.previous_model.as_deref(),
                         ),
-                        "windowTokens": crate::model_catalog::context_window_tokens(
-                            &change.adapter_id,
-                            change.selected_model(),
-                        ),
+                        "windowTokens": change.window_tokens(),
                     });
                     if let Some(added) = returned_entries {
                         obj["addedEntries"] = serde_json::json!(added);
@@ -4365,271 +4244,37 @@ mod tests {
     }
 
     #[test]
-    fn switch_summary_is_skipped_without_a_hot_provider() {
+    fn a_handoff_note_is_planned_only_for_a_live_chat_that_does_not_fit() {
         let (_scratch, core) = fixture();
         core.create_chat(&Harness::Claude, None, None).unwrap();
         let session_id = only_session_id(&core);
-        {
-            let db = core.db.lock().unwrap();
-            session_forest::SessionForest::new(&db)
-                .append(
-                    &session_id,
-                    session_forest::EntryKind::UserMessage,
-                    serde_json::json!({"text":"we decided to change src/app.ts"}),
-                )
-                .unwrap();
-        }
-        // No adapter runtime is registered for this chat, so there is nobody
-        // to ask: the plan must decline without touching the forest.
-        assert!(core.plan_switch_summary(&session_id).unwrap().is_none());
-        let db = core.db.lock().unwrap();
-        let kinds: Vec<String> = db
-            .prepare("SELECT kind FROM session_entries WHERE session_id=?1 AND kind LIKE 'compaction%'")
-            .unwrap()
-            .query_map(params![session_id], |row| row.get(0))
-            .unwrap()
-            .filter_map(Result::ok)
-            .collect();
-        assert!(kinds.is_empty(), "no compaction traffic was appended");
-    }
-
-    /// The floor is a magic number, so what needs pinning is that it lands
-    /// between the two cases it exists to separate: the "hi" that produced a
-    /// refusal in the transcript, and a session with real work in it.
-    #[test]
-    fn the_switch_summary_floor_separates_a_greeting_from_real_work() {
-        let (_scratch, core) = fixture();
-        core.create_chat(&Harness::Claude, None, None).unwrap();
-        let session_id = only_session_id(&core);
-        core.adapters.lock().unwrap().insert(
-            session_id.clone(),
-            Box::new(RecordingRuntime {
-                interrupted: Default::default(),
-                usage_requested: Default::default(),
-            }),
-        );
-        let append = |kind: session_forest::EntryKind, payload: serde_json::Value| {
-            let db = core.db.lock().unwrap();
-            session_forest::SessionForest::new(&db)
-                .append(&session_id, kind, payload)
+        let say = |text: String| {
+            session_forest::SessionForest::new(&core.db.lock().unwrap())
+                .append(&session_id, session_forest::EntryKind::UserMessage, serde_json::json!({"text": text}))
                 .unwrap();
         };
+        let planned = |window: i64| core.plan_handoff_note(&session_id, window).unwrap().is_some();
+        for index in 0..12 {
+            say(format!("{index}: {}", "we decided to change src/app.ts. ".repeat(40)));
+        }
+        assert!(!planned(1_000), "nobody is running who could be asked");
 
-        // The field failure this floor missed the first time: a greeting-only
-        // chat measured 13k tokens because the *branch* estimate counts the
-        // injected instructions. Reproduce that shape — one bulky machine
-        // entry dwarfing a two-line conversation — and require the floor to
-        // read only the conversation.
-        append(
-            session_forest::EntryKind::SessionStatus,
-            serde_json::json!({"status": "ready", "detail": "Compiled orchestration prompt. ".repeat(700)}),
-        );
-        append(session_forest::EntryKind::UserMessage, serde_json::json!({"text":"hi"}));
-        append(
-            session_forest::EntryKind::AssistantMessage,
-            serde_json::json!({"role":"assistant","text":"Hey! What are we building?"}),
-        );
-        let db_estimates = || {
-            let db = core.db.lock().unwrap();
-            (
-                compaction_controller::active_token_estimate(&db, &session_id).unwrap(),
-                compaction_controller::conversation_token_estimate(&db, &session_id).unwrap(),
-            )
+        core.adapters.lock().unwrap().insert(session_id.clone(), Box::new(RecordingRuntime {
+            interrupted: Default::default(), usage_requested: Default::default(),
+        }));
+        assert!(planned(1_000), "the chat is longer than the incoming model is handed");
+        assert!(!planned(1_000_000), "everything fits, so there is nothing to sum up");
+
+        let set_status = |status: &str| {
+            core.db.lock().unwrap().execute("UPDATE sessions SET status=?2 WHERE id=?1", params![session_id, status]).unwrap();
         };
-        let (branch_tokens, conversation_tokens) = db_estimates();
-        assert!(
-            branch_tokens >= SWITCH_SUMMARY_MIN_TOKENS,
-            "the trap: the full branch already clears the floor, estimated {branch_tokens}"
-        );
-        assert!(
-            conversation_tokens < SWITCH_SUMMARY_MIN_TOKENS,
-            "the conversation itself sits under it, estimated {conversation_tokens}"
-        );
-        assert!(
-            core.plan_switch_summary(&session_id).unwrap().is_none(),
-            "the hot-path planner must apply the floor, not only compute an estimate below it"
-        );
-        let compaction_requests = || {
-            core.db
-                .lock()
-                .unwrap()
-                .query_row(
-                    "SELECT COUNT(*) FROM session_entries WHERE session_id=?1 AND kind='compaction.requested'",
-                    params![session_id],
-                    |row| row.get::<_, i64>(0),
-                )
-                .unwrap()
-        };
-        assert_eq!(compaction_requests(), 0, "the skipped summary must not touch the forest");
-
-        // Now the same session with actual work in it. Sizes are the point, so
-        // the payloads carry real bulk rather than a token_estimate override.
-        for index in 0..8 {
-            append(
-                session_forest::EntryKind::AssistantMessage,
-                serde_json::json!({
-                    "role": "assistant",
-                    "text": format!("Refactored the token store for the {index}th time. {}", "Details of what changed and why, at the length a real turn runs to. ".repeat(12)),
-                }),
-            );
-        }
-        let (_, working_tokens) = db_estimates();
-        assert!(
-            working_tokens >= SWITCH_SUMMARY_MIN_TOKENS,
-            "a session with real history must clear the floor, estimated {working_tokens}"
-        );
-        assert!(
-            core.plan_switch_summary(&session_id).unwrap().is_some(),
-            "real history must still produce a checkpoint request"
-        );
-        assert_eq!(compaction_requests(), 1);
-    }
-
-    #[test]
-    fn switch_summary_outcome_tracks_the_pipeline_and_timeout_cancels_it() {
-        let (_scratch, core) = fixture();
-        core.create_chat(&Harness::Codex, None, None).unwrap();
-        let session_id = only_session_id(&core);
-        {
-            let db = core.db.lock().unwrap();
-            session_forest::SessionForest::new(&db)
-                .append(
-                    &session_id,
-                    session_forest::EntryKind::UserMessage,
-                    serde_json::json!({"text":"history worth summarising"}),
-                )
-                .unwrap();
-        }
-        // A cold session declines to plan a summary at all.
-        assert!(core.plan_switch_summary(&session_id).unwrap().is_none());
-
-        // Simulate what a hot session's pipeline does: begin() appends the
-        // request; the reader resolves it with a terminal entry.
-        let request = {
-            let db = core.db.lock().unwrap();
-            let prompt = compaction_controller::CompactionController::begin(
-                &db,
-                &session_id,
-                compaction_controller::CompactionReason::BeforeDowngrade,
-                100,
-            )
-            .unwrap().prompt()
-            .expect("no compaction is in flight");
-            let after_sequence: i64 = db
-                .query_row(
-                    "SELECT COALESCE(MAX(sequence),0) FROM session_entries WHERE session_id=?1 AND kind='compaction.requested'",
-                    params![session_id],
-                    |row| row.get(0),
-                )
-                .unwrap();
-            super::SwitchSummaryRequest {
-                session_id: session_id.clone(),
-                prompt,
-                after_sequence,
-            }
-        };
-        assert_eq!(
-            core.switch_summary_outcome(&request).unwrap(),
-            super::SwitchSummaryOutcome::Pending
-        );
-        {
-            let db = core.db.lock().unwrap();
-            session_forest::SessionForest::new(&db)
-                .append(
-                    &session_id,
-                    session_forest::EntryKind::Compaction,
-                    serde_json::json!({"schemaVersion":1,"summary":"the typed summary"}),
-                )
-                .unwrap();
-        }
-        assert_eq!(
-            core.switch_summary_outcome(&request).unwrap(),
-            super::SwitchSummaryOutcome::Summarised
-        );
-
-        // A second request that times out must be cancelled, so later normal
-        // replies are never misread as checkpoint output.
-        {
-            let db = core.db.lock().unwrap();
-            compaction_controller::CompactionController::begin(
-                &db,
-                &session_id,
-                compaction_controller::CompactionReason::BeforeDowngrade,
-                120,
-            )
-            .unwrap().prompt()
-            .expect("previous terminal cleared the way");
-        }
-        core.cancel_switch_summary(
-            &session_id,
-            "model-switch summary timed out; switch continued",
-            1,
-        )
-        .unwrap();
-        assert_eq!(
-            core.switch_summary_outcome(&request).unwrap(),
-            super::SwitchSummaryOutcome::Failed
-        );
-        let db = core.db.lock().unwrap();
-        assert!(compaction_controller::CompactionController::pending(&db, &session_id)
-            .unwrap()
-            .is_none());
-    }
-
-    #[test]
-    fn switch_summary_outcome_ignores_terminals_older_than_the_request() {
-        let (_scratch, core) = fixture();
-        core.create_chat(&Harness::Codex, None, None).unwrap();
-        let session_id = only_session_id(&core);
-        {
-            let db = core.db.lock().unwrap();
-            session_forest::SessionForest::new(&db)
-                .append(
-                    &session_id,
-                    session_forest::EntryKind::UserMessage,
-                    serde_json::json!({"text":"history worth summarising"}),
-                )
-                .unwrap();
-        }
-        // A terminal from a PREVIOUS checkpoint exists before this request.
-        {
-            let db = core.db.lock().unwrap();
-            session_forest::SessionForest::new(&db)
-                .append(
-                    &session_id,
-                    session_forest::EntryKind::Compaction,
-                    serde_json::json!({"schemaVersion":1,"summary":"an older summary"}),
-                )
-                .unwrap();
-        }
-        let request = {
-            let db = core.db.lock().unwrap();
-            compaction_controller::CompactionController::begin(
-                &db,
-                &session_id,
-                compaction_controller::CompactionReason::BeforeDowngrade,
-                100,
-            )
-            .unwrap().prompt()
-            .expect("the older terminal cleared the way");
-            let after_sequence: i64 = db
-                .query_row(
-                    "SELECT COALESCE(MAX(sequence),0) FROM session_entries WHERE session_id=?1 AND kind='compaction.requested'",
-                    params![session_id],
-                    |row| row.get(0),
-                )
-                .unwrap();
-            super::SwitchSummaryRequest {
-                session_id: session_id.clone(),
-                prompt: "summarise".into(),
-                after_sequence,
-            }
-        };
-        // The stale terminal must not answer for this request.
-        assert_eq!(
-            core.switch_summary_outcome(&request).unwrap(),
-            super::SwitchSummaryOutcome::Pending
-        );
+        set_status("working");
+        assert!(!planned(1_000), "a turn is running");
+        set_status("ready");
+        compaction_controller::CompactionController::begin(
+            &core.db.lock().unwrap(), &session_id, compaction_controller::CompactionReason::Manual, 1,
+        ).unwrap();
+        assert!(!planned(1_000), "the process is answering a compaction");
     }
 
     #[test]
@@ -4680,68 +4325,6 @@ mod tests {
         assert_eq!(event.data["carriedContext"]["filesTouched"], 0);
         let text = event.text.as_deref().unwrap();
         assert!(text.contains("carried forward: summary + 1 decisions"), "{text}");
-    }
-
-    #[test]
-    fn failed_switch_summary_commits_new_model_with_mechanical_history_only() {
-        let (_scratch, core) = fixture();
-        let session_id = core.create_chat_id(&Harness::Claude, None, None).unwrap();
-        {
-            let db = core.db.lock().unwrap();
-            session_forest::SessionForest::new(&db)
-                .append(
-                    &session_id,
-                    session_forest::EntryKind::UserMessage,
-                    serde_json::json!({"text":"Keep this original history"}),
-                )
-                .unwrap();
-        }
-        let change = core
-            .plan_chat_model_change(&session_id, &Harness::Codex, None)
-            .unwrap()
-            .expect("claude to codex changes the runtime");
-        {
-            let db = core.db.lock().unwrap();
-            compaction_controller::CompactionController::begin(
-                &db,
-                &session_id,
-                compaction_controller::CompactionReason::BeforeDowngrade,
-                120,
-            )
-            .unwrap().prompt()
-            .unwrap();
-            compaction_controller::CompactionController::record_failure(
-                &db,
-                &session_id,
-                "checkpoint metadata does not match its controller request",
-                1,
-            )
-            .unwrap();
-        }
-
-        let event = core.commit_chat_model_change(change).unwrap();
-        assert_eq!(event.data["harness"], "codex");
-        assert_eq!(event.data["model"], "stub-fast");
-        assert_eq!(event.data["carriedContext"]["summary"], false);
-        assert_eq!(event.data["carriedContext"]["recentEntries"], 1);
-        let entries = store::session_entries(&core.db.lock().unwrap(), &session_id).unwrap();
-        let failure = entries
-            .iter()
-            .find(|entry| entry.kind == "compaction.failed")
-            .unwrap();
-        assert_eq!(failure.payload["trigger"], "before_downgrade");
-        assert!(failure.payload["message"]
-            .as_str()
-            .unwrap()
-            .contains("model switch continued"));
-        assert_eq!(
-            entries
-                .iter()
-                .filter(|entry| entry.kind == "compaction")
-                .count(),
-            0,
-            "a failed outgoing summary cannot create a reconstructed boundary"
-        );
     }
 
     /// The codex stub with native resume, so switches between Codex accounts
@@ -5906,24 +5489,8 @@ mod tests {
                     usage_requested: Default::default(),
                 }),
             );
-            let request = {
-                let db = core.db.lock().unwrap();
-                let prompt = compaction_controller::CompactionController::begin_background(
-                    &db,
-                    &session_id,
-                    compaction_controller::CompactionReason::BeforeDowngrade,
-                    100,
-                )
-                .unwrap()
-                .prompt()
-                .unwrap();
-                SwitchSummaryRequest {
-                    session_id: session_id.clone(),
-                    prompt,
-                    after_sequence: 0,
-                }
-            };
-            assert!(crate::switch_summary::detach(&core, &session_id, request));
+            let note = crate::handoff_note::HandoffNote::plan(&core.db.lock().unwrap(), &session_id).unwrap();
+            assert!(crate::switch_summary::detach(&core, &session_id, note));
             if incoming_runtime {
                 core.adapters.lock().unwrap().insert(
                     session_id.clone(),
@@ -5954,8 +5521,6 @@ mod tests {
             assert!(crate::switch_summary::is_detached_launch(&core, &session_id, 0, "recording"),
                 "the outgoing reader must remain recognisable while its final frames drain");
             let db = core.db.lock().unwrap();
-            assert!(compaction_controller::CompactionController::pending(&db, &session_id)
-                .unwrap().is_none());
             let saved: (String, Option<String>, Option<i64>, Option<String>, String) = db.query_row(
                 "SELECT status,active_turn_id,adapter_pid,adapter_process_identity,provider_session_id
                  FROM sessions WHERE id=?1",
@@ -5964,8 +5529,6 @@ mod tests {
             ).unwrap();
             assert_eq!(saved, ("stopped".into(), None, None, None, "incoming-thread".into()));
             let entries = store::session_entries(&db, &session_id).unwrap();
-            assert!(entries.iter().any(|entry| entry.kind == "compaction.failed"
-                && entry.payload["reason"].as_str().is_some_and(|reason| reason.contains("app_shutdown"))));
             assert_eq!(entries.last().unwrap().payload["interrupted"], incoming_runtime);
             assert!(matches!(events.try_recv().unwrap(), crate::events::CoreEvent::StateChanged));
         }
@@ -6221,11 +5784,9 @@ mod tests {
     }
 
     #[test]
-    fn a_natively_resumable_switch_appends_no_handover_summary_through_the_api() {
+    fn a_natively_resumable_switch_asks_for_no_handoff_note_through_the_api() {
         // The plan/commit halves are covered above; this drives the real
-        // `update_chat_model` path, where skipping the summary is what keeps a
-        // 20-second budget and a `compaction.failed` row out of every
-        // same-harness switch.
+        // `update_chat_model` path.
         let (_scratch, core) = resume_fixture();
         seed_workspace(&core, false);
         let core = std::sync::Arc::new(core);
@@ -6238,7 +5799,7 @@ mod tests {
         {
             let db = core.db.lock().unwrap();
             let forest = session_forest::SessionForest::new(&db);
-            for index in 0..8 {
+            for index in 0..80 {
                 forest.append(
                     "switch-chat",
                     session_forest::EntryKind::UserMessage,
@@ -6246,23 +5807,14 @@ mod tests {
                 ).unwrap();
             }
         }
-        // Control: every gate `plan_switch_summary` checks is satisfied, so a
-        // zero below is a decision and not an empty-conversation no-op.
-        assert!(core.plan_switch_summary("switch-chat").unwrap().is_some());
-        core.cancel_switch_summary("switch-chat", "control", 1).unwrap();
-        let before: i64 = core.db.lock().unwrap().query_row(
-            "SELECT COUNT(*) FROM session_entries WHERE session_id='switch-chat' AND kind='compaction.requested'",
-            [], |row| row.get(0),
-        ).unwrap();
+        // Control: a note would be planned, so none below is a decision and
+        // not an empty-conversation no-op.
+        assert!(core.plan_handoff_note("switch-chat", 128_000).unwrap().is_some());
 
         crate::api::update_chat_model(&core, "switch-chat", &Harness::Claude, Some("stub-opus"), None).unwrap();
 
         let db = core.db.lock().unwrap();
-        let after: i64 = db.query_row(
-            "SELECT COUNT(*) FROM session_entries WHERE session_id='switch-chat' AND kind='compaction.requested'",
-            [], |row| row.get(0),
-        ).unwrap();
-        assert_eq!(after, before, "a natively resumable switch must not ask for a handover summary");
+        assert!(!crate::switch_summary::is_detached(&core, "switch-chat"), "a natively resumable switch needs no note");
         let (model, provider): (String, Option<String>) = db.query_row(
             "SELECT model,provider_session_id FROM sessions WHERE id='switch-chat'", [],
             |row| Ok((row.get(0)?, row.get(1)?)),
@@ -6289,71 +5841,84 @@ mod tests {
         assert_eq!(switched("cloud"), (None, None));
     }
 
-    #[test]
-    fn a_cross_harness_switch_commits_before_the_summary_turn_starts() {
-        // The whole point of #529: a cross-harness switch must return without
-        // waiting on the outgoing model's checkpoint. It commits on the
-        // mechanical projection and detaches the old runtime to summarise in
-        // the background.
-        let (_scratch, core) = resume_fixture();
+    /// A long Claude chat `x` with a live process, switched to Codex: its
+    /// outgoing process is detached and has been asked for its note.
+    fn switched_with_a_note_in_flight() -> (tempfile::TempDir, std::sync::Arc<BridgeCore>) {
+        let (scratch, core) = resume_fixture();
         seed_workspace(&core, false);
         let core = std::sync::Arc::new(core);
         core.db.lock().unwrap().execute(
-            "INSERT INTO sessions(id,workspace_id,harness,label,status,metric_source,kind,model,provider_session_id) VALUES('x','w','claude','Chat','idle','estimated','direct','stub-sonnet','thread-1')", [],
+            "INSERT INTO sessions(id,workspace_id,harness,label,status,metric_source,kind,model,provider_session_id) VALUES('x','w','claude','Chat','idle','estimated','direct','stub-sonnet','recording')", [],
         ).unwrap();
         core.adapters.lock().unwrap().insert("x".into(), Box::new(RecordingRuntime {
             interrupted: Default::default(), usage_requested: Default::default(),
         }));
-        {
-            let db = core.db.lock().unwrap();
-            let forest = session_forest::SessionForest::new(&db);
-            for index in 0..8 {
-                forest.append(
-                    "x",
-                    session_forest::EntryKind::UserMessage,
-                    serde_json::json!({"text": format!("{index}: {}", "we decided to change src/app.ts. ".repeat(40))}),
-                ).unwrap();
-            }
+        for index in 0..80 {
+            session_forest::SessionForest::new(&core.db.lock().unwrap()).append(
+                "x",
+                session_forest::EntryKind::UserMessage,
+                serde_json::json!({"text": format!("{index}: {}", "we decided to change src/app.ts. ".repeat(40))}),
+            ).unwrap();
         }
-
         crate::api::update_chat_model(&core, "x", &Harness::Codex, Some("stub-standard"), None).unwrap();
+        (scratch, core)
+    }
 
-        // The switch committed: the row is the incoming model, and the outgoing
-        // runtime is detached (out of the adapter slot, in the summary map),
-        // with a BACKGROUND pending request the incoming reader will ignore.
+    fn entries_of_kind(core: &BridgeCore, session_id: &str, prefix: &str) -> Vec<crate::model::SessionEntry> {
+        store::session_entries(&core.db.lock().unwrap(), session_id)
+            .unwrap()
+            .into_iter()
+            .filter(|entry| entry.kind.starts_with(prefix))
+            .collect()
+    }
+
+    #[test]
+    fn a_cross_harness_switch_commits_without_waiting_for_the_note() {
+        let (_scratch, core) = switched_with_a_note_in_flight();
         let (harness, model): (String, String) = core.db.lock().unwrap().query_row(
             "SELECT harness,model FROM sessions WHERE id='x'", [], |row| Ok((row.get(0)?, row.get(1)?)),
         ).unwrap();
-        assert_eq!(harness, "codex");
-        assert_eq!(model, "stub-standard");
+        assert_eq!((harness.as_str(), model.as_str()), ("codex", "stub-standard"));
         assert!(crate::switch_summary::is_detached(&core, "x"), "the outgoing runtime is detached");
         assert!(!core.adapters.lock().unwrap().contains_key("x"), "the adapter slot is free for the incoming model");
-        let pending = compaction_controller::CompactionController::pending(&core.db.lock().unwrap(), "x")
-            .unwrap()
-            .expect("a summary request is pending");
-        assert!(pending.background, "the request is a background one");
-        assert_eq!(pending.reason, compaction_controller::CompactionReason::BeforeDowngrade);
-
-        // The switch's own audit event is recorded; any checkpoint.turn_started
-        // can only come after it, from the background thread post-commit.
-        let events = store::state(&core.db.lock().unwrap()).unwrap().events;
-        let model_changed = events.iter().find(|event| event.kind == "session.model_changed").expect("the switch committed its milestone");
-        let model_changed_id = Some(model_changed.id);
+        assert!(entries_of_kind(&core, "x", "compaction").is_empty(), "a note is not a compaction");
         assert!(
-            model_changed.body.contains("being prepared in the background"),
-            "the milestone names the live background summary: {}",
-            model_changed.body
+            compaction_controller::CompactionController::begin(
+                &core.db.lock().unwrap(), "x", compaction_controller::CompactionReason::Manual, 1,
+            ).unwrap().is_ready(),
+            "and does not hold one up"
         );
-        for event in &events {
-            if event.kind == "checkpoint.turn_started" {
-                assert!(event.id > model_changed_id.unwrap(), "a summary turn never precedes the commit");
-            }
-        }
+        crate::switch_summary::stop_for_session(&core, "x", adapters::ShutdownReason::UserStopped);
+    }
 
-        // Settle the request so the background waiter exits promptly instead of
-        // polling for its full budget.
-        core.cancel_switch_summary("x", "test teardown", 1).unwrap();
-        crate::switch_summary::abort(&core, "x");
+    #[test]
+    fn changing_effort_or_model_leaves_a_note_in_flight_alone() {
+        let (_scratch, core) = switched_with_a_note_in_flight();
+        core.adapters.lock().unwrap().insert("x".into(), Box::new(RecordingRuntime {
+            interrupted: Default::default(), usage_requested: Default::default(),
+        }));
+        crate::api::update_chat_model(&core, "x", &Harness::Codex, Some("stub-standard"), Some("ultra")).unwrap();
+        assert!(!core.adapters.lock().unwrap().contains_key("x"), "the incoming model restarts");
+        assert!(crate::switch_summary::is_detached(&core, "x"), "the previous model goes on writing");
+        crate::api::update_chat_model(&core, "x", &Harness::Codex, Some("stub-fast"), None).unwrap();
+        assert!(crate::switch_summary::is_detached(&core, "x"));
+        assert!(entries_of_kind(&core, "x", "handoff.note_failed").is_empty());
+        crate::switch_summary::stop_for_session(&core, "x", adapters::ShutdownReason::UserStopped);
+        let failed = entries_of_kind(&core, "x", "handoff.note_failed");
+        let switched = entries_of_kind(&core, "x", "session.model_changed");
+        assert_eq!(failed.len(), 1);
+        assert_eq!(failed[0].payload["switchItemId"], switched[0].payload["itemId"], "it belongs to the switch that asked");
+        assert_eq!(failed[0].context_visibility, "hidden");
+    }
+
+    #[test]
+    fn going_back_to_the_previous_model_ends_its_note() {
+        let (_scratch, core) = switched_with_a_note_in_flight();
+        crate::api::update_chat_model(&core, "x", &Harness::Claude, Some("stub-sonnet"), None).unwrap();
+        let thread: Option<String> = core.db.lock().unwrap()
+            .query_row("SELECT provider_session_id FROM sessions WHERE id='x'", [], |row| row.get(0)).unwrap();
+        assert_eq!(thread.as_deref(), Some("recording"), "control: the chat is back on its first thread");
+        assert!(!crate::switch_summary::is_detached(&core, "x"), "one thread has one process");
     }
 
     #[test]
@@ -6882,12 +6447,14 @@ mod tests {
         };
 
         let replayed = core.replay_session_events(&session_id, 0, None, None).unwrap();
+        let stored_id = stored.provider_meta["bridgeEntryId"].clone();
+        assert!(stored_id.is_string());
         assert_eq!(replayed[0].item_id.as_deref(), Some("item-1"));
         assert_eq!(replayed[0].title.as_deref(), Some("Title"));
         assert_eq!(replayed[0].data, serde_json::json!([{"nested": 7}]));
         assert_eq!(
             replayed[0].provider_meta,
-            serde_json::json!({"adapter": "codex", "requestId": "r1"})
+            serde_json::json!({"adapter": "codex", "requestId": "r1", "bridgeEntryId": stored_id})
         );
         assert_eq!(replayed[0].created_at, stored.created_at);
         assert_eq!(replayed[1].kind, "artifact.created");

@@ -427,7 +427,7 @@ pub(crate) fn admits_visibility(entry: &SessionEntry) -> bool {
     entry.kind == "worker.result" || entry.context_visibility == "eligible"
 }
 
-fn project_render_entry(entry: &SessionEntry) -> Option<SessionEntry> {
+pub(crate) fn project_render_entry(entry: &SessionEntry) -> Option<SessionEntry> {
     if matches!(
         entry.kind.as_str(),
         "checkpoint" | "compaction" | "compaction.requested" | "compaction.failed"

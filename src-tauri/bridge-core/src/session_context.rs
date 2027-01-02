@@ -22,15 +22,17 @@ use std::collections::HashMap;
 
 pub const SESSION_CONTEXT_SCHEMA_VERSION: u32 = 1;
 
+const SESSION_CAPABILITIES: &str = "session_capabilities";
+const MEMORY_PACKET: &str = "memory_packet";
+const SINCE_YOU_LEFT: &str = "conversation_since_you_left";
+const PREVIOUS_MODEL_NOTE: &str = "note_from_previous_model";
+
 /// One rendered frame plus the digest the delivery ledger compares on.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionContext {
+    sections: Vec<NamedText>,
     text: String,
     digest: String,
-    /// It carries what a returned thread missed.
-    catches_up: bool,
-    /// The same frame without what it missed, when it carries that.
-    standing: Option<Box<SessionContext>>,
 }
 
 impl SessionContext {
@@ -41,17 +43,29 @@ impl SessionContext {
     pub fn digest(&self) -> &str {
         &self.digest
     }
+
+    fn section(&self, name: &str) -> Option<&str> {
+        self.sections.iter().find(|section| section.name == name).map(|section| section.text.as_str())
+    }
+
+    /// The frame without what is told once. That is history as soon as it is
+    /// delivered, and a compaction keeps history as a summary; the standing
+    /// sections are owed again.
+    fn standing(&self) -> Option<Self> {
+        let standing = |section: &&NamedText| matches!(section.name, SESSION_CAPABILITIES | MEMORY_PACKET);
+        render(self.sections.iter().filter(standing).cloned().collect())
+    }
 }
 
-#[derive(Serialize)]
-struct NamedText<'a> {
-    name: &'a str,
-    text: &'a str,
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+struct NamedText {
+    name: &'static str,
+    text: String,
 }
 
 #[derive(Serialize)]
 struct Envelope<'a> {
-    sections: &'a [NamedText<'a>],
+    sections: &'a [NamedText],
 }
 
 /// Render the frame for a launch. Section order is fixed by construction, an
@@ -69,28 +83,20 @@ pub fn build_with_handoff(
     memory_packet: Option<&str>,
     since_you_left: Option<&str>,
 ) -> Option<SessionContext> {
-    let capabilities = canonical_text(capabilities);
-    let memory_packet = memory_packet.map(canonical_text).unwrap_or_default();
-    let since_you_left = since_you_left.map(canonical_text).unwrap_or_default();
-    let mut sections = Vec::with_capacity(3);
-    if !capabilities.is_empty() {
-        sections.push(NamedText {
-            name: "session_capabilities",
-            text: &capabilities,
-        });
-    }
-    if !memory_packet.is_empty() {
-        sections.push(NamedText {
-            name: "memory_packet",
-            text: &memory_packet,
-        });
-    }
-    if !since_you_left.is_empty() {
-        sections.push(NamedText {
-            name: "conversation_since_you_left",
-            text: &since_you_left,
-        });
-    }
+    render(
+        [
+            (SESSION_CAPABILITIES, Some(capabilities)),
+            (MEMORY_PACKET, memory_packet),
+            (SINCE_YOU_LEFT, since_you_left),
+        ]
+        .into_iter()
+        .filter_map(|(name, text)| Some(NamedText { name, text: canonical_text(text?) }))
+        .collect(),
+    )
+}
+
+fn render(mut sections: Vec<NamedText>) -> Option<SessionContext> {
+    sections.retain(|section| !section.text.is_empty());
     if sections.is_empty() {
         return None;
     }
@@ -107,13 +113,7 @@ pub fn build_with_handoff(
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect();
-    // What the thread missed is history once it has been told; a compaction
-    // keeps history as a summary, so only the standing sections are owed again.
-    let standing = (!since_you_left.is_empty())
-        .then(|| build(&capabilities, Some(&memory_packet)))
-        .flatten()
-        .map(Box::new);
-    Some(SessionContext { text, digest, catches_up: !since_you_left.is_empty(), standing })
+    Some(SessionContext { sections, text, digest })
 }
 
 #[derive(Debug, Clone)]
@@ -134,6 +134,27 @@ struct Entry {
     pending: Option<Pending>,
     /// What this session's provider thread has actually been handed.
     delivered: Option<Delivered>,
+    /// The previous model's note, landed while no thread was there to owe it
+    /// to. The next launch projects it, or was already compiled without it.
+    unplaced_note: Option<String>,
+}
+
+impl Entry {
+    /// Owe `note` to `provider_session_id` beside whatever it is owed already.
+    fn owe_note(&mut self, provider_session_id: &str, note: String) {
+        let mut sections = self
+            .pending
+            .take()
+            .filter(|pending| pending.provider_session_id == provider_session_id)
+            .map(|pending| pending.context.sections)
+            .unwrap_or_default();
+        sections.retain(|section| section.name != PREVIOUS_MODEL_NOTE);
+        sections.push(NamedText { name: PREVIOUS_MODEL_NOTE, text: note });
+        self.pending = render(sections).map(|context| Pending {
+            provider_session_id: provider_session_id.to_owned(),
+            context,
+        });
+    }
 }
 
 /// Which sessions are owed a frame and which already hold one.
@@ -157,20 +178,48 @@ impl SessionContextLedger {
         context: Option<SessionContext>,
     ) {
         let entry = self.entries.entry(session_id.to_owned()).or_default();
-        let Some(context) = context else {
-            // Nothing volatile to say. Leave the thread with whatever it holds
-            // rather than claiming a frame was owed and then never sent.
-            entry.pending = None;
-            return;
+        let undelivered_note = entry
+            .pending
+            .take()
+            .filter(|pending| pending.provider_session_id == provider_session_id)
+            .and_then(|pending| pending.context.section(PREVIOUS_MODEL_NOTE).map(str::to_owned));
+        let already_holds = |context: &SessionContext| {
+            entry.delivered.as_ref().is_some_and(|delivered| {
+                delivered.provider_session_id == provider_session_id
+                    && delivered.context.digest == context.digest
+            })
         };
-        let already_holds = entry.delivered.as_ref().is_some_and(|delivered| {
-            delivered.provider_session_id == provider_session_id
-                && delivered.context.digest == context.digest
-        });
-        entry.pending = (!already_holds).then_some(Pending {
+        // With nothing volatile to say, the thread is left with whatever it
+        // holds rather than claiming a frame was owed and then never sent.
+        entry.pending = context.filter(|context| !already_holds(context)).map(|context| Pending {
             provider_session_id: provider_session_id.to_owned(),
             context,
         });
+        if let Some(note) = entry.unplaced_note.take().or(undelivered_note) {
+            entry.owe_note(provider_session_id, note);
+        }
+    }
+
+    /// The previous model's note landed. `provider_session_id` is the incoming
+    /// model's thread, when it has one: that thread was started without the
+    /// note, so its next turn carries it.
+    pub fn owe_note(&mut self, session_id: &str, provider_session_id: Option<&str>, note: &str) {
+        let note = canonical_text(note);
+        if note.is_empty() {
+            return;
+        }
+        let entry = self.entries.entry(session_id.to_owned()).or_default();
+        match provider_session_id {
+            Some(thread) => entry.owe_note(thread, note),
+            None => entry.unplaced_note = Some(note),
+        }
+    }
+
+    /// A launch is about to read the stored conversation, notes included.
+    pub fn projecting(&mut self, session_id: &str) {
+        if let Some(entry) = self.entries.get_mut(session_id) {
+            entry.unplaced_note = None;
+        }
     }
 
     /// The frame the next turn on this session must carry, if any.
@@ -208,11 +257,16 @@ impl SessionContextLedger {
     pub fn record_delivered(&mut self, session_id: &str, digest: &str) -> Option<String> {
         let entry = self.entries.get_mut(session_id)?;
         let pending = entry.pending.take_if(|pending| pending.context.digest() == digest)?;
-        let caught_up = pending.context.catches_up.then(|| pending.provider_session_id.clone());
-        entry.delivered = Some(Delivered {
-            provider_session_id: pending.provider_session_id,
-            context: pending.context,
-        });
+        let caught_up = pending.context.section(SINCE_YOU_LEFT).is_some().then(|| pending.provider_session_id.clone());
+        // A frame with nothing standing in it adds to what the thread holds.
+        let adds = pending.context.standing().is_none()
+            && entry.delivered.as_ref().is_some_and(|delivered| delivered.provider_session_id == pending.provider_session_id);
+        if !adds {
+            entry.delivered = Some(Delivered {
+                provider_session_id: pending.provider_session_id,
+                context: pending.context,
+            });
+        }
         caught_up
     }
 
@@ -225,11 +279,7 @@ impl SessionContextLedger {
             return;
         }
         let Some(delivered) = entry.delivered.take() else { return };
-        let context = if delivered.context.catches_up {
-            delivered.context.standing.map(|standing| *standing)
-        } else {
-            Some(delivered.context)
-        };
+        let context = delivered.context.standing();
         entry.pending = context.map(|context| Pending {
             provider_session_id: delivered.provider_session_id,
             context,
@@ -412,6 +462,54 @@ mod tests {
         ledger.record_delivered("chat", only.digest());
         ledger.compacted("chat");
         assert!(ledger.pending("chat").is_none());
+    }
+
+    #[test]
+    fn a_note_goes_with_the_next_turn_once_and_keeps_what_the_thread_holds() {
+        let mut ledger = SessionContextLedger::default();
+        let standing = build(CAPABILITIES, Some("Prefers tabs")).unwrap();
+        ledger.arm("chat", "thread-b", Some(standing.clone()));
+        ledger.owe_note("chat", Some("thread-b"), "we chose SQLite");
+        let both = ledger.pending("chat").unwrap();
+        assert!(both.text().contains("Prefers tabs") && both.text().contains("we chose SQLite"));
+        assert_eq!(ledger.record_delivered("chat", both.digest()), None, "a note settles no return");
+        assert!(ledger.pending("chat").is_none());
+
+        ledger.owe_note("chat", Some("thread-b"), "a second note");
+        let only = ledger.pending("chat").unwrap();
+        assert!(!only.text().contains("Prefers tabs"), "the thread already holds the rest");
+        ledger.record_delivered("chat", only.digest());
+        ledger.compacted("chat");
+        assert_eq!(ledger.pending("chat"), Some(standing), "a compaction owes the standing sections, not the note");
+    }
+
+    #[test]
+    fn an_undelivered_note_survives_a_restart_of_its_own_thread_only() {
+        let standing = || build(CAPABILITIES, None);
+        let mut ledger = SessionContextLedger::default();
+        ledger.arm("chat", "thread-b", standing());
+        ledger.owe_note("chat", Some("thread-b"), "we chose SQLite");
+        ledger.arm("chat", "thread-b", standing());
+        assert!(ledger.pending("chat").unwrap().text().contains("we chose SQLite"));
+        ledger.arm("chat", "thread-b", None);
+        assert!(ledger.pending("chat").unwrap().text().contains("we chose SQLite"));
+        ledger.arm("chat", "thread-c", standing());
+        assert_eq!(ledger.pending("chat"), standing(), "a fresh thread reads the note from the stored conversation");
+    }
+
+    #[test]
+    fn a_note_that_lands_during_a_launch_is_projected_or_owed_but_never_both() {
+        let mut ledger = SessionContextLedger::default();
+        ledger.owe_note("chat", None, "landed before the launch read the conversation");
+        ledger.projecting("chat");
+        ledger.arm("chat", "thread-b", None);
+        assert!(ledger.pending("chat").is_none());
+
+        let mut ledger = SessionContextLedger::default();
+        ledger.projecting("chat");
+        ledger.owe_note("chat", None, "landed after");
+        ledger.arm("chat", "thread-b", None);
+        assert!(ledger.pending("chat").unwrap().text().contains("landed after"));
     }
 
     #[test]

@@ -33,6 +33,8 @@ pub enum EntryKind {
     WorkerResult,
     Checkpoint,
     HandoffBrief,
+    /// The outgoing model wrote no handoff note. Details only, never context.
+    HandoffNoteFailed,
     CompactionRequested,
     Compaction,
     CompactionFailed,
@@ -614,6 +616,7 @@ impl EntryKind {
             Self::WorkerResult => "worker.result",
             Self::Checkpoint => "checkpoint",
             Self::HandoffBrief => "handoff.brief",
+            Self::HandoffNoteFailed => "handoff.note_failed",
             Self::CompactionRequested => "compaction.requested",
             Self::Compaction => "compaction",
             Self::CompactionFailed => "compaction.failed",
@@ -644,6 +647,7 @@ impl EntryKind {
             "worker.result" => Self::WorkerResult,
             "checkpoint" => Self::Checkpoint,
             "handoff.brief" => Self::HandoffBrief,
+            "handoff.note_failed" => Self::HandoffNoteFailed,
             "compaction.requested" => Self::CompactionRequested,
             "compaction" => Self::Compaction,
             "compaction.failed" => Self::CompactionFailed,
@@ -662,7 +666,7 @@ impl EntryKind {
     /// `hidden`: the projector admits only `eligible` entries.
     pub fn context_visibility(&self) -> &'static str {
         match self {
-            Self::ToolSelectionChanged => "hidden",
+            Self::ToolSelectionChanged | Self::HandoffNoteFailed => "hidden",
             _ => "eligible",
         }
     }
@@ -724,7 +728,7 @@ impl EntryKind {
                 require_number(payload, self, "schemaVersion")?;
                 require_string(payload, self, &["summary"])?;
             }
-            Self::CompactionFailed | Self::SessionResumeFailed => {
+            Self::CompactionFailed | Self::SessionResumeFailed | Self::HandoffNoteFailed => {
                 require_string(payload, self, &["reason"])?;
             }
             Self::BranchSummary => {
