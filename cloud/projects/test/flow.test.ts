@@ -436,6 +436,49 @@ describe("setting a project up", () => {
     expect(world.machine(`bridge-${id}-b`).from).toBe(second[0]);
   });
 
+  it("can be built again any number of times, and a chat can start after each, also while it is built from scratch", async () => {
+    const id = await world.ready();
+    const from: string[] = [];
+    for (let round = 0; round < 20; round++) {
+      const good = world.machine(`bridge-${id}-b`).name;
+      world.newest = round.toString(16).padStart(40, "0");
+      await runDurableObjectAlarm(env.PROJECT.getByName(id));
+      expect((await world.project(id)).build?.state).toBe("building");
+      await world.say(2 + round, "Hello");
+      await world.settle(2 + round);
+      expect(world.machine("bridge-chat-").from).toBe(good);
+      expect((await world.built(id)).build?.state).toBe("ready");
+      from.push(world.machine(`bridge-${id}-b`).from?.startsWith("bridge-plain-") ? "plain" : "last");
+      await world.say(50 + round, "Hello");
+      await world.settle(50 + round);
+      expect(world.machine("bridge-chat-").from).toBe(world.machine(`bridge-${id}-b`).name);
+    }
+    expect(from.flatMap((start, round) => (start === "plain" ? [round] : []))).toEqual([6, 13]);
+  });
+
+  it("repairs a saved build that is already too many copies deep, without the person", async () => {
+    const id = await world.ready();
+    const deep = world.machine(`bridge-${id}-b`).name;
+    Object.assign(world.machines.get(deep) ?? {}, { depth: 8 });
+    await runInDurableObject(env.PROJECT.getByName(id), (_, { storage }) => void storage.kv.delete("depth"));
+    await world.say(2, "Fix the cart");
+    expect(await world.settle(2)).toMatchObject({ phase: "ready" });
+    expect((await world.shown(2)).at(-1)).toBe("= completed");
+    expect((await world.built(id)).build?.state).toBe("ready");
+    expect(world.machines.has(deep)).toBe(false);
+    await world.say(3, "Another");
+    await world.settle(3);
+    expect(world.machine("bridge-chat-")).toMatchObject({ from: world.machine(`bridge-${id}-b`).name, depth: 2 });
+  });
+
+  it("builds from scratch when it is not known how deep the last build is", async () => {
+    const id = await world.ready();
+    await runInDurableObject(env.PROJECT.getByName(id), (_, { storage }) => void storage.kv.delete("depth"));
+    await world.call("POST", `/v1/projects/${id}/keys`, { values: { MORE: "another-value" } });
+    await world.built(id);
+    expect(world.machine(`bridge-${id}-b`)).toMatchObject({ from: world.machine("bridge-plain-").name, depth: 1 });
+  });
+
   it("makes one plain computer for everybody, and copies it", async () => {
     await world.start();
     await world.say(2, "Hello");

@@ -12,7 +12,7 @@ import { redact } from "./redact";
 import { replyTo, type Reply } from "./reply";
 import { isKeyName, parseSetup } from "./setup";
 import { networkRules, parseSite } from "./sites";
-import { AWAKE_MS, ComputerError, GONE, Sprites } from "./sprites";
+import { AWAKE_MS, cannotCopy, ComputerError, MAX_DEPTH, Sprites } from "./sprites";
 import type { BuildView, HomeView, ProjectView, Setup } from "../../../shared/cloud-projects/view";
 
 export const project = (env: Env, id: string) => env.PROJECT.getByName(id);
@@ -45,6 +45,8 @@ interface Build {
   awakeAt: number;
   /** Starts from the plain computer instead of on top of the last build. */
   fresh: boolean;
+  /** How many copies in a row led to its computer. */
+  depth?: number;
   startedAt: number;
   sha: string | null;
   failures: number;
@@ -103,6 +105,10 @@ export class Project extends DurableObject<Env> {
   private get active(): string | null {
     return this.kv.get<string>("active") ?? null;
   }
+  /** Whether a build on top of the newest one still leaves room for the copy that a chat gets. */
+  private get roomOnTop(): boolean {
+    return (this.kv.get<number>("depth") ?? MAX_DEPTH) + 2 <= MAX_DEPTH;
+  }
   private get last(): LastBuild | null {
     return this.kv.get<LastBuild>("last") ?? null;
   }
@@ -140,10 +146,11 @@ export class Project extends DurableObject<Env> {
     return { identity, keys: await this.values(), sites, setup: this.setup, build: this.active };
   }
 
-  /** Forgets a build whose computer the provider no longer has, and makes it again. */
+  /** Forgets a build whose computer cannot be copied any more, and makes it again. */
   lost(name: string): void {
     if (this.active !== name) return;
     this.kv.delete("active");
+    this.ctx.waitUntil(this.sprites.remove(name).catch(() => undefined));
     this.log("build_lost");
     if (this.setup && !this.build) this.startBuild(true);
   }
@@ -312,18 +319,19 @@ export class Project extends DurableObject<Env> {
     if (!setup) return void this.kv.delete("build");
     if (Date.now() - build.startedAt > BUILD_MS) throw new Problem("The build took too long.");
     if (build.sha === null || !build.computer) {
-      const top = build.fresh ? null : active;
+      const top = build.fresh || !this.roomOnTop ? null : active;
       const plain = top ?? (await operator(this.env).plain());
       if (!plain) return this.again(build, LOOK_EVERY_MS);
       // Each try has a name of its own: the provider keeps one taken for a while after it is removed.
       if (build.computer) await this.sprites.remove(build.computer);
       const computer = new Computer(this.sprites, `bridge-${this.who.id}-b${build.number}-${randomHex(3)}`);
       if (this.build?.number !== build.number) return;
-      this.kv.put("build", { ...build, computer: computer.name } satisfies Build);
+      build = { ...build, computer: computer.name, depth: top ? (this.kv.get<number>("depth") ?? 0) + 1 : 1 };
+      this.kv.put("build", build);
       try {
         await this.sprites.fork(plain, top ? BUILT : CLEAN, computer.name);
       } catch (error) {
-        if (error instanceof ComputerError && error.status === GONE) await (top ? this.lost(top) : operator(this.env).lost(plain));
+        if (cannotCopy(error)) await (top ? this.lost(top) : operator(this.env).lost(plain));
         throw error;
       }
       await this.sprites.setNetwork(computer.name, networkRules(this.who.repo.name, this.sites));
@@ -334,7 +342,7 @@ export class Project extends DurableObject<Env> {
       await computer.giveSetup(setup);
       await computer.startBuild();
       if (this.build?.number !== build.number) return this.sprites.remove(computer.name);
-      return this.again({ ...build, computer: computer.name, awakeAt: Date.now(), sha, failures: 0 }, LOOK_EVERY_MS);
+      return this.again({ ...build, awakeAt: Date.now(), sha, failures: 0 }, LOOK_EVERY_MS);
     }
     const computer = new Computer(this.sprites, build.computer);
     const { awakeAt } = build;
@@ -356,7 +364,11 @@ export class Project extends DurableObject<Env> {
     const name = (this.build ?? build).computer;
     const old = ok ? this.active : name;
     this.kv.put("last", { number: build.number, ok, code, seconds, tail: ok ? "" : tail, at: Date.now(), sha: build.sha } satisfies LastBuild);
-    if (ok) this.kv.put("active", name);
+    if (ok) {
+      this.kv.put("active", name);
+      if (build.depth === undefined) this.kv.delete("depth");
+      else this.kv.put("depth", build.depth);
+    }
     this.kv.delete("build");
     void this.ctx.storage.setAlarm(Date.now() + DAY_MS);
     this.log("build_ended", { code: code ?? -1, seconds });
