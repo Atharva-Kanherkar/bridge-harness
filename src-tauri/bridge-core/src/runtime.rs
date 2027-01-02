@@ -13,7 +13,7 @@ use crate::{
 };
 use portable_pty::{Child, MasterPty};
 use std::{
-    cell::Cell,
+    cell::{Cell, RefCell},
     collections::HashMap,
     ops::{Deref, DerefMut},
     panic::Location,
@@ -69,6 +69,23 @@ thread_local! {
     /// child processes (`git`, `gh`, adapters) in debug/test builds so a lock
     /// holder cannot block the send path on subprocess I/O.
     static DB_LOCK_DEPTH: Cell<usize> = const { Cell::new(0) };
+    /// Forest entries this thread appended under its current database guard
+    /// that no caller publishes. [`DbGuard`] publishes them when it is released.
+    static UNPUBLISHED_ENTRIES: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+}
+
+/// The most entries one guard publishes one by one. A bulk write (an import)
+/// is a refetch hint instead: that many frames would push live ones off the
+/// bounded channel.
+const MAX_PUBLISHED_PER_GUARD: usize = 64;
+
+/// Hand a forest entry to the guard that holds the database, to publish once
+/// its transaction has committed. An entry written on a connection no guard
+/// holds has no bus to reach.
+pub(crate) fn publish_on_release(entry_id: &str) {
+    if DB_LOCK_DEPTH.with(Cell::get) > 0 {
+        UNPUBLISHED_ENTRIES.with(|entries| entries.borrow_mut().push(entry_id.to_owned()));
+    }
 }
 
 /// Panic in debug/test builds if the calling thread spawns a child process
@@ -269,6 +286,9 @@ impl Drop for SlowHoldReporter {
 /// the lock.
 pub struct DbLock {
     inner: Mutex<rusqlite::Connection>,
+    /// Where entries appended under a guard are published. `None` for a
+    /// connection outside a running core.
+    events: Option<EventBus>,
     window: Mutex<LockWindow>,
     window_duration: Duration,
     slow_threshold: Duration,
@@ -278,10 +298,17 @@ impl DbLock {
     pub fn new(connection: rusqlite::Connection) -> Self {
         Self {
             inner: Mutex::new(connection),
+            events: None,
             window: Mutex::new(LockWindow::default()),
             window_duration: DB_LOCK_WINDOW,
             slow_threshold: DB_LOCK_SLOW_HOLD,
         }
+    }
+
+    /// [`Self::new`] for a running core: entries appended under a guard reach
+    /// `events` when the guard is released.
+    pub fn publishing(connection: rusqlite::Connection, events: EventBus) -> Self {
+        Self { events: Some(events), ..Self::new(connection) }
     }
 
     #[cfg(test)]
@@ -292,6 +319,7 @@ impl DbLock {
     ) -> Self {
         Self {
             inner: Mutex::new(connection),
+            events: None,
             window: Mutex::new(LockWindow::default()),
             window_duration,
             slow_threshold,
@@ -407,8 +435,34 @@ impl DerefMut for DbGuard<'_> {
     }
 }
 
+impl DbGuard<'_> {
+    /// Publish what was appended under this guard. Read back by id, so an entry
+    /// whose transaction rolled back is not there to publish.
+    fn publish_appended(&self) {
+        let ids = UNPUBLISHED_ENTRIES.with(|entries| std::mem::take(&mut *entries.borrow_mut()));
+        let Some(events) = self.lock.events.as_ref().filter(|_| !ids.is_empty()) else { return };
+        if ids.len() > MAX_PUBLISHED_PER_GUARD {
+            events.publish(CoreEvent::StateChangedScoped(crate::events::StateChangeScope::Sessions));
+            return;
+        }
+        match store::session_events_by_id(&self.guard, &ids) {
+            Ok(appended) => {
+                for event in appended {
+                    events.publish(CoreEvent::Agent(event));
+                }
+            }
+            // The entries are stored, so the next frame's sequence gap has the
+            // client replay them.
+            Err(error) => crate::diagnostics::record(&format!("bridge: appended entries not published: {error}")),
+        }
+    }
+}
+
 impl Drop for DbGuard<'_> {
     fn drop(&mut self) {
+        if !std::thread::panicking() {
+            self.publish_appended();
+        }
         let now = Instant::now();
         let hold = now.saturating_duration_since(self.acquired_at);
         let can_flush = !std::thread::panicking() && self.guard.is_autocommit();
@@ -920,7 +974,7 @@ impl BridgeCore {
         let mut core = Self::for_tests(scratch);
         let connection = store::open(store_file).unwrap();
         core.reads = crate::read_pool::ReadPool::for_primary_enabled(&connection, read_pool);
-        core.db = DbLock::new(connection);
+        core.db = DbLock::publishing(connection, core.events.clone());
         core.database_path = store_file.to_path_buf();
         core
     }
@@ -933,10 +987,11 @@ impl BridgeCore {
         let browser_clones = crate::browser_clone::CloneSupervisor::guarded(scratch.join("browser-clones.json"));
         #[cfg(target_os = "macos")]
         let browser_clone_orchestrator = build_clone_orchestrator(Arc::clone(&browser_clones)).unwrap();
+        let events = EventBus::new();
         BridgeCore {
             app_badges: Default::default(),
             reads: crate::read_pool::ReadPool::in_memory(),
-            db: DbLock::new(store::open(std::path::Path::new(":memory:")).unwrap()),
+            db: DbLock::publishing(store::open(std::path::Path::new(":memory:")).unwrap(), events.clone()),
             telemetry_db: Mutex::new(
                 store::open_telemetry(std::path::Path::new(":memory:")).unwrap(),
             ),
@@ -996,7 +1051,7 @@ impl BridgeCore {
             background_stops: Mutex::new(std::collections::HashSet::new()),
             steer_requested: Mutex::new(std::collections::HashSet::new()),
             unaccepted_rule_reminders: Mutex::new(std::collections::HashMap::new()),
-            events: EventBus::new(),
+            events,
             notes: Arc::new(crate::notes::service::NotesService::open(scratch, Arc::new(|_: &str| false)).unwrap()),
             realtime: Default::default(),
             comment_runs: Default::default(),
@@ -1198,7 +1253,7 @@ impl BridgeCore {
         Ok(Self {
             app_badges: Default::default(),
             reads: crate::read_pool::ReadPool::for_primary(&connection),
-            db: DbLock::new(connection),
+            db: DbLock::publishing(connection, events.clone()),
             telemetry_db: Mutex::new(telemetry_connection),
             runtimes: Mutex::new(HashMap::new()),
             terminal_state: Mutex::new(None),
@@ -1906,6 +1961,77 @@ mod tests {
             )
             .is_none());
         assert_eq!(window.calls, 1);
+    }
+
+    fn published_kinds(receiver: &mut crate::events::EventReceiver) -> Vec<(String, i64)> {
+        let mut seen = Vec::new();
+        while let Ok(event) = receiver.try_recv() {
+            if let CoreEvent::Agent(event) = event {
+                seen.push((event.kind, event.sequence));
+            }
+        }
+        seen
+    }
+
+    fn core_with_chat(scratch: &std::path::Path) -> BridgeCore {
+        let core = BridgeCore::for_tests(scratch);
+        core.db.lock().unwrap().execute(
+            "INSERT INTO sessions(id,harness,label,status,metric_source) VALUES('s','claude','Chat','ready','reported')",
+            [],
+        ).unwrap();
+        core
+    }
+
+    #[test]
+    fn an_appended_entry_is_published_once_when_the_guard_is_released() {
+        use crate::session_forest::{EntryKind, SessionForest};
+        let scratch = tempfile::tempdir().unwrap();
+        let core = core_with_chat(scratch.path());
+        let mut receiver = core.events.subscribe();
+        {
+            let db = core.db.lock().unwrap();
+            let forest = SessionForest::new(&db);
+            forest.append("s", EntryKind::CompactionRequested, serde_json::json!({"reason":"manual"})).unwrap();
+            forest.append("s", EntryKind::BranchSummary, serde_json::json!({"summary":"Kept"})).unwrap();
+            assert!(published_kinds(&mut receiver).is_empty(), "nothing leaves before the lock does");
+        }
+        assert_eq!(
+            published_kinds(&mut receiver),
+            [("compaction.requested".to_owned(), 1), ("branch.summary".to_owned(), 2)],
+        );
+        drop(core.db.lock().unwrap());
+        assert!(published_kinds(&mut receiver).is_empty());
+    }
+
+    #[test]
+    fn a_rolled_back_entry_is_never_published() {
+        use crate::session_forest::{append_in_transaction, EntryKind};
+        let scratch = tempfile::tempdir().unwrap();
+        let core = core_with_chat(scratch.path());
+        let mut receiver = core.events.subscribe();
+        {
+            let db = core.db.lock().unwrap();
+            let transaction = db.unchecked_transaction().unwrap();
+            append_in_transaction(&transaction, "s", EntryKind::BranchSummary, serde_json::json!({"summary":"Gone"})).unwrap();
+            transaction.rollback().unwrap();
+        }
+        assert!(published_kinds(&mut receiver).is_empty());
+    }
+
+    #[test]
+    fn a_bulk_write_is_one_refetch_hint() {
+        use crate::session_forest::{EntryKind, SessionForest};
+        let scratch = tempfile::tempdir().unwrap();
+        let core = core_with_chat(scratch.path());
+        let mut receiver = core.events.subscribe();
+        {
+            let db = core.db.lock().unwrap();
+            for _ in 0..=MAX_PUBLISHED_PER_GUARD {
+                SessionForest::new(&db).append("s", EntryKind::BranchSummary, serde_json::json!({"summary":"Row"})).unwrap();
+            }
+        }
+        assert!(matches!(receiver.try_recv(), Ok(CoreEvent::StateChangedScoped(_))));
+        assert!(receiver.try_recv().is_err());
     }
 
     #[test]

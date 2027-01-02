@@ -206,9 +206,7 @@ export function itemIdentity(item: Pick<ConversationItem, "data" | "entryId" | "
     const value = item.data[key];
     if (typeof value === "string" && value) return value;
   }
-  // A stored card is named by its entry. A checkpoint, a Bridge compaction and
-  // a branch summary are durable only, so nothing has to match it. An error and
-  // a harness compaction also arrive live, and their live copy carries the same
-  // entry id. A live-only item with none of these falls back to its event id.
+  // A row no provider named is named by its entry, which both copies carry. A
+  // live-only item with none of these falls back to its event id.
   return item.entryId ? `entry:${item.entryId}` : `${item.type}:${item.eventId}`;
 }

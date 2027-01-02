@@ -243,6 +243,23 @@ describe("normalized conversation reducer",()=>{
     });
   });
   /**
+   * Bridge's own bookkeeping, read twice: once replayed into the live window,
+   * once from the forest. None of it has an item id, so the entry is its name.
+   */
+  it.each([
+    ["compaction.requested",{reason:"manual"}],
+    ["compaction.failed",{reason:"timed out",message:"It did not finish."}],
+    ["compaction",{summary:"Saved the plan",reason:"manual",firstRetainedEntryId:"b"}],
+    ["checkpoint",{summary:"Saved the plan",reason:"manual"}],
+    ["branch.summary",{summary:"Kept the plan"}],
+  ])("draws a stored %s once when the live window replays it",(kind,data)=>{
+    const live = reduceConversation([event(41,kind,{data,providerMeta:{bridgeEntryId:"e41"}})]);
+    const durable = projectSessionConversation([entry("e41",null,kind,data,41)],"e41");
+    expect(durable).toHaveLength(1);
+    expect(live).toHaveLength(1);
+    expect(mergeConversationProjections(durable,live)).toHaveLength(1);
+  });
+  /**
    * One question, read twice.
    *
    * The live frame names the request (`requestId`) and the stored payload also

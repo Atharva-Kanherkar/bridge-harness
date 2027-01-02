@@ -932,6 +932,7 @@ impl<'connection> SessionForest<'connection> {
             self.repository_state,
         )?;
         transaction.commit()?;
+        crate::runtime::publish_on_release(&entry.id);
         if crate::repo_stamp::changes_folder(kind.as_str()) {
             crate::repo_stamp::invalidate_session(self.db, session_id);
         }
@@ -1311,7 +1312,7 @@ pub(crate) fn append_in_transaction_with_repository_state(
             });
         }
     }
-    Ok(store::append_session_entry_tx_with_repository_state(
+    let entry = store::append_session_entry_tx_with_repository_state(
         transaction,
         session_id,
         parent_entry_id.as_deref(),
@@ -1321,7 +1322,9 @@ pub(crate) fn append_in_transaction_with_repository_state(
         kind.context_visibility(),
         None,
         repository_state,
-    )?)
+    )?;
+    crate::runtime::publish_on_release(&entry.id);
+    Ok(entry)
 }
 
 fn mark_typed_payload(mut payload: Value) -> Value {

@@ -444,18 +444,6 @@ function subagentPointer(kind: string, envelope: TranscriptEnvelope, data: Recor
   };
 }
 
-/**
- * The envelope, named by the forest entry the event was stored as.
- *
- * An error or a harness compaction has no item id, and its stored copy is
- * named by its entry. `store::forest_identity` stamps that entry id on the live
- * and replayed event, so both copies pair up. Event ids and wording cannot:
- * the ids differ per projection, and two failures can say the same thing.
- */
-function withForestEntry(envelope: TranscriptEnvelope, raw: AgentEvent): TranscriptEnvelope {
-  return { ...envelope, entryId: stringValue(objectValue(raw.providerMeta).bridgeEntryId) };
-}
-
 export function normalizeAgentEvent(raw: AgentEvent): TranscriptEvent {
   const kind = readWireKind(raw.kind);
   const data = localSessionData(raw.sessionId, raw.data);
@@ -468,6 +456,11 @@ export function normalizeAgentEvent(raw: AgentEvent): TranscriptEvent {
     sequence: raw.sequence,
     eventId: raw.id,
     itemId,
+    // `store::forest_identity` stamps every durable event, live or replayed,
+    // with the entry it was stored as, so a row with no item id still pairs
+    // with its stored copy. Event ids and wording cannot pair them: the ids
+    // differ per projection, and two failures can say the same thing.
+    entryId: stringValue(objectValue(raw.providerMeta).bridgeEntryId),
     createdAt: raw.createdAt,
     origin: "live",
     key: liveKey(kind, itemId, raw.id),
@@ -560,7 +553,7 @@ export function normalizeAgentEvent(raw: AgentEvent): TranscriptEvent {
     return { type: "checkpoint", envelope, title: "Checkpoint", text: text || stringValue(data.summary) || "", status };
   }
   if (kind === NATIVE_COMPACTION_KIND) {
-    return contextCompactedEvent(withForestEntry(envelope, raw), data, status);
+    return contextCompactedEvent(envelope, data, status);
   }
   if (kind === NATIVE_COMPACTING_KIND) {
     return { type: "context.compacting", envelope, harness: stringValue(data.harness) };
@@ -577,7 +570,7 @@ export function normalizeAgentEvent(raw: AgentEvent): TranscriptEvent {
   if (kind === "error" || kind === "runtime.failed") {
     return {
       type: "error",
-      envelope: withForestEntry(envelope, raw),
+      envelope,
       title, text: text || errorText({ text, data }), status: status ?? "failed",
     };
   }
