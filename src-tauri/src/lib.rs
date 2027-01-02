@@ -5547,6 +5547,12 @@ fn select_host(
             }
         });
     });
+    let handle = app.handle().clone();
+    let _ = app.listen(menu::MENU_ACCELERATORS_EVENT, move |event| {
+        let payload = event.payload().to_owned();
+        let menu_handle = handle.clone();
+        let _ = handle.run_on_main_thread(move || menu::set_accelerators(&menu_handle, &payload));
+    });
     // Omarchy theme sync. Linux-only and inert unless Omarchy is detected.
     omarchy::install(app.handle());
     // OS banners with Allow once / Decline / Open: notify-rust on Linux, the

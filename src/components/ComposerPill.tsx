@@ -24,6 +24,8 @@ import type { VoiceMeter } from "@/voiceMeter";
 import type { VoiceRecoveryAction } from "@/protocol/generated/protocol";
 import { shellCommand } from "@/transcript/shellRun";
 import { chordLabel } from "../keymap";
+import { useHoldSpaceToDictate } from "../shortcutSettings";
+import { useHoldToDictate } from "../useHoldToDictate";
 
 /// The model slot of a chat drawn without the model picker (an imported chat):
 /// the harness's name as plain text. It truncates like the picker's chip, so a
@@ -340,6 +342,22 @@ export function ComposerPill(props: ComposerPillProps) {
   // at all (`activeAction` omitted) the old behaviour stands.
   const steerable = !!working && !!activeAction;
   const locked = !!disabled || (!!working && !activeAction);
+  const holdSpace = useHoldSpaceToDictate();
+  useHoldToDictate({
+    enabled: holdSpace && voiceAvailable && !locked && !!onVoiceStart && !!onVoiceStop,
+    busy: voiceBusy,
+    composer: textareaRef,
+    onRestore: ({ text, start, end }) => {
+      draftRef.current = text;
+      handedRef.current.length = 0;
+      // Dictation reads the owner's draft and the live selection as it starts.
+      flushSync(() => { setDraft(text); propsRef.current.onChange(text); });
+      textareaRef.current?.setSelectionRange(start, end);
+      noteCaret();
+    },
+    onStart: () => propsRef.current.onVoiceStart?.(),
+    onStop: () => propsRef.current.onVoiceStop?.(),
+  });
   const hasAttachments = !!attachments && attachments.length > 0;
   // An image is a message on its own: a send with no text must stay possible.
   // A bare `!` has nothing to run.
@@ -586,7 +604,7 @@ export function ComposerPill(props: ComposerPillProps) {
             {leading}
             {modelControl && <div className="flex min-w-0">{modelControl}</div>}
             {onVoiceStart && onVoiceStop && <VoiceControls state={voiceState} available={voiceAvailable} disabled={locked}
-              unavailableReason={voiceUnavailableReason} providerLabel={voiceProviderLabel} error={voiceError} recovery={voiceRecovery}
+              unavailableReason={voiceUnavailableReason} providerLabel={voiceProviderLabel} holdSpace={holdSpace} error={voiceError} recovery={voiceRecovery}
               onStart={onVoiceStart} onStop={onVoiceStop} onCancel={onVoiceCancel} onRetry={onVoiceRetry} onSetup={onVoiceSetup} onPrewarm={onVoicePrewarm} />}
             {/* Stop and submit are separate actions, and while a turn is running
                 both are present: sending guidance must never read as cancelling
