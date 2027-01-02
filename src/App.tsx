@@ -236,6 +236,7 @@ import { SettingsScreenSkeleton } from "./components/settings/SettingsScreenSkel
 import { MissionControlSkeleton } from "./components/missionControl/MissionControlSkeleton";
 import { readLastWorkspaceId, resolveNewChatWorkspaceId, writeLastWorkspaceId } from "./lastWorkspace";
 import { readLastDraftModel, writeLastDraftModel, type LastDraftModel } from "./lastDraftModel";
+import { withTurnedOffAgents } from "./agentAvailability";
 import { resolveDraftHarnessModel as resolveNewChatModel } from "./newChatModel";
 import { readStorageChatHistory, rememberStorageChat, STORAGE_CHAT_PURPOSE, STORAGE_CHAT_TITLE } from "./storageChat";
 import { NOTES_CHAT_PURPOSE, NOTES_CHAT_TITLE, notesPanelChats, readAskOriginChat, readNotesChatId, writeAskOriginChat, writeNotesChatId } from "./notesChat";
@@ -1249,6 +1250,7 @@ function AppContent() {
   }, [selectedSessionId]);
 
   const adapters = useMemo(() => health?.adapters ?? [], [health?.adapters]);
+  const pickerAdapters = useMemo(() => withTurnedOffAgents(adapters, harnessConfigs), [adapters, harnessConfigs]);
   // Logos and names of agents installed from the ACP Registry, for every place
   // that draws a harness. Read again only when the set of such harnesses
   // changes (an install or a removal), not on every availability event.
@@ -2187,8 +2189,12 @@ function AppContent() {
   // choice, with the label it was confirmed under. When there is nothing
   // confirmed yet the pill says it is loading instead of naming a guess.
   const draftFallback = resolveDraftHarnessModel();
-  const welcomeHarness = resolvedDraftHarness ?? draftFallback.harness;
-  const welcomeModel = resolvedDraftHarness ? resolvedDraftModel : draftFallback.model;
+  // A model picked for this draft is what the pill names, also while the host
+  // checks it and when the host refuses it: the notice then says why, beside
+  // the model it is about.
+  const draftPick = newChatDraft?.overrides?.model;
+  const welcomeHarness = (draftPick?.harness as Harness | undefined) ?? resolvedDraftHarness ?? draftFallback.harness;
+  const welcomeModel = draftPick ? draftPick.model ?? null : resolvedDraftHarness ? resolvedDraftModel : draftFallback.model;
   const welcomeKnownLabel = lastDraftChoice && lastDraftChoice.harness === welcomeHarness && lastDraftChoice.model === welcomeModel
     ? lastDraftChoice.label ?? null
     : null;
@@ -3372,7 +3378,7 @@ function AppContent() {
         docked
         tag={chatSession.id === notesSession?.id ? "notes" : "chat"}
         session={chatSession}
-        adapters={adapters}
+        adapters={pickerAdapters}
         events={events}
         pendingMessages={pending.filter(item => item.sessionId === chatSession.id)}
         followUps={followUpQueue(chatSession.id, state.events)}
@@ -5045,7 +5051,7 @@ function AppContent() {
   } : undefined;
   // A cloud chat's agent is signed in on its own computer, with nothing of this one to allow.
   const inCloud = session ? session.cloud === true : newChatDraft?.cloud === true;
-  const composerAdapters = inCloud ? adapters.filter(adapter => isAgent(adapter.id)) : adapters;
+  const composerAdapters = inCloud ? pickerAdapters.filter(adapter => isAgent(adapter.id)) : pickerAdapters;
   const composerAccounts = inCloud ? [] : providerAccounts;
   const openCloudSettings = () => { setSettingsSection("cloud"); setView("settings"); };
   const chatTools = inCloud ? undefined : session
@@ -5461,7 +5467,7 @@ function AppContent() {
               the chat underneath never moves. See `openAside`. */}
           {asideSession && asideSession.id !== session.id && <ChatEventsFeed store={liveEvents} sessionId={asideSession.id}>{events => <AsideChat
             session={asideSession}
-            adapters={adapters}
+            adapters={pickerAdapters}
             accounts={providerAccounts}
             events={events}
             pendingMessages={asidePending}
@@ -5938,12 +5944,13 @@ function AppContent() {
         onBenchmark={benchOn ? benchmarkModel : undefined}
         onVoiceSetup={() => { setSettingsSection("voice"); setView("settings"); }}
         adapters={adapters}
+        pickerAdapters={pickerAdapters}
         harness={welcomeHarness}
         model={welcomeModel}
         knownLabel={welcomeKnownLabel}
         loading={draftSettings.loading}
         accounts={composerAccounts}
-        account={draftSettings.settings?.model.account ?? null}
+        account={(draftPick ?? draftSettings.settings?.model)?.account ?? null}
         effort={draftSettings.settings?.effort ?? undefined}
         onSelectEffort={effort => patchDraft({effort:{value:effort}})}
         speed={draftSpeed}
@@ -6275,7 +6282,7 @@ const NEW_CHAT_VOICE_OWNER = "new-chat";
 const IMAGE_NOT_SAVED = "This image can't be saved with your draft. Send it before you close Bridge.";
 const NO_OVERRIDES = {};
 
-function Welcome({ drafts, choices, imagesRefused, onOpenThemes, seed, onSeedTaken, defaultsLoading, adapters, accounts, account, harness, model, knownLabel, loading, slashCommands, suggestionSettings, effort, onSelectEffort, speed, onSelectSpeed, onSelectModel, busy, canStartChat, onStartChat, harnessShortcutFailure, onDraftChange, onNewWorkspace, onHealthChange, workspaces, workspace, projectName, worktree, sessionKind, onSelectSessionKind, autoMode, onSelectAutoMode, incognito, onLeaveIncognito, voiceProvider = "local", voiceProviderLabel: welcomeVoiceProviderLabel, branches, currentBranch, branchBusy, branchError, onSelectWorkspace, onRequestBranches, onSelectBranch, onToggleWorktree, accessControl, modelDefaults, onSetUpAgents, onBenchmark, selectedAgent, defaultsNotice, onVoiceSetup, firstRun, cloud, onChooseCloud, onOpenCloudSettings }: {
+function Welcome({ drafts, choices, imagesRefused, onOpenThemes, seed, onSeedTaken, defaultsLoading, adapters, pickerAdapters, accounts, account, harness, model, knownLabel, loading, slashCommands, suggestionSettings, effort, onSelectEffort, speed, onSelectSpeed, onSelectModel, busy, canStartChat, onStartChat, harnessShortcutFailure, onDraftChange, onNewWorkspace, onHealthChange, workspaces, workspace, projectName, worktree, sessionKind, onSelectSessionKind, autoMode, onSelectAutoMode, incognito, onLeaveIncognito, voiceProvider = "local", voiceProviderLabel: welcomeVoiceProviderLabel, branches, currentBranch, branchBusy, branchError, onSelectWorkspace, onRequestBranches, onSelectBranch, onToggleWorktree, accessControl, modelDefaults, onSetUpAgents, onBenchmark, selectedAgent, defaultsNotice, onVoiceSetup, firstRun, cloud, onChooseCloud, onOpenCloudSettings }: {
   /** Holds this composer's words and images while another screen is open. */
   drafts: ComposerDrafts;
   /** The project, model and mode picked for this chat, saved with its words. */
@@ -6293,6 +6300,8 @@ function Welcome({ drafts, choices, imagesRefused, onOpenThemes, seed, onSeedTak
   slashCommands: import("./types").SlashCommand[];
   suggestionSettings?: SuggestionSettingsSnapshot;
   adapters: import("./types").AdapterDescriptor[];
+  /** `adapters` with the agents turned off in Settings marked unavailable. */
+  pickerAdapters: import("./types").AdapterDescriptor[];
   harness: Harness;
   model: string | null;
   /** A remembered label for `model`, shown until the catalog has the entry. */
@@ -6597,7 +6606,7 @@ function Welcome({ drafts, choices, imagesRefused, onOpenThemes, seed, onSeedTak
       disabled={busy}
       // The unstarted draft is a real chat-in-waiting: let the model be chosen
       // before the first message, the same picker the session composer uses.
-      modelControl={<ChatModelControl adapters={cloud ? adapters.filter(adapter => isAgent(adapter.id)) : adapters} accounts={agent ? undefined : accounts} account={account} harness={harness} model={model} knownLabel={knownLabel} loading={loading} disabled={busy || !canStartChat} onChange={onSelectModel} effort={effort} allowedEfforts={agent ? WORKER_EFFORTS : undefined} onEffortChange={onSelectEffort} speed={speed} onSpeedChange={agent ? undefined : onSelectSpeed} compact roleLabel="Chat" onRefresh={async () => { await bridgeApi.refreshModelCatalogs(); }} defaults={modelDefaults} onSetUp={onSetUpAgents} restartNote={false} onBenchmark={onBenchmark} />}
+      modelControl={<ChatModelControl adapters={cloud ? pickerAdapters.filter(adapter => isAgent(adapter.id)) : pickerAdapters} accounts={agent ? undefined : accounts} account={account} harness={harness} model={model} knownLabel={knownLabel} loading={loading} disabled={busy || !canStartChat} onChange={onSelectModel} effort={effort} allowedEfforts={agent ? WORKER_EFFORTS : undefined} onEffortChange={onSelectEffort} speed={speed} onSpeedChange={agent ? undefined : onSelectSpeed} compact roleLabel="Chat" onRefresh={async () => { await bridgeApi.refreshModelCatalogs(); }} defaults={modelDefaults} onSetUp={onSetUpAgents} restartNote={false} onBenchmark={onBenchmark} />}
       accessControl={accessControl}
       // ComposerFrame insets the footer to align with the inner column;
       // the mode toggle stays flush with the composer's right edge.

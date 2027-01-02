@@ -1,4 +1,4 @@
-import type { AdapterDescriptor, UnavailableKind } from "./types";
+import type { AdapterDescriptor, HarnessConfig, UnavailableKind } from "./types";
 
 /** Agents whose own sign-in Bridge can run in a terminal. */
 export const SIGN_IN_AGENTS: ReadonlySet<string> = new Set(["claude", "codex", "opencode", "cursor", "grok"]);
@@ -45,4 +45,16 @@ export function agentUnavailableKind(adapter: Pick<AdapterDescriptor, KindFields
 export function agentCannotStart(adapter: Pick<AdapterDescriptor, KindFields | "authState"> | undefined): boolean {
   const kind = agentUnavailableKind(adapter);
   return kind === "cannot_start" || (kind === "not_ready" && adapter?.authState === "signed_in");
+}
+
+/**
+ * The agents as a model picker offers them. Health reports an installed agent
+ * as available even when it is turned off in Settings, but the host refuses
+ * every chat on it.
+ */
+export function withTurnedOffAgents(adapters: AdapterDescriptor[], configs: readonly Pick<HarnessConfig, "id" | "enabled">[]): AdapterDescriptor[] {
+  const off = new Set<string>(configs.filter(config => !config.enabled).map(config => config.id));
+  return adapters.map(adapter => adapter.available && off.has(adapter.id)
+    ? { ...adapter, available: false, unavailableReason: `${adapter.label} is turned off in Settings.` }
+    : adapter);
 }

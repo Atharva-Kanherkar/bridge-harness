@@ -7,7 +7,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { isCodexVersionError } from "./codexUpdate";
 import { agentAvailabilitySentence, describeError, friendlyError, unavailableHarnessText } from "./errors";
-import { agentCannotStart, agentUnavailableKind } from "./agentAvailability";
+import { agentCannotStart, agentUnavailableKind, withTurnedOffAgents } from "./agentAvailability";
 import { applyMockAgents, MOCK_AGENT_STATES } from "./api";
 import type { AdapterDescriptor, Health, UnavailableKind } from "./types";
 import type { ManagedAgentList } from "./protocol/generated/protocol";
@@ -156,5 +156,21 @@ describe("mockAgents", () => {
     const kept = { agents: [{ agentId: "codex", version: "0.147.0" }] } as unknown as ManagedAgentList;
     applyMockAgents("?mockAgents=codex-old", health(), { projects: [], workspaces: [], sessions: [] }, kept);
     expect(kept.agents[0].version).toBe("0.147.0");
+  });
+});
+
+describe("withTurnedOffAgents", () => {
+  const adapter = (id: string, over: Partial<AdapterDescriptor> = {}) => ({ id, label: id === "codex" ? "Codex" : "Claude Code", available: true, models: [], capabilities: [], ...over }) as unknown as AdapterDescriptor;
+
+  it("marks an installed agent that is turned off as unavailable, and says why", () => {
+    const [codex, claude] = withTurnedOffAgents([adapter("codex"), adapter("claude")], [{ id: "codex", enabled: false }, { id: "claude", enabled: true }]);
+    expect(codex).toMatchObject({ available: false, unavailableReason: "Codex is turned off in Settings." });
+    expect(friendlyError(codex.unavailableReason!, "unavailable")).toBe("Codex is turned off in Settings.");
+    expect(claude.available).toBe(true);
+  });
+
+  it("keeps the agent's own reason when it cannot start anyway", () => {
+    const [codex] = withTurnedOffAgents([adapter("codex", { available: false, unavailableReason: "Codex is too old" })], [{ id: "codex", enabled: false }]);
+    expect(codex.unavailableReason).toBe("Codex is too old");
   });
 });
