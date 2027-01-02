@@ -5506,7 +5506,7 @@ fn select_host(
     // also closes simultaneous-launch races before either copy starts a backend.
     app.manage(daemon_host::DesktopLease::acquire(&data)?);
     app.manage(machines::Machines::new(&data));
-    continue_command::refresh_in_background(data.clone());
+    continue_command::start(data.clone());
     // Config windows normally build before our setup hook, where a failure
     // becomes a Tauri panic in did_finish_launching. Build explicitly so the
     // same startup-error handling covers the window and the runtime host.
@@ -6719,6 +6719,9 @@ pub fn run() -> i32 {
             }
             if invoke.message.command() == "isolate_app_previews" {
                 return preview_isolation::commands(invoke);
+            }
+            if continue_command::COMMANDS.contains(&invoke.message.command()) {
+                return continue_command::commands(invoke);
             }
             if everywhere_native::COMMANDS.contains(&invoke.message.command()) {
                 return everywhere_native::commands(invoke);

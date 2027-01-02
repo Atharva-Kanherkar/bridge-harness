@@ -26,6 +26,12 @@ Finishing agent setup opens the new-chat screen with a short guide above the com
 
 **Dismiss** hides the guide for good, and so do **Close** on the finished guide and pressing the marked Review. Only finishing agent setup shows it, so an existing install never sees it. The guide's state is kept in this app's local storage, not in the data folder.
 
+### Bring any chat into Bridge
+
+On the new-chat screen, Bridge asks one time whether to add a command to the other coding agents on this computer: `/bridge` in Claude Code and OpenCode, `$bridge` in Codex. **Yes** adds it to every agent whose config folder is there, and shows what to type in each. **Not now**, or closing the dialog, adds nothing. Either way Bridge does not ask again.
+
+**Settings > Coding agents > Bridge command** turns it on or off at any time, shows each agent's state, and offers **Repair** when a file is missing or old. The desktop app does this for the computer it runs on, whichever machine the window shows, and the answer is kept in its data folder, so it never syncs. A development build does not ask by itself; `BRIDGE_ASK_COMMAND=1` shows the question there. What is added is in [`/bridge` in other agents](bridge-command.md).
+
 ## A folder that becomes a repository
 
 Bridge links a plain folder to Git on its own, in the same chat, once the folder is a repository with at least one commit. It checks every few seconds while a chat in the folder is open, or while the new-chat screen or the new-orchestrator dialog shows it. Choosing a branch and Isolated worktree turn on, and the folder keeps its place in the sidebar. It waits for the first commit because a repository without one has no branch to choose and nothing to start a worktree from. A folder inside another repository stays a plain folder.

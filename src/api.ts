@@ -1,3 +1,4 @@
+import type { BridgeCommandOverview } from "./bridgeCommand";
 import { errorMessage } from "./errors";
 import { createAppStateReader } from "./appStateDelta";
 import { mockDefaultsView, mockSaveDefaults, mockResolveSettings, mockSessionSettings } from "./chatDefaultsMock";
@@ -1807,6 +1808,7 @@ function applyMockLoad(load: MockLoad) {
     }
   }, 50);
 }
+let mockBridgeCommand: BridgeCommandOverview = { on: false, ask: false, unavailable: null, agents: [{ id: "claude", state: "missing" }, { id: "codex", state: "missing" }, { id: "opencode", state: "missing" }] };
 const mockLoad = typeof window !== "undefined" && !isTauri() && !webDaemon() ? parseMockLoad(window.location.search) : null;
 if (mockLoad) applyMockLoad(mockLoad);
 
@@ -3949,6 +3951,20 @@ export const bridgeApi = {
   requestEverywhereScreenRecording: async (): Promise<EverywhereNativeStatus> => {
     if (isTauri()) return invoke<EverywhereNativeStatus>("request_everywhere_screen_recording");
     return hasBackend() ? NATIVE_UNSUPPORTED : mockEverywhereNativeStatus();
+  },
+  /** `/bridge` in the other agents on this computer. Only the desktop app can add it. */
+  bridgeCommandStatus: async (): Promise<BridgeCommandOverview | null> => {
+    if (isTauri()) return invoke<BridgeCommandOverview>("bridge_command_status");
+    return hasBackend() ? null : structuredClone(mockBridgeCommand);
+  },
+  turnBridgeCommand: async (on: boolean): Promise<BridgeCommandOverview> => {
+    if (isTauri()) return invoke<BridgeCommandOverview>(on ? "turn_bridge_command_on" : "turn_bridge_command_off");
+    mockBridgeCommand = { ...mockBridgeCommand, on, ask: false, agents: mockBridgeCommand.agents.map(({ id }) => ({ id, state: on ? "installed" : "missing" })) };
+    return structuredClone(mockBridgeCommand);
+  },
+  declineBridgeCommand: async (): Promise<void> => {
+    if (isTauri()) await invoke<null>("decline_bridge_command");
+    else mockBridgeCommand = { ...mockBridgeCommand, ask: false };
   },
   /** A window the Mac app captured with both Option keys. Only the desktop app has one. */
   onAppshot: (handler: (event: AppshotEvent) => void): Promise<UnlistenFn> =>

@@ -1,11 +1,21 @@
 //! `/bridge` in other agents, from the app's side: which app the command
-//! starts, `bridge-deck --bridge-command add|remove|status`, and keeping the
-//! command up to date each time Bridge opens.
+//! starts, `bridge-deck --bridge-command add|remove|status`, what the Yes
+//! screen and Settings call, and keeping the command up to date each time
+//! Bridge opens.
 
 use bridge_core::capability_projection::{CapabilityEnvironment, CapabilityHarness};
 use bridge_core::continue_command::{self, Places, State};
+use serde::Serialize;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+
+/// Shows the question in a development build, which does not ask by itself: the
+/// command would start that build and not the installed app.
+const ASKS_ENV: &str = "BRIDGE_ASK_COMMAND";
+
+/// The data folder this app runs on.
+static DATA_DIR: OnceLock<PathBuf> = OnceLock::new();
 
 /// The file that starts this copy of Bridge.
 pub fn program() -> io::Result<PathBuf> {
@@ -42,9 +52,89 @@ fn settled(places: Places) -> Result<Places, String> {
     }
 }
 
-/// Bring the command up to date off the main thread. A development build
-/// leaves it pointing at the installed app.
-pub fn refresh_in_background(data_dir: PathBuf) {
+/// One agent on this computer, for the webview.
+#[derive(Debug, Serialize, PartialEq, Eq)]
+struct Agent {
+    id: &'static str,
+    #[serde(flatten)]
+    state: State,
+}
+
+/// What the Yes screen and Settings show.
+#[derive(Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct Overview {
+    on: bool,
+    /// Show the Yes screen now.
+    ask: bool,
+    agents: Vec<Agent>,
+    /// Why the command cannot be added from here.
+    unavailable: Option<String>,
+}
+
+fn overview(places: Places, agents: Option<Vec<(CapabilityHarness, State)>>, asks: bool) -> Result<Overview, String> {
+    let agents = match agents {
+        Some(agents) => agents,
+        None => continue_command::overview(&places)?,
+    };
+    let (on, answered) = (continue_command::is_on(&places), continue_command::is_answered(&places));
+    let unavailable = settled(places).err();
+    Ok(Overview {
+        on,
+        ask: asks && !on && !answered && unavailable.is_none() && agents.iter().any(|(_, state)| !matches!(state, State::Blocked(_))),
+        agents: agents.into_iter().map(|(harness, state)| Agent { id: harness.as_str(), state }).collect(),
+        unavailable,
+    })
+}
+
+fn here() -> Result<Places, String> {
+    places(DATA_DIR.get().cloned().ok_or("Bridge is still starting. Try again.")?)
+}
+
+fn asks() -> bool {
+    !cfg!(debug_assertions) || std::env::var(ASKS_ENV).is_ok_and(|value| value == "1")
+}
+
+#[tauri::command(async)]
+fn bridge_command_status() -> Result<Overview, String> {
+    overview(here()?, None, asks())
+}
+
+#[tauri::command(async)]
+fn turn_bridge_command_on() -> Result<Overview, String> {
+    let agents = continue_command::turn_on(&settled(here()?)?)?;
+    overview(here()?, Some(agents), asks())
+}
+
+#[tauri::command(async)]
+fn turn_bridge_command_off() -> Result<Overview, String> {
+    let agents = continue_command::turn_off(&here()?)?;
+    overview(here()?, Some(agents), asks())
+}
+
+#[tauri::command(async)]
+fn decline_bridge_command() -> Result<(), String> {
+    continue_command::decline(&here()?)
+}
+
+/// The commands the shell answers itself in every host mode: they are about
+/// this app and this computer, whichever machine the window shows.
+pub const COMMANDS: &[&str] = &["bridge_command_status", "turn_bridge_command_on", "turn_bridge_command_off", "decline_bridge_command"];
+
+pub fn commands(invoke: tauri::ipc::Invoke<tauri::Wry>) -> bool {
+    let handler: Box<dyn Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send + Sync> = Box::new(tauri::generate_handler![
+        bridge_command_status,
+        turn_bridge_command_on,
+        turn_bridge_command_off,
+        decline_bridge_command
+    ]);
+    handler(invoke)
+}
+
+/// Remember this app's data folder, and bring the command up to date off the
+/// main thread. A development build leaves it pointing at the installed app.
+pub fn start(data_dir: PathBuf) {
+    DATA_DIR.get_or_init(|| data_dir.clone());
     if cfg!(debug_assertions) {
         return;
     }
@@ -119,6 +209,24 @@ mod tests {
         assert!(!settled("/private/var/folders/x/AppTranslocation/1/d/Bridge.app/Contents/MacOS/bridge-deck"));
         assert!(!settled("/ApplicationsOld/Bridge.app/Contents/MacOS/bridge-deck"));
         assert!(is_settled(Path::new("/usr/bin/bridge-deck"), home, false));
+    }
+
+    #[test]
+    fn bridge_asks_once_and_only_where_a_yes_can_work() {
+        let root = tempfile::tempdir().unwrap();
+        let (home, data_dir) = (root.path().join("home"), root.path().join("data"));
+        let here = || Places { home: home.clone(), environment: CapabilityEnvironment::default(), data_dir: data_dir.clone(), app: "/Applications/Bridge.app/x".into() };
+        assert!(!overview(here(), None, true).unwrap().ask, "no agent to add it to");
+        std::fs::create_dir_all(home.join(".claude/skills/bridge")).unwrap();
+        assert!(!overview(here(), None, true).unwrap().ask, "their own skill is in the way");
+        std::fs::remove_dir(home.join(".claude/skills/bridge")).unwrap();
+        assert!(overview(here(), None, true).unwrap().ask);
+        assert!(!overview(here(), None, false).unwrap().ask);
+        continue_command::decline(&here()).unwrap();
+        assert!(!overview(here(), None, true).unwrap().ask);
+        let on = continue_command::turn_on(&here()).unwrap();
+        let shown = serde_json::to_value(overview(here(), Some(on), true).unwrap()).unwrap();
+        assert_eq!(shown, serde_json::json!({ "on": true, "ask": false, "agents": [{ "id": "claude", "state": "installed" }], "unavailable": null }));
     }
 
     #[test]

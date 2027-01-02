@@ -57,6 +57,35 @@ fn turning_it_on_adds_every_agent_and_off_leaves_nothing() {
 }
 
 #[test]
+fn a_person_is_asked_until_they_answer() {
+    for answer in [|places: &Places| turn_on(places).map(drop), |places: &Places| turn_off(places).map(drop), decline] {
+        let computer = computer();
+        let places = &computer.places;
+        let before = files(&places.home);
+        assert!(!is_answered(places));
+        overview(places).unwrap();
+        assert!(!is_answered(places), "looking is not an answer");
+        answer(places).unwrap();
+        assert!(is_answered(places));
+        assert!(is_on(places) || files(&places.home) == before);
+    }
+}
+
+#[test]
+fn a_yes_that_failed_is_not_acted_on_later() {
+    let computer = computer();
+    let places = &computer.places;
+    let before = files(&places.home);
+    fs::create_dir_all(places.data_dir.join(ENVIRONMENTS)).unwrap();
+    assert!(turn_on(places).is_err());
+    assert!(!is_on(places) && !is_answered(places));
+    fs::remove_dir(places.data_dir.join(ENVIRONMENTS)).unwrap();
+    decline(places).unwrap();
+    assert_eq!(refresh(places).unwrap(), []);
+    assert_eq!(files(&places.home), before);
+}
+
+#[test]
 fn a_persons_own_settings_come_back_as_they_were() {
     let computer = computer();
     let places = &computer.places;
