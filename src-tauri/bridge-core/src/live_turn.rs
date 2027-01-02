@@ -1858,9 +1858,7 @@ pub fn start_session(
     // makes the next send relaunch through `start_chat`.
     crate::tool_selection::forget_applied(state, &session_id);
     // A compaction still pending was asked of a process that is gone.
-    compaction_controller::CompactionController::abandon(
-        &state.db.lock().unwrap(), &session_id, "the agent stopped before it finished",
-    )?;
+    abandon_compaction(state, &session_id, "the agent stopped before it finished")?;
     state
         .adapters
         .lock()
@@ -3379,9 +3377,7 @@ fn start_chat_claimed_when(core: &Arc<BridgeCore>, session_id: String, when: Sta
     // an old applied revision.
     crate::tool_selection::record_applied(state, &session_id, tool_record.applied(&thread_id, &started_at));
     // A compaction still pending was asked of a process that is gone.
-    compaction_controller::CompactionController::abandon(
-        &state.db.lock().unwrap(), &session_id, "the agent stopped before it finished",
-    )?;
+    abandon_compaction(state, &session_id, "the agent stopped before it finished")?;
     state
         .adapters
         .lock()
@@ -12278,12 +12274,19 @@ fn worktree_release_due() -> bool {
     true
 }
 
+/// Settle a compaction whose agent can no longer answer it.
+fn abandon_compaction(core: &BridgeCore, session_id: &str, reason: &str) -> Result<bool, BridgeError> {
+    compaction_controller::CompactionController::abandon(&core.db.lock().unwrap(), session_id, reason)
+}
+
 /// The top-level chats whose checkpoint turn has run out of time, and what it
-/// was for.
+/// was for. The database is free again when this returns: settling one of them
+/// takes it.
 fn unanswered_checkpoints(
-    db: &Connection,
+    core: &BridgeCore,
     now: chrono::DateTime<Utc>,
 ) -> Vec<(String, compaction_controller::CompactionReason)> {
+    let db = core.db.lock().unwrap();
     let checkpointing = || -> rusqlite::Result<Vec<String>> {
         db.prepare_cached("SELECT id FROM sessions WHERE status='checkpointing' AND parent_session_id IS NULL ORDER BY id")?
             .query_map([], |row| row.get(0))?
@@ -12293,7 +12296,7 @@ fn unanswered_checkpoints(
         .unwrap_or_default()
         .into_iter()
         .filter_map(|session_id| {
-            let pending = compaction_controller::CompactionController::pending(db, &session_id).ok()??;
+            let pending = compaction_controller::CompactionController::pending(&db, &session_id).ok()??;
             let requested = chrono::DateTime::parse_from_rfc3339(&pending.requested_at).ok()?;
             let limit = match pending.reason {
                 compaction_controller::CompactionReason::BeforeShutdown => compaction_controller::CHECKPOINT_TIMEOUT_SECONDS,
@@ -12332,6 +12335,22 @@ fn give_up_compaction(core: &Arc<BridgeCore>, session_id: &str) {
         }
         Err(error) => {
             let _ = store::event(&core.db.lock().unwrap(), "session", "session.input.delivery_failed", session_id, &error.to_string());
+        }
+    }
+}
+
+fn settle_unanswered_checkpoints(core: &Arc<BridgeCore>, now: chrono::DateTime<Utc>) {
+    for (session_id, reason) in unanswered_checkpoints(core, now) {
+        if reason == compaction_controller::CompactionReason::BeforeShutdown {
+            let _ = compaction_controller::CompactionController::record_failure(
+                &core.db.lock().unwrap(),
+                &session_id,
+                "shutdown checkpoint timed out; termination continued",
+                1,
+            );
+            finish_orchestrator_shutdown(core, &session_id, adapters::ShutdownReason::UserStopped);
+        } else {
+            give_up_compaction(core, &session_id);
         }
     }
 }
@@ -12431,19 +12450,7 @@ fn maintain_worker_pool(core: &Arc<BridgeCore>) {
         );
         finish_worker_checkpoint(core, &session_id, adapters::ShutdownReason::Failed);
     }
-    for (session_id, reason) in unanswered_checkpoints(&state.db.lock().unwrap(), Utc::now()) {
-        if reason == compaction_controller::CompactionReason::BeforeShutdown {
-            let _ = compaction_controller::CompactionController::record_failure(
-                &state.db.lock().unwrap(),
-                &session_id,
-                "shutdown checkpoint timed out; termination continued",
-                1,
-            );
-            finish_orchestrator_shutdown(core, &session_id, adapters::ShutdownReason::UserStopped);
-        } else {
-            give_up_compaction(core, &session_id);
-        }
-    }
+    settle_unanswered_checkpoints(core, Utc::now());
     let workspaces = {
         let db = state.db.lock().unwrap();
         if worker_pool::WorkerPool::maintain_queue(&db, Utc::now()).is_err() {
@@ -15738,9 +15745,7 @@ pub fn compact_for_person(
     }
     let prompt = core.begin_manual_compaction(session_id)?;
     if let Err(error) = send_internal_checkpoint_turn(core, session_id, &prompt) {
-        compaction_controller::CompactionController::abandon(
-            &core.db.lock().unwrap(), session_id, &format!("checkpoint turn could not start: {error}"),
-        )?;
+        abandon_compaction(core, session_id, &format!("checkpoint turn could not start: {error}"))?;
         return Err(BridgeError::Invalid(format!("Compaction could not start: {error}. Your conversation history is intact.")));
     }
     Ok(())
@@ -18994,6 +18999,13 @@ mod submit_input_tests {
             .expect("checkpoint request remains pending")
     }
 
+    /// A compaction the chat's agent has been asked for and is working on.
+    fn checkpoint_under_way(core: &Arc<BridgeCore>) -> compaction_controller::PendingCompaction {
+        let pending = begin_checkpoint(core);
+        core.db.lock().unwrap().execute("UPDATE sessions SET status='checkpointing' WHERE id='chat'", []).unwrap();
+        pending
+    }
+
     fn checkpoint_outcome(core: &Arc<BridgeCore>) -> (bool, serde_json::Value) {
         let db = core.db.lock().unwrap();
         let pending = compaction_controller::CompactionController::pending(&db, "chat").unwrap().is_some();
@@ -19005,17 +19017,17 @@ mod submit_input_tests {
     fn a_compaction_that_is_never_answered_ends_and_frees_the_chat() {
         let (_fixture, core, _managed_root) = core_with_chat("ready");
         attach_handles(&core, false);
-        let pending = begin_checkpoint(&core);
-        core.db.lock().unwrap().execute("UPDATE sessions SET status='checkpointing' WHERE id='chat'", []).unwrap();
+        let pending = checkpoint_under_way(&core);
         let asked = chrono::DateTime::parse_from_rfc3339(&pending.requested_at).unwrap().with_timezone(&Utc);
-        let due = |seconds: i64| unanswered_checkpoints(&core.db.lock().unwrap(), asked + chrono::Duration::seconds(seconds));
+        let after = |seconds: i64| asked + chrono::Duration::seconds(seconds);
+        let due = |seconds: i64| unanswered_checkpoints(&core, after(seconds));
         assert!(due(compaction_controller::MANUAL_TIMEOUT_SECONDS - 1).is_empty(), "a long summary is not a stuck one");
         assert_eq!(
             due(compaction_controller::MANUAL_TIMEOUT_SECONDS),
             [("chat".to_owned(), compaction_controller::CompactionReason::Manual)]
         );
 
-        give_up_compaction(&core, "chat");
+        settle_unanswered_checkpoints(&core, after(compaction_controller::MANUAL_TIMEOUT_SECONDS));
         assert_eq!(checkpoint_outcome(&core), (false, serde_json::json!("timeout_or_exit")));
         assert_eq!(session_status(&core), "stopped");
         assert!(!core.adapters.lock().unwrap().contains_key("chat"), "the process is still in that turn, so it goes");
@@ -19026,8 +19038,7 @@ mod submit_input_tests {
     fn stopping_a_compaction_is_not_a_failure() {
         let (_fixture, core, _managed_root) = core_with_chat("ready");
         attach_handles(&core, false);
-        begin_checkpoint(&core);
-        core.db.lock().unwrap().execute("UPDATE sessions SET status='checkpointing' WHERE id='chat'", []).unwrap();
+        checkpoint_under_way(&core);
         cancel_visible_turn(&core, "chat").unwrap();
         assert_eq!(checkpoint_outcome(&core), (false, serde_json::json!("stopped")));
     }
