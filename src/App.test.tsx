@@ -163,6 +163,16 @@ const openFromLauncher = async (name: string) => {
   await click(option);
 };
 
+/** The account menu closes when nothing is drawn where its button should be, and
+ * jsdom draws nothing. An observer that never reports keeps it open. */
+async function openSettings() {
+  const observer = globalThis.ResizeObserver;
+  vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+  await click(container.querySelector('button[aria-label^="Account menu for"]')!);
+  await click([...document.querySelectorAll('[role="menuitem"]')].find(item => item.textContent === "Settings")!);
+  vi.stubGlobal("ResizeObserver", observer);
+}
+
 /** Open a workspace session identified by its Review pill. The pill counts
  * the chat's own changes: in the browser mock, demo-1's chats own "2 files"
  * and demo-2's own "1 file" (see `mockSessionChanges`). */
@@ -1376,8 +1386,7 @@ describe("the dock in the session view", () => {
 
   it("gives Settings the sidebar's place and returns from its Back row", async () => {
     await mountApp();
-    await click(container.querySelector<HTMLButtonElement>('button[aria-label^="Account menu for"]')!);
-    await click([...document.querySelectorAll('[role="menuitem"]')].find(item => item.textContent === "Settings")!);
+    await openSettings();
     // The settings screen is a lazy chunk.
     for (let round = 0; round < 100 && !container.querySelector('nav[aria-label="Settings"]'); round++) {
       await act(async () => { await new Promise(resolve => setTimeout(resolve, 50)); });
@@ -1786,8 +1795,7 @@ describe("the daemon connection banner across screens", () => {
 
   it("shows in the settings view", async () => {
     await mountApp();
-    await click(container.querySelector<HTMLButtonElement>('button[aria-label^="Account menu for"]')!);
-    await click([...document.querySelectorAll('[role="menuitem"]')].find(item => item.textContent === "Settings")!);
+    await openSettings();
     for (let round = 0; round < 100 && !container.querySelector('nav[aria-label="Settings"]'); round++) {
       await act(async () => { await new Promise(resolve => setTimeout(resolve, 50)); });
     }
