@@ -33,6 +33,12 @@ export function ComposerHarnessLabel({ harness }: { harness: string }) {
   return <span data-composer-harness-label="" className="inline-flex h-control min-w-0 max-w-full items-center overflow-hidden rounded-control px-1.5 text-ui text-foreground/75"><span className="truncate">{label}</span></span>;
 }
 
+function EscapeStopHint() {
+  return <div role="status" className="pointer-events-none flex justify-end">
+    <span className="u-glass-popover rounded-float px-3 py-2 text-meta text-popover-foreground">Press Esc again to stop</span>
+  </div>;
+}
+
 export type ComposerCaretRequest = { text: string; caret: number; nonce: number };
 
 export function useCaretRequest(): readonly [
@@ -92,6 +98,10 @@ export type ComposerPillProps = {
   activeAction?: "steer" | "queue";
   activeActionNote?: string;
   onStop?: () => void;
+  /// The Escape presses that also stop the turn here, for Stop's tooltip.
+  stopKeys?: string;
+  /// Escape was pressed once: says a second press stops the turn.
+  escapeStopArmed?: boolean;
   voiceAvailable?: boolean;
   voiceState?: VoiceState;
   voicePreview?: string;
@@ -197,6 +207,8 @@ export function ComposerPill(props: ComposerPillProps) {
   activeAction,
   activeActionNote,
   onStop,
+  stopKeys,
+  escapeStopArmed = false,
   voiceAvailable = false,
   voiceState = "idle",
   voicePreview,
@@ -376,7 +388,7 @@ export function ComposerPill(props: ComposerPillProps) {
       flush={flush}
       formRef={formRef}
       header={frameHeader}
-      popover={popover}
+      popover={popover || (escapeStopArmed && <EscapeStopHint />)}
       footer={footer}
       status={status}
       onSubmit={event => {
@@ -580,7 +592,7 @@ export function ComposerPill(props: ComposerPillProps) {
                 size="icon"
                 onClick={onStop}
                 disabled={stopping}
-                tooltip={!working && agentsWorking ? "Stop the agents this chat started" : `Stop (${chordLabel("interrupt-turn")})`}
+                tooltip={!working && agentsWorking ? "Stop the agents this chat started" : `Stop (${chordLabel("interrupt-turn")}${stopKeys ? ` or ${stopKeys}` : ""})`}
                 loading={stopping}
                 aria-label={stopping ? "Stopping" : "Stop"}
               >

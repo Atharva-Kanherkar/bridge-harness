@@ -138,6 +138,8 @@ describe("ComposerPill", () => {
     render({ value: "use the other API", working: true, activeAction: "steer", onStop: () => {} });
     expect(tip("Steer")).toBe("Steer (↵). Send guidance into the live turn");
     expect(tip("Stop")).toBe(`Stop (${chordLabel("interrupt-turn")})`);
+    render({ value: "", working: true, onStop: () => {}, stopKeys: "Esc twice" });
+    expect(tip("Stop")).toBe(`Stop (${chordLabel("interrupt-turn")} or Esc twice)`);
     render({ value: "next", working: true, activeAction: "queue", onStop: () => {} });
     expect(tip("Queue")).toBe("Queue (↵). Held until the current step finishes");
     render({ value: "!git status", shell: { folder: "harness" } });

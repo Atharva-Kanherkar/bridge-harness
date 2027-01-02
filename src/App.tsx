@@ -13,6 +13,8 @@ import { decideForestPoll, EMPTY_FOREST_KEYS, SAFETY_NET_POLL_INTERVAL, type For
 import { FIRST_HISTORY_PAGE, HistoryCursors, OLDER_HISTORY_PAGE, RECONNECT_PAGES, detailsMatchHistory, foldHistory, forestFromHistory, historyFromSnapshot, joinsHeld, newestHistorySequence, withDetails } from "./sessionHistory";
 import { useEarlierHistory } from "./earlierHistory";
 import { useSessionStops } from "./sessionStop";
+import { useEscapeStop } from "./useEscapeStop";
+import { ESCAPE_STOP_KEYS, useEscapeStopBehavior } from "./escapeStopSettings";
 import { type ClipboardEvent, type ComponentProps, lazy, Suspense, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { appendFileMention, appendFileMentions, applyFileMention as insertFileMention, fileMentionQuery, mentionCandidates, rankFileMentions } from "./fileMentions";
@@ -2619,6 +2621,11 @@ function AppContent() {
   const requestStop = useCallback(() => {
     if (session) sessionStops.request(session);
   }, [session, sessionStops]);
+  const chatIsNearestLayer = chatOnScreen && !isWorkerView && session?.kind !== "harness_subagent"
+    && !fullscreen && !(dock.open && dock.expanded) && !recallOpen && !asideSession;
+  const [escapeStopBehavior] = useEscapeStopBehavior();
+  const escapeStopTarget = chatIsNearestLayer && turnActive && !stopping ? `${session?.id}:${session?.activeTurnId ?? ""}` : undefined;
+  const escapeStopArmed = useEscapeStop({ target: escapeStopTarget, behavior: escapeStopBehavior, composer: composerRef, onStop: requestStop });
 
   useEffect(() => {
     const sessionId = session?.id;
@@ -5756,6 +5763,8 @@ function AppContent() {
                     stopping={stopping}
                     agentsWorking={stoppableAgentIds.length > 0}
                     onStop={session ? stopChat : undefined}
+                    stopKeys={ESCAPE_STOP_KEYS[escapeStopBehavior]?.tip}
+                    escapeStopArmed={escapeStopArmed}
                     voiceAvailable={voice.available}
                     voiceState={voice.state}
                     voicePreview={voice.preview}

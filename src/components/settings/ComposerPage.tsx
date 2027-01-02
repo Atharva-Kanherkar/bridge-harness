@@ -1,4 +1,4 @@
-// Composer: the inline typeahead, and how chat search may use a model.
+// Composer: the inline typeahead, what Escape does, and how chat search may use a model.
 //
 // It used to sit at the bottom of Role models, under six worker profiles, which
 // is nowhere near where anyone looks for a composer behavior. Its own page is
@@ -15,8 +15,9 @@ import { friendlyError } from "../../errors";
 import type { AdapterDescriptor } from "../../types";
 import type { ChatSearchSettings, SuggestionSettings, SuggestionSettingsSnapshot } from "../../protocol/generated/protocol";
 import { HarnessMark } from "../harnessMarks";
+import { useEscapeStopBehavior } from "../../escapeStopSettings";
 import { PAGES } from "./sections";
-import { Select, SettingsGroup, SettingsPage, SettingsRow, Switch, useSavedFlash } from "./kit";
+import { Segmented, Select, SettingsGroup, SettingsPage, SettingsRow, Switch, useSavedFlash } from "./kit";
 
 // Stands for "no pinned model": the host then picks the cheapest one.
 const DEFAULT_SEARCH_MODEL = "default";
@@ -29,6 +30,7 @@ export function ComposerPage({ adapters, onChange, onError }: {
   const [draft, setDraft] = useState<SuggestionSettings>();
   const [busy, setBusy] = useState(false);
   const [isFlashed, flash] = useSavedFlash();
+  const [escapeStop, setEscapeStop] = useEscapeStopBehavior();
   const [search, setSearch] = useState<ChatSearchSettings>();
 
   useEffect(() => {
@@ -132,6 +134,19 @@ export function ComposerPage({ adapters, onChange, onError }: {
               />}
             />
           </>}
+    </SettingsGroup>
+    <SettingsGroup label="Keyboard">
+      <SettingsRow
+        anchor="escape-to-stop"
+        label="Stop with Esc"
+        description="How many times to press Esc in the message box to stop the agent. The Stop button always takes one click."
+        control={<Segmented
+          label="Stop with Esc"
+          value={escapeStop}
+          options={[{ value: "confirm", label: "Press twice" }, { value: "stop", label: "Press once" }, { value: "ignore", label: "Do nothing" }]}
+          onChange={setEscapeStop}
+        />}
+      />
     </SettingsGroup>
     <SettingsGroup anchor="search-deeper" label="Chat search" note="The sidebar search finds chats from what was said in them">
       {!search
