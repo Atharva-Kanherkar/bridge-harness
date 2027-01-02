@@ -418,7 +418,7 @@ fn live_tools() {
         let before: Vec<(String, i64)> = core.notes.list(&Default::default()).unwrap().into_iter().map(|note| (note.id, note.seq)).collect();
 
         let cwd_text = cwd.to_string_lossy().to_string();
-        let started = registry.start(
+        let started = registry.start_chat(
             &harness(),
             StartRequest {
                 session_id: Some(&session),
@@ -434,6 +434,7 @@ fn live_tools() {
                 account: None,
                 on_progress: None,
             },
+            only_bridge_tools().as_ref(),
         );
         let Ok(started) = started else {
             println!("FAIL could not start a chat");
@@ -814,7 +815,7 @@ fn live_drawings() {
         let session = format!("draw-eval-{index}");
         core.db.lock().unwrap().execute("INSERT INTO sessions(id,workspace_id,harness,label,status) VALUES(?1,'w','claude','eval','ready')", [&session]).unwrap();
         let cwd_text = cwd.to_string_lossy().to_string();
-        let started = registry.start(
+        let started = registry.start_chat(
             &harness(),
             StartRequest {
                 session_id: Some(&session),
@@ -830,6 +831,7 @@ fn live_drawings() {
                 account: None,
                 on_progress: None,
             },
+            only_bridge_tools().as_ref(),
         );
         let Ok(started) = started else {
             println!("FAIL could not start a chat");
