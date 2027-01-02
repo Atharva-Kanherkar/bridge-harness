@@ -6071,7 +6071,7 @@ pub(crate) fn session_event_in_transaction_with_repository_state(
             status: event.status.clone(),
             title: event.title.clone(),
             text: event.text.clone(),
-            data: payload["data"].clone(),
+            data,
             provider_meta: provider_meta.clone(),
             created_at: Utc::now().to_rfc3339(),
         });
@@ -6103,7 +6103,7 @@ pub(crate) fn session_event_in_transaction_with_repository_state(
         status: event.status.clone(),
         title: event.title.clone(),
         text: event.text.clone(),
-        data: payload["data"].clone(),
+        data,
         provider_meta: forest_identity(&entry.id, &event.kind, provider_meta),
         created_at: entry.created_at,
     })
