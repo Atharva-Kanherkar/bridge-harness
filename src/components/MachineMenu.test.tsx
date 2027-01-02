@@ -35,6 +35,8 @@ const submit = () => act(async () => { document.querySelector("form")!.dispatchE
 
 beforeEach(() => {
   vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+  // With an observer present, the dialog's scroll area asks for its animations, which jsdom does not have.
+  Element.prototype.getAnimations = () => [];
   attempts = [];
   vi.mocked(readSshHosts).mockResolvedValue([]);
   vi.mocked(connectMachine).mockImplementation((_machine, _replace, progress) => {
