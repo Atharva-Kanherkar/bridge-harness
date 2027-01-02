@@ -11,7 +11,7 @@ import type { ToolCallDisplay } from "./toolCall";
 export type ConversationItemType =
   | "message" | "reasoning" | "activity" | "plan" | "auto-plan" | "approval" | "permission"
   | "question" | "error" | "diff" | "artifact" | "delegation" | "checkpoint"
-  | "compaction" | "context-compacted" | "branch-summary" | "model-change"
+  | "compaction" | "context-compacted" | "branch-summary" | "model-change" | "handoff-note"
   | "raw";
 
 export interface ConversationItem {
@@ -79,6 +79,8 @@ export interface ConversationItem {
    * hand.
    */
   tool?: ToolCallDisplay;
+  /** On a model change: what came of the note its previous model was asked for. */
+  note?: { outcome: "saved" | "failed"; text: string };
 }
 
 /**
@@ -114,6 +116,7 @@ export function itemSignature(item: ConversationItem): string {
     item.tool?.background ?? false,
     item.tool?.passive ?? false,
     item.tool?.statusLabel ?? "",
+    item.note?.outcome ?? "",
   ].join("\u0000");
 }
 

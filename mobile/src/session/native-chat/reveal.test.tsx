@@ -14,14 +14,13 @@ it('finds a stored entry in its own row or inside a group of tool work', () => {
   expect(lineHolds(sent, 'e1')).toBe(false)
 })
 
-it('shows a short branch summary on one line, and opens a long one', async () => {
-  const view = await render(<ForestLine label="Branch summary" text="Tried nextest." />)
-  expect(view.text()).toBe('Branch summary · Tried nextest.')
-  expect(view.has('Branch summary')).toBe(false)
-  const long = 'Tried nextest first.\nIt cut the run from 9 minutes to 4, but two flaky tests failed twice.'
-  await view.update(<ForestLine label="Branch summary" text={long} />)
-  expect(view.text()).toBe('Branch summary · Tried nextest first.')
-  await view.press('Branch summary')
-  expect(view.text()).toContain('two flaky tests failed twice.')
+it('names a summary on one line, and opens to its words', async () => {
+  const view = await render(<ForestLine label="Context compacted" text="" />)
+  expect(view.text()).toBe('Context compacted')
+  expect(view.has('Context compacted')).toBe(false)
+  await view.update(<ForestLine label="Switched to Opus" note="Only recent messages carried over" text="Previous model: Codex" />)
+  expect(view.text()).not.toContain('Codex')
+  await view.press('Switched to Opus. Only recent messages carried over')
+  expect(view.text()).toContain('Previous model: Codex')
   await view.close()
 })

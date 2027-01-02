@@ -257,29 +257,6 @@ export function reasoningDisplayText(text?: string | null, data: Record<string, 
   return stringList(summary);
 }
 
-/**
- * A compaction reason, in the language of the transcript it appears in.
- *
- * These are wire values (`before_downgrade`), and a card that shows one to the
- * reader is showing plumbing. An unrecognised reason passes through unchanged:
- * the host owns this set and may add to it, and a raw value read once is better
- * than a wrong one read confidently.
- */
-const COMPACTION_REASONS: Record<string, string> = {
-  context_pressure: "Context was nearly full",
-  response_reserve: "Reserving room for the reply",
-  phase_boundary: "At a phase boundary",
-  before_suspend: "Before suspending this session",
-  before_downgrade: "Before switching models",
-  before_shutdown: "Before shutting this session down",
-  manual: "Asked for by hand",
-};
-
-export function compactionReasonLabel(reason?: string): string {
-  if (!reason) return "";
-  return COMPACTION_REASONS[reason] ?? reason;
-}
-
 function humanizeKind(kind: string): string {
   return kind.replace(/[._-]+/g, " ").replace(/^\w/, (letter) => letter.toUpperCase());
 }
@@ -310,7 +287,7 @@ function invalidEntryEvent(envelope: TranscriptEnvelope, payload: Record<string,
  *
  * Mirrors `NATIVE_COMPACTION_KIND` in `bridge-core/src/agent.rs`. This is the
  * only kind the "Context compacted" card is drawn from: a Bridge checkpoint on
- * a hot session frees no provider tokens, so it says "Checkpoint saved"
+ * a hot session frees no provider tokens, so it says "Summary saved"
  * instead. See `docs/compaction-and-resume.md`.
  */
 const NATIVE_COMPACTION_KIND = "context.compacted";
@@ -549,8 +526,10 @@ export function normalizeAgentEvent(raw: AgentEvent): TranscriptEvent {
   if (kind.startsWith("artifact.")) {
     return { type: "artifact.ready", envelope, title, text, status };
   }
+  const note = handoffNoteEvent(kind, envelope, data);
+  if (note) return note;
   if (kind === "checkpoint") {
-    return { type: "checkpoint", envelope, title: "Checkpoint", text: text || stringValue(data.summary) || "", status };
+    return { type: "checkpoint", envelope, title: SUMMARY_SAVED, text: text || stringValue(data.summary) || "", status };
   }
   if (kind === NATIVE_COMPACTION_KIND) {
     return contextCompactedEvent(envelope, data, status);
@@ -611,7 +590,7 @@ export function normalizeAgentEvent(raw: AgentEvent): TranscriptEvent {
   return { type: "unknown", envelope, wireKind: kind, raw: { ...data } };
 }
 
-/** A compaction the harness is running, as far as the live window can tell. */
+/** A compaction in progress, as far as the live window can tell. */
 export interface CompactionInFlight {
   /** When the first announcement of it arrived, in epoch milliseconds. */
   since: number;
@@ -619,29 +598,36 @@ export interface CompactionInFlight {
 }
 
 /**
- * Whether the harness is compacting right now, read from the live window.
+ * Whether this chat's context is being compacted right now, read from the live
+ * window.
  *
- * It is in flight from the first `context.compacting` frame after the last
- * frame that closes it: the boundary it ends in, or the end of the turn. A
- * forwarded `/compact` is announced twice, once by Bridge when it forwards the
- * command and once by the harness when it begins, so the earliest unsettled
+ * It is in flight from the first frame that announces it after the last frame
+ * that closes it: the boundary it ends in, its failure, or the end of the turn.
+ * A forwarded `/compact` is announced twice, once by Bridge when it forwards
+ * the command and once by the harness when it begins, so the earliest unsettled
  * frame is the one that says when it started. A turn marker that opens a turn
  * closes nothing: Claude and Codex both open a turn around a compaction they
- * were asked for.
+ * were asked for, and Bridge asks for its own summary in one.
  *
- * The announcement is live only, so a window loaded after the fact holds none
- * and reads as not compacting. That is the honest answer from a window that no
- * longer holds the evidence.
+ * A model switch's note is not one: it runs on the previous model, and the chat
+ * does not wait for it.
+ *
+ * A window loaded after the fact may hold no announcement and reads as not
+ * compacting. That is the honest answer from a window that no longer holds the
+ * evidence.
  */
 export function compactionInFlight(events: readonly AgentEvent[]): CompactionInFlight | null {
   let opened: AgentEvent | undefined;
   for (let index = events.length - 1; index >= 0; index -= 1) {
-    const kind = readWireKind(events[index].kind);
-    if (kind === NATIVE_COMPACTING_KIND) {
-      opened = events[index];
+    const event = events[index];
+    const kind = readWireKind(event.kind);
+    if (kind === NATIVE_COMPACTING_KIND || (kind === "compaction.requested" && event.data.reason !== SWITCH_REASON)) {
+      opened = event;
       continue;
     }
     const closes = kind === NATIVE_COMPACTION_KIND
+      || kind === "compaction"
+      || (kind === "compaction.failed" && event.data.trigger !== SWITCH_REASON)
       || kind === "session.idle"
       || (kind.startsWith("turn.") && kind !== "turn.started");
     if (closes) break;
@@ -749,6 +735,27 @@ function tokens(value: number): string {
   return `${value} tokens`;
 }
 
+/** A Bridge summary, said without claiming the running context shrank. */
+const SUMMARY_SAVED = "Summary saved";
+
+/** The reason every note asked for by a model switch is stored under. */
+export const SWITCH_REASON = "before_downgrade";
+
+/**
+ * What came of the note a model switch asked the previous model for.
+ *
+ * A checkpoint is one when it names its switch or, in older chats, when a
+ * switch is the reason it was written.
+ */
+function handoffNoteEvent(kind: string, envelope: TranscriptEnvelope, payload: Record<string, unknown>): TranscriptEvent | null {
+  const switchItemId = stringValue(payload.switchItemId);
+  if (kind === "handoff.note_failed") {
+    return { type: "handoff.note", envelope, outcome: "failed", switchItemId, text: stringValue(payload.reason) ?? "" };
+  }
+  if (kind !== "checkpoint" || (switchItemId === undefined && payload.reason !== SWITCH_REASON)) return null;
+  return { type: "handoff.note", envelope, outcome: "saved", switchItemId, text: stringValue(payload.summary) ?? "" };
+}
+
 function compactionEvent(
   kind: string,
   envelope: TranscriptEnvelope,
@@ -762,8 +769,8 @@ function compactionEvent(
       envelope,
       phase: "requested",
       title: "Compaction requested",
-      text: compactionReasonLabel(stringValue(payload.reason)),
-      status,
+      text: "",
+      status: "requested",
       ...(payload.background === true ? { background: true } : {}),
     };
   }
@@ -789,7 +796,7 @@ function compactionEvent(
     type: "compaction",
     envelope,
     phase: "completed",
-    title: "Checkpoint saved",
+    title: SUMMARY_SAVED,
     text: stringValue(payload.summary) ?? text,
     status,
   };
@@ -859,8 +866,10 @@ export function normalizeSessionEntry(entry: SessionEntry): TranscriptEvent | nu
       status,
     };
   }
+  const note = handoffNoteEvent(kind, carded, payload);
+  if (note) return note;
   if (kind === "checkpoint") {
-    return { type: "checkpoint", envelope: carded, title: "Checkpoint", text: stringValue(payload.summary) ?? "", status };
+    return { type: "checkpoint", envelope: carded, title: SUMMARY_SAVED, text: stringValue(payload.summary) ?? "", status };
   }
   if (kind === NATIVE_COMPACTION_KIND) {
     return contextCompactedEvent(carded, nested, status);

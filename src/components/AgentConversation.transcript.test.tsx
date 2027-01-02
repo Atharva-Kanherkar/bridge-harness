@@ -1132,20 +1132,31 @@ describe("forest bookkeeping", () => {
     expect(host.textContent).toContain("Explored the alternate");
   });
 
-  it("opens a long single-paragraph summary, and shows the whole text, first paragraph included", () => {
-    const long = "Workers own isolated paths and every write is scoped to the worktree the policy engine granted, so a stray edit can never land in the parent checkout.";
+  it("names a summary on the line and keeps its words for whoever opens it", () => {
     renderForest([
       forestEntry("u", null, 1, "user.message", { text: "Go", itemId: "u" }),
-      forestEntry("c", "u", 2, "checkpoint", { summary: long }),
-      forestEntry("b", "c", 3, "branch.summary", { summary: `${long}\nKept the store` }),
+      forestEntry("c", "u", 2, "checkpoint", { summary: "Workers own isolated paths.\nEvery write is scoped." }),
     ]);
-    const details = [...host.querySelectorAll<HTMLDetailsElement>("details[data-forest-line]")];
-    expect(details).toHaveLength(2);
-    const bodies = details.map(detail => detail.querySelector("[data-forest-detail]")!.textContent);
-    expect(bodies[0]).toBe(long);
-    expect(bodies[1]).toBe(`${long}\nKept the store`);
-    // The body is not a truncating element.
-    for (const detail of details) expect(detail.querySelector("[data-forest-detail]")!.className).not.toContain("truncate");
+    const line = host.querySelector<HTMLDetailsElement>("details[data-forest-line]")!;
+    expect(line.open).toBe(false);
+    expect(line.querySelector("summary")!.textContent).toBe("Summary saved");
+    expect(line.querySelector("[data-forest-detail]")!.textContent).toBe("Workers own isolated paths.\nEvery write is scoped.");
+  });
+
+  it("says a switch in one line, and only what it changes in a second", () => {
+    const change = forestEntry("m", "u", 2, "session.model_changed", {
+      title: "Chat model changed", itemId: "model-change-1",
+      data: { previousHarness: "codex", previousModel: "gpt-5.6-luna", harness: "claude", model: "opus", freshProviderSession: true, carriedContext: { summary: false, recentEntries: 159, storedEntries: 883 } },
+    });
+    const user = forestEntry("u", null, 1, "user.message", { text: "Go", itemId: "u" });
+    const words = () => host.querySelector("[data-forest-line] summary")!.textContent;
+    renderForest([user, change]);
+    expect(words()).toBe("Switched to OpusOnly recent messages carried over");
+    // The note lands on the row that is already drawn.
+    renderForest([user, change, forestEntry("n", "m", 3, "checkpoint", { summary: "We built the store.", landing: "late", switchItemId: "model-change-1" })]);
+    expect(words()).toBe("Switched to OpusOlder messages were summarised");
+    expect(host.querySelectorAll("[data-forest-line]")).toHaveLength(1);
+    expect(host.querySelector("[data-forest-detail]")!.textContent).toContain("We built the store.");
   });
 
   it("shows no card for a session-start branch summary", () => {

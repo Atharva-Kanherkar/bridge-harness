@@ -1,5 +1,6 @@
 import { recordStreamCommit, recordStreamPaintProxy } from "../streamTiming";
 import { composeTranscript, planSteps } from "../transcript/compose";
+import { modelSwitchText } from "../transcript/modelSwitch";
 import { summarizeRun } from "../transcript/runSummary";
 import { endsOnUnfinishedCard, failedRuns, joinRuns, lastRunMark, liveRunKey, replyMark } from "../transcript/liveRun";
 import { useMoving, useSteady } from "../useSteady";
@@ -51,7 +52,7 @@ import { isOver } from "../../shared/cloud-projects/setup-progress";
 import { SetupCard } from "./cloud/setup/SetupCard";
 import { ShellRunCard } from "./ShellRunCard";
 import { openExternalUrl } from "../externalLinks";
-import { harnessLabel, modelLabel } from "../utils";
+import { harnessLabel } from "../utils";
 import { cn } from "@/lib/utils";
 import { syncTopFadeAttribute, useStickToBottom } from "./useStickToBottom";
 import { Button } from "@/components/ui/button";
@@ -2461,8 +2462,8 @@ const ItemView = memo(function ItemView({ item, sessionId, delivery, latest, rea
   if (item.type === "delegation") return <DelegationSlot item={item} onOpenSession={onOpenSession} onOpenAgent={onOpenAgent} onRetryWorker={onRetryWorker}/>;
   if (item.type === "checkpoint" || item.type === "compaction" || item.type === "context-compacted" || item.type === "branch-summary") {
     // Bookkeeping reads past as a faint line. Only a failure the reader can act
-    // on keeps the card, because it carries the retry.
-    return item.status === "failed" ? <ForestCard item={item} onRetryCompaction={onRetryCompaction}/> : <ForestLine item={item}/>;
+    // on is a card, because it carries the retry.
+    return item.status === "failed" ? <CompactionFailedCard item={item} onRetryCompaction={onRetryCompaction}/> : <ForestLine item={item}/>;
   }
   if (item.type === "model-change") return <ModelChangedRow item={item}/>;
   if (item.type === "raw") return <RawEvent item={item}/>;
@@ -3123,118 +3124,58 @@ function LimitResetOffer() {
   return snapshot ? <UsageResetRow snapshot={snapshot} onUpdated={refresh} compact /> : null;
 }
 
-/// A model switch, as a milestone the transcript reads past: one hairline
-/// with the transition inline, in the same register as a group label. The
-/// carried-context sentence lives in `title`-adjacent text and the payload;
-/// the row keeps only the fact of the change.
-function ModelChangedRow({ item }: { item: ConversationItem }) {
-  const side = (harness: unknown, model: unknown) => [
-    harness ? harnessLabel(String(harness)) : undefined,
-    model ? modelLabel(String(model)) : undefined,
-  ].filter(Boolean).join(" · ");
-  // A provider's reroute names its two models as `fromModel`/`toModel`.
-  const reroute = typeof item.data.fromModel === "string" && item.data.fromModel.trim().length > 0
-    && typeof item.data.toModel === "string" && item.data.toModel.trim().length > 0;
-  const from = reroute ? side(undefined, item.data.fromModel) : side(item.data.previousHarness, item.data.previousModel);
-  const to = reroute ? side(undefined, item.data.toModel) : side(item.data.harness, item.data.model);
-  const detail = reroute ? rerouteReason(item.data, from) ?? (item.text || null) : modelChangeDetail(item.data);
-  return <div className="my-3 flex items-center gap-2 font-mono text-caption text-muted-foreground font-medium">
+/// One thing that happened to the chat itself, as a hairline the reader passes:
+/// what happened, and at most one line for what it changes for them. Anything
+/// more is a click away, never on the line.
+function MilestoneLine({ label, note, children }: { label: string; note?: string; children?: ReactNode }) {
+  const line = <>
     <span className="h-px flex-1 bg-border" aria-hidden="true"/>
-    <span className="flex min-w-0 shrink flex-col items-center gap-0.5 normal-case tracking-normal">
-      <span className="text-center">{from && to ? `${from} → ${to}` : item.title || "Model changed"}</span>
-      {detail && <span className="text-center text-muted-foreground/80">{detail}</span>}
+    <span className="flex min-w-0 max-w-[80%] shrink flex-col items-center gap-0.5 text-center">
+      <span className="flex max-w-full items-center gap-0.5">
+        <span className="min-w-0 truncate">{label}</span>
+        {children && <ChevronRight className="size-3 shrink-0 transition-transform group-open:rotate-90" aria-hidden="true"/>}
+      </span>
+      {note && <span data-milestone-note>{note}</span>}
     </span>
     <span className="h-px flex-1 bg-border" aria-hidden="true"/>
-  </div>;
-}
-
-/// Why a provider moved the turn to another model, in a few words.
-export function rerouteReason(data: Record<string, unknown>, from: string): string | null {
-  if (data.reason === "highRiskCyberActivity") return "rerouted: OpenAI flagged possible high-risk cyber activity";
-  if (data.reason === "refusal") {
-    const category = typeof data.category === "string" && data.category ? ` (${data.category} safeguards)` : "";
-    const subject = data.scope === "local" ? "a subagent's reply" : "the turn";
-    return `rerouted: ${from || "the model"} declined ${subject}${category}`;
-  }
-  return null;
-}
-
-function compactWindow(tokens: number): string {
-  return tokens >= 1_000_000 ? `${Math.round(tokens / 100_000) / 10}M` : `${Math.round(tokens / 1_000)}k`;
-}
-
-/// The second line of a model change: how much room the incoming model has
-/// and what it inherited. Built only from fields the entry carries, so an
-/// older entry renders exactly as it always did.
-export function modelChangeDetail(data: Record<string, unknown>): string | null {
-  const parts: string[] = [];
-  const before = typeof data.previousWindowTokens === "number" ? data.previousWindowTokens : null;
-  const after = typeof data.windowTokens === "number" ? data.windowTokens : null;
-  if (!before || !after) return null;
-  parts.push(before === after ? `window ${compactWindow(after)}` : `window ${compactWindow(before)} → ${compactWindow(after)}`);
-  if (data.freshProviderSession === true) {
-    parts.push("fresh thread");
-    const carried = data.carriedContext as { summary?: unknown; decisions?: unknown; filesTouched?: unknown; links?: unknown } | undefined;
-    if (carried && typeof carried === "object") {
-      const pieces = [
-        carried.summary ? "summary" : null,
-        typeof carried.decisions === "number" && carried.decisions > 0 ? `${carried.decisions} decision${carried.decisions === 1 ? "" : "s"}` : null,
-        typeof carried.filesTouched === "number" && carried.filesTouched > 0 ? `${carried.filesTouched} file${carried.filesTouched === 1 ? "" : "s"}` : null,
-        typeof carried.links === "number" && carried.links > 0 ? `${carried.links} link${carried.links === 1 ? "" : "s"}` : null,
-      ].filter(Boolean);
-      if (pieces.length) parts.push(`carried ${pieces.join(" + ")}`);
-    }
-  } else if (data.returnedToThread === true) {
-    // Back on the thread this chat ran earlier on that app, not the one it
-    // was just on, so "same thread" would be wrong.
-    const added = typeof data.addedEntries === "number" ? data.addedEntries : 0;
-    parts.push(added > 0 ? `earlier thread · ${added} message${added === 1 ? "" : "s"} added` : "earlier thread");
-  } else if (data.carriedThread === true) {
-    // The same thread, copied into the new account's folder.
-    parts.push("same thread · carried to this account");
-  } else if (data.freshProviderSession === false) {
-    parts.push("same thread");
-  }
-  return parts.join(" · ");
-}
-
-/// A checkpoint, compaction or branch summary as one faint centred line in the
-/// same register as a model change. The detail is a click away, not a card.
-/// A one-line summary is shown whole only while it fits in the line; past this
-/// it is truncated there, so the line opens to show it in full.
-const FOREST_LINE_FITS = 72;
-
-function ForestLine({ item }: { item: ConversationItem }) {
-  const label = item.title || (item.type === "checkpoint" || item.type === "compaction" ? "Checkpoint saved" : item.type === "context-compacted" ? "Context compacted" : "Branch summary");
-  const text = item.text.trim();
-  const preview = text.split("\n").map(line => line.trim()).find(Boolean);
-  // Opens whenever the line cannot hold the whole summary: more than one line,
-  // or a first line long enough to truncate. Opening shows all of it, first
-  // paragraph included, so saved context is never only reachable in part.
-  const expandable = !!preview && (preview !== text || preview.length > FOREST_LINE_FITS);
-  const line = (open: boolean) => <>
-    <span className="h-px flex-1 bg-border" aria-hidden="true"/>
-    <span className="min-w-0 max-w-[80%] shrink truncate">{label}{preview ? <span className={cn(open && "group-open:hidden")}>{` · ${preview}`}</span> : null}</span>
-    <span className="h-px flex-1 bg-border" aria-hidden="true"/>
   </>;
-  const row = "flex min-w-0 items-center gap-2 text-caption text-faint";
-  if (!expandable) return <div data-forest-line className={cn("my-1", row)}>{line(false)}</div>;
-  return <details data-forest-line className="group my-1 min-w-0 [&_summary::-webkit-details-marker]:hidden">
-    <summary className={cn(row, "cursor-pointer transition-colors hover:text-muted-foreground")}>{line(true)}</summary>
-    <p data-forest-detail className="mx-auto mt-1.5 max-w-[80%] whitespace-pre-wrap break-words text-center text-meta leading-relaxed text-muted-foreground">{text}</p>
+  const row = "flex min-w-0 items-center gap-2 text-caption text-muted-foreground";
+  if (!children) return <div data-forest-line className={cn("my-2", row)}>{line}</div>;
+  return <details data-forest-line className="group my-2 min-w-0 [&_summary::-webkit-details-marker]:hidden">
+    <summary className={cn(row, "cursor-pointer list-none transition-colors hover:text-foreground")}>{line}</summary>
+    <div data-forest-detail className="mx-auto mt-2 max-w-[80%] text-meta leading-relaxed text-muted-foreground">{children}</div>
   </details>;
 }
 
-function ForestCard({ item, onRetryCompaction }: { item: ConversationItem; onRetryCompaction?: () => Promise<void> }) {
+/// A model switch. Every switch is the same one line, whichever way the
+/// conversation was carried; only a chat the new model did not get in full
+/// says so. See `modelSwitchText`.
+function ModelChangedRow({ item }: { item: ConversationItem }) {
+  const { title, consequence, details } = modelSwitchText(item);
+  return <MilestoneLine label={title} note={consequence}>
+    {details.length > 0 && <dl className="flex flex-col gap-1.5">
+      {details.map(({ label, value }) => <div key={label} className="grid grid-cols-[7.5rem_minmax(0,1fr)] gap-3">
+        <dt>{label}</dt>
+        <dd className="whitespace-pre-wrap wrap-anywhere text-foreground">{value}</dd>
+      </div>)}
+    </dl>}
+  </MilestoneLine>;
+}
+
+/// A compaction, a saved summary or a branch summary.
+function ForestLine({ item }: { item: ConversationItem }) {
+  const label = item.title || (item.type === "context-compacted" ? "Context compacted" : item.type === "branch-summary" ? "Branch summary" : "Summary saved");
+  const text = item.text.trim();
+  return <MilestoneLine label={label}>{text && <p className="whitespace-pre-wrap wrap-anywhere">{text}</p>}</MilestoneLine>;
+}
+
+/// A compaction the person asked for and did not get.
+function CompactionFailedCard({ item, onRetryCompaction }: { item: ConversationItem; onRetryCompaction?: () => Promise<void> }) {
   const [retrying, setRetrying] = useState(false);
   const retryingRef = useRef(false);
   const [retryAccepted, setRetryAccepted] = useState(false);
   const [retryError, setRetryError] = useState<string>();
-  const label = item.type === "checkpoint" ? "Checkpoint"
-    : item.type === "context-compacted" ? "Context"
-    : item.type === "compaction" ? "Checkpoint"
-    : "Branch";
-  const retryable = item.type === "compaction" && item.status === "failed" && item.data.retryable === true && !!onRetryCompaction;
+  const retryable = item.type === "compaction" && item.data.retryable === true && !!onRetryCompaction;
   const recoveryAction = typeof item.data.recoveryAction === "string" ? item.data.recoveryAction : undefined;
   const retry = async () => {
     if (!retryable || retryingRef.current) return;
@@ -3245,12 +3186,9 @@ function ForestCard({ item, onRetryCompaction }: { item: ConversationItem; onRet
     catch (cause) { setRetryError(friendlyError(cause, "Couldn't retry the compaction.")); }
     finally { retryingRef.current = false; setRetrying(false); }
   };
-  return <div role={item.status === "failed" ? "alert" : undefined} className={`min-w-0 overflow-hidden rounded-panel border px-3 py-2.5 ${item.status === "failed" ? "border-destructive/30 bg-destructive/5" : "border-border"} ${item.type}`}>
-    <header className="flex items-center gap-2 text-ui"><GitFork size={13} className="shrink-0 text-muted-foreground" aria-hidden="true" /><b className="min-w-0 truncate font-medium text-foreground">{item.title || label}</b><small className="ml-auto shrink-0 text-caption text-muted-foreground">{!item.status || item.status === "durable" ? "Saved" : item.status}</small></header>
-    {/* The former raw reason block only repeated the primary copy and exposed
-        protocol diagnostics. Failure details now remain in the inspector data
-        while the card renders the backend's classified message. */}
-    {item.text && <p className="mt-1 text-ui text-muted-foreground">{item.status === "failed" ? friendlyError(item.text, "Compaction failed. The original conversation history is intact.") : item.text}</p>}
+  return <div role="alert" className="min-w-0 overflow-hidden rounded-panel border border-destructive/30 bg-destructive/5 px-3 py-2.5">
+    <header className="flex items-center gap-2 text-ui"><GitFork size={13} className="shrink-0 text-muted-foreground" aria-hidden="true" /><b className="min-w-0 truncate font-medium text-foreground">{item.title || "Compaction failed"}</b></header>
+    {item.text && <p className="mt-1 text-ui text-muted-foreground">{friendlyError(item.text, "Compaction failed. The original conversation history is intact.")}</p>}
     {recoveryAction && <p className="mt-1.5 text-muted-foreground text-caption leading-relaxed">{recoveryAction}</p>}
     {retryError && <p className="mt-1.5 text-destructive text-caption leading-relaxed">{retryError}</p>}
     {retryable && <div className="mt-2.5 flex justify-end">

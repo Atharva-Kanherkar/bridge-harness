@@ -56,6 +56,8 @@ pub struct CarriedContext {
     pub stored_entries: usize,
     /// Pull request and issue links Bridge found in the branch and carried.
     pub links: usize,
+    /// Whether nothing was left out and nothing was shortened.
+    pub complete: bool,
 }
 
 impl CarriedContext {
@@ -111,6 +113,7 @@ fn carried_context(db: &Connection, session_id: &str) -> Option<CarriedContext> 
         recent_entries: handoff.carried_entries,
         stored_entries: handoff.eligible_entries,
         links: handoff.facts.links.len(),
+        complete: handoff.complete,
     })
 }
 
@@ -1770,6 +1773,7 @@ impl BridgeCore {
                             "recentEntries": carried.recent_entries,
                             "storedEntries": carried.stored_entries,
                             "links": carried.links,
+                            "complete": carried.complete,
                         });
                     }
                     obj
@@ -3116,6 +3120,7 @@ mod tests {
             recent_entries,
             stored_entries,
             links,
+            complete: recent_entries == stored_entries,
         };
         assert_eq!(carried(false, 3, 2, 12, 12).describe(), "carried forward: all 12 messages, 3 files and 2 links (no model summary)");
         assert_eq!(carried(false, 1, 0, 40, 147).describe(), "carried forward: the latest 40 of 147 messages and 1 file (no model summary)");
