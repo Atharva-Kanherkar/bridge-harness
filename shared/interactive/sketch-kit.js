@@ -315,16 +315,19 @@
       const seen = order.map((word, i) => ({ ...word, box: drawn[i] }));
       seen.forEach((word, i) => {
         const { value, owner, box } = word;
-        const room = owner ?? { x: 0, w: WIDTH };
+        // Words that touch the sides of their box read as a mistake.
+        const room = owner ? grown(owner, -6) : { x: 0, w: WIDTH };
         const over = Math.ceil(Math.max(room.x - box.x, box.x + box.w - room.x - room.w));
         // An italic letter leans a pixel or two out of its place.
-        if (over > 2) say(owner ? `"${value}" is ${over} px wider than "${owner.name}"; break the line with \\n or widen the box` : `"${value}" leaves the picture by ${over} px; move it or break the line with \\n`);
+        if (over > 2) say(owner ? `the words "${value}" touch the sides of "${owner.name}"; make that box ${Math.ceil(box.w) + 16} wide or break the line with \\n` : `"${value}" leaves the picture by ${over} px; move it or break the line with \\n`);
         const label = word.of !== "text";
         for (const other of boxes) {
-          if (other === owner || (owner && inside(owner, other)) || !hits(box, other)) continue;
+          // The paper behind a label wipes out the line it touches.
+          if (other === owner || (owner && inside(owner, other)) || !hits(label ? grown(box, 5) : box, other)) continue;
           if (!owner && !label && inside(box, other)) continue;
           if (owner && !inside(other, owner)) continue;
           if (owner) say(`"${other.name}" covers the words "${value}" of "${owner.name}"; use top: true and start the inner boxes lower`);
+          else if (label && !arrows.some(arrow => arrow.name === word.of && (arrow.from === other || arrow.to === other))) say(`the label "${value}" touches "${other.name}"; move that box away from ${word.of}`);
           else if (label) say(`the label "${value}" runs into "${other.name}"; ${word.upright ? "leave 40 or more between the boxes" : `leave ${Math.ceil(box.w) + 16} or more between the boxes, or shorten it`}`);
           else say(`"${value}" runs into "${other.name}"; move it`);
         }

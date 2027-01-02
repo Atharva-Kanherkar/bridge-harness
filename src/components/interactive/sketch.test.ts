@@ -98,12 +98,17 @@ describe("the check", () => {
   const cases: [string, (s: Pen) => void, RegExp][] = [
     ["boxes that overlap", s => two(s, -40), /"One" and "Two" overlap/],
     ["a box on top of another", s => { two(s); s.box(0, 0, 120, 80, { title: "Three" }); }, /"One" and "Three" overlap/],
-    ["words wider than their box", s => s.box(0, 0, 100, 80, { title: "A title far too long" }), /wider than "A title far too long"/],
+    ["words wider than their box", s => s.box(0, 0, 100, 80, { title: "A title far too long" }), /touch the sides of "A title far too long"; make that box \d+ wide/],
     ["a box too low for its words", s => s.box(0, 0, 200, 40, { title: "One", text: "two\nlines" }), /40 tall; its words need 72 or more/],
     ["a box outside the picture", s => s.box(500, 0, 120, 80, { title: "One" }), /"One" is outside the picture, which is 592 wide/],
     ["words outside the picture", s => { two(s); s.note(500, 200, "a remark that goes on"); }, /leaves the picture by/],
     ["an arrow without room", s => s.arrow(...two(s, 20)), /from "One" to "Two" has no room/],
     ["a label on a box", s => s.arrow(...two(s, 40), { label: "a long label" }), /the label "a long label" runs into "One"; leave 100 or more/],
+    ["a label that touches a box its arrow passes", s => {
+      const [one, two] = [s.box(0, 60, 80, 80, { title: "One" }), s.box(480, 60, 80, 80, { title: "Two" })];
+      s.box(200, 0, 160, 78, { title: "Three" });
+      s.arrow(one, two, { label: "back" });
+    }, /the label "back" touches "Three"; move that box away from the arrow from "One" to "Two"/],
     ["a remark on a box", s => { two(s); s.note(90, 40, "a remark"); }, /"a remark" runs into "One"/],
     ["a label on a label", s => { s.arrow(...two(s), { label: "first" }); s.note(165, 32, "second"); }, /"second" and "first" are on top of each other/],
     ["two arrows on one line", s => {

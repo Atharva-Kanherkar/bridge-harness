@@ -18,6 +18,6 @@ What makes one good:
 - One idea in 4 to 9 boxes; more is two sketches. Draw every part the person named, in their words.
 - The title is the point, not the topic: "Every blocked button becomes a question", not "Permissions flow".
 - One accent, on the thing to remember, and at most its arrow. Dashed means outside, later or optional.
-- 2 to 4 words in a title, at most two short lines under it. A letter is about 7 wide: 19 fit in a 150 box.
+- 2 to 4 words in a title, at most two short lines under it. A box 150 wide fits 15 letters of title or 19 of text.
 - Rows and columns, left to right or top to bottom, over the full width. A note says what the lines cannot: the catch, the rule, the number.
 A console error that starts with "sketch:" is something a reader would see wrong. Fix each one.
